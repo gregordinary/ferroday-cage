@@ -1,0 +1,230 @@
+const provision::accounts::ACCOUNTS: [&str; 2]
+#[non_exhaustive] struct provision::accounts::Failure
+impl core::fmt::Debug for provision::accounts::Failure
+impl core::marker::Send for provision::accounts::Failure
+impl core::marker::Sync for provision::accounts::Failure
+fn provision::accounts::Failure::at(op: &'static str, tree: &provision::rooted::Rooted, path: &str) -> impl core::ops::function::FnOnce(core::io::error::Error) -> provision::accounts::Failure
+provision::accounts::Failure::op: &'static str
+provision::accounts::Failure::path: std::path::PathBuf
+provision::accounts::Failure::source: core::io::error::Error
+fn provision::accounts::ids(tree: &provision::rooted::Rooted, beneath: core::option::Option<&provision::rooted::Rooted>, path: &str) -> core::result::Result<std::collections::hash::map::HashMap<alloc::vec::Vec<u8>, u32>, provision::accounts::Failure>
+fn provision::accounts::read_accounts(tree: &provision::rooted::Rooted, beneath: core::option::Option<&provision::rooted::Rooted>, path: &str) -> core::result::Result<core::option::Option<alloc::vec::Vec<u8>>, provision::accounts::Failure>
+#[non_exhaustive] enum provision::compress::Codec
+impl core::clone::Clone for provision::compress::Codec
+impl core::cmp::Eq for provision::compress::Codec
+impl core::cmp::PartialEq for provision::compress::Codec
+impl core::fmt::Debug for provision::compress::Codec
+impl core::marker::Copy for provision::compress::Codec
+impl core::marker::Send for provision::compress::Codec
+impl core::marker::Sync for provision::compress::Codec
+provision::compress::Codec::Gzip
+provision::compress::Codec::Plain
+provision::compress::Codec::Xz
+provision::compress::Codec::Zstd
+fn provision::compress::Codec::of(head: &[u8]) -> provision::compress::Codec
+#[non_exhaustive] enum provision::compress::Inflate
+impl core::fmt::Debug for provision::compress::Inflate
+impl core::marker::Send for provision::compress::Inflate
+impl core::marker::Sync for provision::compress::Inflate
+provision::compress::Inflate::Overlong
+provision::compress::Inflate::Undecodable
+provision::compress::Inflate::Undecodable::0: core::io::error::Error
+struct provision::compress::gzip::Member<R>
+impl<R: std::io::BufRead> std::io::Read for provision::compress::gzip::Member<R>
+impl<R> core::marker::Send for provision::compress::gzip::Member<R> where R: core::marker::Send
+impl<R> core::marker::Sync for provision::compress::gzip::Member<R> where R: core::marker::Sync
+fn provision::compress::gzip::Member<R>::into_inner(self) -> R where R: std::io::BufRead
+fn provision::compress::gzip::Member<R>::new(source: R) -> provision::compress::gzip::Member<R> where R: std::io::BufRead
+fn provision::compress::gzip::encode(data: &[u8], level: u8) -> alloc::vec::Vec<u8>
+fn provision::compress::gzip_member(what: &'static str, source: impl std::io::Read) -> impl std::io::Read
+fn provision::compress::inflate(bytes: &[u8], limit: u64) -> core::result::Result<alloc::vec::Vec<u8>, provision::compress::Inflate>
+fn provision::compress::lzma<'r>(source: impl std::io::Read + 'r) -> alloc::boxed::Box<dyn std::io::Read + 'r>
+fn provision::containment::create_dirs_unlinked<C: core::convert::AsRef<[u8]>>(root: std::os::fd::owned::BorrowedFd<'_>, components: &[C], mode: u32) -> core::io::error::Result<std::os::fd::owned::OwnedFd>
+fn provision::containment::lies_within(dir: std::os::fd::owned::BorrowedFd<'_>, tree: std::os::fd::owned::BorrowedFd<'_>) -> core::io::error::Result<bool>
+fn provision::error::ProvisionError::archive(path: impl core::convert::Into<std::path::PathBuf>, offset: u64, reason: impl core::convert::Into<alloc::string::String>) -> provision::error::ProvisionError
+fn provision::error::ProvisionError::entry_refused(path: impl core::convert::Into<std::path::PathBuf>, reason: impl core::convert::Into<alloc::string::String>) -> provision::error::ProvisionError
+fn provision::error::ProvisionError::named_by_caller(self, file: &std::path::Path) -> provision::error::ProvisionError
+type provision::extract::Cancelled<'f> = dyn core::ops::function::FnMut() -> bool + 'f
+struct provision::extract::Extraction
+impl !core::marker::Send for provision::extract::Extraction
+impl !core::marker::Sync for provision::extract::Extraction
+impl core::ops::drop::Drop for provision::extract::Extraction
+fn provision::extract::Extraction::extract<R: std::io::Read>(&mut self, archive: &mut provision::tar::TarReader<R>, on_entry: &mut (dyn core::ops::function::FnMut(&ferrotape::entry::Entry, &[alloc::vec::Vec<u8>]) -> core::result::Result<provision::extract::Placement, provision::error::ProvisionError> + '_), cancelled: &mut (dyn core::ops::function::FnMut() -> bool + '_)) -> core::result::Result<(), provision::error::ProvisionError>
+fn provision::extract::Extraction::finalize(self) -> core::result::Result<(), provision::error::ProvisionError>
+fn provision::extract::Extraction::new(root: &std::path::Path) -> core::result::Result<provision::extract::Extraction, provision::error::ProvisionError>
+fn provision::extract::Extraction::over(self, lower: core::option::Option<&std::path::Path>) -> core::result::Result<provision::extract::Extraction, provision::error::ProvisionError>
+fn provision::extract::Extraction::owned_through(self, ownership: provision::identity::Ownership) -> provision::extract::Extraction
+fn provision::extract::Extraction::root_mode(self, mode: u32) -> provision::extract::Extraction
+fn provision::extract::Extraction::under(self, prefix: &[u8]) -> provision::extract::Extraction
+type provision::extract::OnEntry<'f> = dyn core::ops::function::FnMut(&ferrotape::entry::Entry, &[alloc::vec::Vec<u8>]) -> core::result::Result<provision::extract::Placement, provision::error::ProvisionError> + 'f
+#[non_exhaustive] enum provision::extract::Placement
+impl core::clone::Clone for provision::extract::Placement
+impl core::cmp::Eq for provision::extract::Placement
+impl core::cmp::PartialEq for provision::extract::Placement
+impl core::fmt::Debug for provision::extract::Placement
+impl core::marker::Copy for provision::extract::Placement
+impl core::marker::Send for provision::extract::Placement
+impl core::marker::Sync for provision::extract::Placement
+provision::extract::Placement::Beside
+provision::extract::Placement::Beside::0: &'static [u8]
+provision::extract::Placement::Skip
+provision::extract::Placement::Write
+struct provision::extract::overlay::TreeOverlay<'a>
+impl<'a> core::marker::Send for provision::extract::overlay::TreeOverlay<'a>
+impl<'a> core::marker::Sync for provision::extract::overlay::TreeOverlay<'a>
+fn provision::extract::overlay::TreeOverlay<'a>::new(root: &'a std::path::Path, source: &'a std::path::Path) -> provision::extract::overlay::TreeOverlay<'a>
+fn provision::extract::overlay::TreeOverlay<'a>::over(self, base: core::option::Option<(&'a std::path::Path, &'a provision::identity::Ownership)>) -> provision::extract::overlay::TreeOverlay<'a>
+fn provision::extract::overlay::TreeOverlay<'a>::run(self) -> core::result::Result<(), provision::error::ProvisionError>
+struct provision::identity::Ownership
+impl core::clone::Clone for provision::identity::Ownership
+impl core::default::Default for provision::identity::Ownership
+impl core::marker::Send for provision::identity::Ownership
+impl core::marker::Sync for provision::identity::Ownership
+fn provision::identity::Ownership::establishable(&self) -> core::result::Result<(), error::config::ConfigError>
+fn provision::identity::Ownership::new(map: &idmap::IdentityMap, mapper: core::option::Option<&alloc::sync::Arc<dyn idmap::IdMapper>>) -> provision::identity::Ownership
+#[non_exhaustive] enum provision::overlay::AncestorLink
+impl core::clone::Clone for provision::overlay::AncestorLink
+impl core::cmp::Eq for provision::overlay::AncestorLink
+impl core::cmp::PartialEq for provision::overlay::AncestorLink
+impl core::fmt::Debug for provision::overlay::AncestorLink
+impl core::marker::Copy for provision::overlay::AncestorLink
+impl core::marker::Send for provision::overlay::AncestorLink
+impl core::marker::Sync for provision::overlay::AncestorLink
+provision::overlay::AncestorLink::Hides
+provision::overlay::AncestorLink::PassesDown
+#[non_exhaustive] enum provision::overlay::Merged
+impl core::fmt::Debug for provision::overlay::Merged
+impl core::marker::Send for provision::overlay::Merged
+impl core::marker::Sync for provision::overlay::Merged
+provision::overlay::Merged::Absent
+provision::overlay::Merged::Entry
+provision::overlay::Merged::Entry::layer: usize
+provision::overlay::Merged::Hidden
+provision::overlay::Merged::Hidden::layer: usize
+provision::overlay::Merged::Hidden::whiteout: bool
+fn provision::overlay::merged_lookup(layers: &[&provision::rooted::Rooted], relative: &std::path::Path, link: provision::overlay::AncestorLink) -> core::io::error::Result<provision::overlay::Merged>
+fn provision::overlay::merged_resolve(layers: &[&provision::rooted::Rooted], relative: &std::path::Path) -> core::io::error::Result<core::option::Option<std::path::PathBuf>>
+fn provision::read_within(reader: impl std::io::Read, limit: u64) -> core::io::error::Result<core::option::Option<alloc::vec::Vec<u8>>>
+struct provision::reown::Owed
+impl core::clone::Clone for provision::reown::Owed
+impl core::cmp::Eq for provision::reown::Owed
+impl core::cmp::PartialEq for provision::reown::Owed
+impl core::fmt::Debug for provision::reown::Owed
+impl core::marker::Send for provision::reown::Owed
+impl core::marker::Sync for provision::reown::Owed
+fn provision::reown::Owed::new(path: alloc::vec::Vec<u8>, owner: provision::reown::Owner, entry: provision::status::EntryId) -> provision::reown::Owed
+#[non_exhaustive] enum provision::reown::Owner
+impl core::clone::Clone for provision::reown::Owner
+impl core::cmp::Eq for provision::reown::Owner
+impl core::cmp::PartialEq for provision::reown::Owner
+impl core::fmt::Debug for provision::reown::Owner
+impl core::marker::Copy for provision::reown::Owner
+impl core::marker::Send for provision::reown::Owner
+impl core::marker::Sync for provision::reown::Owner
+provision::reown::Owner::Host
+provision::reown::Owner::Host::gid: u32
+provision::reown::Owner::Host::uid: u32
+provision::reown::Owner::Tree
+provision::reown::Owner::Tree::gid: u32
+provision::reown::Owner::Tree::uid: u32
+struct provision::reown::Reown<'a>
+impl<'a> core::marker::Send for provision::reown::Reown<'a>
+impl<'a> core::marker::Sync for provision::reown::Reown<'a>
+fn provision::reown::Reown<'a>::new(root: &'a std::path::Path, ownership: &'a provision::identity::Ownership) -> provision::reown::Reown<'a>
+fn provision::reown::Reown<'a>::run(self, owed: &[provision::reown::Owed]) -> core::result::Result<(), provision::error::ProvisionError>
+struct provision::rooted::Rooted
+impl core::marker::Send for provision::rooted::Rooted
+impl core::marker::Sync for provision::rooted::Rooted
+fn provision::rooted::Rooted::building(self) -> provision::rooted::Rooted
+fn provision::rooted::Rooted::create_dir_all(&self, relative: impl core::convert::AsRef<std::path::Path>) -> core::io::error::Result<()>
+fn provision::rooted::Rooted::directories(&self, relative: impl core::convert::AsRef<std::path::Path>, admit: &mut dyn core::ops::function::FnMut(&[u8]) -> bool) -> core::io::error::Result<core::option::Option<alloc::vec::Vec<alloc::vec::Vec<u8>>>>
+fn provision::rooted::Rooted::exists(&self, relative: impl core::convert::AsRef<std::path::Path>) -> core::io::error::Result<bool>
+fn provision::rooted::Rooted::held(fd: std::os::fd::owned::OwnedFd, root: &std::path::Path) -> provision::rooted::Rooted
+fn provision::rooted::Rooted::link_target(&self, relative: impl core::convert::AsRef<std::path::Path>) -> core::io::error::Result<core::option::Option<alloc::vec::Vec<u8>>>
+fn provision::rooted::Rooted::names(&self, relative: impl core::convert::AsRef<std::path::Path>, admit: &mut dyn core::ops::function::FnMut(&[u8]) -> bool) -> core::io::error::Result<core::option::Option<alloc::vec::Vec<alloc::vec::Vec<u8>>>>
+fn provision::rooted::Rooted::open(root: &std::path::Path) -> core::io::error::Result<provision::rooted::Rooted>
+fn provision::rooted::Rooted::over(self, lower: core::option::Option<&provision::rooted::Rooted>) -> core::io::error::Result<provision::rooted::Rooted>
+fn provision::rooted::Rooted::overwrite(&self, relative: impl core::convert::AsRef<std::path::Path>, contents: &[u8]) -> core::io::error::Result<()>
+fn provision::rooted::Rooted::owned_through(self, ownership: provision::identity::Ownership) -> provision::rooted::Rooted
+fn provision::rooted::Rooted::path(&self, relative: impl core::convert::AsRef<std::path::Path>) -> std::path::PathBuf
+fn provision::rooted::Rooted::read(&self, relative: impl core::convert::AsRef<std::path::Path>, limit: u64) -> core::io::error::Result<alloc::vec::Vec<u8>>
+fn provision::rooted::Rooted::read_if_present(&self, relative: impl core::convert::AsRef<std::path::Path>, limit: u64) -> core::io::error::Result<core::option::Option<alloc::vec::Vec<u8>>>
+fn provision::rooted::Rooted::read_merged(layers: &[&provision::rooted::Rooted], relative: impl core::convert::AsRef<std::path::Path>, limit: u64, link: provision::overlay::AncestorLink) -> core::io::error::Result<core::option::Option<alloc::vec::Vec<u8>>>
+fn provision::rooted::Rooted::read_text(&self, relative: impl core::convert::AsRef<std::path::Path>, limit: u64) -> core::io::error::Result<alloc::string::String>
+fn provision::rooted::Rooted::read_text_if_present(&self, relative: impl core::convert::AsRef<std::path::Path>, limit: u64) -> core::io::error::Result<core::option::Option<alloc::string::String>>
+fn provision::rooted::Rooted::reader(&self, relative: impl core::convert::AsRef<std::path::Path>) -> core::io::error::Result<std::fs::File>
+fn provision::rooted::Rooted::remove(&self, relative: impl core::convert::AsRef<std::path::Path>) -> core::io::error::Result<()>
+fn provision::rooted::Rooted::remove_dir_of_files(&self, relative: impl core::convert::AsRef<std::path::Path>) -> core::io::error::Result<()>
+fn provision::rooted::Rooted::remove_if(&self, relative: impl core::convert::AsRef<std::path::Path>, accept: impl core::ops::function::Fn(&provision::status::Status) -> bool) -> core::io::error::Result<()>
+fn provision::rooted::Rooted::rename(&self, from: impl core::convert::AsRef<std::path::Path>, to: impl core::convert::AsRef<std::path::Path>) -> core::io::error::Result<()>
+fn provision::rooted::Rooted::stat(&self, relative: impl core::convert::AsRef<std::path::Path>) -> core::io::error::Result<core::option::Option<provision::status::Status>>
+fn provision::rooted::Rooted::symlink(&self, target: &str, relative: impl core::convert::AsRef<std::path::Path>) -> core::io::error::Result<()>
+fn provision::rooted::Rooted::truncate_if(&self, relative: impl core::convert::AsRef<std::path::Path>, accept: impl core::ops::function::Fn(&provision::status::Status) -> bool) -> core::io::error::Result<()>
+fn provision::rooted::Rooted::whiteout(&self, relative: impl core::convert::AsRef<std::path::Path>) -> core::io::error::Result<()>
+fn provision::rooted::Rooted::write(&self, relative: impl core::convert::AsRef<std::path::Path>, contents: &[u8]) -> core::io::error::Result<()>
+fn provision::rooted::Rooted::write_mode(&self, relative: impl core::convert::AsRef<std::path::Path>, contents: &[u8], mode: u32) -> core::io::error::Result<()>
+const provision::staging::DERIVED_CACHES: &[&str]
+#[non_exhaustive] enum provision::staging::Occupant
+impl core::clone::Clone for provision::staging::Occupant
+impl core::cmp::Eq for provision::staging::Occupant
+impl core::cmp::PartialEq for provision::staging::Occupant
+impl core::fmt::Debug for provision::staging::Occupant
+impl core::marker::Copy for provision::staging::Occupant
+impl core::marker::Send for provision::staging::Occupant
+impl core::marker::Sync for provision::staging::Occupant
+provision::staging::Occupant::NotADirectory
+provision::staging::Occupant::OwnDirectory
+provision::staging::Occupant::Unowned
+struct provision::staging::Staged
+impl core::marker::Send for provision::staging::Staged
+impl core::marker::Sync for provision::staging::Staged
+impl core::ops::drop::Drop for provision::staging::Staged
+fn provision::staging::Staged::beside(dest: &std::path::Path) -> core::io::error::Result<(provision::staging::Staged, std::fs::File)>
+fn provision::staging::Staged::beside_in(dir: std::os::fd::owned::OwnedFd, dest: &std::path::Path) -> core::io::error::Result<(provision::staging::Staged, std::fs::File)>
+fn provision::staging::Staged::path(&self) -> &std::path::Path
+fn provision::staging::Staged::publish(self) -> core::io::error::Result<()>
+fn provision::staging::Staged::sweep(dir: &std::path::Path)
+fn provision::staging::Staged::sweep_in(dir: std::os::fd::owned::BorrowedFd<'_>)
+#[non_exhaustive] enum provision::staging::TreeTop
+impl core::marker::Send for provision::staging::TreeTop
+impl core::marker::Sync for provision::staging::TreeTop
+provision::staging::TreeTop::Created
+provision::staging::TreeTop::Found
+provision::staging::TreeTop::Found::0: provision::staging::Occupant
+fn provision::staging::create_private_dirs(dir: &std::path::Path) -> core::io::error::Result<()>
+fn provision::staging::create_tree_top_at(dir: &std::path::Path) -> core::io::error::Result<provision::staging::TreeTop>
+fn provision::staging::lock_exclusive(path: &std::path::Path) -> core::io::error::Result<std::os::fd::owned::OwnedFd>
+struct provision::status::EntryId
+impl core::clone::Clone for provision::status::EntryId
+impl core::cmp::Eq for provision::status::EntryId
+impl core::cmp::PartialEq for provision::status::EntryId
+impl core::fmt::Debug for provision::status::EntryId
+impl core::marker::Copy for provision::status::EntryId
+impl core::marker::Send for provision::status::EntryId
+impl core::marker::Sync for provision::status::EntryId
+struct provision::status::Status
+impl core::clone::Clone for provision::status::Status
+impl core::marker::Copy for provision::status::Status
+impl core::marker::Send for provision::status::Status
+impl core::marker::Sync for provision::status::Status
+fn provision::status::Status::host_owner(&self) -> (u32, u32)
+fn provision::status::Status::id(&self) -> provision::status::EntryId
+fn provision::status::Status::is_directory(&self) -> bool
+fn provision::status::Status::is_file(&self) -> bool
+fn provision::status::Status::is_file_with_content(&self) -> bool
+fn provision::status::Status::is_symlink(&self) -> bool
+fn provision::status::Status::is_whiteout(&self) -> bool
+fn provision::status::Status::size(&self) -> u64
+struct provision::tar::TarReader<R: std::io::Read>
+impl<R> core::marker::Send for provision::tar::TarReader<R> where R: core::marker::Send
+impl<R> core::marker::Sync for provision::tar::TarReader<R> where R: core::marker::Sync
+fn provision::tar::TarReader<R>::finish(&mut self, limit: u64) -> core::result::Result<(), provision::error::ProvisionError> where R: std::io::Read
+fn provision::tar::TarReader<&'a [u8]>::in_memory(archive: &'a [u8]) -> Self
+fn provision::tar::TarReader<R>::new(inner: R, path: impl core::convert::Into<std::path::PathBuf>) -> Self where R: std::io::Read
+fn provision::tar::TarReader<R>::next_entry(&mut self) -> core::result::Result<core::option::Option<ferrotape::entry::Entry>, provision::error::ProvisionError> where R: std::io::Read
+fn provision::tar::TarReader<R>::read_data(&mut self, buf: &mut [u8]) -> core::result::Result<usize, provision::error::ProvisionError> where R: std::io::Read
+fn provision::tar::TarReader<R>::read_entry(&mut self, limit: u64) -> core::result::Result<alloc::vec::Vec<u8>, provision::error::ProvisionError> where R: std::io::Read
+fn provision::tar::decoded<'r>(source: impl std::io::Read + 'r, path: &std::path::Path) -> core::result::Result<(provision::compress::Codec, alloc::boxed::Box<dyn std::io::Read + 'r>), provision::error::ProvisionError>
+fn provision::tar::into_io(err: provision::error::ProvisionError) -> core::io::error::Error
+fn provision::tar::read_failure(path: &std::path::Path, offset: u64, err: core::io::error::Error) -> provision::error::ProvisionError
+fn provision::tarball::Tarball::from_file(file: std::fs::File, path: impl core::convert::Into<std::path::PathBuf>) -> Self

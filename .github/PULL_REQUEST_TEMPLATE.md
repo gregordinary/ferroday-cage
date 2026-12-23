@@ -24,6 +24,9 @@
 
 - [ ] The surface is unchanged, **or** `crates/ferroday-cage/public-api.txt` is
       regenerated and the diff is intentional
+- [ ] What the userlands share is unchanged, **or**
+      `crates/ferroday-cage/shared-api.txt` is regenerated and the diff is
+      intentional
 - [ ] `tests/auto_traits.rs` still holds, and records the reason for any
       deliberate absence
 - [ ] `CHANGELOG.md` records the change

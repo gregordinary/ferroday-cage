@@ -14,13 +14,25 @@
 #
 # `cost` is one of:
 #
-#   share    Part of machinery the rest of the crate uses too. It would be
-#            public API, or live where both sides could reach it.
-#   move     Only the userland side uses it. It would go with the userland side.
+#   share    One of the operations both sides use, which `operation` names. It
+#            would be public API.
 #   copy     A small, pure unit both sides use. Each side would keep its own
 #            copy, held identical.
-#   reroute  Public API already reaches the same thing by another path.
 #   test     A test's helper. It would go to `ferroday-cage-testkit`.
+
+# A reach with any other cost is not one to record: it goes through the public
+# API, or the item goes to the side that uses it.
+#
+# The `share` entries are one set, and `tools/shared-api.py` renders its
+# interface into `crates/ferroday-cage/shared-api.txt`. Three tables say what the
+# paths cannot:
+#
+#   method   A crate-private method of a public type, which the userland side
+#            calls on a value.
+#   kept     A member of a type in the set that only the rest of the crate uses,
+#            so it is not part of the interface.
+#   foreign  Another crate's type that the interface names, with what would
+#            remove it.
 
 # The modules of `provision` on the userland side.
 userland = [
@@ -54,6 +66,42 @@ layers = ["alpine", "debian", "gentoo"]
 # The modules whose content is a list of the layers. The rest of the userland
 # side is the machinery the layers share, which names none of them.
 rosters = ["layer_fuzzing"]
+
+# The operations the `share` entries make up.
+
+[[operation]]
+name = "extraction"
+what = "Entries written into a root, from an archive or a host tree, confined to it by the kernel."
+
+[[operation]]
+name = "decoding"
+what = "Compressed bytes recognised, decoded and encoded, within the bounds every decoder has."
+
+[[operation]]
+name = "archive"
+what = "A tar stream read, with a failure reported as the archive's or the host's."
+
+[[operation]]
+name = "rooted"
+what = "Reads and writes inside a root, confined to it, an overlay's merged view and the root's accounts among them."
+
+[[operation]]
+name = "re-owning"
+what = "Entries a tree holds given an owner only its identity map can express."
+
+[[operation]]
+name = "publication"
+what = "A tree staged beside its destination and swept when abandoned, under the lock a publication takes."
+
+[[operation]]
+name = "refusal"
+what = "The library's own error, made and renamed by whoever read the archive."
+
+[[operation]]
+name = "identity"
+what = "The identity map a tree is owned through, and whether this host can establish it."
+
+# What the userland side reaches.
 
 [[reach]]
 item = "failure::path_io_error"
@@ -96,30 +144,35 @@ why = "How a `Debug` rendering names a caller's delegate it cannot render: the l
 item = "provision::read_within"
 code = 2
 cost = "share"
+operation = "decoding"
 why = "A reader read to its end within a bound and refused past it, as `Rooted` and `compress` read: Debian's release-date record and a named keyring."
 
 [[reach]]
 item = "provision::accounts::Failure::at"
 code = 1
 cost = "share"
+operation = "rooted"
 why = "As for `Failure`."
 
 [[reach]]
 item = "provision::accounts::read_accounts"
 code = 1
 cost = "share"
+operation = "rooted"
 why = "An accounts file as the merged view shows it, which the date handling reads as `ids` does."
 
 [[reach]]
 item = "provision::staging::DERIVED_CACHES"
 code = 1
 cost = "share"
+operation = "publication"
 why = "The suffixes of the package caches a killed run leaves beside its tree, which the publication and the removal clear by."
 
 [[reach]]
 item = "provision::staging::Staged"
 code = 4
 cost = "share"
+operation = "publication"
 why = "Publication beside a destination, which `ensure` and the export use too: the package cache and the Debian pool."
 
 [[reach]]
@@ -127,36 +180,42 @@ item = "provision::staging::Staged::beside"
 code = 4
 tests = 2
 cost = "share"
+operation = "publication"
 why = "As above."
 
 [[reach]]
 item = "provision::staging::Staged::beside_in"
 code = 1
 cost = "share"
+operation = "publication"
 why = "As above, in a cache directory the caller holds."
 
 [[reach]]
 item = "provision::staging::Staged::sweep"
 code = 2
 cost = "share"
+operation = "publication"
 why = "As above: the staging a crashed run left behind."
 
 [[reach]]
 item = "provision::staging::Staged::sweep_in"
 code = 1
 cost = "share"
+operation = "publication"
 why = "As above, in a cache directory the caller holds."
 
 [[reach]]
 item = "provision::accounts::ACCOUNTS"
 code = 2
 cost = "share"
+operation = "rooted"
 why = "The account files a root names users and groups in, which extraction reads too."
 
 [[reach]]
 item = "provision::accounts::Failure"
 code = 3
 cost = "share"
+operation = "rooted"
 why = "An account file that does not read, as `accounts::ids` answers it to the extraction too, which `layer_error!` turns into each layer's error."
 
 [[reach]]
@@ -164,120 +223,140 @@ item = "provision::accounts::ids"
 code = 4
 tests = 1
 cost = "share"
+operation = "rooted"
 why = "A root's own users and groups by name, which extraction reads too."
 
 [[reach]]
 item = "provision::compress::Codec"
 code = 13
 cost = "share"
+operation = "decoding"
 why = "The compression a stage3 names, detected from its content as `Tarball` detects it, and the one a `.deb` member's name states, which its content is held to."
 
 [[reach]]
 item = "provision::compress::Codec::of"
 code = 1
 cost = "share"
+operation = "decoding"
 why = "As above."
 
 [[reach]]
 item = "provision::compress::Inflate"
 code = 6
 cost = "share"
+operation = "decoding"
 why = "A compressed document read whole over the decoder an archive is read through: an index, a package list, a digest file."
 
 [[reach]]
 item = "provision::compress::gzip_member"
 code = 1
 cost = "share"
+operation = "decoding"
 why = "One gzip member under the bound and the refusals every decoder has: the segment of an apk that holds its files."
 
 [[reach]]
 item = "provision::compress::gzip::Member::new"
 code = 1
 cost = "share"
+operation = "decoding"
 why = "One gzip member, consuming no more of its source than the member holds, which `compress` walks a stream's members with too: an apk's segments."
 
 [[reach]]
 item = "provision::compress::gzip::encode"
 code = 1
 cost = "share"
+operation = "decoding"
 why = "A document as one gzip member, the way a Debian pool publishes `Packages.gz`, over the decoder's own framing and CRC-32."
 
 [[reach]]
 item = "provision::compress::inflate"
 code = 3
 cost = "share"
+operation = "decoding"
 why = "As for `Inflate`."
 
 [[reach]]
 item = "provision::compress::lzma"
 code = 1
 cost = "share"
+operation = "decoding"
 why = "The raw LZMA a `.deb` member may be compressed with, decoded under the xz decoder's memory bound and refused as it refuses."
 
 [[reach]]
 item = "provision::containment::create_dirs_unlinked"
 code = 1
 cost = "share"
+operation = "rooted"
 why = "The package cache's directories, created inside its tree as extraction creates a root's, and through no link."
 
 [[reach]]
 item = "provision::containment::lies_within"
 code = 1
 cost = "share"
+operation = "rooted"
 why = "Whether a layer's upper and base are apart, which a copy and an export ask of the trees they name too."
 
 [[reach]]
 item = "provision::reown::Owed"
 code = 2
 cost = "share"
+operation = "re-owning"
 why = "The owner an Alpine or Debian bootstrap's entries are owed, which copy-in pays too."
 
 [[reach]]
 item = "provision::reown::Owed::new"
 code = 2
 cost = "share"
+operation = "re-owning"
 why = "As above."
 
 [[reach]]
 item = "provision::reown::Owner"
 code = 4
 cost = "share"
+operation = "re-owning"
 why = "As above."
 
 [[reach]]
 item = "provision::reown::Reown"
 code = 2
 cost = "share"
+operation = "re-owning"
 why = "As above: the re-owning pass itself."
 
 [[reach]]
 item = "provision::reown::Reown::new"
 code = 2
 cost = "share"
+operation = "re-owning"
 why = "As above."
 
 [[reach]]
 item = "provision::staging::Occupant"
 code = 4
 cost = "share"
+operation = "publication"
 why = "What holds a layered build's upper's name, told as a publication's staging tree and a launch's overlay layers are."
 
 [[reach]]
 item = "provision::staging::TreeTop"
 code = 5
 cost = "share"
+operation = "publication"
 why = "As above: whether the call made the upper or found something at its name."
 
 [[reach]]
 item = "provision::staging::create_tree_top_at"
 code = 1
 cost = "share"
+operation = "publication"
 why = "A layered build's upper, made as every tree's top the library builds on the host is: at the mode `ensure` makes a staging directory at, and holding no inherited list."
 
 [[reach]]
 item = "provision::staging::create_private_dirs"
 code = 1
 cost = "share"
+operation = "publication"
 why = "The missing directories above a layered build's upper, made as `ensure` makes a destination's."
 
 [[reach]]
@@ -285,6 +364,7 @@ item = "provision::error::ProvisionError::archive"
 code = 1
 tests = 1
 cost = "share"
+operation = "refusal"
 why = "Builds the refusal of an archive a layer reads itself, a `.deb`'s container, whose variant is `#[non_exhaustive]`."
 
 [[reach]]
@@ -292,6 +372,7 @@ item = "provision::error::ProvisionError::entry_refused"
 code = 3
 tests = 1
 cost = "share"
+operation = "refusal"
 why = "Builds the refusal of an entry for what a format states of it, whose variant is `#[non_exhaustive]` too."
 
 [[reach]]
@@ -299,6 +380,7 @@ item = "provision::extract::Extraction"
 code = 4
 tests = 1
 cost = "share"
+operation = "extraction"
 why = "The confined tree writer `Tarball` uses: each layer's package members, and a binary package's database entry."
 
 [[reach]]
@@ -306,18 +388,21 @@ item = "provision::extract::Extraction::new"
 code = 3
 tests = 5
 cost = "share"
+operation = "extraction"
 why = "As above."
 
 [[reach]]
 item = "provision::extract::OnEntry"
 code = 1
 cost = "share"
+operation = "extraction"
 why = "The per-entry callback a `.deb`'s extraction decides with."
 
 [[reach]]
 item = "provision::extract::Cancelled"
 code = 3
 cost = "share"
+operation = "extraction"
 why = "The run's cancellation check, which each layer's extraction asks through its data."
 
 [[reach]]
@@ -325,30 +410,35 @@ item = "provision::extract::Placement"
 code = 18
 tests = 5
 cost = "share"
+operation = "extraction"
 why = "What that callback answers."
 
 [[reach]]
 item = "provision::extract::overlay::TreeOverlay"
 code = 2
 cost = "share"
+operation = "extraction"
 why = "A configure wave's tree laid over a root, by the same rules as an extraction."
 
 [[reach]]
 item = "provision::extract::overlay::TreeOverlay::new"
 code = 2
 cost = "share"
+operation = "extraction"
 why = "As above."
 
 [[reach]]
 item = "provision::identity::Ownership"
 code = 7
 cost = "share"
+operation = "identity"
 why = "The identity map and its delegate as one value, made from the public `IdentityMap` and `IdMapper`, which every operation that writes to a tree takes. A layered build asks it whether the map can be established before it does anything else."
 
 [[reach]]
 item = "provision::identity::Ownership::default"
 tests = 7
 cost = "share"
+operation = "identity"
 why = "As above."
 
 [[reach]]
@@ -356,12 +446,14 @@ item = "provision::identity::Ownership::new"
 code = 4
 tests = 2
 cost = "share"
+operation = "identity"
 why = "As above."
 
 [[reach]]
 item = "provision::staging::lock_exclusive"
 code = 2
 cost = "share"
+operation = "publication"
 why = "The publication lock `ensure` takes, which the Debian pool takes too, and the Debian layer's lock on the release dates its cache records."
 
 [[reach]]
@@ -387,12 +479,14 @@ item = "provision::overlay::AncestorLink"
 code = 10
 tests = 1
 cost = "share"
+operation = "rooted"
 why = "What a symbolic link above a path does in an overlay's merged view, for a Gentoo root's installed packages."
 
 [[reach]]
 item = "provision::overlay::Merged"
 code = 9
 cost = "share"
+operation = "rooted"
 why = "As above: what the merged view shows."
 
 [[reach]]
@@ -400,24 +494,28 @@ item = "provision::rooted::Rooted"
 code = 18
 tests = 1
 cost = "share"
+operation = "rooted"
 why = "Confined reads and writes inside a root, which the launch checks use too. Its methods are called on values, so they are this entry."
 
 [[reach]]
 item = "provision::status::EntryId"
 code = 2
 cost = "share"
+operation = "rooted"
 why = "Which entry a package laid down, which a bootstrap owes its owner to only while the name still holds it."
 
 [[reach]]
 item = "provision::status::Status"
 code = 4
 cost = "share"
+operation = "rooted"
 why = "What holds a name in a tree, as `Rooted` answers it."
 
 [[reach]]
 item = "provision::status::Status::is_file_with_content"
 code = 2
 cost = "share"
+operation = "rooted"
 why = "As above: whether a bootstrap may clear a file."
 
 [[reach]]
@@ -425,6 +523,7 @@ item = "provision::rooted::Rooted::open"
 code = 21
 tests = 12
 cost = "share"
+operation = "rooted"
 why = "As above."
 
 [[reach]]
@@ -432,12 +531,14 @@ item = "provision::rooted::Rooted::building"
 code = 5
 tests = 1
 cost = "share"
+operation = "rooted"
 why = "As above, for a tree the layer is building, which it goes through as its owner whatever a package's modes say."
 
 [[reach]]
 item = "provision::rooted::Rooted::held"
 code = 1
 cost = "share"
+operation = "rooted"
 why = "As above, for a cache directory the caller holds."
 
 [[reach]]
@@ -445,24 +546,28 @@ item = "provision::rooted::Rooted::read_merged"
 code = 1
 tests = 1
 cost = "share"
+operation = "rooted"
 why = "As above: a file as the merged view shows it."
 
 [[reach]]
 item = "provision::overlay::merged_lookup"
 code = 4
 cost = "share"
+operation = "rooted"
 why = "As for `Merged`."
 
 [[reach]]
 item = "provision::overlay::merged_resolve"
 code = 2
 cost = "share"
+operation = "rooted"
 why = "As for `Merged`: where a path of a layered Alpine build's merged root leads."
 
 [[reach]]
 item = "provision::tar::TarReader"
 code = 4
 cost = "share"
+operation = "archive"
 why = "The tar reader `Tarball` uses: a `.deb`'s members, an apk's segments, a binary package's tar within tar."
 
 [[reach]]
@@ -470,18 +575,21 @@ item = "provision::tar::TarReader::in_memory"
 code = 1
 tests = 4
 cost = "share"
+operation = "archive"
 why = "As above, over bytes already read."
 
 [[reach]]
 item = "provision::tar::TarReader::new"
 code = 7
 cost = "share"
+operation = "archive"
 why = "As above."
 
 [[reach]]
 item = "provision::tar::decoded"
 code = 3
 cost = "share"
+operation = "archive"
 why = "The bounded decoder `Tarball` reads an archive through, its first bytes naming the compression: a `.deb`'s members and a binary package's."
 
 [[reach]]
@@ -489,6 +597,7 @@ item = "provision::tar::into_io"
 code = 1
 tests = 1
 cost = "share"
+operation = "archive"
 why = "A reader failure carried through a `Read`, for tar within tar."
 
 [[reach]]
@@ -496,12 +605,14 @@ item = "provision::tar::read_failure"
 code = 1
 tests = 1
 cost = "share"
+operation = "archive"
 why = "A failed read beneath an archive, reported as the export and `Tarball` report one."
 
 [[reach]]
 item = "provision::tarball::Tarball::from_file"
 code = 1
 cost = "share"
+operation = "extraction"
 why = "A `Tarball` over a stage3 the Gentoo layer has already opened and verified."
 
 [[reach]]
@@ -538,6 +649,84 @@ why = "As above."
 item = "idmap::testing::Scripted::refusing"
 tests = 2
 cost = "test"
+why = "As above."
+
+# Methods of public types the userland side calls on a value.
+
+[[method]]
+item = "provision::error::ProvisionError::named_by_caller"
+operation = "refusal"
+why = "A refusal of a package file, reported inside a layer's error that names the file already: the Debian pool's and a binary package's."
+
+# Members of the shared types that only the rest of the crate uses.
+
+[[kept]]
+item = "provision::extract::Extraction::list_disagreement"
+why = "What `Tarball` does with an entry whose mode and access control list disagree. A layer's packages keep the default."
+
+[[kept]]
+item = "provision::identity::Ownership::child_map"
+why = "The map as the child that enters it takes it, for the library's own operations."
+
+[[kept]]
+item = "provision::rooted::Rooted::is_opaque"
+why = "Whether a directory hides the layers beneath it, which `merged_lookup` asks."
+
+[[kept]]
+item = "provision::status::EntryId::of"
+why = "Made from the kernel's own answer, which `Status::id` does for a layer."
+
+[[kept]]
+item = "provision::status::EntryId::device"
+why = "What `Reown` tells its child of the entry."
+
+[[kept]]
+item = "provision::status::EntryId::inode"
+why = "As above."
+
+[[kept]]
+item = "provision::status::Status::of"
+why = "Made from the kernel's own answer, which `Rooted::stat` does for a layer."
+
+[[kept]]
+item = "provision::status::Status::stat"
+why = "The kernel's own answer, for the parts of `provision` that read more of it."
+
+[[kept]]
+item = "provision::status::Status::is_empty_file"
+why = "Whether a launch made a file for a mount's target."
+
+[[kept]]
+item = "provision::tar::TarReader::next_entry_with_sparse"
+why = "A sparse member, which only an extraction reads."
+
+[[kept]]
+item = "provision::tar::TarReader::not_a_tar"
+why = "What `Tarball` tells a file that is no archive by."
+
+[[kept]]
+item = "provision::tar::TarReader::read_stored"
+why = "A sparse member's stored bytes, for an extraction."
+
+[[kept]]
+item = "provision::tar::TarReader::with_level"
+why = "How strictly `Tarball` reads."
+
+# Other crates' types the shared interface names.
+
+[[foreign]]
+item = "provision::extract::OnEntry"
+type = "ferrotape::entry::Entry"
+why = "An archive's entry, as the tar reader gives it. An entry type of this crate's own would remove it."
+
+[[foreign]]
+item = "provision::extract::Extraction::extract"
+type = "ferrotape::entry::Entry"
+why = "As above."
+
+[[foreign]]
+item = "provision::tar::TarReader::next_entry"
+type = "ferrotape::entry::Entry"
 why = "As above."
 
 # Code outside the userland side that names an item inside it.

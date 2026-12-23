@@ -325,6 +325,19 @@ jobs:
         # diff rather than passing unnoticed. Regenerate with the command above
         # and commit the result.
         run: git diff --exit-code -- crates/ferroday-cage/public-api.txt
+      - name: Regenerate the shared interface
+        # What the userland side of `provision` shares with the rest of the
+        # crate is private, so no public API check sees it move. tools/seam.toml
+        # says what is in it; this renders its signatures from the same
+        # nightly's rustdoc JSON, private items included, and fails where one
+        # names another crate's type or could not grow by an addition.
+        run: |
+          RUSTUP_TOOLCHAIN="$NIGHTLY" cargo rustdoc -p ferroday-cage --lib --all-features -- \
+            -Z unstable-options --output-format json --document-private-items
+          python3 tools/shared-api.py target/doc/ferroday_cage.json \
+            > crates/ferroday-cage/shared-api.txt
+      - name: Fail on an unreviewed change to the shared interface
+        run: git diff --exit-code -- crates/ferroday-cage/shared-api.txt
 
   semver:
     name: Semver

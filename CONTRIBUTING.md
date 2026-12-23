@@ -401,13 +401,19 @@ Two further gates matter when the public API moves:
   feature too. Any difference fails, in code or in tests.
 
   A new entry goes in `tools/seam.toml` with what it would cost, and one that
-  goes away leaves in the same change. Code that moves keeps its entries:
-  `--rekey OLD=NEW`, naming a file or a module path, rewrites the record to
-  follow the move, and `tools/check-idioms.py` takes the same option for its
-  own record. The check refuses a layer naming another in code, by a path or
-  by a glob import, since the three formats are deliberately not shared. It
-  refuses a glob import across the seam in either direction too, since a reach
-  through one would go unseen.
+  goes away leaves in the same change. There are three costs. A `share` entry is
+  part of an operation both sides use, which the entry names. A `copy` is a
+  small unit each side would hold, and a `test` is a test's helper. A reach that
+  is none of them goes through the public API instead.
+
+  Code that moves keeps its entries: `--rekey OLD=NEW`, naming a file or a
+  module path, rewrites the record to follow the move, and
+  `tools/check-idioms.py` takes the same option for its own record.
+
+  The check refuses a layer naming another in code, by a path or by a glob
+  import, since the three formats are deliberately not shared. It refuses a glob
+  import across the seam in either direction too, since a reach through one
+  would go unseen.
 
   The archive machinery knows no layer, and the check refuses one it names by a
   path, by a type or in prose, and any gate on a userland feature there. So a
@@ -417,6 +423,21 @@ Two further gates matter when the public API moves:
   `provision`. The [stability
   chapter](https://gregordinary.github.io/ferroday-cage/stability.html) records
   how the userlands version with the library.
+
+- **The shared interface.** `crates/ferroday-cage/shared-api.txt` holds the
+  signatures of the `share` entries, one line for each item and member. A change
+  to one arrives as a diff, as a public one does. Regenerate it with the
+  commands in the `api` job of `.github/workflows/ci.yml` and commit the result.
+  An added line is growth. A line that changes or goes away would break a crate
+  built on the interface.
+
+  `tools/shared-api.py` renders it, and holds it to a shape the next need can be
+  added to. An option is a builder method, with today's behavior as its default,
+  rather than a parameter. An enum, and a struct whose fields a userland reads,
+  is `#[non_exhaustive]`. A signature names the standard library's types, the
+  public API's and the interface's own, never another crate's: the exceptions are
+  recorded in `tools/seam.toml` as `foreign`. A member only the rest of the crate
+  uses is private where it can be, and recorded there as `kept` where it cannot.
 
 - **The shared vocabulary.** `tools/check-vocabulary.py` holds every name an
   answer of [the shared vocabulary](#the-shared-vocabulary) writes as code to
@@ -881,7 +902,7 @@ subjects, so search all of them before concluding that a question is not asked.
 | Is this cleartext-signed document authentic against this keyring? | `provision::openpgp::Keyring::verify` |
 | What bounds a signed document whose length nothing signed states? | `provision::openpgp::MAX_SIGNED_DOCUMENT_BYTES` |
 | Read a tar archive, naming the archive a failure belongs to | `provision::tar::TarReader`, over ferrotape's `Reader`, and `tar::read_failure` and `tar::into_io` for a failure beneath it |
-| Refuse an archive for what it declares, or an entry for what it is | `ProvisionError::archive` and `ProvisionError::entry_refused`; `provision::tar::read_failure` for a read of an archive that failed |
+| Refuse an archive for what it declares, or an entry for what it is | `ProvisionError::archive` and `ProvisionError::entry_refused`. A read of an archive that failed is `provision::tar::read_failure` |
 | Read a tar archive whatever its compression, as its first bytes name it | `provision::tar::decoded`, then a `TarReader` over the stream it gives; an apk's data segment, one gzip member, through `alpine::apk::data_reader` |
 | Hold a tar entry whole, bounded | `provision::tar::TarReader::read_entry` |
 | Write a tar member's header | ferrotape's `Header`, through its `Writer` |

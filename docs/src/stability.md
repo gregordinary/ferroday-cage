@@ -28,11 +28,14 @@ The layers, and the archive machinery only they use, are the userland side of
 OpenPGP, the package cache, mirror coordination and layered builds.
 `tools/seam.toml` records every item the userland side reaches that is not
 public API. Each comes with what it would cost a userland side that was a crate
-of its own. The record also holds the code elsewhere that names the userland
-side, and every `cfg` predicate elsewhere that names a userland feature.
-`tools/check-seam.py` fails on any difference from that record, and refuses a
-layer naming another layer outright. It refuses the archive machinery naming a
-layer too, so the machinery serves a provisioner of another kind unchanged.
+of its own. Most are operations both sides share, and
+`crates/ferroday-cage/shared-api.txt` holds their signatures.
+
+The record also holds the code elsewhere that names the userland side, and every
+`cfg` predicate elsewhere that names a userland feature. `tools/check-seam.py`
+fails on any difference from that record, and refuses a layer naming another
+layer outright. It refuses the archive machinery naming a layer too, so the
+machinery serves a provisioner of another kind unchanged.
 
 ## What the Rust API promises
 
@@ -288,3 +291,4 @@ Policy that only lives in a document decays. These are enforced:
 | Every public enum and every struct variant is `#[non_exhaustive]` | `tests/stability.rs`, reading the committed API snapshot |
 | The untrusted-profile surface cannot widen silently | `check_restricted` destructures `CageBuilder` and its hardening request exhaustively, and matches every `Mount` and `Network` variant. A new field or variant fails to compile until it is classified. A test drives each refusal `RestrictedProfile` lists, and holds every key of the profile format to a profile the policy refuses or one it admits |
 | A userland reaching past the public API, or the rest of the crate naming a userland, is a decision | `tools/check-seam.py` against the record in `tools/seam.toml` |
+| What the userlands share with the library changes by addition | A committed snapshot of its signatures, diffed in review, and `tools/shared-api.py`, which refuses an exhaustive enum or another crate's type in one |

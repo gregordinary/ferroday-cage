@@ -13,8 +13,14 @@ side could become a crate of its own cheaply.
 A crate of its own could reach the rest of this crate through its public API
 and nothing else. Every item it reaches that is not public API is a cost that
 would be paid first, and `tools/seam.toml` records each of them with what it
-would cost. Three more things are recorded or refused, because each is the same
-cost spelled another way:
+would cost. There are three costs: the item is one of the operations both sides
+share, a small unit each side would copy, or a test's helper. A reach that is
+none of them has no entry to be recorded under, so it goes through the public
+API or does not land. `tools/shared-api.py` renders the shared operations as one
+interface and holds its shape.
+
+Three more things are recorded or refused, because each is the same cost spelled
+another way:
 
 - **Reverse edges.** Code outside the userland side that names an item inside
   it. A crate of its own could not be named back.
@@ -99,7 +105,7 @@ API = REPO / "crates" / "ferroday-cage" / "public-api.txt"
 
 # What a reach would cost, and so the only values `cost` takes in the record.
 # `tools/seam.toml` says what each means.
-COSTS = ("share", "move", "copy", "reroute", "test")
+COSTS = ("share", "copy", "test")
 
 # A path in an expression or a type that starts from the crate root or climbs
 # out of the current module. `$crate` in a macro body is the crate root too.
@@ -620,7 +626,7 @@ def main() -> int:
     def rekey_entries(rekeying: Rekeying, found: list[Entry]) -> None:
         gates = {path: (n["code"], n["tests"]) for path, n in census.gates.items()}
         rekeying.files([e for e in found if e.table == "gate"], ("code", "tests"), gates, "gate")
-        for table in ("reach", "reverse"):
+        for table in ("reach", "reverse", "method", "kept", "foreign"):
             rekeying.items([e for e in found if e.table == table], table)
 
     rekeying = rekeyed(text, pairs, rekey_entries) if pairs else None
@@ -629,14 +635,39 @@ def main() -> int:
         record = tomllib.loads(text)
     failures = []
 
+    operations = [entry["name"] for entry in record.get("operation", [])]
+    reaches, methods = record.get("reach", []), record.get("method", [])
+    shared = [entry for entry in reaches if entry.get("cost") == "share"] + methods
     malformed = [
         f"    {entry['item']}: cost {entry.get('cost')!r} is none of {', '.join(COSTS)}"
         for entry in record.get("reach", [])
         if entry.get("cost") not in COSTS
     ] + [
         f"    {entry['item']}: no `why`"
-        for entry in record.get("reach", []) + record.get("reverse", [])
+        for table in ("reach", "reverse", "method", "kept", "foreign")
+        for entry in record.get(table, [])
         if not entry.get("why")
+    ]
+    malformed += [
+        f"    {entry['item']}: shared under {entry.get('operation')!r}, which no "
+        "[[operation]] declares"
+        for entry in shared
+        if entry.get("operation") not in operations
+    ]
+    malformed += [
+        f"    {entry['item']}: names an operation, and its cost is not `share`"
+        for entry in reaches
+        if entry.get("cost") != "share" and "operation" in entry
+    ]
+    malformed += [
+        f"    operation {name}: nothing is shared under it"
+        for name in operations
+        if name not in {entry.get("operation") for entry in shared}
+    ]
+    malformed += [
+        f"    {entry['item']}: kept to the rest of the crate, and the userland side reaches it"
+        for entry in record.get("kept", [])
+        if entry["item"] in census.reaches
     ]
     if malformed:
         failures.append("\n".join(["The record is malformed."] + malformed))
@@ -664,7 +695,7 @@ def main() -> int:
     if failures:
         print(
             "\nReach through the public API, or record the reach in tools/seam.toml "
-            "with what it would cost. Where code moved, --rekey OLD=NEW re-keys the "
+            "under the operation it is part of, or as a copy. Where code moved, --rekey OLD=NEW re-keys the "
             "record to follow it.",
             file=sys.stderr,
         )

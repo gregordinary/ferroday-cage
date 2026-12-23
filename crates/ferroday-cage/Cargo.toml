@@ -13,10 +13,10 @@ keywords = ["sandbox", "rootless", "seccomp", "debootstrap", "alpine"]
 # The suites, and the fixtures they read, run from the repository alone: they
 # are built on `ferroday-cage-testkit`, a path-only dev-dependency that cargo
 # leaves out of a published manifest, so from a published tarball none of them
-# compiles. The public-API snapshot is a review artifact. None of them is part of
-# the published crate. The examples are, since they build from it, and their
+# compiles. The API snapshots are review artifacts. None of them is part of the
+# published crate. The examples are, since they build from it, and their
 # tests, like the unit tests beside the code, run from the repository.
-exclude = ["tests", "public-api.txt"]
+exclude = ["tests", "public-api.txt", "shared-api.txt"]
 
 # docs.rs builds with default features only; the public API is spread across
 # the optional features, so document them all. The `docsrs` cfg is set for
