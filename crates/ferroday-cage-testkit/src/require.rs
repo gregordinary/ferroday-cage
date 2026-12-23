@@ -51,6 +51,10 @@ pub const SUBID: Requirement = Requirement::named("FERRODAY_CAGE_REQUIRE_SUBID")
 /// against ([`routable_v4`]).
 pub const TUN: Requirement = Requirement::named("FERRODAY_CAGE_REQUIRE_TUN");
 
+/// `/dev/kvm`, open to the user running the tests, which a sandboxed virtual
+/// machine monitor needs.
+pub const KVM: Requirement = Requirement::named("FERRODAY_CAGE_REQUIRE_KVM");
+
 /// Overlay-rooted sandboxes, and the overlay markers a test lays into an upper
 /// by hand: whiteouts, and the `user.` attributes an unprivileged overlay keeps
 /// its opaque marks in.
@@ -336,14 +340,28 @@ pub fn overlay(scratch: &Path) -> bool {
 /// requirement of the native network stack.
 #[track_caller]
 pub fn tun() -> bool {
+    device(TUN, "/dev/net/tun")
+}
+
+/// Whether `/dev/kvm` is present and openable, which a virtual machine monitor
+/// needs of the host.
+#[track_caller]
+pub fn kvm() -> bool {
+    device(KVM, "/dev/kvm")
+}
+
+/// Whether the device node at `path` is present and opens for reading and
+/// writing; the skip, `requirement`'s, reports why it does not.
+#[track_caller]
+fn device(requirement: Requirement, path: &str) -> bool {
     let opened = std::fs::OpenOptions::new()
         .read(true)
         .write(true)
-        .open("/dev/net/tun");
+        .open(path);
     match opened {
         Ok(_) => true,
         Err(err) => {
-            TUN.skip(format!("/dev/net/tun is unavailable: {err}"));
+            requirement.skip(format!("{path} is unavailable: {err}"));
             false
         }
     }

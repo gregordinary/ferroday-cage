@@ -26,6 +26,9 @@ runs:
         sudo sysctl --ignore --write kernel.apparmor_restrict_unprivileged_userns=0 || true
         # /dev/net/tun for the native network-stack tests.
         sudo modprobe tun || true
+        # /dev/kvm for the virtual machine monitor tests. The x86_64 runners have
+        # the device and leave it to the kvm group; the arm64 ones have none.
+        sudo chmod 0666 /dev/kvm || true
         # The subordinate-id delegate for the range-map tests: the shadow
         # helpers and an allocation for the test-running user. The runner
         # image already grants this user a subordinate range, and appending a

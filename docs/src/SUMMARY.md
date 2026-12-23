@@ -20,6 +20,7 @@
 - [Userspace networking](userspace-networking.md)
 - [Driving fcage from a program](driving-fcage-from-a-program.md)
 - [Confining an agent's tool commands](agent-tools.md)
+- [Confining a virtual machine monitor](virtual-machine-monitor.md)
 - [Provisioning a rootfs](provisioning.md)
 - [An ebuild development sandbox](ebuild-sandbox.md)
 - [A Debian userland](debian.md)

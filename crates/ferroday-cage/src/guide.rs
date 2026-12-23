@@ -59,6 +59,7 @@ chapters! {
     "streaming.md" => streaming,
     "terminal.md" => terminal,
     "userspace-networking.md" => userspace_networking,
+    "virtual-machine-monitor.md" => virtual_machine_monitor,
 }
 
 #[cfg(test)]

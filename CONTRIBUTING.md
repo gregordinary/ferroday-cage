@@ -63,6 +63,7 @@ CI asserts the security-property suites actually ran:
 | `FERRODAY_CAGE_REQUIRE_USERNS` | Unprivileged user namespaces unavailable |
 | `FERRODAY_CAGE_REQUIRE_SUBID` | No delegate can establish a range map, or the subordinate allocation cannot carry a test's map |
 | `FERRODAY_CAGE_REQUIRE_TUN` | `/dev/net/tun` or the IPv6 loopback unavailable, or no IPv4 route outward from an address of the host's own |
+| `FERRODAY_CAGE_REQUIRE_KVM` | `/dev/kvm` unavailable, or not the test-running user's to open |
 | `FERRODAY_CAGE_REQUIRE_OVERLAY` | Overlay-rooted sandboxes unavailable, or the whiteouts and `user.` attributes an overlay upper holds |
 | `FERRODAY_CAGE_REQUIRE_LANDLOCK` | The kernel offers no Landlock LSM, or one that predates network rules (ABI 4, Linux 6.7) |
 | `FERRODAY_CAGE_REQUIRE_LANDLOCK_SCOPE` | The kernel's Landlock ABI predates scopes (ABI 6, Linux 6.12) |
@@ -552,10 +553,10 @@ therefore replaces the crate page with that line's metadata.
   open the descriptor those signals arrive on, and a provisioning run's
   `Interrupt` blocks `SIGINT` there the same way. `fcage` has none.
 
-  The only other `unsafe` is in test code that drives the kernel directly. Six
+  The only other `unsafe` is in test code that drives the kernel directly. Seven
   suites hold it: `tests/keyring.rs`, `tests/relay.rs`,
-  `tests/network_filter.rs`, `tests/mount_filter.rs`, `tests/process.rs` and
-  `tests/cgroup.rs`. So do the two tests in `tests/hardening.rs` that run under
+  `tests/network_filter.rs`, `tests/mount_filter.rs`, `tests/process.rs`,
+  `tests/cgroup.rs` and `tests/kvm.rs`. So do the two tests in `tests/hardening.rs` that run under
   a seccomp filter of their own. The testkit holds it in its pseudoterminal
   harness and in its closing of a probe's standard descriptors.
 - **Every `unsafe` block states its invariant.** Every crate in the workspace

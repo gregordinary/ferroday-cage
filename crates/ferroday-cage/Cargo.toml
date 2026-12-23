@@ -259,6 +259,13 @@ required-features = ["netstack", "tarball"]
 name = "hardening"
 required-features = ["hardening", "tarball"]
 
+# The KVM tests run their own binary in a sandbox on the host's userland, so
+# they need no rootfs fixture. They skip (explicitly, on stderr) where
+# /dev/kvm is unavailable.
+[[test]]
+name = "kvm"
+required-features = ["hardening"]
+
 # The restriction fallback needs neither user namespaces nor a rootfs
 # fixture: its tests run host binaries and require only the feature.
 [[test]]

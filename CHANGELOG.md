@@ -42,6 +42,14 @@ consumer upgrading can skip it.
   the latter as a `network` event whose `report` is `server-asked`.
 - The guide's "Capability drops" states which files a command that keeps its
   capabilities reads past their mode.
+- The guide gains a chapter, "Confining a virtual machine monitor", which runs a
+  monitor with `/dev/kvm` bound into an empty root.
+
+### Internal
+
+- `tests/kvm.rs` creates a virtual machine in a sandbox under the chapter's
+  restrictions. `FERRODAY_CAGE_REQUIRE_KVM` turns its skip into a failure, and
+  CI's checks job sets it.
 
 ## [0.7.0] - 2026-12-22
 
