@@ -1,0 +1,92 @@
+# Builds a cargo project in two launches. The first fetches its dependencies from
+# crates.io and runs none of their code. The second compiles them, which runs
+# their build scripts and procedural macros, and has no network.
+#
+#   fcage --profile install-cargo.toml --netstack \
+#       --overlay-tree "$PWD" "$UPPER" --chdir "$PWD" \
+#       --ro-bind ~/.cargo/bin /tmp/cargo-bin --ro-bind ~/.rustup /tmp/rustup \
+#       --bind "$REGISTRY" /tmp/cargo/registry -- cargo fetch --locked
+#
+#   fcage --profile install-cargo.toml \
+#       --overlay-tree "$PWD" "$UPPER" --chdir "$PWD" \
+#       --ro-bind ~/.cargo/bin /tmp/cargo-bin --ro-bind ~/.rustup /tmp/rustup \
+#       --ro-bind "$REGISTRY" /tmp/cargo/registry -- cargo build --offline --locked
+#
+# UPPER is a directory that does not exist yet, outside the project. fcage
+# creates it, and everything both launches write to the project lands in it.
+# Start each fetch with a new one: configuration a build wrote there would be
+# read by the next fetch, which has the network and any credentials.
+#
+# REGISTRY is an existing directory that keeps the project's downloaded crates.
+# The second launch has it read-only: cargo does not check an unpacked crate
+# again, so a build script that altered one would alter every later build. Keep
+# one for each project, apart from ~/.cargo, which holds the user's credentials.
+#
+# Then write cargo's own outputs to the project, and nothing else a build script
+# wrote:
+#
+#   fcage --apply-changes "$UPPER" --overlay-lower "$PWD" --to "$PWD" \
+#       --only target --only Cargo.lock
+#
+# A registry's credentials go to the first launch alone, as
+# --ro-bind ~/.cargo/credentials.toml /tmp/cargo/credentials.toml.
+#
+# The host's own tree is the root, read-only. /home, /root, /run, /var/run and
+# /var/tmp are hidden, so the user's credentials and a toolchain rustup
+# installed are out of reach. The command lines bind the latter back.
+host-rootfs = true
+
+# The command runs as the caller's own uid and gid, with no capabilities.
+present-as = "own"
+
+# A network namespace of the sandbox's own. Nothing leaves it, except through
+# the network stack below where --netstack attaches it.
+network = "isolated"
+
+stdin = "null"
+stop-with-caller = true
+path-lookup = true
+
+# The network stack --netstack attaches, which carries connections to crates.io
+# alone, each by its name on port 443. fcage prints each connection and lookup
+# the stack refuses. A private registry takes a --netstack-allow NAME:443
+# beside it. Without --netstack the table is unused, and fcage says so.
+[netstack]
+allow = [
+  # The sparse index, and the crate files.
+  "index.crates.io:443",
+  "static.crates.io:443",
+]
+
+[env]
+# The home directory is hidden, so the command's home is its own /tmp, empty at
+# each launch.
+HOME = "/tmp"
+# cargo and its toolchain, where the command lines bind them.
+PATH = "/tmp/cargo-bin:/usr/local/bin:/usr/bin:/bin"
+RUSTUP_HOME = "/tmp/rustup"
+# The sandbox's own, but for the registry the command lines bind into it.
+CARGO_HOME = "/tmp/cargo"
+# A credentials file is read for a registry that asks for a token to fetch,
+# which cargo otherwise refuses.
+CARGO_REGISTRY_GLOBAL_CREDENTIAL_PROVIDERS = "cargo:token"
+
+[hardening]
+# fcage writes each call the roster refuses on standard error.
+seccomp-reports = true
+seccomp = "curated"
+
+# Limits on each process, which hold wherever the command runs.
+[rlimit]
+core-dump = 0
+data = 4294967296
+processes = 1024
+
+# Limits on the whole tree, where --cgroup-parent names a delegated cgroup to
+# apply them beneath. They are not required: without a parent the command runs
+# on the limits above, and fcage says so.
+[cgroup]
+required = false
+memory-max = 4294967296
+memory-swap-max = 0
+pids-max = 1024

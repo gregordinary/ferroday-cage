@@ -13,6 +13,7 @@ mod changes;
 mod events;
 mod forward;
 mod gentoo_installed;
+mod install;
 mod json;
 mod keyring_horizon;
 mod launch;

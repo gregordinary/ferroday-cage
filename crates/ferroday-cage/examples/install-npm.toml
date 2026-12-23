@@ -1,0 +1,92 @@
+# Installs a project's npm dependencies in two launches. The first fetches them
+# from the registry and runs none of their code. The second runs their install
+# scripts, and has no network.
+#
+#   NODE=$(dirname "$(dirname "$(command -v node)")")
+#
+#   fcage --profile install-npm.toml --netstack \
+#       --overlay-tree "$PWD" "$UPPER" --chdir "$PWD" \
+#       --ro-bind "$NODE" /tmp/node -- npm ci
+#
+#   fcage --profile install-npm.toml \
+#       --overlay-tree "$PWD" "$UPPER" --chdir "$PWD" \
+#       --ro-bind "$NODE" /tmp/node -- npm rebuild --ignore-scripts=false
+#
+# UPPER is a directory that does not exist yet, outside the project. fcage
+# creates it, and everything both launches write to the project lands in it.
+# Start each fetch with a new one: configuration a build wrote there would be
+# read by the next fetch, which has the network and any credentials.
+#
+# Then write npm's own outputs to the project, and nothing else a script wrote:
+#
+#   fcage --apply-changes "$UPPER" --overlay-lower "$PWD" --to "$PWD" \
+#       --only node_modules --only package.json --only package-lock.json
+#
+# The second launch fails on a dependency whose install script the project's
+# package.json neither allows nor denies. `npm install-scripts ls`, run as the
+# second launch is, lists them, and `npm install-scripts approve NAME` allows
+# one. An npm that does not know the setting, such as npm 10, runs them all.
+#
+# A registry's credentials go to the first launch alone, as
+# --ro-bind "$HOME/.npmrc" /tmp/.npmrc.
+#
+# The host's own tree is the root, read-only. /home, /root, /run, /var/run and
+# /var/tmp are hidden, so the user's credentials and a Node installed under
+# the home directory are out of reach. The command lines bind the latter back.
+host-rootfs = true
+
+# The command runs as the caller's own uid and gid, with no capabilities.
+present-as = "own"
+
+# A network namespace of the sandbox's own. Nothing leaves it, except through
+# the network stack below where --netstack attaches it.
+network = "isolated"
+
+stdin = "null"
+stop-with-caller = true
+path-lookup = true
+
+# The network stack --netstack attaches, which carries connections to npm's
+# registry
+# alone, each by its name on port 443. fcage prints each connection and lookup
+# the stack refuses. A private registry takes a --netstack-allow NAME:443
+# beside it. Without --netstack the table is unused, and fcage says so.
+[netstack]
+allow = ["registry.npmjs.org:443"]
+
+[env]
+# The home directory is hidden, so the command's home is its own /tmp, empty at
+# each launch. npm's cache is there, since the second launch needs none of it.
+HOME = "/tmp"
+# The Node installation, where the command lines bind it.
+PATH = "/tmp/node/bin:/usr/local/bin:/usr/bin:/bin"
+# No script runs unless the command line says so, whatever a project's .npmrc
+# says.
+npm_config_ignore_scripts = "true"
+# A script the project has not decided on is an error. npm's default is to skip
+# it, warn, and succeed.
+npm_config_strict_allow_scripts = "true"
+npm_config_update_notifier = "false"
+# The headers a native module compiles against, which node-gyp would otherwise
+# download.
+npm_package_config_node_gyp_nodedir = "/tmp/node"
+
+[hardening]
+# fcage writes each call the roster refuses on standard error.
+seccomp-reports = true
+seccomp = "curated"
+
+# Limits on each process, which hold wherever the command runs.
+[rlimit]
+core-dump = 0
+data = 4294967296
+processes = 1024
+
+# Limits on the whole tree, where --cgroup-parent names a delegated cgroup to
+# apply them beneath. They are not required: without a parent the command runs
+# on the limits above, and fcage says so.
+[cgroup]
+required = false
+memory-max = 4294967296
+memory-swap-max = 0
+pids-max = 1024

@@ -1,0 +1,110 @@
+# Installs a project's Python dependencies in two launches. The first fetches
+# wheels from PyPI and runs none of their code. The second installs them, and has
+# no network. With uv:
+#
+#   fcage --profile install-python.toml --netstack \
+#       --overlay-tree "$PWD" "$UPPER" --chdir "$PWD" \
+#       --ro-bind "$(command -v uv)" /tmp/bin/uv --bind "$CACHE" /tmp/uv-cache \
+#       -- uv sync --frozen --no-install-project
+#
+#   fcage --profile install-python.toml \
+#       --overlay-tree "$PWD" "$UPPER" --chdir "$PWD" \
+#       --ro-bind "$(command -v uv)" /tmp/bin/uv --bind "$CACHE" /tmp/uv-cache \
+#       --setenv UV_PROJECT_ENVIRONMENT .venv \
+#       -- uv sync --frozen --no-install-project --offline
+#
+# With pip, over the same --overlay-tree and --chdir, the two commands are:
+#
+#   sh -c 'python3 -m venv /tmp/venv &&
+#       /tmp/venv/bin/pip download -d wheels -r requirements.txt'
+#
+#   sh -c '.venv/bin/pip install --no-index --find-links wheels -r requirements.txt'
+#
+# Neither fetch starts the project's own environment. Python runs the .pth files
+# of an environment's packages whenever it starts there, so installed code would
+# run with the network.
+#
+# UPPER is a directory that does not exist yet, outside the project. fcage
+# creates it, and everything both launches write to the project lands in it.
+# Start each fetch with a new one: configuration a build wrote there would be
+# read by the next fetch, which has the network and any credentials.
+#
+# CACHE is an existing directory that keeps uv's downloads, one for each project.
+#
+# Create .venv on the host before the first launch, with `python3 -m venv .venv`,
+# since an apply refuses the link to the host's Python that one created in the
+# sandbox holds. Then write it to the project, and nothing else a package wrote:
+#
+#   fcage --apply-changes "$UPPER" --overlay-lower "$PWD" --to "$PWD" --only .venv
+#
+# A source distribution runs its build code to be installed, and pip runs it even
+# to download one. Both launches refuse them. `uv pip` does not read the setting
+# that has uv refuse them, so it takes --no-build on its command line.
+#
+# An index's credentials go to the first launch alone, as
+# --ro-bind ~/.netrc /tmp/.netrc.
+#
+# The host's own tree is the root, read-only. /home, /root, /run, /var/run and
+# /var/tmp are hidden, so the user's credentials and a uv installed under
+# the home directory are out of reach. The command lines bind the latter back.
+host-rootfs = true
+
+# The command runs as the caller's own uid and gid, with no capabilities.
+present-as = "own"
+
+# A network namespace of the sandbox's own. Nothing leaves it, except through
+# the network stack below where --netstack attaches it.
+network = "isolated"
+
+stdin = "null"
+stop-with-caller = true
+path-lookup = true
+
+# The network stack --netstack attaches, which carries connections to PyPI
+# alone, each by its name on port 443. fcage prints each connection and lookup
+# the stack refuses. A private registry takes a --netstack-allow NAME:443
+# beside it. Without --netstack the table is unused, and fcage says so.
+[netstack]
+allow = [
+  # The index, and the distribution files.
+  "pypi.org:443",
+  "files.pythonhosted.org:443",
+]
+
+[env]
+# The home directory is hidden, so the command's home is its own /tmp, empty at
+# each launch.
+HOME = "/tmp"
+# uv, where the command lines bind it.
+PATH = "/tmp/bin:/usr/local/bin:/usr/bin:/bin"
+# Wheels alone, for pip and for uv's project commands.
+PIP_ONLY_BINARY = ":all:"
+UV_NO_BUILD = "1"
+PIP_DISABLE_PIP_VERSION_CHECK = "1"
+# An environment of the launch's own, unless the command line names the
+# project's.
+UV_PROJECT_ENVIRONMENT = "/tmp/venv"
+UV_CACHE_DIR = "/tmp/uv-cache"
+# The cache is another mount, which uv cannot link files from.
+UV_LINK_MODE = "copy"
+UV_PYTHON_DOWNLOADS = "never"
+
+[hardening]
+# fcage writes each call the roster refuses on standard error.
+seccomp-reports = true
+seccomp = "curated"
+
+# Limits on each process, which hold wherever the command runs.
+[rlimit]
+core-dump = 0
+data = 4294967296
+processes = 1024
+
+# Limits on the whole tree, where --cgroup-parent names a delegated cgroup to
+# apply them beneath. They are not required: without a parent the command runs
+# on the limits above, and fcage says so.
+[cgroup]
+required = false
+memory-max = 4294967296
+memory-swap-max = 0
+pids-max = 1024

@@ -40,6 +40,12 @@ consumer upgrading can skip it.
   `--netstack-log`, which it requires, and `--netstack-no-report-servers` turns
   off what a profile turned on. The log and the event stream carry the reports,
   the latter as a `network` event whose `report` is `server-asked`.
+- Three example profiles install a project's dependencies: `install-npm.toml`,
+  `install-python.toml` and `install-cargo.toml`, beside `agent-tools.toml` in
+  the library's `examples`. Each takes two launches of `fcage`. The first
+  fetches from that manager's registry alone and runs none of the dependencies'
+  code. The second runs it, with no network and none of the registry's
+  credentials. Each file's header gives its commands.
 - The guide's "Capability drops" states which files a command that keeps its
   capabilities reads past their mode.
 - The guide gains a chapter, "Confining a virtual machine monitor", which runs a
@@ -47,6 +53,9 @@ consumer upgrading can skip it.
 
 ### Internal
 
+- `fcage`'s tests install a hostile package under each install profile, from a
+  stand-in registry with the host's own npm, pip and cargo, and skip a manager
+  the host lacks.
 - `tests/kvm.rs` creates a virtual machine in a sandbox under the chapter's
   restrictions. `FERRODAY_CAGE_REQUIRE_KVM` turns its skip into a failure, and
   CI's checks job sets it.

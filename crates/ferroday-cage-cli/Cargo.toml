@@ -54,9 +54,10 @@ rustix = { version = "1.1.4", features = ["stdio", "termios", "event", "fs", "pi
 
 [dev-dependencies]
 # The workspace's shared test fixtures and harnesses. The relay's tests need the
-# root filesystem and the pseudoterminal harness; nothing here builds a Debian
-# fixture.
-ferroday-cage-testkit = { path = "../ferroday-cage-testkit", features = ["pty"] }
+# root filesystem and the pseudoterminal harness, and the install profiles' tests
+# compress and digest the packages their stand-in registry serves. Nothing here
+# builds a Debian fixture.
+ferroday-cage-testkit = { path = "../ferroday-cage-testkit", features = ["compress", "hex", "pty"] }
 # The relay's integration tests drive the built binary through a pseudoterminal
 # of the testkit's, and read the terminal's settings and signal the binary
 # themselves. The forward's tests make targets whose accept queue they fill, and
