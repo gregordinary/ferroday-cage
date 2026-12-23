@@ -935,7 +935,12 @@ client connected for. `pypi.org` and `files.pythonhosted.org` are two such
 names. What the guest sends on the flow says which, in the way [Server
 names](#server-names) sets out, and the stack reports it once it has read it:
 [`ServerAsked`][`NetStackReport::ServerAsked`] carries the flow, the name its
-other reports give, and the server.
+other reports give, the server, and whether the stack resolved the server to the
+flow's address.
+
+The server is what the guest wrote, and a guest can ask any address for any
+name. Where the stack did not resolve the server to the address, the report is no
+evidence that the flow reached it. A flow through a proxy is one such case.
 
 Each flow reports a server once, however many of its requests ask for it. The
 stack remembers 16 servers of a flow, and past them reports one it has forgotten

@@ -12,6 +12,7 @@ use std::net::SocketAddr;
 use smoltcp::wire::IpEndpoint;
 
 use super::dns;
+use super::pins::Pins;
 use super::policy::{DestinationRule, Transport};
 use super::server_name::Host;
 
@@ -192,6 +193,11 @@ pub enum NetStackReport {
         /// [question reports](Self::QuestionRelayed) use, or an address, which
         /// an HTTP host may be.
         server: String,
+        /// Whether the server is at the flow's address: a name the stack's
+        /// nameserver resolved to it, or that address itself. Where it is not,
+        /// the flow went there by another name or by address, as one through a
+        /// proxy does.
+        resolved: bool,
     },
 }
 
@@ -275,20 +281,30 @@ impl NetStackReport {
     }
 
     /// A report that the flow from `guest` to `destination` over `transport`,
-    /// whose address the nameserver resolved `name` to, asks for `server`.
+    /// whose address the nameserver resolved `name` to, asks for `server`,
+    /// which `pins` may hold at that address too.
     pub(super) fn asked(
         transport: Transport,
         guest: IpEndpoint,
         destination: IpEndpoint,
         name: Option<&str>,
         server: &Host,
+        pins: Option<&Pins>,
     ) -> NetStackReport {
+        let address = destination.addr.into();
+        let resolved = match server {
+            Host::Name(name) => {
+                pins.is_some_and(|pins| pins.names(address).any(|pinned| **pinned == **name))
+            }
+            Host::Address(server) => *server == address,
+        };
         NetStackReport::ServerAsked {
             transport,
             guest: guest.into(),
             destination: destination.into(),
             name: name.map(str::to_owned),
             server: server.to_string(),
+            resolved,
         }
     }
 
@@ -395,11 +411,18 @@ impl fmt::Display for NetStackReport {
                 destination,
                 name,
                 server,
-            } => write!(
-                f,
-                "read {transport} from {guest} to {}: it asks for {server}",
-                Destination(destination, name)
-            ),
+                resolved,
+            } => {
+                let destination = Destination(destination, name);
+                write!(
+                    f,
+                    "read {transport} from {guest} to {destination}: it asks for {server}"
+                )?;
+                match resolved {
+                    true => Ok(()),
+                    false => f.write_str(", which the stack did not resolve to the address"),
+                }
+            }
         }
     }
 }
@@ -770,6 +793,10 @@ mod tests {
 
     #[test]
     fn a_server_asked_for_reads_as_one_line_beside_the_name_resolved() {
+        let mut pins = Pins::default();
+        for name in ["www.example.com", "example.com"] {
+            pins.pin("192.0.2.7".parse().unwrap(), &name.into(), &[]);
+        }
         let report = |name, server| {
             NetStackReport::asked(
                 Transport::Tcp,
@@ -777,8 +804,15 @@ mod tests {
                 endpoint(192, 0, 2, 7, 443),
                 name,
                 server,
+                Some(&pins),
             )
         };
+        let elsewhere = Host::Name("example.net".to_string());
+        assert_eq!(
+            report(Some("example.com"), &elsewhere).to_string(),
+            "read tcp from 10.0.2.15:41236 to 192.0.2.7:443 (example.com): it asks for \
+             example.net, which the stack did not resolve to the address"
+        );
         let site = Host::Name("www.example.com".to_string());
         let named = report(Some("example.com"), &site);
         assert_eq!(

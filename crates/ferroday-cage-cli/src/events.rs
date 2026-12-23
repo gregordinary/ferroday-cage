@@ -151,6 +151,9 @@ pub struct Network {
     /// The server a flow asks for, or one it was refused for.
     #[serde(skip_serializing_if = "Option::is_none")]
     server_name: Option<String>,
+    /// Whether the server a flow asks for is at the flow's address.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    server_resolved: Option<bool>,
     /// Why the server a flow asks for could not be read.
     #[serde(skip_serializing_if = "Option::is_none")]
     reason: Option<&'static str>,
@@ -797,6 +800,7 @@ pub fn network(report: &NetStackReport) -> Event {
         rule: None,
         cloud: None,
         server_name: None,
+        server_resolved: None,
         reason: None,
         text: Line::of(format_args!("fcage: the network stack {report}")),
     };
@@ -862,11 +866,13 @@ pub fn network(report: &NetStackReport) -> Event {
             destination,
             name,
             server,
+            resolved,
             ..
         } => {
             event.report = "server-asked";
             event.flow(*transport, *guest, *destination, name.as_deref());
             event.server_name = Some(server.clone());
+            event.server_resolved = Some(*resolved);
         }
         _ => {}
     }

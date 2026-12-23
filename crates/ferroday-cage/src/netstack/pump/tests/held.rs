@@ -57,6 +57,7 @@ pub(super) fn asks_for(server: &str) -> NetStackReport {
         to(PINNED, 443),
         Some("named.example"),
         &Host::Name(server.to_string()),
+        None,
     )
 }
 

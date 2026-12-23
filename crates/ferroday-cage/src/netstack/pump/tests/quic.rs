@@ -136,6 +136,7 @@ fn asks_for_example(destination: IpEndpoint) -> NetStackReport {
         destination,
         None,
         &Host::Name("example.com".to_string()),
+        None,
     )
 }
 

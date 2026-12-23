@@ -328,7 +328,7 @@ fn the_log_writes_the_server_a_flow_asks_for() {
             ),
             format!(
                 "fcage: the network stack read tcp from 10.0.2.15 to 10.0.2.2:{port}: it asks \
-                 for files.example"
+                 for files.example, which the stack did not resolve to the address"
             ),
         ],
         "{logged}"

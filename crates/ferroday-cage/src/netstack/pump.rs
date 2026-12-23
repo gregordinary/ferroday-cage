@@ -760,10 +760,11 @@ impl Engine {
     fn service(&mut self) -> bool {
         let mut progress = false;
         let now = std::time::Instant::now();
+        let pins = self.nameserver.as_ref().map(Nameserver::pins);
         for flow in &mut self.flows {
             let socket = self.sockets.get_mut::<tcp_socket::Socket>(flow.handle);
             progress |= flow.service(socket, &self.plan.policy, now);
-            report_read(&mut self.reports, flow);
+            report_read(&mut self.reports, flow, pins);
         }
         progress |= self.udp.service(
             &mut self.sockets,
@@ -801,10 +802,11 @@ impl Engine {
     /// that follows each servicing round sends its reset.
     fn reap(&mut self, now: std::time::Instant) {
         let mut aborted = false;
+        let pins = self.nameserver.as_ref().map(Nameserver::pins);
         for flow in &mut self.flows {
             let socket = self.sockets.get_mut::<tcp_socket::Socket>(flow.handle);
             aborted |= flow.enforce_deadline(socket, now);
-            report_read(&mut self.reports, flow);
+            report_read(&mut self.reports, flow, pins);
         }
         if let Some(nameserver) = &mut self.nameserver {
             // A reply it writes to a session waits on the interface as an
@@ -832,12 +834,14 @@ impl Engine {
 
 /// Reports what reading `flow`'s bytes found since the last call: each server
 /// it asks for that it had not asked for before, and then its refusal, which
-/// nothing is read past.
-fn report_read(reports: &mut Reporter, flow: &mut TcpFlow) {
+/// nothing is read past. `pins` says whether the server is at its address.
+fn report_read(reports: &mut Reporter, flow: &mut TcpFlow, pins: Option<&Pins>) {
     let (guest, destination) = (flow.guest, flow.destination);
     let name = flow.name.as_deref();
     for server in flow.asked.take() {
-        reports.offer(|| NetStackReport::asked(Transport::Tcp, guest, destination, name, &server));
+        reports.offer(|| {
+            NetStackReport::asked(Transport::Tcp, guest, destination, name, &server, pins)
+        });
     }
     if let Some(refusal) = flow.refusal.take() {
         reports

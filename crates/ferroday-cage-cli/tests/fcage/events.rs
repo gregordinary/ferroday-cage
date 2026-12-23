@@ -548,6 +548,7 @@ fn a_server_a_flow_asks_for_is_an_event_of_its_own() {
     assert_eq!(asked["transport"], "tcp");
     assert_eq!(asked["destination"], format!("10.0.2.2:{port}"));
     assert_eq!(asked["server-name"], "files.example");
+    assert_eq!(asked["server-resolved"], false);
     assert!(
         asked.get("name").is_none(),
         "no name resolved to it: {asked}"

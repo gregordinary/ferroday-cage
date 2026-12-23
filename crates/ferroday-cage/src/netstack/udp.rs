@@ -527,7 +527,14 @@ impl UdpTables {
                 let name = found.name.as_deref();
                 for server in &found.asked {
                     reports.offer(|| {
-                        NetStackReport::asked(Transport::Udp, guest, destination, name, server)
+                        NetStackReport::asked(
+                            Transport::Udp,
+                            guest,
+                            destination,
+                            name,
+                            server,
+                            pins,
+                        )
                     });
                 }
                 if let Some(refusal) = found.refusal {

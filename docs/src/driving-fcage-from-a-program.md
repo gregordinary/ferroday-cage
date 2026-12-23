@@ -140,6 +140,7 @@ why.
 | `rule` | The destination rule that decided, as a rule is written |
 | `cloud` | The cloud whose instance services a refused address belongs to |
 | `server-name` | The server a flow asks for, or was refused for |
+| `server-resolved` | Whether the server a flow asks for is at the flow's address: a name the stack resolved to it, or the address itself |
 | `reason` | Why the server a flow asks for could not be read |
 | `text` | The line standard error carries |
 

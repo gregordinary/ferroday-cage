@@ -2486,6 +2486,7 @@ pub ferroday_cage::NetStackReport::QuestionWithheld::record_type: u16
 pub ferroday_cage::NetStackReport::ServerAsked::destination: core::net::socket_addr::SocketAddr
 pub ferroday_cage::NetStackReport::ServerAsked::guest: core::net::socket_addr::SocketAddr
 pub ferroday_cage::NetStackReport::ServerAsked::name: core::option::Option<alloc::string::String>
+pub ferroday_cage::NetStackReport::ServerAsked::resolved: bool
 pub ferroday_cage::NetStackReport::ServerAsked::server: alloc::string::String
 pub ferroday_cage::NetStackReport::ServerAsked::transport: ferroday_cage::Transport
 impl ferroday_cage::NetStackReport

@@ -105,8 +105,13 @@ fn two_names_at_one_address_are_told_apart() {
             let [NetStackReport::FlowAdmitted { name: shown, .. }, asked] = &reports[..] else {
                 panic!("the flow is carried and then read: {reports:?}");
             };
-            // The address answers to one name whichever site is asked for.
+            // The address answers to one name whichever site is asked for, and
+            // the report says the other is there too.
             assert_eq!(shown.as_deref(), Some("second.example"));
+            assert!(
+                matches!(asked, NetStackReport::ServerAsked { resolved: true, .. }),
+                "{asked}"
+            );
             assert_eq!(
                 *asked,
                 NetStackReport::asked(
@@ -115,6 +120,7 @@ fn two_names_at_one_address_are_told_apart() {
                     destination,
                     Some("second.example"),
                     &Host::Name(name.to_string()),
+                    engine.pins(),
                 )
             );
         }

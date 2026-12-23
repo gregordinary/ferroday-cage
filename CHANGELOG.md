@@ -31,7 +31,8 @@ consumer upgrading can skip it.
   `NetStackReport::ServerAsked`: a TLS server name, over TCP or in a QUIC
   connection's Initial packets, or the host of an HTTP/1 request. A flow makes
   one report for each server, beside the one that admitted it, whose name is the
-  one last resolved to the address and can be another site's there. The stack
+  one last resolved to the address and can be another site's there. The report
+  says whether the stack resolved the server to that address. The stack
   makes these reports of the flows a name rule holds.
   `NetStackBuilder::report_servers(true)`, or `report-servers = true` in a
   profile's `[netstack]` table, has it read every other flow the guest opens for
@@ -39,7 +40,8 @@ consumer upgrading can skip it.
 - `fcage --netstack-report-servers` turns that on for a run with
   `--netstack-log`, which it requires, and `--netstack-no-report-servers` turns
   off what a profile turned on. The log and the event stream carry the reports,
-  the latter as a `network` event whose `report` is `server-asked`.
+  the latter as a `network` event whose `report` is `server-asked`, with
+  `server-name` and `server-resolved`.
 - `fcage --netstack-learn FILE` writes the allow rules that admit what a run
   reached, as a profile's `[netstack]` table to review: one for each server a
   flow asked for, or for a name or an address where it asked for none. The run is
