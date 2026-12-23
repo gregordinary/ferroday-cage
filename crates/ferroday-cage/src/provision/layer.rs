@@ -79,12 +79,15 @@ impl<'a> Rooting<'a> {
             // only into the upper.
             Rooting::Over(base) => crate::Cage::builder().overlay_rootfs(base, staging),
         };
-        builder
+        let builder = builder
             .command(command)
             .stdin(crate::Stdio::Null)
             .stop_with_caller(true)
-            .identity_map(identity_map.clone())
-            .shared_id_mapper(id_mapper.cloned())
+            .identity_map(identity_map.clone());
+        match id_mapper {
+            Some(mapper) => builder.id_mapper(Arc::clone(mapper)),
+            None => builder,
+        }
     }
 }
 
@@ -236,10 +239,12 @@ impl Drop for BuildLayer {
 /// Best-effort, since both callers are drops and a drop cannot report an
 /// error.
 fn dispose(upper: &Path, identity_map: &IdentityMap, id_mapper: Option<&Arc<dyn IdMapper>>) {
-    let _ = crate::provision::Remove::overlay_upper(upper)
-        .identity_map(identity_map.clone())
-        .shared_id_mapper(id_mapper.cloned())
-        .run();
+    let removal = crate::provision::Remove::overlay_upper(upper).identity_map(identity_map.clone());
+    let removal = match id_mapper {
+        Some(mapper) => removal.id_mapper(Arc::clone(mapper)),
+        None => removal,
+    };
+    let _ = removal.run();
 }
 
 /// Refuses a layered build whose `base` and `upper` are not apart: one

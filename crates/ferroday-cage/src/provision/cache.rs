@@ -52,7 +52,7 @@ use std::path::{Path, PathBuf};
 
 use super::error::ProvisionError;
 use super::fetch::Watch;
-use super::removal::remove_tree;
+use super::removal::Remove;
 use super::rooted::Rooted;
 use super::staging::{DERIVED_CACHES, Staged};
 use super::{Failover, Fetch, FetchError, FetchJob, FetchRequest, LimitedWriter, walk_mirrors};
@@ -191,7 +191,7 @@ impl Drop for PackageCache {
         if self.owned {
             // Best effort, as a drop must be. The cache holds what the run
             // downloaded, all of it the calling user's own.
-            let _ = remove_tree(&self.path, &crate::IdentityMap::Single, None);
+            let _ = remove_own(&self.path);
         }
     }
 }
@@ -200,23 +200,24 @@ impl Drop for PackageCache {
 /// the umask or a set-group-ID parent would give a directory made without one.
 const OWN_MODE: u32 = 0o700;
 
+/// Removes the run's own cache at `path`, or whatever else is there.
+///
+/// Everything in one is the calling user's, and nothing published it, so there
+/// is no publication lock beside it to take or to remove.
+fn remove_own(path: &Path) -> Result<(), ProvisionError> {
+    Remove::new(path)
+        .identity_map(crate::IdentityMap::Single)
+        .remove_lock(false)
+        .run()
+}
+
 /// Makes the run's own cache at `path`, in place of whatever holds the name;
 /// see [`PackageCache::beside`].
 fn create_own(path: &Path) -> Result<(), ProvisionError> {
     use std::os::unix::fs::DirBuilderExt as _;
 
-    match fs::symlink_metadata(path) {
-        // Removed as what it is: a link is removed as a link, never followed.
-        Ok(_) => remove_tree(path, &crate::IdentityMap::Single, None)?,
-        Err(err) if err.kind() == io::ErrorKind::NotFound => {}
-        Err(err) => {
-            return Err(ProvisionError::io(
-                "inspecting the package cache",
-                path,
-                err,
-            ));
-        }
-    }
+    // Removed as what it is: a link is removed as a link, never followed.
+    remove_own(path)?;
     fs::DirBuilder::new()
         .mode(OWN_MODE)
         .create(path)

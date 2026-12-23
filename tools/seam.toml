@@ -357,12 +357,6 @@ cost = "copy"
 why = "As for `digits`."
 
 [[reach]]
-item = "provision::removal::remove_tree"
-code = 1
-cost = "reroute"
-why = "The package cache's stale entries, which `Remove` reaches publicly."
-
-[[reach]]
 item = "provision::overlay::AncestorLink"
 code = 10
 tests = 1
@@ -581,10 +575,6 @@ path = "crates/ferroday-cage/src/provision/identity.rs"
 code = 1
 
 [[gate]]
-path = "crates/ferroday-cage/src/provision/removal.rs"
-code = 1
-
-[[gate]]
 path = "crates/ferroday-cage/src/provision/reown.rs"
 code = 1
 
@@ -611,8 +601,4 @@ code = 2
 
 [[gate]]
 path = "crates/ferroday-cage/src/provision/xattr.rs"
-code = 1
-
-[[gate]]
-path = "crates/ferroday-cage/src/spec/builder.rs"
 code = 1

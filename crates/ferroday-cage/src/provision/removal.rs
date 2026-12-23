@@ -159,18 +159,6 @@ impl Remove {
         self
     }
 
-    /// Removes through a delegate another builder already holds, or through
-    /// the bundled chain for `None`: a staged build layer's disposal, which
-    /// re-enters the delegate the layer was staged with.
-    #[cfg(any(feature = "debian", feature = "alpine", feature = "gentoo"))]
-    pub(crate) fn shared_id_mapper(
-        mut self,
-        mapper: Option<Arc<dyn crate::idmap::IdMapper>>,
-    ) -> Remove {
-        self.id_mapper = mapper;
-        self
-    }
-
     /// Sets whether the `<dest>.lock` sibling goes with the tree.
     ///
     /// Defaults to `true`, because [`ensure`] wrote that file and a published
