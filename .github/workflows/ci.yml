@@ -236,9 +236,9 @@ jobs:
       - name: Install Rust (pinned)
         uses: ./.github/actions/rust
       - name: Install cargo-hack
-        uses: taiki-e/install-action@5488ac5a951645ce95062214902ac4b6bc1a1037 # v2.87.32
+        uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2.91.7
         with:
-          tool: cargo-hack@0.6.45
+          tool: cargo-hack@0.6.48
       - name: Check the featureless build
         # The library has no default features, so this is the build a consumer
         # gets from a bare dependency line. Nothing else in CI covers it: every
@@ -311,9 +311,9 @@ jobs:
         with:
           nightly: 'true'
       - name: Install cargo-public-api
-        uses: taiki-e/install-action@5488ac5a951645ce95062214902ac4b6bc1a1037 # v2.87.32
+        uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2.91.7
         with:
-          tool: cargo-public-api@0.52.0
+          tool: cargo-public-api@0.53.0
       - name: Regenerate the snapshot
         # Auto-trait impls are kept in the snapshot on purpose: it records both
         # `impl Send for Cage` and `!Send for Running<'obs>`, so an auto trait
@@ -358,9 +358,9 @@ jobs:
       - name: Install Rust (pinned)
         uses: ./.github/actions/rust
       - name: Install cargo-semver-checks
-        uses: taiki-e/install-action@5488ac5a951645ce95062214902ac4b6bc1a1037 # v2.87.32
+        uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2.91.7
         with:
-          tool: cargo-semver-checks@0.51.0
+          tool: cargo-semver-checks@0.52.0
       - name: Document the last release and the tree, each from its own lockfile
         # The baseline is the newest `v*` tag reachable from the commit before
         # this one: the release this change would follow, and on a release
@@ -421,7 +421,7 @@ jobs:
         # build if a dependency enters the tree under an unlisted license, from
         # anywhere but crates.io, yanked, or carrying a known, unignored
         # advisory.
-        uses: EmbarkStudios/cargo-deny-action@3c6349835b2b7b196a839186cb8b78e02f7b5f25 # v2.1.1
+        uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2.1.5
         with:
           command: check licenses advisories sources
       - name: Check the fuzzing harness's dependencies
@@ -429,7 +429,7 @@ jobs:
         # reach, and what it builds runs here weekly. Some of the licenses and
         # advisories deny.toml names are the main graph's alone, so one that is
         # not met is no finding.
-        uses: EmbarkStudios/cargo-deny-action@3c6349835b2b7b196a839186cb8b78e02f7b5f25 # v2.1.1
+        uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2.1.5
         with:
           manifest-path: fuzz/Cargo.toml
           arguments: --all-features --config deny.toml
@@ -788,7 +788,7 @@ jobs:
       - name: Package the guide
         # Uploaded on every run, so a pull request proves the artifact builds;
         # only the deploy job below publishes it, and only from main.
-        uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
+        uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
         with:
           path: docs/book
 

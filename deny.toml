@@ -36,8 +36,11 @@ exceptions = [{ allow = ["NCSA"], crate = "libfuzzer-sys" }]
 # dependency carries a known security advisory, so a vulnerable version cannot
 # enter the graph unnoticed, or if the lockfile pins a version its registry marks
 # yanked, which is how an author withdraws a release that should not be built.
+# An advisory that a crate is unmaintained counts wherever in the graph the
+# crate sits, where cargo-deny's default is the workspace's direct dependencies.
 [advisories]
 yanked = "deny"
+unmaintained = "all"
 
 # Where dependencies may come from: `cargo deny check sources` fails the build
 # if a crate enters the graph from anywhere but crates.io. A security-adjacent
