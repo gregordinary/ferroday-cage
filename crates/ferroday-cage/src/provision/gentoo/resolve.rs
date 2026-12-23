@@ -29,50 +29,74 @@
 //!    alone matches, and one this resolution leaves unmatched is a conflict.
 //! 7. An atom nothing answers is unsatisfiable, and the refusal says which of
 //!    the name, the version, the slot or a USE flag was the wall.
+//! 8. Where a step refused something, what it teaches is kept and the walk is
+//!    made again, until a pass refuses nothing or teaches nothing.
 //!
 //! # Which build, and why it decides the outcome
 //!
-//! The archive publishes a version more than once — 2,774 of them, up to
-//! twenty-four times — and the builds differ in the USE flags they were
+//! The archive publishes a version more than once — 3,388 of them, up to
+//! thirty-six times — and the builds differ in the USE flags they were
 //! compiled with, and so in what they depend on. Choosing among them is
 //! therefore not a tie-break. Measured over four hundred sampled package names
 //! against an `amd64-openrc` stage3:
 //!
-//! | Rule | Resolves cleanly | Unsatisfiable atoms | Conflicts | p90 closure |
-//! | --- | --- | --- | --- | --- |
-//! | newest build time | 262/400 | 884 | 129 | 173 |
-//! | fewest dependencies | 338/400 | 206 | 74 | 148 |
-//! | fewest USE flags | 361/400 | 26 | 50 | 126 |
+//! | Rule | Resolves cleanly | Unsatisfiable atoms | Blockers | Occupied slots | p90 closure |
+//! | --- | --- | --- | --- | --- | --- |
+//! | newest build time | 270/400 | 239 | 56 | 161 | 165 |
+//! | fewest dependencies | 295/400 | 139 | 103 | 112 | 80 |
+//! | fewest USE flags | 322/400 | 53 | 78 | 103 | 75 |
 //!
-//! Fewest USE flags wins every column at once, which is the argument for it: it
-//! is not a trade. Portage makes the same choice from a profile's computed USE;
-//! this layer has no profile, so it needs a rule of its own, and the rule is
-//! the one the numbers chose.
+//! Fewest USE flags resolves the most, through the smallest closures. Portage
+//! makes the same choice from a profile's computed USE; this layer has no
+//! profile, so it needs a rule of its own, and the rule is the one the numbers
+//! chose.
+//!
+//! Builds that carry as many flags as each other are told apart by the root:
+//! the one whose flags more of the root's packages carry is taken, and the
+//! newest of those. The archive builds one version for each Python it supports,
+//! and this is what takes the build for the Python the root has.
 //!
 //! # A preference reorders; it cannot refuse
 //!
 //! A caller who needs a flag states it in the atom, where it is a constraint:
 //! `dev-vcs/git[keyring]` removes every build without the flag, and if none is
 //! left the atom is unsatisfiable and says so. A caller who has a taste states
-//! it as a preference, which sorts the candidates and removes none — so it
-//! cannot turn a resolvable request into an unresolvable one. Over the same
-//! four hundred seeds the unsatisfiable count is 26 with no preference and 26
-//! under every preference tried, including one broad enough to halve the clean
-//! resolutions. What a broad preference costs is a larger closure, which meets
-//! more of the archive's own conflicts.
+//! it as a preference, which sorts the candidates and removes none, so an atom
+//! some build answers stays answerable. What a broad preference costs is a
+//! larger closure, which meets more of the archive's own conflicts: preferring
+//! `X`, `gtk`, `qt6` and `systemd` together takes the same four hundred names
+//! from 322 clean resolutions to 266.
 //!
-//! # No backtracking
+//! # What a refusal teaches
 //!
-//! A conflict is reported rather than resolved around, on the evidence: an
-//! any-of policy that preferred a non-conflicting alternative changed nothing
-//! over the same four hundred seeds, and the conflicts that remain are ones
-//! portage refuses too — a desktop stack asked for in a root built against the
-//! other init system. Backtracking is additive if measurement later disagrees.
+//! The first atom to ask for a package settles which build takes its slot,
+//! before anything else that needs the package is known. `x11-libs/cairo` is
+//! asked for by one package that is content with any build and later by GTK,
+//! which needs `X`. So a refusal is read for what the next pass has to know:
 //!
-//! An any-of group passing over an alternative whose build would take an
-//! occupied slot is not backtracking. The slot is held before the group is
-//! read, so the group chooses among its alternatives with that already known,
-//! and no choice made earlier is revisited.
+//! - An atom refused because another choice held its slot is a *demand* on the
+//!   slot: the next pass takes a build that answers it as well.
+//! - Where no build answers it beside the slot's other demands, or the root
+//!   holds the slot, or nothing published answers the atom, the build to change
+//!   is one that made the requirement. It is *passed over* where another build
+//!   of its version does not meet that refusal, and only there.
+//!
+//! What is taught is only ever a choice between builds the atoms admit. A
+//! version is chosen as it always is, but for a demand no build of the highest
+//! one answers, and a request the root or the archive cannot answer is refused
+//! as it would be in one pass. A request the first pass resolves is that pass's
+//! answer. Over every package name the archive publishes, one request at a time,
+//! this resolves 6,075 of 7,322, where one pass resolves 4,972 by the flag count
+//! and build time alone.
+//!
+//! Where no pass resolves cleanly, what is reported is the pass that refused
+//! least. Most of what is left is a desktop stack asked for in a root built
+//! against the other init system, a slot the root holds with a build the atom
+//! does not admit, or a package the archive does not publish. A blocker teaches
+//! nothing: it is reported, and no other build is tried to avoid it.
+//!
+//! An any-of group passes over an alternative whose build would take an occupied
+//! slot within a pass, since the group offers the choice.
 //!
 //! # What an index can make it spend
 //!
@@ -83,8 +107,12 @@
 //! [`MAX_COMPARED_BYTES`] of them to do it. It records at most
 //! [`MAX_REFUSALS`] refusals. Each is far past what resolving the whole
 //! archive takes, and reaching one stops the resolution where it stands. What
-//! the index offers for an atom is worked out once per spelling, so a
+//! the index offers for an atom is worked out once per spelling in a pass, so a
 //! dependency the archive's builds repeat is paid for once.
+//!
+//! The atoms and the comparisons are one budget for every pass together, so
+//! making more of them costs no more than one could. A pass that would exhaust
+//! it is given up, and the answer is one of those before it.
 //!
 //! The comparisons are bounded in what each one reads, and not only in their
 //! number, because the index decides that too. The fields of a record are held
@@ -98,6 +126,7 @@
 //! refusal copies out of a record.
 
 mod blockers;
+mod choice;
 mod order;
 mod refusal;
 mod replay;
@@ -113,6 +142,7 @@ use super::index::{Index, Record};
 use super::installed::{Installed, InstalledPackage, slot_of};
 use super::version;
 use blockers::{alternative_matched, conflicts, matching};
+use choice::{Choice, Lesson, Rank};
 use order::order;
 use refusal::{Bound, Occupied, Unsatisfied};
 
@@ -183,9 +213,9 @@ struct Pending {
 ///
 /// A closure holds at most one build in each slot of each package, and the
 /// archive publishes about seven and a half thousand package slots in all
-/// (7,440 when this was measured), so a resolution reaching this has chosen
+/// (7,484 when this was measured), so a resolution reaching this has chosen
 /// more than twice the whole archive. A real closure is far smaller: over the
-/// four hundred sampled package names above, the p90 is 126.
+/// four hundred sampled package names above, the p90 is 75.
 ///
 /// What it bounds is what an index nothing signs can make a run spend before
 /// any signature is consulted: a package cache directory created for every
@@ -194,14 +224,14 @@ struct Pending {
 const MAX_CLOSURE: usize = 16_384;
 
 /// The most dependency atoms the builds one resolution chooses may state
-/// between them.
+/// between them, over all its passes.
 ///
 /// The closure bound counts builds, and a build's dependency classes are what
 /// it costs once chosen: each atom is queued to be settled and may be refused,
 /// and a parsed atom is several times the four bytes `a/b ` takes to write
 /// one. Asking for every package name the live index publishes at once, over
-/// an empty root, reads 35,178. The index states 99,201 across all of its
-/// builds, and this is two and a half times that.
+/// an empty root, reads 35,005 in one pass and 140,361 in all of them. The index
+/// states 118,296 across all of its builds, and this is more than twice that.
 const MAX_DEPENDENCIES: usize = 256 * 1024;
 
 /// The most candidates one resolution holds atoms against.
@@ -218,7 +248,7 @@ const MAX_DEPENDENCIES: usize = 256 * 1024;
 /// comparisons too.
 ///
 /// Asking for every package name the live index publishes at once, over an
-/// empty root, makes 83,879 comparisons. This is fifty times that, and a
+/// empty root, makes 381,269 comparisons. This is eleven times that, and a
 /// fraction of a second of comparing versions.
 const MAX_COMPARISONS: usize = 4 * 1024 * 1024;
 
@@ -228,13 +258,13 @@ const MAX_COMPARISONS: usize = 4 * 1024 * 1024;
 /// and for every USE dependency the candidate's two flag lists. Those are
 /// bounded, but by lengths far past what the archive publishes, so one
 /// comparison an index shapes can read thousands of times what a real one
-/// does: up to two MiB, against the 89 bytes the live index's comparisons
+/// does: up to two MiB, against the 101 bytes the live index's comparisons
 /// average. Each is charged what it reads before it is made, so a resolution
 /// reaching this has read no more than this, and the comparison that would
 /// have taken it past is the one not made.
 ///
 /// Asking for every package name the live index publishes at once, over an
-/// empty root, reads 7,491,768 bytes. This is nearly eighteen times that, and a
+/// empty root, reads 38,361,578 bytes. This is three and a half times that, and a
 /// fraction of a second of reading even the costliest bytes there are to read:
 /// versions as long as a `CPV` allows, each parsed again for every comparison.
 const MAX_COMPARED_BYTES: usize = 128 * 1024 * 1024;
@@ -251,7 +281,7 @@ const MAX_COMPARED_BYTES: usize = 128 * 1024 * 1024;
 /// than this stops where it stands, and reports these.
 ///
 /// Asking for every package name the live index publishes at once, over an
-/// empty root, meets 1,544. This is over ten times that.
+/// empty root, meets 1,141. This is over fourteen times that.
 const MAX_REFUSALS: usize = 16 * 1024;
 
 /// The most text the refusals one resolution records may name, in bytes.
@@ -282,19 +312,62 @@ pub(super) fn resolve(
     (Resolved { packages, cycles }, run.refusals)
 }
 
-/// Everything [`resolve`] does but order what it chose: settles every
-/// dependency, and holds every blocker met to what was chosen.
+/// Everything [`resolve`] does but order what it chose: makes passes over
+/// `wanted` until one refuses nothing, or learns nothing the ones before it had
+/// not.
+///
+/// What a pass learns from a refusal, the next chooses by; see [`Lesson`]. It is
+/// drawn from the builds and the atoms the index states and each is learned once
+/// between one build passed over and the next, so the passes end. They spend one
+/// budget of comparisons and stated atoms between them, and one that would
+/// exhaust it, or that reaches any other [`Bound`], is given up.
+///
+/// Where no pass resolves cleanly, the answer is the one that refused least, and
+/// the earliest of those, whose choices are the nearest to the ones the ranking
+/// alone would make.
 fn settle<'a>(
     index: &'a Index,
     installed: &'a Installed,
     wanted: &[Atom],
     prefer: &'a [Preference],
 ) -> Resolution<'a> {
+    let choice = Choice::new(installed, prefer);
+    let mut best = pass(index, installed, wanted, choice, Comparisons::bounded(), 0);
+    let mut learned = best.learn();
+    let mut choice = std::mem::take(&mut best.choice);
+    let (mut compared, mut stated) = (best.compared, best.stated);
+    while best.refusals.exceeded.is_none() && choice.learn(learned) {
+        let mut next = pass(index, installed, wanted, choice, compared, stated);
+        if next.refusals.exceeded.is_some() {
+            break;
+        }
+        learned = next.learn();
+        choice = std::mem::take(&mut next.choice);
+        (compared, stated) = (next.compared, next.stated);
+        if next.refusals.count() < best.refusals.count() {
+            best = next;
+        }
+    }
+    best
+}
+
+/// One pass over `wanted`: settles every dependency, choosing builds by
+/// `choice`, and holds every blocker met to what was chosen.
+///
+/// `compared` and `stated` are what the passes before it spent.
+fn pass<'a>(
+    index: &'a Index,
+    installed: &'a Installed,
+    wanted: &[Atom],
+    choice: Choice<'a>,
+    compared: Comparisons,
+    stated: usize,
+) -> Resolution<'a> {
     let caller: Rc<str> = Rc::from("the install list");
     let mut run = Resolution {
         index,
         installed,
-        prefer,
+        choice,
         queue: wanted
             .iter()
             .map(|atom| Pending {
@@ -306,13 +379,15 @@ fn settle<'a>(
             .collect(),
         held_back: Vec::new(),
         chosen: Builds::default(),
+        chosen_for: Vec::new(),
         needs: Vec::new(),
         blockers: Vec::new(),
         guarded: Vec::new(),
         offers: HashMap::new(),
-        stated: 0,
-        compared: Comparisons::bounded(),
+        stated,
+        compared,
         refusals: Refusals::default(),
+        refused: Vec::new(),
     };
     // Reversed so the queue pops in the order the caller wrote them, which is
     // what makes a resolution reproducible from an install list rather than
@@ -374,11 +449,12 @@ fn guards(alternatives: &[Vec<Atom>]) -> bool {
             .any(|atom| atom.blocker().is_some())
 }
 
-/// One resolution part way through.
+/// One pass of a resolution part way through.
 struct Resolution<'a> {
     index: &'a Index,
     installed: &'a Installed,
-    prefer: &'a [Preference],
+    /// What it chooses between builds by.
+    choice: Choice<'a>,
     /// The dependencies still to settle, popped from the end.
     queue: Vec<Pending>,
     /// The any-of groups holding a blocker, held back until the queue is
@@ -386,6 +462,8 @@ struct Resolution<'a> {
     held_back: Vec<Pending>,
     /// The builds chosen so far, in the order they were chosen.
     chosen: Builds<Record>,
+    /// `chosen_for[i]`: who stated the atom `chosen[i]` was chosen to answer.
+    chosen_for: Vec<Rc<str>>,
     /// `needs[i]`: the chosen builds `chosen[i]` merges after, which are the
     /// ones that answered its runtime atoms.
     ///
@@ -412,16 +490,21 @@ struct Resolution<'a> {
     guarded: Vec<(Vec<Vec<Atom>>, Rc<str>)>,
     /// What the index offers for each atom asked of it, by the atom as written.
     ///
-    /// An offer depends on nothing the resolution changes as it goes, only on
-    /// the index and the preferences, so it is worked out once per spelling.
+    /// An offer depends on nothing the pass changes as it goes, only on the
+    /// index and the [`Choice`], so it is worked out once per spelling.
     /// The archive's dependencies repeat: thousands of builds state
     /// `dev-libs/glib:2`.
     offers: HashMap<String, Offer<'a>>,
-    /// How many dependency atoms the builds chosen so far state.
+    /// How many dependency atoms the builds chosen so far state, in this pass
+    /// and the ones before it.
     stated: usize,
-    /// How many candidates atoms have been held against so far.
+    /// How many candidates atoms have been held against so far, in this pass
+    /// and the ones before it.
     compared: Comparisons,
     refusals: Refusals,
+    /// What was refused for want of an answer or of a free slot, for the pass to
+    /// be [learned](Self::learn) from once it is finished.
+    refused: Vec<Refused>,
 }
 
 /// What the index offers for one atom.
@@ -438,6 +521,7 @@ enum Offer<'a> {
 
 /// How many comparisons a resolution has made and what they read, and how
 /// many and how much they may.
+#[derive(Clone, Copy)]
 struct Comparisons {
     /// How many comparisons have been charged.
     made: usize,
@@ -495,6 +579,17 @@ impl Comparisons {
             None
         }
     }
+}
+
+/// One atom a pass refused, as [`Resolution::learn`] reads it.
+struct Refused {
+    atom: Atom,
+    /// The slot the build that would have answered it takes, where another the
+    /// pass chose holds it. `None` where the root holds it, or nothing published
+    /// answers the atom.
+    slot: Option<String>,
+    /// Who asked for it.
+    required_by: Rc<str>,
 }
 
 /// Where one atom stands against a resolution so far.
@@ -566,7 +661,7 @@ impl<'a> Resolution<'a> {
         if let Some(offer) = self.offers.get(atom.text()) {
             return Some(*offer);
         }
-        let offer = offer(self.index, atom, self.prefer, &mut self.compared)?;
+        let offer = offer(self.index, atom, &self.choice, &mut self.compared)?;
         self.offers.insert(atom.text().to_string(), offer);
         Some(offer)
     }
@@ -615,9 +710,9 @@ impl<'a> Resolution<'a> {
     /// `orders` is the chosen build that merges after whatever answers it,
     /// where the atom is one of that build's runtime dependencies.
     ///
-    /// A collision with an occupied slot is reported rather than resolved
-    /// around, which is the module's stance on a conflict generally: nothing
-    /// here backtracks, and the caller's atoms are what would have to change.
+    /// A collision with a build this pass chose is learned from, so the next
+    /// pass can choose a build that answers both. It is refused all the same,
+    /// since where no build does, no pass follows.
     fn require(&mut self, atom: &Atom, required_by: &Rc<str>, orders: Option<usize>) {
         if atom.blocker().is_some() {
             self.blockers.push((atom.clone(), Rc::clone(required_by)));
@@ -626,13 +721,15 @@ impl<'a> Resolution<'a> {
         match self.answer(atom) {
             Answer::Held(at) => self.order_after(orders, at),
             Answer::Free(record) => {
-                let at = self.choose(record);
+                let at = self.choose(record, required_by);
                 self.order_after(orders, at);
             }
             Answer::Taken(record, held, installed) => {
+                self.refuse(atom, (!installed).then_some(record), required_by);
                 self.refuse_occupied(record, held, installed, atom.to_string(), required_by);
             }
             Answer::Unmet => {
+                self.refuse(atom, None, required_by);
                 if self.refusals.has_room() {
                     let reason = self.wall(&[atom]);
                     self.refusals.record_unsatisfied(Unsatisfied {
@@ -709,6 +806,7 @@ impl<'a> Resolution<'a> {
             }
         }
         let mut taken = None;
+        let mut collided = None;
         let mut unmet = Vec::new();
         for together in alternatives {
             let mut answerable = true;
@@ -738,6 +836,10 @@ impl<'a> Resolution<'a> {
                     Answer::Held(_) | Answer::Free(_) => {}
                     Answer::Taken(record, held, installed) => {
                         answerable = false;
+                        let known = installed || self.choice.demands(slot_of(record.slot()), atom);
+                        if collided.is_none_or(|(_, _, _, held)| held && !known) {
+                            collided = Some((record, atom, installed, known));
+                        }
                         taken.get_or_insert((record, held, installed));
                     }
                     Answer::Unmet => {
@@ -759,6 +861,16 @@ impl<'a> Resolution<'a> {
         // the wall a caller can act on, so it is reported over the atoms
         // nothing publishes, and those over the blockers whose packages are
         // there.
+        //
+        // One atom is learned from at a time, the first the pass did not
+        // already know of: the group needs one alternative, and a demand for
+        // each would hold the slots to more than it asks.
+        let refused = collided
+            .map(|(record, atom, installed, _)| (atom, (!installed).then_some(record)))
+            .or_else(|| unmet.first().map(|atom| (*atom, None)));
+        if let Some((atom, taken)) = refused {
+            self.refuse(atom, taken, required_by);
+        }
         let written = written(alternatives);
         match taken {
             Some((record, held, installed)) => {
@@ -795,7 +907,7 @@ impl<'a> Resolution<'a> {
     ///
     /// The build's dependency classes are parsed here, for the builds chosen
     /// and no others, and each dependency is queued once and settled once.
-    fn choose(&mut self, record: &Record) -> Option<usize> {
+    fn choose(&mut self, record: &Record, chosen_for: &Rc<str>) -> Option<usize> {
         if self.chosen.all.len() >= MAX_CLOSURE {
             self.refusals.exceeded = Some(Bound::Closure);
             return None;
@@ -813,6 +925,7 @@ impl<'a> Resolution<'a> {
         }
         let required_by: Rc<str> = Rc::from(record.cpv());
         let at = self.chosen.push(record.clone());
+        self.chosen_for.push(Rc::clone(chosen_for));
         self.needs.push(Vec::new());
         for dependency in runtime {
             self.queue.push(Pending {
@@ -885,6 +998,182 @@ impl<'a> Resolution<'a> {
         {
             self.needs[dependent].push(needed);
         }
+    }
+
+    /// Keeps `atom`, which `required_by` asked for and nothing could answer, to
+    /// be learned from. `taken` is the build that would have, where another this
+    /// pass chose holds its slot.
+    ///
+    /// Only where the refusal is recorded too, so what is kept is bounded as the
+    /// refusals are.
+    fn refuse(&mut self, atom: &Atom, taken: Option<&Record>, required_by: &Rc<str>) {
+        if self.refusals.has_room() {
+            self.refused.push(Refused {
+                atom: atom.clone(),
+                slot: taken.map(|record| slot_of(record.slot()).to_string()),
+                required_by: Rc::clone(required_by),
+            });
+        }
+    }
+
+    /// What the next pass is to choose by, from what this one refused.
+    ///
+    /// An atom refused because another build this pass chose holds the slot is a
+    /// demand on whatever is chosen for it. One that was a demand already
+    /// contradicts what else is asked of the slot, and what is left to choose is
+    /// a build on either side: the one that requires the atom, or one whose own
+    /// requirement of the slot rules the atom out. And where the root holds the
+    /// slot, or nothing published answers the atom, only another build of what
+    /// requires it can do without it.
+    ///
+    /// Read from the finished pass, since either side of a contradiction may be
+    /// chosen after the atom is refused. It is charged to the same comparisons,
+    /// and where they run out it learns no more: the pass itself was finished
+    /// within them, so that is no refusal of its own.
+    fn learn(&mut self) -> Vec<Lesson> {
+        let exceeded = self.refusals.exceeded;
+        let mut lessons = Vec::new();
+        for refused in std::mem::take(&mut self.refused) {
+            if self.compared.spent() {
+                break;
+            }
+            match &refused.slot {
+                Some(slot) if !self.choice.demands(slot, &refused.atom) => {
+                    lessons.push(Lesson::Demand {
+                        slot: slot.clone(),
+                        atom: refused.atom,
+                        stated_by: refused.required_by,
+                    });
+                }
+                _ => lessons.extend(self.way_around(&refused)),
+            }
+        }
+        self.refusals.exceeded = exceeded;
+        lessons
+    }
+
+    /// The build to pass over so that `refused` is not met again, where there is
+    /// one: the one that requires the atom, or one that requires something else
+    /// of the slot.
+    fn way_around(&mut self, refused: &Refused) -> Option<Lesson> {
+        let name = refused.atom.name();
+        let answerable = |run: &mut Self, build: &Record| {
+            run.requires_of(build, name, &mut |run, asked| {
+                matches!(run.answer(asked), Answer::Held(_) | Answer::Free(_))
+            })
+        };
+        let lesson = self.pass_over(&refused.required_by, &answerable);
+        let (None, Some(slot)) = (&lesson, &refused.slot) else {
+            return lesson;
+        };
+        // The builds of the slot that answer the atom, one of which every build
+        // that requires anything of the slot has to be content with.
+        let mut answering = Vec::new();
+        for build in self.index.builds(name) {
+            if !self.compared.charge(refused.atom.reads(build)) {
+                return None;
+            }
+            if slot_of(build.slot()) == slot && refused.atom.matches(build) {
+                answering.push(build);
+            }
+        }
+        let content = |run: &mut Self, build: &Record| {
+            answering.iter().any(|answer| {
+                run.requires_of(build, name, &mut |run, asked| {
+                    run.compared.charge(asked.reads(*answer)) && asked.matches(*answer)
+                })
+            })
+        };
+        let chosen_for = self
+            .chosen
+            .under(name)
+            .find(|(_, held)| slot_of(held.slot()) == slot)
+            .map(|(at, _)| Rc::clone(&self.chosen_for[at]));
+        if let Some(lesson) = chosen_for.and_then(|asking| self.pass_over(&asking, &content)) {
+            return Some(lesson);
+        }
+        let mut at = 0;
+        while let Some((held, asking)) = self.choice.demand(name, at) {
+            if !self.compared.charge(slot.len()) {
+                return None;
+            }
+            if held == slot {
+                let asking = Rc::clone(asking);
+                if let Some(lesson) = self.pass_over(&asking, &content) {
+                    return Some(lesson);
+                }
+            }
+            at += 1;
+        }
+        None
+    }
+
+    /// The lesson to choose another build of the version `cpv` names, where this
+    /// pass chose one that `suits` refuses and an alternative it accepts is
+    /// published.
+    ///
+    /// An alternative is a build no pass has passed over and which answers every
+    /// demand on its slot that the chosen one does.
+    fn pass_over(
+        &mut self,
+        cpv: &str,
+        suits: &dyn Fn(&mut Self, &Record) -> bool,
+    ) -> Option<Lesson> {
+        let (category, package, _) = version::split_cpv(cpv)?;
+        let name = format!("{category}/{package}");
+        let (_, chosen) = self
+            .chosen
+            .under(&name)
+            .find(|(_, held)| held.cpv() == cpv)?;
+        let mut others = Vec::new();
+        for other in self.index.builds(&name) {
+            if !self.compared.charge(cpv.len()) {
+                return None;
+            }
+            if other.build_id != chosen.build_id
+                && other.cpv() == cpv
+                && !self.choice.passes_over(other)
+                && self.choice.answers_as(other, chosen, &mut self.compared)?
+            {
+                others.push(other);
+            }
+        }
+        if others.is_empty() {
+            return None;
+        }
+        let chosen = chosen.clone();
+        let suited = !suits(self, &chosen) && others.into_iter().any(|other| suits(self, other));
+        suited.then(|| Lesson::PassOver(cpv.to_string(), chosen.build_id))
+    }
+
+    /// Whether everything `build` requires of the package `name` is something
+    /// `met` accepts: each atom of its dependencies that names it, and of an
+    /// any-of group those of one alternative.
+    fn requires_of(
+        &mut self,
+        build: &Record,
+        name: &str,
+        met: &mut dyn FnMut(&mut Self, &Atom) -> bool,
+    ) -> bool {
+        if !self
+            .compared
+            .charge(build.rdepend().len() + build.pdepend().len())
+        {
+            return false;
+        }
+        let mut accepts = |run: &mut Self, atom: &Atom| {
+            atom.name() != name || atom.blocker().is_some() || met(run, atom)
+        };
+        build
+            .runtime()
+            .iter()
+            .chain(&build.post_merge())
+            .all(|dependency| match dependency {
+                Dependency::One(atom) => accepts(self, atom),
+                Dependency::AnyOf(alternatives) => alternatives
+                    .iter()
+                    .any(|together| together.iter().all(|atom| accepts(self, atom))),
+            })
     }
 
     /// Records that `record`, which `atom` asked for on behalf of `required_by`,
@@ -1033,22 +1322,21 @@ fn occupant<C: Build>(
 /// What `index` offers for `atom`: the build to install, or how far the build
 /// that got furthest got.
 ///
-/// The build is the highest version among the builds the atom admits, then
-/// the ranking the module documentation defends. The atom's own USE
-/// dependencies have already removed what they exclude, since they are part of
-/// admitting a build at all.
+/// The build is the highest version among the builds the atom admits that meet
+/// what `choice` demands of their slots, then the ranking the module
+/// documentation defends. The atom's own USE dependencies have already removed
+/// what they exclude, since they are part of admitting a build at all.
 ///
 /// One pass over the name's builds answers both halves, so an atom nothing
 /// answers costs no second pass to say why.
 ///
 /// Every step is charged to `compared` before it is taken: each build held to
-/// the atom, each two versions compared, and each build ranked, which reads
-/// its `USE` once for its count and once for every preference. Where that
-/// reaches a bound, this answers `None`.
+/// the atom and to each demand on its slot, each two versions compared, and
+/// each build ranked. Where that reaches a bound, this answers `None`.
 fn offer<'i>(
     index: &'i Index,
     atom: &Atom,
-    prefer: &[Preference],
+    choice: &Choice<'_>,
     compared: &mut Comparisons,
 ) -> Option<Offer<'i>> {
     let mut admitted: Vec<&Record> = Vec::new();
@@ -1066,6 +1354,7 @@ fn offer<'i>(
             }
         }
     }
+    let admitted = choice.narrow(atom.name(), admitted, compared)?;
     // Every build of the highest version, compared as versions rather than as
     // text: `1.0` and `1.0-r0` are one version and two spellings, and a build
     // under either is in the running.
@@ -1087,45 +1376,18 @@ fn offer<'i>(
     if highest.is_empty() {
         return Some(furthest.map_or(Offer::Unpublished, Offer::Unmet));
     }
+    if highest.iter().any(|build| !choice.passes_over(build)) {
+        highest.retain(|build| !choice.passes_over(build));
+    }
     // The last of the best-ranked, as `max_by_key` would take it.
     let mut best: Option<(&Record, Rank)> = None;
     for record in highest {
-        let reads = record.use_flags().len().saturating_mul(prefer.len() + 1);
-        if !compared.charge(reads) {
-            return None;
-        }
-        let ranked = rank(record, prefer);
+        let ranked = choice.rank(record, compared)?;
         if best.as_ref().is_none_or(|(_, held)| ranked >= *held) {
             best = Some((record, ranked));
         }
     }
     Some(best.map_or(Offer::Unpublished, |(record, _)| Offer::Build(record)))
-}
-
-/// How good a build is, as [`rank`] orders it, greater being better.
-type Rank = (usize, std::cmp::Reverse<usize>, i64, u64);
-
-/// How good a build is, greater being better.
-///
-/// The keys, in order: how many of the caller's preferences it meets, then how
-/// few USE flags it carries, then how recently it was built, then its build id.
-/// With no preference configured the first key is constant across the
-/// candidates and the rule is the measured default exactly.
-///
-/// The build id is a final key rather than a real preference. Two builds of one
-/// version can share a build time, and a resolution that chose between them by
-/// iteration order would not be the same resolution twice.
-fn rank(record: &Record, prefer: &[Preference]) -> Rank {
-    let met = prefer
-        .iter()
-        .filter(|preference| preference.met_by(record))
-        .count();
-    (
-        met,
-        std::cmp::Reverse(record.use_count()),
-        record.build_time,
-        record.build_id,
-    )
 }
 
 /// How a refusal names a package the binhost publishes in no version: the name,

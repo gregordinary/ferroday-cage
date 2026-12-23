@@ -1654,6 +1654,16 @@ consumer upgrading can skip it.
 
 ### Fixed
 
+- A Gentoo resolution finds a build that answers every atom asked of a slot,
+  where one is published. It kept the build the first atom to ask for a package
+  had settled on, so `dev-vcs/git[keyring]` was refused over a current stage3:
+  an earlier dependency took `x11-libs/cairo` without `X`, which GTK then
+  required. A build whose own requirement is refused also gives way to another
+  build of its version that does not meet the refusal. A resolution chooses
+  between builds carrying as many USE flags as each other by the flags the
+  root's packages carry, before their build time, so a package built once for
+  each Python is installed for the one the root has, and a request can resolve
+  to other builds than it did.
 - An overlay-rooted launch mounts on a kernel that answers a layer handed to
   the overlay as a descriptor with `EBADF`, as Ubuntu 24.04's 6.8 kernel does.
   The launch fell back to naming the layers by path only on `EINVAL`, so on

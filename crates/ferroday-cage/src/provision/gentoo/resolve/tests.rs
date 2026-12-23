@@ -2,6 +2,7 @@ mod blocking;
 mod bounds;
 mod choosing;
 mod ordering;
+mod passes;
 mod replaying;
 mod slots;
 

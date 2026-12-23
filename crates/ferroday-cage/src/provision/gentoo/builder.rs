@@ -178,19 +178,17 @@ impl GentooBuilder {
     /// written `-flag`.
     ///
     /// A preference, never a constraint. The archive publishes a version more
-    /// than once — up to twenty-four times — and the builds differ in the flags
+    /// than once — up to thirty-six times — and the builds differ in the flags
     /// they were compiled with; this reorders those candidates and removes
-    /// none, so an atom some build satisfies stays satisfiable. Measured over
-    /// four hundred package names, the count of unsatisfiable atoms is the same
-    /// under every preference as under none.
+    /// none, so an atom some build satisfies stays satisfiable.
     ///
     /// The build it picks can still refuse a request the default pick
     /// resolves: its own dependencies can name a package the binhost does not
     /// publish, or meet a blocker. A broad preference costs a larger closure,
     /// and a larger closure meets more of the archive's own conflicts:
-    /// preferring `X`, `gtk`, `qt6` and `systemd` together doubles them, and
-    /// clean resolutions fall from 361 of 400 to 284. A narrow one costs
-    /// nothing measurable.
+    /// over four hundred package names, preferring `X`, `gtk`, `qt6` and
+    /// `systemd` together triples the blockers met, and clean resolutions fall
+    /// from 322 to 266. A narrow one costs nothing measurable.
     ///
     /// State a flag an install must have in the atom instead, where
     /// [`install`](Self::install) explains why.

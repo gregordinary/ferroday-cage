@@ -14,7 +14,7 @@
 //! all. One of the two, `dev-lang/python-exec`, is in `dev-vcs/git`'s runtime
 //! closure, so a resolver that read only the index would refuse to install git
 //! into a root that already satisfies the dependency. The general case is the
-//! same one: the median closure over four hundred sampled packages is five,
+//! same one: the median closure over four hundred sampled packages is three,
 //! because everything else is already there.
 //!
 //! # The layout

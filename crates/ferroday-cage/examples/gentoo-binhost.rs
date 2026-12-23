@@ -28,10 +28,10 @@
 //!
 //! # A constraint and a preference are different things
 //!
-//! The archive publishes a version more than once — up to twenty-four times —
+//! The archive publishes a version more than once — up to thirty-six times —
 //! and the builds differ in the USE flags they were compiled with, and so in
 //! what they pull in. `dev-vcs/git` has a build without `keyring` that needs a
-//! dozen packages and one with it that needs seventy.
+//! dozen packages and one with it that needs ninety.
 //!
 //! - `--install 'dev-vcs/git[keyring]'` is a **constraint**: it removes every
 //!   build without the flag, and if the archive publishes none the request

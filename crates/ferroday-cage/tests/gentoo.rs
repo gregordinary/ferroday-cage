@@ -344,6 +344,16 @@ fn a_plan_replays_what_a_resolution_chose() {
         "resolution starts from the root: {} packages",
         plan.packages.len(),
     );
+    // The build with `keyring` reaches the GTK stack, whose packages ask more
+    // of cairo and freetype than what asks for them first, and one build of
+    // each answers them all.
+    Gentoo::builder(ARCHITECTURE)
+        .binhost(BINHOST)
+        .install(["dev-vcs/git[keyring]"])
+        .build()
+        .expect("the builder accepts an ordinary configuration")
+        .resolve_packages(&root)
+        .expect("the binhost can satisfy git with its keyring against a stage3");
     // git merges last, because everything else is what it needs.
     assert_eq!(plan.packages.last().expect("a package").name, "dev-vcs/git",);
 

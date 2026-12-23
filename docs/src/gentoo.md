@@ -205,7 +205,7 @@ those, `dev-lang/python-exec`, in no version at all, and it sits in
 `dev-vcs/git`'s runtime closure. Resolving git against an empty root does not
 merely produce a larger plan. It *fails*, on an atom the real root answers. The
 general case is the same one, less dramatically: the median closure over four
-hundred sampled packages is five, because everything else is already there.
+hundred sampled packages is three, because everything else is already there.
 
 So `resolve_packages` takes the root it would install into:
 
@@ -249,15 +249,27 @@ still fails the read with `GentooError::Database`.
 ### Which build
 
 The archive publishes a version more than once. `binpkg-multi-instance` gives
-2,774 of the index's versions between two and twenty-four builds. Those builds
+3,388 of the index's versions between two and thirty-six builds. Those builds
 differ only in the USE flags they were compiled with, and therefore in what they
 depend on. `dev-vcs/git` is the clean illustration: the build without `keyring`
-pulls twelve packages, and the build with it pulls seventy through the GTK
+pulls twelve packages, and the build with it pulls ninety through the GTK
 stack.
 
 Choosing among them therefore decides whether resolution succeeds at all. Each
 atom takes the highest version that satisfies it and then the build of that
 version with the fewest USE flags, which asks least of the rest of the root.
+Among builds with as many flags as each other, it takes the one whose flags more
+of the root's packages carry, and then the newest. The archive builds a version
+once for each Python it supports, and this takes the build for the Python the
+root has.
+
+That is a first choice, and it gives way where the rest of the closure needs
+another. If a later package needs a flag the chosen build lacks, the resolution
+is made again with a build that answers both. If a chosen build requires
+something the root or the archive cannot give, and another build of the same
+version does not, that one is taken instead. The version stays the highest that
+answers what is asked of the package.
+
 Portage makes the same choice from a profile's computed USE, and this layer has
 no profile, so the flags a build was compiled with stand in for one.
 
@@ -275,20 +287,19 @@ atom grammar the resolver already speaks parses it.
 so an atom some build satisfies stays satisfiable. The build it picks can still
 refuse a request the default pick resolves. Its own dependencies can name a
 package the binhost does not publish, or meet a blocker. Over the same four
-hundred seeds:
+hundred sampled packages:
 
-| Preference | Resolves cleanly | Unsatisfiable atoms | Conflicts | p90 closure |
-| --- | --- | --- | --- | --- |
-| none | 361/400 | 26 | 50 | 126 |
-| `keyring` | 361/400 | 26 | 50 | 127 |
-| `-X` | 361/400 | 26 | 50 | 126 |
-| `X` | 354/400 | 26 | 60 | 164 |
-| `X`, `gtk`, `qt6`, `systemd` | 284/400 | 26 | 110 | 179 |
+| Preference | Resolves cleanly | Blockers met | p90 closure |
+| --- | --- | --- | --- |
+| none | 322/400 | 78 | 75 |
+| `keyring` | 322/400 | 78 | 118 |
+| `-X` | 322/400 | 78 | 75 |
+| `X` | 320/400 | 91 | 129 |
+| `X`, `gtk`, `qt6`, `systemd` | 266/400 | 252 | 172 |
 
-The unsatisfiable count is 26 in every row: that is the guarantee stated as a
-number. What a *broad* preference does cost is a larger closure. A larger
-closure meets more of the archive's own conflicts, so fewer requests resolve
-cleanly. A narrow one costs nothing measurable.
+What a *broad* preference costs is a larger closure. A larger closure meets more
+of the archive's own conflicts, so fewer requests resolve cleanly. A narrow one
+costs nothing measurable.
 
 ```rust,no_run
 use ferroday_cage::provision::gentoo::Gentoo;
@@ -309,7 +320,7 @@ let mut gentoo = Gentoo::builder("amd64")
 State a flag the install must have in the atom. State a flag you would rather it
 had as a preference.
 
-### Conflicts are reported, not resolved around
+### Conflicts are reported
 
 A blocker atom that matches something the root has or the resolution chose is a
 conflict, and the run fails naming both sides. The root's own packages state
@@ -327,10 +338,10 @@ it sees the set the other choices made. A group a later choice still unmatches
 is a conflict naming the group and the build. So is a group a root package
 states that this install unmatches.
 
-There is no backtracking. The conflicts a resolution meets are ones portage
-refuses too. Almost all are a desktop stack asked for in a root built against
-the other init system, the commonest being `!sys-apps/sysvinit` meeting the
-openrc stage3's own `sys-apps/sysvinit`.
+A blocker is not resolved around: no other build is tried to avoid one. Almost
+all are a desktop stack asked for in a root built against the other init system,
+the commonest being `!sys-apps/sysvinit` meeting the openrc stage3's own
+`sys-apps/sysvinit`.
 
 Every refusal is reported before the run fails, so a caller fixing an install
 list sees the whole list rather than its first entry. Each names which wall it
@@ -355,16 +366,14 @@ atoms constraining one package from opposite directions both select:
 ```
 
 A closure does the same where one package is constrained upward and another
-downward on the same dependency. No caller writes that pair by hand. The
-likelier trigger is a USE constraint. Ask for `dev-vcs/git` and for something
-that needs `dev-vcs/git[keyring]`: the first takes the build without the flag,
-and the second needs the build with it. Both are `git` in slot `0`, so the
-second is refused naming both builds. Constrain the first atom the same way, or
-state the flag as a `prefer_use` and let one build answer both.
+downward on the same dependency, or where one needs a flag another needs left
+off. No caller writes that pair by hand.
 
-Since nothing backtracks, the resolution keeps the build it chose first and
-reports what could not join it. The order is a resolution's own and is stable,
-so the same install list is refused the same way every time.
+Two atoms one build answers are not such a pair. Ask for `dev-vcs/git` and for
+something that needs `dev-vcs/git[keyring]`, and the build with the flag answers
+both, whichever is asked for first. The refusal is for atoms no build answers
+together. It names the one that could not join the others, and the same install
+list is refused the same way every time.
 
 An any-of group is the one place a collision is passed over rather than
 refused, because the group offers a choice. An alternative whose build would
@@ -1069,12 +1078,14 @@ $ fcage --provision-gentoo amd64 --gentoo-variant amd64-openrc \
         --gentoo-prefer-use '-X' \
         --gentoo-cache ./gentoo-cache --rootfs ./gentoo \
         /usr/bin/git --version
-fcage: the root's package database describes 306 packages
-fcage: the binhost index names 15773 builds, generated at 1787145736
-fcage: installing 74 packages (215048192 bytes)
-fcage: merging dev-lang/perl-5.42.2
+fcage: the root's package database describes 292 packages
+fcage: the binhost index names 18967 builds, generated at 1797946669
+fcage: resolving the package set
+fcage: installing 91 packages (272547840 bytes)
 ...
-git version 2.54.0
+fcage: merging acct-group/lpadmin-0-r3
+...
+git version 2.56.1
 ```
 
 `--gentoo-install` is repeatable and `--gentoo-plan` installs a plan document

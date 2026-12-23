@@ -78,9 +78,10 @@ fn an_atom_is_held_against_the_index_once_however_often_it_is_asked() {
         "{}",
         run.refusals.describe(),
     );
-    // The name's builds once, and each link's one build twice: held to the
-    // link's atom, and ranked as the only build of its version.
-    assert_eq!(run.compared.made, BUILDS + 2 * LINKS);
+    // The name's builds once, and each link's one build three times: held to the
+    // link's atom, ranked as the only build of its version, and read once the
+    // pass is finished for another build that could stand in for it.
+    assert_eq!(run.compared.made, BUILDS + 3 * LINKS);
 }
 
 #[test]

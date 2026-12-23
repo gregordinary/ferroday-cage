@@ -126,12 +126,16 @@ impl Refusals {
         if self.exceeded == Some(Bound::RefusalText) {
             return false;
         }
-        let recorded = self.unsatisfied.len() + self.conflicts.len() + self.occupied.len();
-        if recorded < MAX_REFUSALS {
+        if self.count() < MAX_REFUSALS {
             return true;
         }
         self.exceeded.get_or_insert(Bound::Refusals);
         false
+    }
+
+    /// How many refusals are recorded.
+    pub(super) fn count(&self) -> usize {
+        self.unsatisfied.len() + self.conflicts.len() + self.occupied.len()
     }
 
     /// Whether `text` more bytes of refusal fit [`MAX_REFUSAL_TEXT`], charging
