@@ -529,13 +529,20 @@ pub(crate) struct LaunchPlan {
     /// in order between binding the rootfs and pivoting into it.
     pub(crate) ops: Vec<MountOp>,
     /// Whether the command carries the mount filter: its profile rests on a
-    /// name in a tree the command can write, and the caller left the filter
-    /// on.
+    /// name in a tree the command can write, or lets no writable mount run a
+    /// program, and the caller left the filter on.
     ///
     /// Settled at build rather than read from [`ops`](Self::ops), which a
     /// further command's plan empties: what the sandbox's mounts rest on holds
     /// every command run in it.
     pub(crate) mount_filter: bool,
+    /// Whether no mount the command can write runs a program: every bind and
+    /// overlay of the profile that is not read-only is made `noexec`, and the
+    /// command carries the mount filter and the memfd filter.
+    ///
+    /// Each op states the flag for the mount it makes. A further command's plan
+    /// keeps this, though it holds no mounts.
+    pub(crate) noexec_writable: bool,
     /// Caller-side labels parallel to `ops`, naming each mount in a setup
     /// error. Never touched by the sandbox stages.
     pub(crate) op_labels: Vec<String>,

@@ -247,6 +247,9 @@ impl CageBuilder {
             // It takes the root from the command's writes and gives it nothing, and
             // a root of the consumer's stays as the consumer says after loading.
             read_only_rootfs: _,
+            // It takes running a program from the mounts the command can write,
+            // and gives nothing.
+            noexec_writable: _,
             reveal,
             command: _,
             args: _,
@@ -651,6 +654,7 @@ mod tests {
     const RESTRICTED_ADMITTED: [&str; 2] = [
         r#"
 read-only-rootfs = true
+noexec-writable = true
 command = "/bin/sh"
 args = ["-c", "true"]
 network = "none"

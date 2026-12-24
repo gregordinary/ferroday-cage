@@ -312,6 +312,7 @@ impl Exec {
             pid_namespace: sandbox.pid_namespace,
             network: sandbox.network,
             mount_filter: sandbox.mount_filter,
+            noexec_writable: sandbox.noexec_writable,
             rlimits: sandbox.rlimits.clone(),
             rlimit_labels: sandbox.rlimit_labels.clone(),
             #[cfg(feature = "hardening")]

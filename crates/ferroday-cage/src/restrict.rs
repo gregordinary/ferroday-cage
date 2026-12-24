@@ -1075,6 +1075,7 @@ impl RestrictionBuilder {
                 // A restriction establishes no mount, so none of its own rests
                 // on a name.
                 mount_filter: false,
+                noexec_writable: false,
                 op_labels: Vec::new(),
                 // A restriction establishes no mount, so it creates no target.
                 managed_placeholders: ManagedPlaceholders::default(),

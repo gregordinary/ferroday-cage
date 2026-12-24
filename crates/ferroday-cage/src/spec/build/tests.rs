@@ -885,6 +885,246 @@ fn a_mount_rests_on_a_name_of_the_root_where_it_takes_something_from_it() {
     ));
 }
 
+/// A sandbox on an empty root whose writable mounts run nothing.
+fn noexec_writable() -> CageBuilder {
+    Cage::builder()
+        .empty_rootfs()
+        .noexec_writable(true)
+        .command("/bin/sh")
+}
+
+#[test]
+fn writable_mounts_that_run_nothing_refuse_the_settings_that_leave_one_that_does() {
+    let refused = |builder: CageBuilder| match builder.build().unwrap_err() {
+        Error::Config(ConfigError::NoexecWritableContradiction { setting }) => setting,
+        other => panic!("unexpected error: {other}"),
+    };
+    let plain = || sh_in("/tmp").noexec_writable(true);
+    assert_eq!(refused(plain()), "read_only_rootfs");
+    let layers = || Overlay::new().lower("/srv/base").upper("/srv/upper");
+    assert_eq!(refused(plain().overlay(layers())), "read_only_rootfs");
+    for builder in [
+        plain().read_only_rootfs(true),
+        noexec_writable(),
+        noexec_writable().host_rootfs(),
+    ] {
+        assert_eq!(refused(builder.clone().mount_filter(false)), "mount_filter");
+        // Asked for by name, the filter is only what the setting installs.
+        assert!(mount_filter(builder.clone().mount_filter(true)));
+        assert!(mount_filter(builder));
+    }
+    // With no root at all, that is the fault.
+    let rootless = Cage::builder().noexec_writable(true).command("/bin/sh");
+    assert!(matches!(
+        rootless.build().unwrap_err(),
+        Error::Config(ConfigError::RootfsMissing)
+    ));
+}
+
+#[test]
+fn writable_mounts_that_run_nothing_take_a_raw_mount_that_says_so() {
+    use rustix::mount::MountFlags;
+    const REMOUNT: u64 = crate::mechanism::MS_REMOUNT as u64;
+    const MOVE: u64 = 0x2000;
+    /// `MS_MGC_VAL`, which the kernel discards.
+    const MAGIC: u64 = 0xC0ED_0000;
+    let [noexec, read_only, bind, private] = [
+        MountFlags::NOEXEC.bits(),
+        MountFlags::RDONLY.bits(),
+        MountFlags::BIND.bits(),
+        rustix::mount::MountPropagationFlags::PRIVATE.bits(),
+    ]
+    .map(u64::from);
+    let build = |builder: CageBuilder, flags: u64| {
+        let raw = RawMount::new("/scratch").source("/tmp").fstype("tmpfs");
+        builder.raw_mount(raw.flags(flags)).build()
+    };
+    for flags in [
+        noexec,
+        read_only,
+        MAGIC | noexec,
+        REMOUNT | noexec,
+        REMOUNT | bind | noexec,
+        private,
+    ] {
+        build(noexec_writable(), flags).unwrap_or_else(|err| panic!("{flags:#x}: {err}"));
+    }
+    for flags in [
+        0,
+        MAGIC,
+        MAGIC | private,
+        bind,
+        bind | noexec,
+        bind | read_only | noexec,
+        MOVE | noexec,
+        REMOUNT,
+        REMOUNT | bind | read_only,
+    ] {
+        match build(noexec_writable(), flags).unwrap_err() {
+            Error::Config(ConfigError::NoexecWritableRawMount { target, .. }) => {
+                assert_eq!(target, Path::new("/scratch"), "{flags:#x}");
+            }
+            other => panic!("{flags:#x}: unexpected error: {other}"),
+        }
+        build(noexec_writable().noexec_writable(false), flags)
+            .unwrap_or_else(|err| panic!("{flags:#x}: {err}"));
+    }
+}
+
+/// Where the build of `builder` finds a host path the command could write and
+/// run: the path, where it is written and where it is run.
+fn aliased(builder: CageBuilder) -> Option<(PathBuf, PathBuf, PathBuf)> {
+    match builder.build() {
+        Ok(_) => None,
+        Err(Error::Config(ConfigError::NoexecWritableAliased {
+            path,
+            written_at,
+            run_at,
+        })) => Some((path, written_at, run_at)),
+        Err(other) => panic!("unexpected error: {other}"),
+    }
+}
+
+#[test]
+fn a_directory_in_view_writable_and_executable_is_refused() {
+    let tree = mounted_tree("noexec-alias");
+    let found = |path: &str, written_at: &str, run_at: &str| {
+        let path = match path {
+            "" => tree.to_path_buf(),
+            path => tree.join(path),
+        };
+        Some((path, PathBuf::from(written_at), PathBuf::from(run_at)))
+    };
+    let work = || noexec_writable().bind(&*tree, "/work");
+
+    // The same directory, a directory within a writable one, a writable
+    // directory within one, and a file, in either order.
+    assert_eq!(aliased(work()), None);
+    assert_eq!(
+        aliased(work().bind_ro(&*tree, "/opt")),
+        found("", "/work", "/opt")
+    );
+    assert_eq!(
+        aliased(
+            noexec_writable()
+                .bind_ro(&*tree, "/opt")
+                .bind(&*tree, "/work")
+        ),
+        found("", "/work", "/opt")
+    );
+    assert_eq!(
+        aliased(work().bind_ro(tree.join("d"), "/opt")),
+        found("d", "/work/d", "/opt")
+    );
+    let within = || {
+        noexec_writable()
+            .bind(tree.join("d"), "/work")
+            .bind_ro(&*tree, "/opt")
+    };
+    assert_eq!(aliased(within()), found("d", "/work", "/opt/d"));
+    assert_eq!(
+        aliased(work().bind_ro(tree.join("f"), "/opt/f")),
+        found("f", "/work/f", "/opt/f")
+    );
+    // Two writable views run nothing, and two read-only ones are not written.
+    assert_eq!(aliased(work().bind(&*tree, "/opt")), None);
+    let read_only = noexec_writable()
+        .bind_ro(&*tree, "/a")
+        .bind_ro(&*tree, "/b");
+    assert_eq!(aliased(read_only), None);
+    // A sibling whose name begins alike is another directory.
+    std::fs::create_dir(tree.join("dd")).unwrap();
+    let siblings = noexec_writable()
+        .bind(tree.join("d"), "/work")
+        .bind_ro(tree.join("dd"), "/opt");
+    assert_eq!(aliased(siblings), None);
+
+    // What covers either view leaves one.
+    assert_eq!(aliased(work().bind_ro(tree.join("d"), "/work/d")), None);
+    assert_eq!(aliased(work().bind_ro(&*tree, "/opt").hide("/opt")), None);
+    assert_eq!(aliased(within().hide("/opt/d")), None);
+    assert_eq!(
+        aliased(work().bind_ro(&*tree, "/opt").hide("/opt/d")),
+        found("", "/work", "/opt")
+    );
+    // A mount made before the view it would cover covers nothing.
+    let early = noexec_writable()
+        .hide("/opt/d")
+        .bind(tree.join("d"), "/work")
+        .bind_ro(&*tree, "/opt");
+    assert_eq!(aliased(early), found("d", "/work", "/opt/d"));
+    // Without the setting nothing is asked.
+    let open = work().bind_ro(&*tree, "/opt").noexec_writable(false);
+    assert_eq!(aliased(open), None);
+}
+
+#[test]
+fn a_directory_of_the_root_in_view_writable_is_refused_where_the_root_shows_it() {
+    let tree = mounted_tree("noexec-alias-root");
+    let place = tree.to_path_buf();
+    let rooted = |root: &Path| noexec_writable().rootfs(root).read_only_rootfs(true);
+    // A part of the root bound over itself, and elsewhere.
+    assert_eq!(aliased(rooted(&tree).bind(tree.join("d"), "/d")), None);
+    assert_eq!(
+        aliased(rooted(&tree).bind(tree.join("d"), "/work")),
+        Some((place.join("d"), "/work".into(), "/d".into()))
+    );
+    // A writable directory that holds the root.
+    let parent = place.parent().unwrap().to_path_buf();
+    let name = place.file_name().unwrap();
+    assert_eq!(
+        aliased(rooted(&tree).bind(&parent, "/work")),
+        Some((place.clone(), Path::new("/work").join(name), "/".into()))
+    );
+
+    // The host's own root, with the tree at its own path.
+    let host = || noexec_writable().host_rootfs();
+    assert_eq!(aliased(host().bind(&*tree, &place)), None);
+    // What the root shows is run there, and what it hides is in view at the bind
+    // alone.
+    assert_eq!(
+        aliased(host().bind("/etc", "/tmp/work")),
+        Some(("/etc".into(), "/tmp/work".into(), "/etc".into()))
+    );
+    assert_eq!(aliased(host().bind("/home", "/tmp/work")), None);
+}
+
+#[test]
+fn an_overlay_s_upper_is_written_and_a_root_s_layers_are_run() {
+    let scratch = Scratch::new("noexec-alias-overlay");
+    let [base, upper, mounted] = ["base", "upper", "mounted"].map(|name| scratch.join(name));
+    for layer in [&base, &upper] {
+        std::fs::create_dir_all(layer).unwrap();
+    }
+    if crate::host::overlay_blocker(&scratch).is_some() {
+        ferroday_cage_testkit::require::OVERLAY.skip("an unprivileged overlay is unavailable");
+        return;
+    }
+    let over =
+        || noexec_writable().overlay_at("/work", Overlay::new().lower(&base).upper(&mounted));
+    assert_eq!(aliased(over()), None);
+    assert_eq!(
+        aliased(over().bind_ro(&*scratch, "/opt")),
+        Some((mounted.clone(), "/work".into(), "/opt/mounted".into()))
+    );
+    // Its lowers are not written.
+    assert_eq!(aliased(over().bind_ro(&base, "/opt")), None);
+
+    let root = || {
+        sh_in("/tmp")
+            .overlay_rootfs(&base, &upper)
+            .read_only_rootfs(true)
+            .noexec_writable(true)
+    };
+    assert_eq!(aliased(root()), None);
+    for layer in [&base, &upper] {
+        assert_eq!(
+            aliased(root().bind(layer, "/work")),
+            Some((layer.clone(), "/work".into(), "/".into()))
+        );
+    }
+}
+
 #[test]
 fn a_read_only_root_is_recorded_where_the_root_could_be_written() {
     let root = |builder: CageBuilder| {
@@ -3894,6 +4134,18 @@ fn a_configuration_with_several_faults_reports_the_one_build_checks_first() {
             "a size that is no size",
             Box::new(|builder| builder.tmp_size(0)),
             |err| matches!(err, ConfigError::TmpfsSizeInvalid { size: 0, .. }),
+        ),
+        (
+            "writable mounts that run nothing, and a command left to mount its own",
+            Box::new(|builder| builder.noexec_writable(true).mount_filter(false)),
+            |err| {
+                matches!(
+                    err,
+                    ConfigError::NoexecWritableContradiction {
+                        setting: "mount_filter"
+                    }
+                )
+            },
         ),
         (
             "more nameservers than are read",

@@ -444,6 +444,10 @@ the profile holds:
   or a tree a raw mount brought. A bind over an entry keeps the entry from the
   command as much as it shows the command another.
 
+The command carries it too wherever [no writable mount runs a
+program](#writable-mounts-that-run-nothing), whatever the mounts rest on, since a
+filesystem the command mounts for itself would run one.
+
 A mount placed in the root itself rests on none, since the root's contents [are the
 command's to change](hardening.md#what-this-boundary-does-not-cover). Nor does one
 in a read-only bind, a [read-only root](#a-read-only-root) or the host's own, whose
@@ -475,7 +479,8 @@ before. A browser's own sandbox, which makes user, PID and network namespaces,
 therefore works under the filter, and one that makes a mount namespace, as
 `bwrap`'s does, fails with `EPERM`. [`mount_filter(false)`] leaves the filter out,
 for a profile whose trees the command is trusted with, as does `mount-filter =
-false` in a profile and `fcage --no-mount-filter`.
+false` in a profile and `fcage --no-mount-filter`. `build` refuses it beside
+`noexec_writable(true)`.
 
 Landlock closes part of the same way. A process under any of its filesystem rights
 changes no mount of its namespace. It can still create a namespace that begins
@@ -492,6 +497,28 @@ included. `Cage::resolved_inputs` reports its refusals in `mount_filter`. A host
 cannot install the filter fails the launch at `SetupStep::InstallMountFilter`.
 
 [`mount_filter(false)`]: https://docs.rs/ferroday-cage/latest/ferroday_cage/struct.CageBuilder.html#method.mount_filter
+
+## The memfd filter
+
+`memfd_create` makes a file in memory. The file is on a mount of the kernel's own,
+which no flag of the sandbox's mounts reaches, and it runs what is written to it.
+Where [no writable mount runs a program](#writable-mounts-that-run-nothing), the
+command therefore carries a filter that refuses the call with `EACCES` unless its
+flags hold `MFD_NOEXEC_SEAL`. That flag, new in Linux 6.3, makes the file without
+an execute permission and seals it so that none can be added. Below 6.3 the kernel
+answers it `EINVAL`, and the command has no file in memory at all.
+
+The kernel's `vm.memfd_noexec` sysctl set to 2 refuses an executable file in memory
+the same way, for a whole PID namespace, and only the host's administrator can set
+it. It seals a file whose creator asked for neither kind. The filter cannot change a
+call and refuses that one, so a program that has not learned the flag finds that
+`memfd_create` fails.
+
+The filter checks every entry point the host's kernel presents, as [the network
+filter](#the-network-filter) does, and holds every command the sandbox runs, a
+[further one](process-model.md#further-commands) included.
+`Cage::resolved_inputs` reports its refusal in `memfd_filter`. A host that cannot
+install it fails the launch at `SetupStep::InstallMemfdFilter`.
 
 ## The session keyring
 
@@ -801,6 +828,77 @@ writable bind that shows it part of the same tree. An empty root and the host's 
 are read-only without the setting, which changes nothing there.
 
 [`read_only_rootfs(true)`]: https://docs.rs/ferroday-cage/latest/ferroday_cage/struct.CageBuilder.html#method.read_only_rootfs
+
+### Writable mounts that run nothing
+
+A command that can write a file can by default run it. [`noexec_writable(true)`], or
+`noexec-writable = true` in a profile and `fcage --noexec-writable`, makes every
+mount the command can write `noexec`. The command then runs what the sandbox was
+given, from the read-only root and the read-only binds, and no program it wrote or
+downloaded.
+
+```toml
+rootfs = "/srv/rootfs/alpine"
+read-only-rootfs = true
+noexec-writable = true
+command = "/usr/bin/python3"
+args = ["/work/report.py"]
+
+[[mount]]
+kind = "bind"
+source = "/home/user/project"
+target = "/work"
+```
+
+The managed `/tmp` and `/dev/shm`, each writable bind with every mount beneath it,
+and each overlay mounted at a path take the flag. The nested user namespace locks it
+there as it locks the others. Executing a file on such a mount fails with `EACCES`,
+and mapping one executable fails with `EPERM`, which is how a shared library is
+loaded. A read-only bind keeps its source's flags, and a tool directory bound
+read-only over its own place in a writable tree runs as before.
+
+`noexec` alone leaves the command three ways around it, which the launch and `build`
+close:
+
+- **A filesystem of its own.** A command that is root in a user namespace mounts one
+  without the flag. It carries [the mount filter](#the-mount-filter), whatever its
+  mounts rest on.
+- **A file in memory.** It carries [the memfd filter](#the-memfd-filter).
+- **A second view.** The flag is a mount's and not a directory's, so what is written
+  at one mount runs wherever another shows the same directory without it. `build`
+  refuses a profile that shows a host directory at one path writable and at another
+  executable, with `ConfigError::NoexecWritableAliased`, which names both. A view
+  that another mount or a hide covers is none, so a project bound writable at its own
+  path in the host's root builds.
+
+`build` also refuses a plain or an overlay root that is not [read-only](#a-read-only-root),
+and a raw mount the setting does not reach. The kernel takes a raw mount's flags as
+they are given, and none for a bind or a move, so a raw bind is refused, and so is a
+filesystem or a remount without `MS_NOEXEC`. A filesystem mounted `MS_RDONLY` is
+taken.
+
+It governs what the kernel executes, which is less than what a command can be made
+to do:
+
+- An interpreter reads a script as data. `sh /work/script` and `python3 /work/x.py`
+  run where `/work/script` does not. A sandbox that must run no script holds no
+  interpreter.
+- A program can write machine code into its own memory and jump to it, as a
+  just-in-time compiler does. A sealed file in memory cannot be executed and can
+  still be mapped executable, so a program can load code from one.
+- A descriptor the command is handed keeps the flags of the mount it was opened on.
+  A regular file given to the library as a standard stream, inherited or through
+  `Stdio::Fd`, can be mapped executable through `/proc/self/fd`. `fcage` hands the
+  command a pipe in place of a file.
+- `build` compares host paths. Two paths that lead to one directory through a bind
+  mount of the host's, or to one file through a hard link, are two to it, and it does
+  not see into a raw mount.
+
+The setting needs Linux 5.12. Below it `mount_setattr` is missing, a remount reaches
+only the top mount of a bind, and the launch fails at `SetupStep::NoexecMount`, or at
+`SetupStep::RemountReadOnly` for a read-only bind.
+
+[`noexec_writable(true)`]: https://docs.rs/ferroday-cage/latest/ferroday_cage/struct.CageBuilder.html#method.noexec_writable
 
 ### An empty root
 

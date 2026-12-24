@@ -39,6 +39,8 @@ hostname = "builder"
 workdir = "/build"
 read-only-rootfs = false    # default false; true makes the root read-only to
                             # the command, and leaves the mounts over it
+noexec-writable = false     # default false; true runs no program from a mount
+                            # the command can write, and needs a root it cannot
 stdin = "null"              # "inherit" (default) | "null"
 stdout = "inherit"          # "inherit" (default) | "null"; "null" discards
 stderr = "null"             # the same, per stream

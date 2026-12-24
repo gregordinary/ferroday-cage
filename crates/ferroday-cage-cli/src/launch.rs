@@ -452,6 +452,9 @@ impl Launch<CageBuilder> {
         if let Some(read_only) = options.read_only_rootfs {
             builder = builder.read_only_rootfs(read_only);
         }
+        if let Some(noexec) = options.noexec_writable {
+            builder = builder.noexec_writable(noexec);
+        }
         if let Some(hostname) = options.hostname {
             builder = builder.hostname(hostname);
         }
@@ -912,6 +915,32 @@ mod tests {
         let given = ["--rootfs", "/tmp", "--read-only-rootfs", "/bin/true"];
         assert!(read_only(&given));
         assert!(!read_only(&["--rootfs", "/tmp", "/bin/true"]));
+    }
+
+    #[test]
+    fn a_flag_says_whether_writable_mounts_run_nothing_over_a_profile() {
+        let dir = ferroday_cage_testkit::scratch::scratch_dir("fcage-noexec-writable");
+        let profile = dir.join("noexec.toml");
+        std::fs::write(
+            &profile,
+            "command = \"/bin/true\"\nempty-rootfs = true\nnoexec-writable = true\n",
+        )
+        .expect("the profile is written");
+        let profile = profile.to_str().expect("a UTF-8 scratch path");
+        let noexec = |args: &[&str]| {
+            Launch::prepare(*run_options(args))
+                .unwrap_or_else(|_| panic!("{args:?} composes"))
+                .builder
+                .get_noexec_writable()
+        };
+        assert!(noexec(&["--profile", profile]));
+        assert!(!noexec(&["--profile", profile, "--no-noexec-writable"]));
+        assert!(noexec(&[
+            "--empty-rootfs",
+            "--noexec-writable",
+            "/bin/true"
+        ]));
+        assert!(!noexec(&["--empty-rootfs", "/bin/true"]));
     }
 
     #[test]

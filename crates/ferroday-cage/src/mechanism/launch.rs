@@ -318,7 +318,13 @@ fn fork_launch(
         take_foreground: foreground.is_some(),
         mounts: &mounts,
         cgroup_procs_fd: cgroup_procs,
-        setattr: child::Setattr::of_running_kernel(),
+        // A remount reaches no mount beneath the one it names, which would leave
+        // one the command can write to run programs from.
+        setattr: if plan.noexec_writable {
+            child::Setattr::Offered
+        } else {
+            child::Setattr::of_running_kernel()
+        },
         join,
     };
 

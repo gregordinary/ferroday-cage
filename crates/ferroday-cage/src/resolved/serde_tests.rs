@@ -6,9 +6,10 @@ use ferroday_cage_testkit::scratch::Scratch;
 
 use super::{
     ResolvedCgroup, ResolvedHardening, ResolvedIdentity, ResolvedInputs, ResolvedLandlockFs,
-    ResolvedLandlockNet, ResolvedMount, ResolvedMountFilter, ResolvedMountRefusal,
-    ResolvedNetworkFilter, ResolvedPermittedFlags, ResolvedProcessFilter, ResolvedProcessRefusal,
-    ResolvedRlimit, ResolvedRoot, ResolvedStdio, ResolvedStreams, ResolvedSyscallRefusal,
+    ResolvedLandlockNet, ResolvedMemfdFilter, ResolvedMemfdRefusal, ResolvedMount,
+    ResolvedMountFilter, ResolvedMountRefusal, ResolvedNetworkFilter, ResolvedPermittedFlags,
+    ResolvedProcessFilter, ResolvedProcessRefusal, ResolvedRlimit, ResolvedRoot, ResolvedStdio,
+    ResolvedStreams, ResolvedSyscallRefusal,
 };
 use crate::cgroup::CgroupLimit;
 use crate::idmap::{IdRange, Identity};
@@ -16,7 +17,7 @@ use crate::limits::{Limit, Resource};
 use crate::{Cage, CageBuilder, Network, RawMount};
 
 /// The keys the records below render between them, in sorted order.
-const EXPECTED_RECORD_KEYS: [&str; 94] = [
+const EXPECTED_RECORD_KEYS: [&str; 101] = [
     "cgroup",
     "cgroup.kind",
     "cgroup.limits",
@@ -55,6 +56,12 @@ const EXPECTED_RECORD_KEYS: [&str; 94] = [
     "identity.uid[].count",
     "identity.uid[].inside",
     "identity.uid[].outside",
+    "memfd-filter",
+    "memfd-filter.refusals",
+    "memfd-filter.refusals[].argument",
+    "memfd-filter.refusals[].errno",
+    "memfd-filter.refusals[].required",
+    "memfd-filter.refusals[].syscall",
     "mount-filter",
     "mount-filter.refusals",
     "mount-filter.refusals[].errno",
@@ -69,6 +76,7 @@ const EXPECTED_RECORD_KEYS: [&str; 94] = [
     "mounts[].flags",
     "mounts[].fstype",
     "mounts[].kind",
+    "mounts[].noexec",
     "mounts[].path",
     "mounts[].read-only",
     "mounts[].source",
@@ -158,6 +166,7 @@ fn every_shape() -> Vec<ResolvedInputs> {
                 source: PathBuf::from("/etc"),
                 target: PathBuf::from("/usr/src"),
                 read_only: true,
+                noexec: false,
             },
             ResolvedMount::Raw {
                 source: Some(PathBuf::from("none")),
@@ -224,6 +233,14 @@ fn every_shape() -> Vec<ResolvedInputs> {
                     flags: 0x1000_0000,
                     none: false,
                 }),
+            }],
+        }),
+        memfd_filter: Some(ResolvedMemfdFilter {
+            refusals: vec![ResolvedMemfdRefusal {
+                syscall: "memfd_create".to_string(),
+                argument: 1,
+                required: 8,
+                errno: 13,
             }],
         }),
         pid_namespace: true,
@@ -478,6 +495,7 @@ fn the_record_renders_as_a_provenance_document() {
              source = \"/etc\"\n\
              target = \"/usr/src\"\n\
              read-only = true\n\
+             noexec = false\n\
              \n\
              [[mounts]]\n\
              kind = \"raw\"\n\
@@ -957,6 +975,75 @@ fn the_mount_filter_reaches_the_record_where_a_mount_rests_on_a_name() {
         .plan(held.plan())
         .expect("a further command's plan");
     assert!(further.ops.is_empty() && further.mount_filter);
+}
+
+/// A sandbox no writable mount of which runs a program records the memfd filter
+/// and the mount filter, and `noexec` at every mount the command can write; a
+/// further command's plan carries both filters.
+#[test]
+fn a_sandbox_whose_writable_mounts_run_nothing_records_what_holds_them() {
+    let tree = Scratch::new("resolved-noexec-writable");
+    let cage = |noexec: bool| {
+        Cage::builder()
+            .empty_rootfs()
+            .noexec_writable(noexec)
+            .bind(&*tree, "/work")
+            .bind_ro("/usr", "/usr")
+            .command("/usr/bin/true")
+            .build()
+            .expect("a valid sandbox")
+    };
+    // MS_NOEXEC, which `/dev` and `/dev/pts` have without the setting.
+    let noexec = |cage: &Cage| -> Vec<(PathBuf, bool)> {
+        cage.resolved_inputs()
+            .mounts
+            .iter()
+            .filter_map(|mount| match mount {
+                ResolvedMount::Tmpfs { target, flags, .. } => {
+                    Some((target.clone(), flags & 0x8 != 0))
+                }
+                ResolvedMount::Bind { target, noexec, .. } if !target.starts_with("/dev") => {
+                    Some((target.clone(), *noexec))
+                }
+                _ => None,
+            })
+            .collect()
+    };
+    let expected = |on: bool| {
+        [
+            ("/dev", true),
+            ("/dev/shm", on),
+            ("/tmp", on),
+            ("/work", on),
+            ("/usr", false),
+        ]
+        .map(|(target, noexec)| (PathBuf::from(target), noexec))
+    };
+    let open = cage(false);
+    assert_eq!(noexec(&open), expected(false));
+    let record = open.resolved_inputs();
+    assert_eq!((record.memfd_filter, record.mount_filter), (None, None));
+
+    let held = cage(true);
+    assert_eq!(noexec(&held), expected(true));
+    let record = held.resolved_inputs();
+    assert!(record.mount_filter.is_some());
+    assert_eq!(
+        record
+            .memfd_filter
+            .expect("the filter is recorded")
+            .refusals,
+        [ResolvedMemfdRefusal {
+            syscall: "memfd_create".to_string(),
+            argument: 1,
+            required: 8,
+            errno: 13,
+        }]
+    );
+    let further = crate::Exec::new("/usr/bin/true")
+        .plan(held.plan())
+        .expect("a further command's plan");
+    assert!(further.mount_filter && further.noexec_writable);
 }
 
 /// A run-as identity reaches the record with the no-new-privileges flag the

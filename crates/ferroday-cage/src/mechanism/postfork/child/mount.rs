@@ -137,28 +137,44 @@ pub(super) fn links_to(dir: BorrowedFd<'_>, leaf: &CStr, content: &CStr) -> bool
 /// is writable for that moment, and only the bind itself is covered: its
 /// submounts keep their own flags. A later kernel's `ENOSYS` fails the bind
 /// instead; see [`Setattr`].
+///
+/// Where `noexec` asks, the clone is made `noexec` in the same way, submounts
+/// included, and has no fallback; see [`noexec_throughout`].
 pub(super) fn bind(
     source: &CStr,
     target: BorrowedFd<'_>,
     read_only: bool,
+    noexec: bool,
     setattr: Setattr,
 ) -> Result<OwnedFd, (SetupStep, Errno)> {
     let failed = |errno| (SetupStep::BindMount, errno);
     let source = open_frozen(source, OFlags::empty()).map_err(failed)?;
     let tree = clone_tree(source.as_fd()).map_err(failed)?;
+    if noexec {
+        noexec_throughout(tree.as_fd())?;
+    }
     match read_only {
         true => attach_read_only(tree, target, SetupStep::BindMount, setattr),
         false => attach_tree(tree, target, SetupStep::BindMount),
     }
 }
 
+/// Makes the detached mount `tree` names `noexec`, with every mount beneath it.
+///
+/// There is no fallback below Linux 5.12, as [`mount_host_root`] has none: a
+/// remount would leave a mount beneath the top one to run what is written there.
+fn noexec_throughout(tree: BorrowedFd<'_>) -> Result<(), (SetupStep, Errno)> {
+    mount_setattr(tree, MOUNT_ATTR_NOEXEC, 0, true).map_err(|errno| (SetupStep::NoexecMount, errno))
+}
+
 /// Mounts the overlay `overlay` onto the mount target `target` names, its
 /// layers opened as the overlay root's are, without following a link, and
-/// through [`mount_overlay`] as that root is mounted, `nosuid` included.
-/// Returns the overlay's mount.
+/// through [`mount_overlay`] as that root is mounted, `nosuid` included, and
+/// `noexec` where that is asked. Returns the overlay's mount.
 pub(super) fn mount_overlay_at(
     overlay: &OverlayPlan,
     target: BorrowedFd<'_>,
+    noexec: bool,
 ) -> Result<OwnedFd, (SetupStep, Errno)> {
     let failed = |errno| (SetupStep::MountOverlay, errno);
     let (base, stacked) = overlay
@@ -173,6 +189,9 @@ pub(super) fn mount_overlay_at(
         work: &overlay.work,
     };
     let mount = mount_overlay(&layers).map_err(failed)?;
+    if noexec {
+        noexec_throughout(mount.as_fd())?;
+    }
     attach_tree(mount, target, SetupStep::MountOverlay)
 }
 
@@ -230,7 +249,8 @@ pub(in crate::mechanism) enum Setattr {
     /// The kernel predates the call: its `ENOSYS` is the kernel's own, and a
     /// remount by path stands in for it.
     Predated,
-    /// The kernel has the call: an `ENOSYS` from it fails the step.
+    /// The kernel has the call, or the launch takes nothing less: an `ENOSYS`
+    /// from it fails the step.
     Offered,
 }
 
@@ -461,6 +481,9 @@ const MOUNT_ATTR_NOSUID: u64 = 0x0000_0002;
 /// `MOUNT_ATTR_NODEV`: with `mount_setattr`, refuse opening a device node
 /// through the mount.
 const MOUNT_ATTR_NODEV: u64 = 0x0000_0004;
+/// `MOUNT_ATTR_NOEXEC`: with `mount_setattr`, refuse executing a file through
+/// the mount, and mapping one executable.
+const MOUNT_ATTR_NOEXEC: u64 = 0x0000_0008;
 /// `AT_RECURSIVE`: apply a `mount_setattr` change to the whole mount subtree.
 const AT_RECURSIVE: usize = 0x8000;
 /// `AT_EMPTY_PATH`: operate on the mount the descriptor itself names.

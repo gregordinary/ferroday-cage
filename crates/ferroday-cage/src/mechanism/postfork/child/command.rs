@@ -139,10 +139,12 @@ pub(super) fn exec_command(
     // sandbox: it refuses changing their limits and scheduling, which the
     // scope does not cover. The mount filter, wherever the sandbox's mounts
     // rest on a name in a tree the command can write: it refuses leaving the
-    // mount namespace the name is held in. None is opt-in, since without it the
-    // boundary is not what the configuration says it is. See
-    // `seccomp::NetworkFilter`, `seccomp::PROCESS_FILTER` and
-    // `seccomp::MOUNT_FILTER`.
+    // mount namespace the name is held in. Wherever no writable mount runs a
+    // program, that filter again, since a mount of the command's own would, and
+    // the memfd filter, since a file in memory would. None is opt-in, since
+    // without it the boundary is not what the configuration says it is. See
+    // `seccomp::NetworkFilter`, `seccomp::PROCESS_FILTER`,
+    // `seccomp::MOUNT_FILTER` and `seccomp::MEMFD_FILTER`.
     //
     // Installed here, after the nested user namespace is entered: creating one
     // grants the CAP_SYS_ADMIN that an install without no-new-privileges
@@ -161,6 +163,8 @@ pub(super) fn exec_command(
             .then_some((seccomp::PROCESS_FILTER, SetupStep::InstallProcessFilter)),
         seccomp::installs_mount_filter(context.plan)
             .then_some((seccomp::MOUNT_FILTER, SetupStep::InstallMountFilter)),
+        seccomp::installs_memfd_filter(context.plan)
+            .then_some((seccomp::MEMFD_FILTER, SetupStep::InstallMemfdFilter)),
     ];
     for (program, step) in filters.into_iter().flatten() {
         admit_filter_install(context.plan)

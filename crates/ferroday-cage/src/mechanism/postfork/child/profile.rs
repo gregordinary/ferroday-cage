@@ -664,15 +664,20 @@ fn perform(
             (target, mount)
         }
         MountAction::Bind {
-            source, read_only, ..
+            source,
+            read_only,
+            noexec,
+            ..
         } => {
             let target = open(OFlags::PATH)?;
-            let mount = bind(source, target.fd.as_fd(), *read_only, setattr)?;
+            let mount = bind(source, target.fd.as_fd(), *read_only, *noexec, setattr)?;
             (target, mount)
         }
-        MountAction::Overlay { overlay, .. } => {
+        MountAction::Overlay {
+            overlay, noexec, ..
+        } => {
             let target = open(OFlags::PATH | OFlags::DIRECTORY)?;
-            let mount = mount_overlay_at(overlay, target.fd.as_fd())?;
+            let mount = mount_overlay_at(overlay, target.fd.as_fd(), *noexec)?;
             (target, mount)
         }
         MountAction::Raw {
@@ -905,6 +910,7 @@ mod tests {
                 source: c"/srv/tree".into(),
                 target: c"work/tree".into(),
                 read_only: false,
+                noexec: false,
             }),
             op(MountAction::Symlink {
                 parent: c"work/tree".into(),
@@ -1013,6 +1019,7 @@ mod tests {
                     source: c_path(&tree),
                     target: c"new".into(),
                     read_only,
+                    noexec: false,
                 }),
                 op(MountAction::Tmpfs {
                     target: c"new/carried".into(),
@@ -1088,6 +1095,7 @@ mod tests {
                 source: c_path(&project),
                 target: c"work".into(),
                 read_only: false,
+                noexec: false,
             }),
             op(MountAction::Hide {
                 target: c"work/.env".into(),
@@ -1175,11 +1183,13 @@ mod tests {
                 source: c_path(&beside),
                 target: c"in/beside".into(),
                 read_only: false,
+                noexec: false,
             }),
             op(MountAction::Bind {
                 source: c_path(&project),
                 target: c"in/work".into(),
                 read_only: false,
+                noexec: false,
             }),
             hide(c"in/work/.env"),
             hide(c"in/work/up"),
@@ -1236,6 +1246,7 @@ mod tests {
                 source: c_path(&project),
                 target: c"work".into(),
                 read_only: false,
+                noexec: false,
             }),
             op(MountAction::ReadOnly {
                 target: c"work/sub/.git".into(),
@@ -1293,6 +1304,7 @@ mod tests {
                 source: c_path(&project),
                 target: c"work".into(),
                 read_only: false,
+                noexec: false,
             }),
             op(MountAction::Hide {
                 target: c"work/.env".into(),
@@ -1387,6 +1399,7 @@ mod tests {
             source: c_path(&root),
             target: c"mounted".into(),
             read_only: false,
+            noexec: false,
         })];
         let (held, other) = (
             c_path(&root.join("mounted/a/b")),

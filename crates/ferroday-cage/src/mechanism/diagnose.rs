@@ -218,6 +218,7 @@ fn refused_only_by_a_security_module(step: SetupStep) -> bool {
             | SetupStep::ReadOnlyPath
             | SetupStep::ReadOnlyEmptyRoot
             | SetupStep::ReadOnlyRoot
+            | SetupStep::NoexecMount
             | SetupStep::HoldReadOnlyName
             | SetupStep::PivotRoot
             | SetupStep::DetachOldRoot

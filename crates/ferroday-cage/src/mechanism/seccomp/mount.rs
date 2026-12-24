@@ -4,7 +4,7 @@
 use super::{
     AUDIT_ARCH_AARCH64, AUDIT_ARCH_ARM, AUDIT_ARCH_I386, AUDIT_ARCH_RISCV32, AUDIT_ARCH_RISCV64,
     AUDIT_ARCH_X86_64, ENOSYS, EPERM, Family, HOST, RET_ALLOW, RET_KILL_PROCESS, X32_SYSCALL_BIT,
-    bpf, ret_errno, stmt,
+    bpf, branch, call, ret_errno, stmt,
 };
 use crate::mechanism::plan::{LaunchPlan, SockFilter};
 
@@ -99,26 +99,6 @@ pub(crate) const UNSHARE_NO_NAMESPACE: u32 = 0x100 | 0x200 | 0x400 | 0x800 | 0x1
 /// a new way to create a mount namespace by giving it a new flag, as it did with
 /// `UNSHARE_EMPTY_MNTNS`.
 const UNSHARE_PERMITTED: u32 = OTHER_NAMESPACES | UNSHARE_NO_NAMESPACE;
-
-/// One conditional jump standing at `at`: to `holds` when the test holds, and to
-/// `fails` when it does not, each the position of an instruction further on.
-///
-/// Positions rather than the distances [`jump`](super::jump) takes, so each is
-/// the number the program's listing gives it. One that is not further on, or
-/// too far for the instruction to reach, fails the build.
-const fn branch(at: usize, code: u16, k: u32, holds: usize, fails: usize) -> SockFilter {
-    const fn distance(at: usize, to: usize) -> u8 {
-        assert!(to > at && to - at - 1 <= u8::MAX as usize);
-        (to - at - 1) as u8
-    }
-    super::jump(code, k, distance(at, holds), distance(at, fails))
-}
-
-/// A test, standing at `at`, for the syscall `nr`: to `then` where it is the
-/// call, and on to the next instruction where it is not.
-const fn call(at: usize, nr: u32, then: usize) -> SockFilter {
-    branch(at, bpf::JMP_JEQ_K, nr, then, at + 1)
-}
 
 /// The mount filter for an x86 kernel: x86_64, x32, and 32-bit x86.
 ///
@@ -369,8 +349,11 @@ pub(super) const fn mount_program_for(family: Family) -> &'static [SockFilter] {
 }
 
 /// The filter a launch carries where its profile rests on a name in a tree the
-/// command can write: it keeps the command in the mount namespace it was given,
-/// as it was given it.
+/// command can write, or lets no writable mount run a program: it keeps the
+/// command in the mount namespace it was given, as it was given it.
+///
+/// A command that mounts a filesystem of its own can run what it writes there,
+/// whatever flags the sandbox's mounts carry. The rest is about a name.
 ///
 /// The kernel refuses renaming or removing an entry that is a mount point, with
 /// `EBUSY`, and asks that of the mount namespace of the caller alone. The locks
@@ -511,8 +494,8 @@ pub(super) const fn mount_refusals_for(family: Family) -> &'static [MountRefusal
 pub(crate) const MOUNT_FILTER_REFUSALS: &[MountRefusal] = mount_refusals_for(HOST);
 
 /// Whether a launch of `plan` installs [`MOUNT_FILTER`]: where its profile rests
-/// on a name in a tree the command can write, as the build settles it, and the
-/// caller left the filter on.
+/// on a name in a tree the command can write, or lets no writable mount run a
+/// program, as the build settles it, and the caller left the filter on.
 ///
 /// Read from the plan alone, so the launch and the provenance record cannot
 /// disagree. A further command run in a sandbox carries the plan's answer, though

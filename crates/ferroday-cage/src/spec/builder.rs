@@ -287,6 +287,70 @@ impl CageBuilder {
         self
     }
 
+    /// Makes every mount the command can write one that runs no program (default
+    /// `false`).
+    ///
+    /// The command then runs what the sandbox was given, and not a file it writes
+    /// itself: executing one, or mapping it executable, fails with `EACCES` or
+    /// `EPERM`. It takes in the managed `/tmp` and `/dev/shm`, each writable
+    /// [bind](Self::bind) with every mount beneath it, and each
+    /// [overlay](Self::overlay_at). A read-only bind and the root run programs as
+    /// before.
+    ///
+    /// ```no_run
+    /// # fn main() -> ferroday_cage::Result<()> {
+    /// let cage = ferroday_cage::Cage::builder()
+    ///     .rootfs("/srv/rootfs/alpine")
+    ///     .read_only_rootfs(true)
+    ///     .noexec_writable(true)
+    ///     .bind("/home/user/project", "/work")
+    ///     .current_dir("/work")
+    ///     .command("/usr/bin/python3")
+    ///     .arg("report.py")
+    ///     .build()?;
+    /// # let _ = cage;
+    /// # Ok(())
+    /// # }
+    /// ```
+    ///
+    /// The launch closes the ways around the flag that the kernel leaves open. It
+    /// installs the [mount filter](Self::mount_filter), so that the command mounts
+    /// no filesystem of its own, and the *memfd filter*, which refuses
+    /// `memfd_create` with `EACCES` unless the call seals the file against being
+    /// executed. A further command run in the sandbox carries both.
+    ///
+    /// [`build`](Self::build) refuses a configuration that leaves another way:
+    ///
+    /// - a plain or an overlay root without
+    ///   [`read_only_rootfs(true)`](Self::read_only_rootfs), or
+    ///   [`mount_filter(false)`](Self::mount_filter), with
+    ///   [`ConfigError::NoexecWritableContradiction`];
+    /// - a [raw mount](Self::raw_mount) that binds or moves a tree, or that is
+    ///   neither `MS_NOEXEC` nor `MS_RDONLY`, with
+    ///   [`ConfigError::NoexecWritableRawMount`];
+    /// - a host directory the command could write at one path and run programs
+    ///   from at another, with [`ConfigError::NoexecWritableAliased`].
+    ///
+    /// It holds what the kernel executes, and not what a program of the sandbox's
+    /// reads. An interpreter runs a script the command wrote, and a program can
+    /// put machine code in its own memory. The guide's [Writable mounts that run
+    /// nothing] lists what else it leaves. It needs Linux 5.12: below it, a launch
+    /// fails at [`SetupStep::NoexecMount`](crate::SetupStep::NoexecMount) or
+    /// [`SetupStep::RemountReadOnly`](crate::SetupStep::RemountReadOnly).
+    ///
+    /// ```toml
+    /// noexec-writable = true
+    /// ```
+    ///
+    /// [`ConfigError::NoexecWritableContradiction`]: crate::ConfigError::NoexecWritableContradiction
+    /// [`ConfigError::NoexecWritableRawMount`]: crate::ConfigError::NoexecWritableRawMount
+    /// [`ConfigError::NoexecWritableAliased`]: crate::ConfigError::NoexecWritableAliased
+    /// [Writable mounts that run nothing]: https://gregordinary.github.io/ferroday-cage/how-the-sandbox-is-built.html#writable-mounts-that-run-nothing
+    pub fn noexec_writable(mut self, noexec: bool) -> Self {
+        self.noexec_writable = noexec;
+        self
+    }
+
     /// Forgets whichever root the builder was given, so that the one a root
     /// setter then records is the only one.
     fn clear_root(&mut self) {
@@ -1276,7 +1340,9 @@ impl CageBuilder {
     /// [hidden](Self::hide) path in a tree the command can write, the root
     /// included; or any other mount inside a writable [bind](Self::bind), an
     /// [overlay](Self::overlay_at), or a tree a
-    /// [raw mount](Self::raw_mount) brought. It refuses the command, and
+    /// [raw mount](Self::raw_mount) brought. It installs it wherever
+    /// [no writable mount runs a program](Self::noexec_writable) too, since one
+    /// the command mounts itself would. The filter refuses the command, and
     /// everything it runs, changing the sandbox's mounts and creating or entering
     /// another mount namespace, and answers `clone3` as a kernel without it does.
     /// User namespaces, and every other kind, are left to the command.
@@ -1346,6 +1412,12 @@ impl CageBuilder {
     /// host's own are read-only whatever this says.
     pub fn get_read_only_rootfs(&self) -> bool {
         self.read_only_rootfs
+    }
+
+    /// Whether every mount the command can write [runs no
+    /// program](Self::noexec_writable).
+    pub fn get_noexec_writable(&self) -> bool {
+        self.noexec_writable
     }
 
     /// The default hides of the host's root taken back with

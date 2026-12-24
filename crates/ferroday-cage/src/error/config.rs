@@ -909,6 +909,50 @@ rendered as text.
         /// The most it takes.
         max: usize,
     },
+    /// [`noexec_writable`](crate::CageBuilder::noexec_writable) is set beside a
+    /// setting that leaves the command a writable mount that runs programs.
+    ///
+    /// A plain or an overlay root is writable unless
+    /// [`read_only_rootfs`](crate::CageBuilder::read_only_rootfs) says
+    /// otherwise, and a program written into it runs. A command
+    /// [`mount_filter(false)`](crate::CageBuilder::mount_filter) leaves free to
+    /// mount runs programs from a filesystem of its own.
+    #[non_exhaustive]
+    NoexecWritableContradiction {
+        /// The builder method to change: `read_only_rootfs`, which must be on,
+        /// or `mount_filter`, which must not be off.
+        setting: &'static str,
+    },
+    /// A [raw mount](crate::RawMount) would let the command run a file it
+    /// writes, under [`noexec_writable`](crate::CageBuilder::noexec_writable).
+    ///
+    /// The kernel receives a raw mount's flags as they are given, so the build
+    /// refuses one whose flags leave it running programs rather than adding to
+    /// them.
+    #[non_exhaustive]
+    NoexecWritableRawMount {
+        /// The mount's target as it was given to the builder.
+        target: PathBuf,
+        /// What leaves it running programs, and what to use in its place.
+        reason: &'static str,
+    },
+    /// The command could write a host directory or file through one mount and
+    /// run it through another, under
+    /// [`noexec_writable`](crate::CageBuilder::noexec_writable).
+    ///
+    /// `noexec` is a property of a mount rather than of what is in it, so a
+    /// program written through a writable bind runs where a read-only bind, or
+    /// the root, shows the same directory. Hide the second view, mount something
+    /// over it, or bind the first read-only.
+    #[non_exhaustive]
+    NoexecWritableAliased {
+        /// The host path in view twice.
+        path: PathBuf,
+        /// Where the sandbox shows it writable.
+        written_at: PathBuf,
+        /// Where the sandbox shows it and runs programs from it.
+        run_at: PathBuf,
+    },
 }
 
 /// Names the overlay mounted at `target` in the sandbox, or an overlay root.
@@ -1314,6 +1358,33 @@ impl fmt::Display for ConfigError {
                 "the open-files soft limit {limit} leaves no room for the listener a seccomp \
                  policy's reports arrive on, which the launch opens under it; raise it to \
                  {needed} or more, or leave the reports off",
+            ),
+            ConfigError::NoexecWritableContradiction { setting } => {
+                let leaves = match *setting {
+                    "mount_filter" => {
+                        "lets the command mount a filesystem of its own that runs them"
+                    }
+                    _ => "leaves a root that is writable and runs them",
+                };
+                write!(
+                    f,
+                    "noexec_writable keeps every mount the command can write from running programs, \
+                     but {setting}(false) {leaves}; set {setting}(true) or drop noexec_writable",
+                )
+            }
+            ConfigError::NoexecWritableRawMount { target, reason } => write!(
+                f,
+                "the raw mount at {target:?} would run what is written to it, which \
+                 noexec_writable refuses: {reason}",
+            ),
+            ConfigError::NoexecWritableAliased {
+                path,
+                written_at,
+                run_at,
+            } => write!(
+                f,
+                "the command could write {path:?} at {written_at:?} and run it at {run_at:?}, which \
+                 noexec_writable refuses; hide the second, or bind the first read-only",
             ),
             ConfigError::TooManyMounts { count, max } => write!(
                 f,

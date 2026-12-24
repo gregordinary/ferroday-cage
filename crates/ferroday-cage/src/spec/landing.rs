@@ -14,9 +14,12 @@
 //! and what the profile itself makes. It is the one answer for what the build
 //! decides from where a path leads: whether a hide must find something at
 //! launch, whether a mount stands in a tree the command can write, what a host
-//! root must already hold, and which targets the launch creates in a tree of the
-//! caller's. The reading is of the trees as they stand at the build, and a tree
+//! root must already hold, which targets the launch creates in a tree of the
+//! caller's, and whether the profile shows a directory twice, writable and
+//! executable. The reading is of the trees as they stand at the build, and a tree
 //! changed before the launch outdates it as it outdates every other.
+
+mod alias;
 
 use std::cell::OnceCell;
 use std::collections::VecDeque;
@@ -742,6 +745,7 @@ mod tests {
             source: frozen(source),
             target: target.to_owned(),
             read_only: false,
+            noexec: false,
         })
     }
 

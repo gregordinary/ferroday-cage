@@ -892,7 +892,7 @@ the limits are required.
 
 ## What this boundary does not cover
 
-Three things a reader configuring the strongest posture on this page might
+Four things a reader configuring the strongest posture on this page might
 reasonably assume are covered, and are not:
 
 - **I/O and disk consumption.** The limits above cover memory, processes and
@@ -912,6 +912,12 @@ reasonably assume are covered, and are not:
   setuid to the calling user for anyone who can reach the tree, as [Who can
   reach a root](provisioning.md#who-can-reach-a-root) sets out. The contents of a
   writable root are the command's to change.
+- **Programs the command writes.** Whatever the command can write it can by default
+  run, a program it downloaded included. A Landlock grant without the execute right
+  refuses `execve` of a file and not the dynamic loader given its path.
+  [`noexec_writable`](how-the-sandbox-is-built.md#writable-mounts-that-run-nothing)
+  closes this for native programs, and leaves scripts to the interpreters the sandbox
+  holds.
 - **A file's metadata, under Landlock.** Landlock governs a file's contents and
   a directory's entries. It does not govern `chmod`, `chown`, extended
   attributes, timestamps, `stat`, or `chdir`, which reach any path the command
@@ -922,7 +928,7 @@ reasonably assume are covered, and are not:
   A tree whose metadata the command must not change is bound read-only, or not
   at all.
 
-None of the three is silent: the layer states what it does not enforce, here
+None of the four is silent: the layer states what it does not enforce, here
 and beside each control.
 
 ## In a profile

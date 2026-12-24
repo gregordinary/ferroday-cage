@@ -288,6 +288,7 @@ fn a_profile_omitting_everything_is_the_default_builder() {
         (None, None)
     );
     assert!(builder.mount_filter.is_none() && builder.get_mount_filter());
+    assert!(!builder.get_read_only_rootfs() && !builder.get_noexec_writable());
     assert_eq!(builder.network, Network::Isolated);
     assert!(matches!(builder.stdin, Stdio::Inherit));
     assert_eq!(builder.stop_with_caller, None);
@@ -553,6 +554,7 @@ fn the_profile_key_set_is_pinned() {
     let builder = Cage::builder()
         .rootfs("/srv/rootfs")
         .read_only_rootfs(true)
+        .noexec_writable(true)
         .command("/bin/sh")
         .args(["-c", "true"])
         .network(Network::Host)
@@ -632,6 +634,7 @@ fn the_profile_key_set_is_pinned() {
             "mount-tmp",
             "nameservers",
             "network",
+            "noexec-writable",
             "overlay",
             "path-lookup",
             "pid-namespace",

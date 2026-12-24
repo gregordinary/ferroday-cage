@@ -55,6 +55,10 @@ name = "read_only_rootfs"
 flags = ["--read-only-rootfs", "--no-read-only-rootfs"]
 
 [[builder.setting]]
+name = "noexec_writable"
+flags = ["--noexec-writable", "--no-noexec-writable"]
+
+[[builder.setting]]
 name = "reveal"
 flags = ["--reveal"]
 

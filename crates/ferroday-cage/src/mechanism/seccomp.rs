@@ -1,23 +1,26 @@
 //! The seccomp filters the launch installs, and the classic-BPF vocabulary
 //! they are written in.
 //!
-//! Five kinds of program reach the kernel through [`install`]: a caller's
+//! Six kinds of program reach the kernel through [`install`]: a caller's
 //! hardening policy, compiled at build time by the `hardening` layer; the
 //! [`NetworkFilter`], which a launch carries wherever its sandbox has a network
 //! namespace of its own or its command is held to Landlock's network rights;
 //! [`PROCESS_FILTER`], which a launch carries where the Landlock signal scope
 //! holds a command sharing the PID namespace of processes outside the sandbox;
 //! [`MOUNT_FILTER`], which a launch carries where its profile rests on a name in
-//! a tree the command can write; and [`KEYRING_FILTER`], which a launch carries
-//! where it cannot give the sandbox a session keyring of its own. This module
-//! states the last four outright, the mount filter in a module of its own, and
-//! the prologues a compiled policy carries ahead of seccompiler's program in
-//! another. The opcodes, the `seccomp_data` offsets, the audit architectures,
-//! the answers, and the [`stmt`] and [`jump`] that build an instruction from
-//! them are the one vocabulary all of it is written in. They are named here
-//! rather than taken from a binding, so the crate's raw BPF is self-contained
-//! and reviewable.
+//! a tree the command can write, or lets no writable mount run a program;
+//! [`MEMFD_FILTER`], which a launch carries under the second of those; and
+//! [`KEYRING_FILTER`], which a launch carries where it cannot give the sandbox a
+//! session keyring of its own. This module states the last five outright, the
+//! mount filter and the memfd filter in a module each, and the prologues a
+//! compiled policy carries ahead of seccompiler's program in another. The
+//! opcodes, the `seccomp_data` offsets, the audit architectures, the answers,
+//! and the [`stmt`] and [`jump`] that build an instruction from them are the
+//! one vocabulary all of it is written in. They are named here rather than
+//! taken from a binding, so the crate's raw BPF is self-contained and
+//! reviewable.
 
+mod memfd;
 mod mount;
 #[cfg(feature = "hardening")]
 mod prologue;
@@ -27,6 +30,7 @@ pub(crate) use super::postfork::seccomp::eval;
 pub(crate) use super::postfork::seccomp::install;
 #[cfg(feature = "hardening")]
 pub(crate) use super::postfork::seccomp::{hands_over, install_listening};
+pub(crate) use memfd::{MEMFD_FILTER, MEMFD_FILTER_REFUSALS, installs_memfd_filter};
 #[cfg(feature = "hardening")]
 pub(crate) use mount::UNSHARE_NO_NAMESPACE;
 pub(crate) use mount::{MOUNT_FILTER, MOUNT_FILTER_REFUSALS, installs_mount_filter};
@@ -236,6 +240,10 @@ pub(crate) const EAFNOSUPPORT: u16 = 97;
 /// generic number, as [`ENOSYS`] is.
 pub(crate) const EPERM: u16 = 1;
 
+/// `EACCES`, the error `memfd_create` answers where `vm.memfd_noexec` refuses an
+/// executable file. The generic number, as [`ENOSYS`] is.
+pub(crate) const EACCES: u16 = 13;
+
 /// `EPROTONOSUPPORT`, the error `socket` answers for a protocol the kernel
 /// does not offer in a family. The generic number, as [`ENOSYS`] is.
 pub(crate) const EPROTONOSUPPORT: u16 = 93;
@@ -376,6 +384,26 @@ pub(super) const fn stmt(code: u16, k: u32) -> SockFilter {
 /// when it does not, each counted from the instruction after this one.
 pub(super) const fn jump(code: u16, k: u32, jt: u8, jf: u8) -> SockFilter {
     SockFilter { code, jt, jf, k }
+}
+
+/// One conditional jump standing at `at`: to `holds` when the test holds, and to
+/// `fails` when it does not, each the position of an instruction further on.
+///
+/// Positions rather than the distances [`jump`] takes, so each is
+/// the number the program's listing gives it. One that is not further on, or
+/// too far for the instruction to reach, fails the build.
+const fn branch(at: usize, code: u16, k: u32, holds: usize, fails: usize) -> SockFilter {
+    const fn distance(at: usize, to: usize) -> u8 {
+        assert!(to > at && to - at - 1 <= u8::MAX as usize);
+        (to - at - 1) as u8
+    }
+    jump(code, k, distance(at, holds), distance(at, fails))
+}
+
+/// A test, standing at `at`, for the syscall `nr`: to `then` where it is the
+/// call, and on to the next instruction where it is not.
+const fn call(at: usize, nr: u32, then: usize) -> SockFilter {
+    branch(at, bpf::JMP_JEQ_K, nr, then, at + 1)
 }
 
 /// The network filter for an x86 kernel, x86_64, x32 and 32-bit x86, with
@@ -1787,6 +1815,7 @@ mod tests {
     use rustix::io::Errno;
 
     use super::eval::{self, Call, run};
+    use super::memfd::memfd_program_for;
     use super::mount::{MountRefusal, mount_program_for, mount_refusals_for};
     use super::*;
 
@@ -2569,6 +2598,46 @@ mod tests {
     }
 
     #[test]
+    fn each_memfd_filter_refuses_a_file_that_is_not_sealed_and_nothing_else() {
+        for family in FAMILIES {
+            let program = memfd_program_for(family);
+            assert!(eval::accepted(program), "the kernel takes {program:?}");
+            for entry in entry_points(family) {
+                for nr in (0..1024).map(|base| base | entry.tag) {
+                    let refusal = MEMFD_FILTER_REFUSALS
+                        .iter()
+                        .find(|refusal| entry.number(refusal.syscall) == Some(nr));
+                    // Each flag alone and beside MFD_CLOEXEC, none, and one above
+                    // the half the kernel reads.
+                    let flags = (0..32).flat_map(|bit| [1 << bit, 1 << bit | 1]).chain([
+                        0,
+                        0x8 << 32,
+                        u64::from(u32::MAX),
+                    ]);
+                    for flags in flags {
+                        // The seal's own bit, in the arguments that hold no flags.
+                        let args = [0x8, flags, 0x8];
+                        let expected = match refusal {
+                            Some(refusal) if flags & u64::from(refusal.required) == 0 => {
+                                assert_eq!(refusal.argument, 1);
+                                ret_errno(refusal.errno)
+                            }
+                            _ => RET_ALLOW,
+                        };
+                        assert_eq!(
+                            eval::execute(program, &Call::new(entry.arch, nr, &args)),
+                            Some(expected),
+                            "{entry:?}, nr {nr:#x}, flags {flags:#x}"
+                        );
+                    }
+                }
+                assert!(entry.number("memfd_create").is_some(), "{entry:?}");
+            }
+        }
+        assert_eq!(MEMFD_FILTER_REFUSALS[0].required, libc::MFD_NOEXEC_SEAL);
+    }
+
+    #[test]
     fn the_host_reports_its_own_familys_refusals() {
         for filter in FILTERS {
             assert_eq!(filter.refusals(), network_refusals_for(HOST, filter));
@@ -2628,6 +2697,7 @@ mod tests {
                     keyring_program_for(family),
                     process_program_for(family),
                     mount_program_for(family),
+                    memfd_program_for(family),
                 ]);
             for program in programs {
                 assert_eq!(run(program, &call), RET_KILL_PROCESS, "{family:?}");
@@ -2651,6 +2721,7 @@ mod tests {
         assert_eq!(KEYRING_FILTER, keyring_program_for(expected));
         assert_eq!(PROCESS_FILTER, process_program_for(expected));
         assert_eq!(MOUNT_FILTER, mount_program_for(expected));
+        assert_eq!(MEMFD_FILTER, memfd_program_for(expected));
     }
 
     #[test]
@@ -2704,6 +2775,7 @@ mod tests {
         assert_eq!(i32::from(ENOSYS), Errno::NOSYS.raw_os_error());
         assert_eq!(i32::from(EAFNOSUPPORT), Errno::AFNOSUPPORT.raw_os_error());
         assert_eq!(i32::from(EPERM), Errno::PERM.raw_os_error());
+        assert_eq!(i32::from(EACCES), Errno::ACCESS.raw_os_error());
         assert_eq!(
             i32::from(EPROTONOSUPPORT),
             Errno::PROTONOSUPPORT.raw_os_error()

@@ -32,6 +32,19 @@ consumer upgrading can skip it.
   `--read-only-rootfs` and `--no-read-only-rootfs`. The mounts over the root keep
   their own flags. `ResolvedRoot::Plain` and `ResolvedRoot::Overlay` record it as
   `read_only`, and a failure to apply it is `SetupStep::ReadOnlyRoot`.
+- `CageBuilder::noexec_writable` has no mount the command can write run a program,
+  with the profile key `noexec-writable` and `fcage`'s `--noexec-writable` and
+  `--no-noexec-writable`. The managed `/tmp` and `/dev/shm`, each writable bind and
+  each overlay mounted at a path are `noexec`, and the command carries the mount
+  filter and a new one, the memfd filter, which refuses it an executable file in
+  memory. `build` refuses what would leave another way: a root the command can write
+  or `mount_filter(false)`, with `ConfigError::NoexecWritableContradiction`; a raw
+  mount that runs what it holds, with `ConfigError::NoexecWritableRawMount`; and a
+  host directory in view both writable and executable, with
+  `ConfigError::NoexecWritableAliased`. It needs Linux 5.12. New steps are
+  `SetupStep::NoexecMount` and `SetupStep::InstallMemfdFilter`.
+- `ResolvedInputs::memfd_filter` records what the memfd filter refuses, and
+  `ResolvedMount::Bind` and `ResolvedMount::Overlay` record `noexec`.
 - `CageBuilder::tmp_size` and `CageBuilder::shm_size` hold the managed `/tmp`
   and `/dev/shm` to a size in bytes, and to a number of entries that follows from
   it, with the profile keys `tmp-size` and `shm-size` and `fcage`'s `--tmp-size`

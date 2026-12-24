@@ -153,14 +153,14 @@ const STICKY_TMPFS: FreshFs = FreshFs {
 const SPARE_INODES: u64 = 1024;
 
 /// [`STICKY_TMPFS`], held to `size` bytes where the caller chose a size, which
-/// [`ensure_tmpfs_size`] has accepted.
+/// [`ensure_tmpfs_size`] has accepted, and made `noexec` where `noexec` asks.
 ///
 /// tmpfs bounds the entries it holds apart from their bytes, at half the
 /// machine's pages unless told, so a size alone would leave empty files to fill
 /// the kernel's memory. A file with content takes a page at least. Trees of
 /// source and of packages hold a quarter to a half as many entries as pages, so
 /// one entry for each 4 KiB is never what stops one.
-fn sticky_tmpfs(size: Option<u64>) -> Result<FreshFs, Error> {
+fn sticky_tmpfs(size: Option<u64>, noexec: bool) -> Result<FreshFs, Error> {
     // More entries than this is a value the kernel refuses.
     let most = usize::MAX as u64 / 1024;
     let decimal = |value: u64| cstring(OsStr::new(&value.to_string()));
@@ -172,10 +172,35 @@ fn sticky_tmpfs(size: Option<u64>) -> Result<FreshFs, Error> {
             })
         })
         .transpose()?;
-    Ok(FreshFs {
+    let mut fs = FreshFs {
         limits,
         ..STICKY_TMPFS
-    })
+    };
+    fs.attributes.set(MountAttrFlags::MOUNT_ATTR_NOEXEC, noexec);
+    Ok(fs)
+}
+
+/// Why a raw mount carrying `flags` may run a file the command writes, or `None`
+/// where it runs none: a filesystem mounted `noexec` or read-only, and a change
+/// of propagation, which leaves a mount's flags as they are.
+///
+/// `mount(2)` reads no other flag of a call that binds or moves a tree, so such
+/// a mount runs what it holds whatever its flags say. A remount replaces the
+/// flags of the mount it names, which may be one the profile made `noexec`.
+fn runs_what_is_written(flags: MountFlags) -> Option<&'static str> {
+    let given = mechanism::raw_mount_flags(flags);
+    let holds = |flag: MountFlags| given & flag.bits() != 0;
+    match Arrival::of_raw(flags) {
+        Some(Arrival::Tree | Arrival::Overlay) => {
+            Some("the kernel reads no noexec flag of a raw bind or move; use bind or bind_ro")
+        }
+        Some(Arrival::Fresh) if holds(MountFlags::NOEXEC) || holds(MountFlags::RDONLY) => None,
+        Some(Arrival::Fresh) => Some("it is writable without MS_NOEXEC; add the flag"),
+        None if given & mechanism::MS_REMOUNT != 0 && !holds(MountFlags::NOEXEC) => {
+            Some("a remount without MS_NOEXEC takes the flag from the mount; add the flag")
+        }
+        None => None,
+    }
 }
 
 /// Refuses a size no tmpfs is held to: zero, which the kernel reads as no limit
@@ -237,9 +262,22 @@ pub(super) struct Lowering {
     /// order of their ops; the build creates each once the whole configuration
     /// has been accepted.
     pub(super) overlays: Vec<ResolvedOverlay>,
+    /// Whether each mount the command can write is made `noexec`, and one that
+    /// cannot be is refused; see
+    /// [`CageBuilder::noexec_writable`](crate::CageBuilder::noexec_writable).
+    noexec_writable: bool,
 }
 
 impl Lowering {
+    /// A profile with no op yet, whose writable mounts run no program where
+    /// `noexec_writable`.
+    pub(super) fn new(noexec_writable: bool) -> Lowering {
+        Lowering {
+            noexec_writable,
+            ..Lowering::default()
+        }
+    }
+
     fn push(&mut self, op: MountOp, label: String) {
         self.ops.push(op);
         self.labels.push(label);
@@ -288,6 +326,9 @@ impl Lowering {
     /// refuses one in a user namespace when the host /proc carries
     /// overmounts (a systemd binfmt_misc automount, for example). The bind
     /// carries those submounts along.
+    ///
+    /// It is `noexec` wherever a writable mount is, as a fresh instance always
+    /// is.
     pub(super) fn push_proc_bind(&mut self) -> Result<(), Error> {
         self.push(
             MountOp {
@@ -297,6 +338,7 @@ impl Lowering {
                     source: cstring(OsStr::new("/proc"))?,
                     target: rel_cstring(&["proc"])?,
                     read_only: false,
+                    noexec: self.noexec_writable,
                 },
             },
             "/proc".to_string(),
@@ -313,7 +355,9 @@ impl Lowering {
         // mount of its own: the kernel asks whether a device may be opened of
         // the mount the node is reached through, which is the bind, carrying
         // the host `/dev`'s flags. The tmpfs's own flags hold for what is made
-        // in the tmpfs itself, and nothing else.
+        // in the tmpfs itself, and nothing else. A device holds no program, so
+        // its bind keeps those flags under `noexec_writable` too: `noexec` would
+        // refuse only an executable mapping of `/dev/zero`, which is memory.
         self.push(
             MountOp {
                 dirs: dir_chain(&["dev"], DIR_MODE)?,
@@ -339,6 +383,7 @@ impl Lowering {
                         source: cstring(source.as_os_str())?,
                         target: rel_cstring(&["dev", device])?,
                         read_only: false,
+                        noexec: false,
                     },
                 },
                 format!("/dev/{device}"),
@@ -378,7 +423,7 @@ impl Lowering {
                 create_file: None,
                 action: MountAction::Tmpfs {
                     target: rel_cstring(&["dev", "shm"])?,
-                    fs: sticky_tmpfs(shm_size)?,
+                    fs: sticky_tmpfs(shm_size, self.noexec_writable)?,
                 },
             },
             "/dev/shm".to_string(),
@@ -394,7 +439,7 @@ impl Lowering {
                 create_file: None,
                 action: MountAction::Tmpfs {
                     target: rel_cstring(&["tmp"])?,
-                    fs: sticky_tmpfs(size)?,
+                    fs: sticky_tmpfs(size, self.noexec_writable)?,
                 },
             },
             "/tmp".to_string(),
@@ -437,6 +482,7 @@ impl Lowering {
                     source: cstring(source.as_os_str())?,
                     target: rel_cstring(&components)?,
                     read_only: bind.read_only,
+                    noexec: self.noexec_writable && !bind.read_only,
                 },
             },
             label,
@@ -463,6 +509,7 @@ impl Lowering {
                 action: MountAction::Overlay {
                     overlay: overlay.plan.clone(),
                     target: rel_cstring(&components)?,
+                    noexec: self.noexec_writable,
                 },
             },
             label,
@@ -477,6 +524,16 @@ impl Lowering {
             target: raw.target.clone(),
             flags: raw.flags,
         })?;
+        let flags = MountFlags::from_bits_retain(flags);
+        if self.noexec_writable
+            && let Some(reason) = runs_what_is_written(flags)
+        {
+            return Err(ConfigError::NoexecWritableRawMount {
+                target: raw.target.clone(),
+                reason,
+            }
+            .into());
+        }
         let source = match &raw.source {
             Some(path) => cstring(path.as_os_str())?,
             None => CString::default(),
@@ -497,7 +554,7 @@ impl Lowering {
                     source,
                     target: rel_cstring(&components)?,
                     fstype,
-                    flags: MountFlags::from_bits_retain(flags),
+                    flags,
                     data,
                 },
             },
@@ -666,6 +723,7 @@ impl Lowering {
                     source: cstring(source.as_os_str())?,
                     target: RESOLV_CONF_TARGET.to_owned(),
                     read_only: true,
+                    noexec: self.noexec_writable,
                 },
             },
             RESOLV_CONF.to_string(),

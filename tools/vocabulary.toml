@@ -19,7 +19,7 @@
 
 [[outside]]
 whose = "the kernel's, by the name its headers give it"
-names = ["EACCES", "MSG_NOSIGNAL", "PATH_MAX", "RENAME_NOREPLACE"]
+names = ["MSG_NOSIGNAL", "PATH_MAX", "RENAME_NOREPLACE"]
 
 [[outside]]
 whose = "the standard library's"

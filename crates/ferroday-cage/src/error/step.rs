@@ -216,8 +216,8 @@ wire_enum! {
         InstallProcessFilter = 75 => "installing the process filter",
         /// Install the mount filter, the seccomp filter a command carries where
         /// the sandbox's mounts rest on a name in a tree the command can write,
-        /// which keeps it in the mount namespace it was given. See
-        /// `CageBuilder::mount_filter`.
+        /// or where no writable mount runs a program, which keeps it in the mount
+        /// namespace it was given. See `CageBuilder::mount_filter`.
         InstallMountFilter = 76 => "installing the mount filter",
         /// Follow a mount target that a symbolic link leads into a procfs,
         /// which is refused: a procfs resolves such a link, `/proc/self` above
@@ -230,6 +230,14 @@ wire_enum! {
         /// the profile is mounted and the root itself once it is. See
         /// `CageBuilder::read_only_rootfs`.
         ReadOnlyRoot = 78 => "making the root read-only",
+        /// Make a bind or an overlay the command can write `noexec`, every mount
+        /// beneath it included. `ENOSYS` below Linux 5.12, which cannot. See
+        /// `CageBuilder::noexec_writable`.
+        NoexecMount = 79 => "making a writable mount noexec",
+        /// Install the memfd filter, the seccomp filter a command carries where
+        /// no writable mount runs a program, which refuses it an executable file
+        /// in memory. See `CageBuilder::noexec_writable`.
+        InstallMemfdFilter = 80 => "installing the memfd filter",
     }
 }
 

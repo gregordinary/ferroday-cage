@@ -2061,6 +2061,15 @@ pub ferroday_cage::ConfigError::NameserverInvalid::reason: &'static str
 pub ferroday_cage::ConfigError::NestedUsernsNeedsProcfs
 #[non_exhaustive] pub ferroday_cage::ConfigError::NestedUsernsProcfsReadOnly
 pub ferroday_cage::ConfigError::NestedUsernsProcfsReadOnly::target: std::path::PathBuf
+#[non_exhaustive] pub ferroday_cage::ConfigError::NoexecWritableAliased
+pub ferroday_cage::ConfigError::NoexecWritableAliased::path: std::path::PathBuf
+pub ferroday_cage::ConfigError::NoexecWritableAliased::run_at: std::path::PathBuf
+pub ferroday_cage::ConfigError::NoexecWritableAliased::written_at: std::path::PathBuf
+#[non_exhaustive] pub ferroday_cage::ConfigError::NoexecWritableContradiction
+pub ferroday_cage::ConfigError::NoexecWritableContradiction::setting: &'static str
+#[non_exhaustive] pub ferroday_cage::ConfigError::NoexecWritableRawMount
+pub ferroday_cage::ConfigError::NoexecWritableRawMount::reason: &'static str
+pub ferroday_cage::ConfigError::NoexecWritableRawMount::target: std::path::PathBuf
 #[non_exhaustive] pub ferroday_cage::ConfigError::OverlayDirUnowned
 pub ferroday_cage::ConfigError::OverlayDirUnowned::layer: ferroday_cage::OverlayLayer
 pub ferroday_cage::ConfigError::OverlayDirUnowned::path: std::path::PathBuf
@@ -2611,6 +2620,7 @@ impl core::panic::unwind_safe::RefUnwindSafe for ferroday_cage::ResolvedIdentity
 impl core::panic::unwind_safe::UnwindSafe for ferroday_cage::ResolvedIdentity
 #[non_exhaustive] pub enum ferroday_cage::ResolvedMount
 #[non_exhaustive] pub ferroday_cage::ResolvedMount::Bind
+pub ferroday_cage::ResolvedMount::Bind::noexec: bool
 pub ferroday_cage::ResolvedMount::Bind::read_only: bool
 pub ferroday_cage::ResolvedMount::Bind::source: std::path::PathBuf
 pub ferroday_cage::ResolvedMount::Bind::target: std::path::PathBuf
@@ -2624,6 +2634,7 @@ pub ferroday_cage::ResolvedMount::File::target: std::path::PathBuf
 pub ferroday_cage::ResolvedMount::Hide::target: std::path::PathBuf
 #[non_exhaustive] pub ferroday_cage::ResolvedMount::Overlay
 pub ferroday_cage::ResolvedMount::Overlay::lower: alloc::vec::Vec<std::path::PathBuf>
+pub ferroday_cage::ResolvedMount::Overlay::noexec: bool
 pub ferroday_cage::ResolvedMount::Overlay::target: std::path::PathBuf
 pub ferroday_cage::ResolvedMount::Overlay::upper: std::path::PathBuf
 pub ferroday_cage::ResolvedMount::Overlay::work: std::path::PathBuf
@@ -2821,6 +2832,7 @@ pub ferroday_cage::SetupStep::ForkInit = 23
 pub ferroday_cage::SetupStep::HandOverSeccompListener = 71
 pub ferroday_cage::SetupStep::HidePath = 65
 pub ferroday_cage::SetupStep::HoldReadOnlyName = 69
+pub ferroday_cage::SetupStep::InstallMemfdFilter = 80
 pub ferroday_cage::SetupStep::InstallMountFilter = 76
 pub ferroday_cage::SetupStep::InstallNetworkFilter = 58
 pub ferroday_cage::SetupStep::InstallProcessFilter = 75
@@ -2846,6 +2858,7 @@ pub ferroday_cage::SetupStep::NestedWriteGidMap = 49
 pub ferroday_cage::SetupStep::NestedWriteUidMap = 50
 pub ferroday_cage::SetupStep::NewProcessGroup = 61
 pub ferroday_cage::SetupStep::NewSession = 45
+pub ferroday_cage::SetupStep::NoexecMount = 79
 pub ferroday_cage::SetupStep::NosuidRootfs = 54
 pub ferroday_cage::SetupStep::OpenMountTarget = 11
 pub ferroday_cage::SetupStep::OpenSandboxProcfs = 52
@@ -2987,6 +3000,7 @@ pub fn ferroday_cage::CageBuilder::get_mount_tmp(&self) -> bool
 pub fn ferroday_cage::CageBuilder::get_mounts(&self) -> &[ferroday_cage::Mount]
 pub fn ferroday_cage::CageBuilder::get_nameservers(&self) -> &[core::net::ip_addr::IpAddr]
 pub fn ferroday_cage::CageBuilder::get_network(&self) -> ferroday_cage::Network
+pub fn ferroday_cage::CageBuilder::get_noexec_writable(&self) -> bool
 pub fn ferroday_cage::CageBuilder::get_overlay(&self) -> core::option::Option<&ferroday_cage::Overlay>
 pub fn ferroday_cage::CageBuilder::get_path_lookup(&self) -> bool
 pub fn ferroday_cage::CageBuilder::get_pid_namespace(&self) -> bool
@@ -3018,6 +3032,7 @@ pub fn ferroday_cage::CageBuilder::mount_tmp(self, bool) -> Self
 pub fn ferroday_cage::CageBuilder::mounts<I>(self, I) -> Self where I: core::iter::traits::collect::IntoIterator<Item = ferroday_cage::Mount>
 pub fn ferroday_cage::CageBuilder::nameservers(self, impl core::iter::traits::collect::IntoIterator<Item = core::net::ip_addr::IpAddr>) -> Self
 pub fn ferroday_cage::CageBuilder::network(self, ferroday_cage::Network) -> Self
+pub fn ferroday_cage::CageBuilder::noexec_writable(self, bool) -> Self
 pub fn ferroday_cage::CageBuilder::overlay(self, ferroday_cage::Overlay) -> Self
 pub fn ferroday_cage::CageBuilder::overlay_at(self, impl core::convert::AsRef<std::path::Path>, ferroday_cage::Overlay) -> Self
 pub fn ferroday_cage::CageBuilder::overlay_rootfs(self, impl core::convert::AsRef<std::path::Path>, impl core::convert::AsRef<std::path::Path>) -> Self
@@ -3737,6 +3752,7 @@ pub ferroday_cage::ResolvedInputs::env: alloc::vec::Vec<(std::ffi::os_str::OsStr
 pub ferroday_cage::ResolvedInputs::hardening: ferroday_cage::ResolvedHardening
 pub ferroday_cage::ResolvedInputs::hostname: std::ffi::os_str::OsString
 pub ferroday_cage::ResolvedInputs::identity: ferroday_cage::ResolvedIdentity
+pub ferroday_cage::ResolvedInputs::memfd_filter: core::option::Option<ferroday_cage::ResolvedMemfdFilter>
 pub ferroday_cage::ResolvedInputs::mount_filter: core::option::Option<ferroday_cage::ResolvedMountFilter>
 pub ferroday_cage::ResolvedInputs::mounts: alloc::vec::Vec<ferroday_cage::ResolvedMount>
 pub ferroday_cage::ResolvedInputs::network: ferroday_cage::Network
@@ -3788,6 +3804,27 @@ impl core::marker::Unpin for ferroday_cage::ResolvedMap
 impl core::marker::UnsafeUnpin for ferroday_cage::ResolvedMap
 impl core::panic::unwind_safe::RefUnwindSafe for ferroday_cage::ResolvedMap
 impl core::panic::unwind_safe::UnwindSafe for ferroday_cage::ResolvedMap
+#[non_exhaustive] pub struct ferroday_cage::ResolvedMemfdFilter
+pub ferroday_cage::ResolvedMemfdFilter::refusals: alloc::vec::Vec<ferroday_cage::ResolvedMemfdRefusal>
+impl core::marker::Freeze for ferroday_cage::ResolvedMemfdFilter
+impl core::marker::Send for ferroday_cage::ResolvedMemfdFilter
+impl core::marker::Sync for ferroday_cage::ResolvedMemfdFilter
+impl core::marker::Unpin for ferroday_cage::ResolvedMemfdFilter
+impl core::marker::UnsafeUnpin for ferroday_cage::ResolvedMemfdFilter
+impl core::panic::unwind_safe::RefUnwindSafe for ferroday_cage::ResolvedMemfdFilter
+impl core::panic::unwind_safe::UnwindSafe for ferroday_cage::ResolvedMemfdFilter
+#[non_exhaustive] pub struct ferroday_cage::ResolvedMemfdRefusal
+pub ferroday_cage::ResolvedMemfdRefusal::argument: u8
+pub ferroday_cage::ResolvedMemfdRefusal::errno: u16
+pub ferroday_cage::ResolvedMemfdRefusal::required: u32
+pub ferroday_cage::ResolvedMemfdRefusal::syscall: alloc::string::String
+impl core::marker::Freeze for ferroday_cage::ResolvedMemfdRefusal
+impl core::marker::Send for ferroday_cage::ResolvedMemfdRefusal
+impl core::marker::Sync for ferroday_cage::ResolvedMemfdRefusal
+impl core::marker::Unpin for ferroday_cage::ResolvedMemfdRefusal
+impl core::marker::UnsafeUnpin for ferroday_cage::ResolvedMemfdRefusal
+impl core::panic::unwind_safe::RefUnwindSafe for ferroday_cage::ResolvedMemfdRefusal
+impl core::panic::unwind_safe::UnwindSafe for ferroday_cage::ResolvedMemfdRefusal
 #[non_exhaustive] pub struct ferroday_cage::ResolvedMountFilter
 pub ferroday_cage::ResolvedMountFilter::refusals: alloc::vec::Vec<ferroday_cage::ResolvedMountRefusal>
 impl core::marker::Freeze for ferroday_cage::ResolvedMountFilter

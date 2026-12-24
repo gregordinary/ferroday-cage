@@ -189,6 +189,12 @@ pub(crate) enum MountAction {
         target: CString,
         /// Whether to remount the bind read-only.
         read_only: bool,
+        /// Whether to make the bind `noexec`, every mount beneath it included.
+        /// Under [`LaunchPlan::noexec_writable`], each bind of the caller's
+        /// that is not read-only, and the managed `/proc` and `resolv.conf`.
+        ///
+        /// [`LaunchPlan::noexec_writable`]: crate::mechanism::plan::LaunchPlan::noexec_writable
+        noexec: bool,
     },
     /// Perform a raw mount: everything but the target goes to the kernel
     /// verbatim.
@@ -248,6 +254,8 @@ pub(crate) enum MountAction {
         overlay: OverlayPlan,
         /// Rootfs-relative mount target.
         target: CString,
+        /// Whether to make the mount `noexec`.
+        noexec: bool,
     },
 }
 

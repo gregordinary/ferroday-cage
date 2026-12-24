@@ -139,15 +139,22 @@ impl CageBuilder {
         // bound directory that leads to an entry now must find one at launch;
         // every mount target the launch has to create in a layer of the
         // caller's is taken away once the sandbox is gone, since a file the
-        // sandbox creates only to mount over is not part of the root; and a
-        // mount that rests on a name the command can change keeps the command
+        // sandbox creates only to mount over is not part of the root; a
+        // directory the command can write through one mount and run programs of
+        // through another is refused where no writable mount is to run one; and
+        // a mount that rests on a name the command can change keeps the command
         // in its mount namespace.
         let landings = Landings::read(&lowering.ops, &root);
         refuse_own_entry_targets(&lowering.ops, &landings)?;
         require_found_hides(&mut lowering.ops, &landings);
         let managed_placeholders = created_file_targets(&lowering.ops, &landings);
-        let mount_filter =
-            self.get_mount_filter() && rests_on_a_name(&lowering.ops, &root, &landings);
+        if self.noexec_writable
+            && let Some(aliased) = landings.executable_alias(&lowering.ops)
+        {
+            return Err(aliased.into());
+        }
+        let mount_filter = self.get_mount_filter()
+            && (self.noexec_writable || rests_on_a_name(&lowering.ops, &root, &landings));
         if cgroup.is_some() {
             ensure_cgroup_kept(
                 &host_views(&root, &lowering.ops),
@@ -187,6 +194,7 @@ impl CageBuilder {
                 workdir,
                 ops: lowering.ops,
                 mount_filter,
+                noexec_writable: self.noexec_writable,
                 op_labels: lowering.labels,
                 managed_placeholders,
                 exec_label: command.exec_label,
@@ -205,7 +213,8 @@ impl CageBuilder {
     /// the host: a managed mount asked for with the profile declined, and
     /// nameservers with no `resolv.conf` to go in, more of them than are read,
     /// or one that names no server, a tmpfs's size with no tmpfs or that is no
-    /// size, and more mounts than a sandbox takes.
+    /// size, writable mounts that run no program beside a setting that leaves
+    /// one that does, and more mounts than a sandbox takes.
     fn check_contradictions(&self) -> Result<(), ConfigError> {
         // Opting out of the managed mounts while explicitly asking for one of
         // them is a contradiction. Refuse it rather than let either side win
@@ -246,6 +255,21 @@ impl CageBuilder {
                 return Err(ConfigError::TmpfsSizeContradiction { setting, toggle });
             }
             ensure_tmpfs_size(setting, size)?;
+        }
+        // A root the command can write runs what it writes there, and without the
+        // mount filter it mounts a filesystem that does. Only a root the
+        // configuration names is writable; the others are read-only as they are.
+        if self.noexec_writable {
+            let writable_root =
+                (self.rootfs.is_some() || self.overlay.is_some()) && !self.read_only_rootfs;
+            for (left_open, setting) in [
+                (writable_root, "read_only_rootfs"),
+                (self.mount_filter == Some(false), "mount_filter"),
+            ] {
+                if left_open {
+                    return Err(ConfigError::NoexecWritableContradiction { setting });
+                }
+            }
         }
         if self.mounts.len() > MAX_MOUNTS {
             return Err(ConfigError::TooManyMounts {
@@ -378,7 +402,7 @@ impl CageBuilder {
         // The managed profile, each mount resolved through `managed` so that
         // opting out of the profile as a whole suppresses every one of them —
         // including any added to this list in a later release.
-        let mut lowering = Lowering::default();
+        let mut lowering = Lowering::new(self.noexec_writable);
         if mount_proc {
             if self.pid_namespace {
                 lowering.push_proc_fresh()?;

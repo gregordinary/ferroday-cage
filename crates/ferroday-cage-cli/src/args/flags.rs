@@ -315,6 +315,21 @@ pub(super) const FLAGS: &[Flag] = &[
         ..Flag::DEFAULTS
     },
     Flag {
+        long: "--noexec-writable",
+        section: Section::Provisioning,
+        help: &[
+            "Run no program from a mount the command can write:",
+            "/tmp, /dev/shm, each --bind and each overlay at a",
+            "path. Needs --read-only-rootfs with --rootfs or an",
+            "overlay root, and Linux 5.12. A script still runs",
+            "where an interpreter reads it",
+        ],
+        take: Take::Bare(|options| {
+            options.noexec_writable = Some(true);
+        }),
+        ..Flag::DEFAULTS
+    },
+    Flag {
         long: "--reveal",
         section: Section::Provisioning,
         placeholder: "PATH",
@@ -2936,6 +2951,14 @@ pub(super) const FLAGS: &[Flag] = &[
         section: Section::Counterpart,
         take: Take::Bare(|options| {
             options.read_only_rootfs = Some(false);
+        }),
+        ..Flag::DEFAULTS
+    },
+    Flag {
+        long: "--no-noexec-writable",
+        section: Section::Counterpart,
+        take: Take::Bare(|options| {
+            options.noexec_writable = Some(false);
         }),
         ..Flag::DEFAULTS
     },

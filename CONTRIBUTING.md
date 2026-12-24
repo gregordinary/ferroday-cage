@@ -847,6 +847,7 @@ subjects, so search all of them before concluding that a question is not asked.
 | Is this path at or under a mount target the launch froze, and where beneath it? | `spec::covers`, and `spec::beneath` for the part of the path beneath the target |
 | Which earlier mount op does a path lie in, as the launch resolves it? | `mechanism::latest_cover`, the latest op whose mount covers the path of those a caller admits, before the fork and after |
 | What does the command reach at a path of the mount profile, with every link on it followed, and which mount is that in? | `spec::landing::Landings` at the build, over the root's tree, each bind's source, each overlay's merged view and what the profile itself makes, and `mechanism::postfork::child::reach`, `Profile::reach`, in the launch, which starts from the mount the path lies in and follows a link that leaves it. `provision::containment::real_path` names a directory that exists in one tree, and places nothing |
+| Could the command write a host directory through one mount and run a program from it through another? | `spec::landing::Landings::executable_alias` |
 | Freeze a sandbox path as a mount target, or name a frozen target as the sandbox path it is | `spec::target::sandbox_target`, and `spec::sandbox_path` back |
 | Is the managed `resolv.conf` wanted, or has a mount of the caller's claimed it, or the file its link leads to? | `CageBuilder::get_resolv_conf`, over `spec::lowering::claims_resolv_conf` and `lowering::claims_target` |
 | Give a sandbox a `resolv.conf` naming chosen nameservers, where it reads one | `CageBuilder::nameservers`, lowered by `Lowering::push_nameservers` |
@@ -862,12 +863,13 @@ subjects, so search all of them before concluding that a question is not asked.
 | --- | --- |
 | Which syscall number, or which errno, does a name spell for a seccomp policy? | `SeccompRules::syscall`, `SeccompRules::errno` |
 | Does a seccomp policy let no call of a syscall run, whatever its arguments? | `SeccompPolicy::never_runs` |
-| Write a classic-BPF seccomp program by hand, or install one | `mechanism::seccomp`, where every program the crate writes by hand is, the prologues a compiled policy carries among them: its `stmt` and `jump`, its `bpf` opcodes and offsets, its audit architectures, and `seccomp::install` |
+| Write a classic-BPF seccomp program by hand, or install one | `mechanism::seccomp`, where every program the crate writes by hand is, the prologues a compiled policy carries among them: its `stmt` and `jump`, `branch` and `call`, which take positions rather than distances, its `bpf` opcodes and offsets, its audit architectures, and `seccomp::install` |
 | Run a seccomp program over a syscall in a unit test | `mechanism::seccomp::eval` |
 | Would the kernel's verifier take this seccomp program? | `mechanism::seccomp::eval::accepted`, which `eval::answer` asks before it runs one |
 | Does a launch install the network filter, in which form, and what does the filter refuse? | `mechanism::seccomp::NetworkFilter::of`, and the form's `refusals`, which the launch and the provenance record both read |
 | Does a launch install the process filter, and what does it refuse? | `mechanism::seccomp::installs_process_filter` and `seccomp::PROCESS_FILTER_REFUSALS`, which the launch and the provenance record both read |
 | Does a launch install the mount filter, and what does it refuse? | `mechanism::seccomp::installs_mount_filter` and `seccomp::MOUNT_FILTER_REFUSALS`, which the launch and the provenance record both read |
+| Does a launch install the memfd filter, and what does it refuse? | `mechanism::seccomp::installs_memfd_filter` and `seccomp::MEMFD_FILTER_REFUSALS`, which the launch and the provenance record both read |
 | Which flags of `unshare` create no namespace? | `mechanism::seccomp::UNSHARE_NO_NAMESPACE`, which the mount filter and the curated seccomp roster both let the call run with |
 | What does a launch refuse its sandbox where the sandbox keeps the caller's session keyring? | `mechanism::seccomp::KEYRING_FILTER`, which the launch stage installs where the kernel refuses its keyring join |
 | Does a kernel at a Landlock ABI enforce this right or this scope? | `hardening::fs_enforced`, `hardening::net_enforced`, `hardening::scope_enforced`, which `host::landlock_enforces_fs`, `host::landlock_enforces_net` and `host::landlock_enforces_scope` ask of the running kernel |

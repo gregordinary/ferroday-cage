@@ -364,7 +364,14 @@ changes what a build produces:
   sandbox's mounts rest on a name in a tree the command can write, each by name,
   with the errno it answers and the flags it runs with where it runs with some. A
   build that makes a sandbox of its own fails under it. The key is absent where no
-  mount rests on a name, and where `mount_filter(false)` leaves the filter out.
+  mount rests on a name, and where `mount_filter(false)` leaves the filter out. It is
+  present wherever `memfd-filter` is.
+- **`memfd-filter`** — the syscall [the memfd
+  filter](how-the-sandbox-is-built.md#the-memfd-filter) refuses where [no writable
+  mount runs a program](how-the-sandbox-is-built.md#writable-mounts-that-run-nothing),
+  by name, with the flag it runs with, the argument that holds it, and the errno it
+  answers. A build that compiles a program and runs it fails under the setting. The
+  key is absent without it.
 - **`pid-namespace`** — whether the command runs under the sandbox's own init.
   Without one it sees the caller's processes, and its descendants can outlive
   it.

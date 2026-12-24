@@ -311,6 +311,7 @@ mod tests {
                 source: c"/etc/hostname".to_owned(),
                 target: c"etc/target".to_owned(),
                 read_only: true,
+                noexec: false,
             },
         }];
         let created_now = |path: &std::path::Path| {

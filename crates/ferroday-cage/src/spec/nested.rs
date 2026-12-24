@@ -230,6 +230,7 @@ fn procfs_op_target(op: &MountOp, needs_fresh: bool, writable: Writable) -> Opti
                 source,
                 target,
                 read_only,
+                ..
             },
             _,
         ) => (!needs_fresh

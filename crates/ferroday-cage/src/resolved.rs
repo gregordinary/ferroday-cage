@@ -188,13 +188,22 @@ namespace the sandbox creates, not what may later be plugged into it.
     pub process_filter: Option<ResolvedProcessFilter>,
     /// What the mount filter refuses, where the command carries it: wherever the
     /// sandbox's mounts rest on a name in a tree the command can write, unless
-    /// [`mount_filter(false)`](crate::CageBuilder::mount_filter) turned it off.
+    /// [`mount_filter(false)`](crate::CageBuilder::mount_filter) turned it off,
+    /// and wherever [`memfd_filter`](Self::memfd_filter) is.
     ///
     /// `None` where no mount rests on a name, where the filter is turned off,
     /// and for a restriction, which makes no mount. It is recorded for the
     /// reason [`network_filter`](Self::network_filter) is, and says whether a
     /// command can build a sandbox of its own.
     pub mount_filter: Option<ResolvedMountFilter>,
+    /// What the memfd filter refuses, where the command carries it: wherever
+    /// [`noexec_writable(true)`](crate::CageBuilder::noexec_writable) has no
+    /// writable mount run a program.
+    ///
+    /// `None` without that setting, and for a restriction, which makes no mount.
+    /// It is recorded for the reason [`network_filter`](Self::network_filter)
+    /// is, and says the setting is on: each mount states its own `noexec`.
+    pub memfd_filter: Option<ResolvedMemfdFilter>,
     /// Whether the command runs in a PID namespace of the sandbox's own, under
     /// the sandbox's init.
     ///
@@ -475,7 +484,8 @@ pub struct ResolvedProcessRefusal {
 }
 
 /// The seccomp filter a launch installs where the sandbox's mounts rest on a
-/// name in a tree the command can write, refusing the calls that change its
+/// name in a tree the command can write, or where no writable mount runs a
+/// program, refusing the calls that change its
 /// mounts, or create or enter another mount namespace, where the name is not
 /// held.
 ///
@@ -534,6 +544,48 @@ pub struct ResolvedPermittedFlags {
     /// Whether the call runs given no flag at all, which `setns` does not: a
     /// type of 0 names a namespace of any kind.
     pub none: bool,
+}
+
+/// The seccomp filter a launch installs where no writable mount runs a program,
+/// refusing the command an executable file in memory.
+///
+/// The guide's [memfd
+/// filter](https://gregordinary.github.io/ferroday-cage/how-the-sandbox-is-built.html#the-memfd-filter)
+/// chapter describes it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize),
+    serde(rename_all = "kebab-case")
+)]
+pub struct ResolvedMemfdFilter {
+    /// Each syscall the filter refuses, with the errno it answers in place of
+    /// running the call. Every other syscall the filter allows.
+    pub refusals: Vec<ResolvedMemfdRefusal>,
+}
+
+/// One syscall the memfd filter refuses unless it is given a flag, and the errno
+/// the command reads from it instead.
+///
+/// The refusal applies at every entry point the host's kernel presents that
+/// has the call.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize),
+    serde(rename_all = "kebab-case")
+)]
+pub struct ResolvedMemfdRefusal {
+    /// The syscall, by its name in the kernel's syscall table.
+    pub syscall: String,
+    /// The argument that holds the flags, by its position from 0.
+    pub argument: u8,
+    /// The flag the call runs with, and is refused without.
+    pub required: u32,
+    /// The errno the call answers with, as the kernel numbers it.
+    pub errno: u16,
 }
 
 /// One syscall a seccomp filter refuses, and the errno the command reads from
@@ -823,6 +875,10 @@ pub enum ResolvedMount {
         target: PathBuf,
         /// Whether the bind is remounted read-only.
         read_only: bool,
+        /// Whether the bind is `noexec`, so that nothing in it runs, whatever
+        /// flags its source has on the host. See
+        /// [`noexec_writable`](crate::CageBuilder::noexec_writable).
+        noexec: bool,
     },
     /// A mount whose parameters go to the kernel verbatim.
     ///
@@ -892,6 +948,9 @@ pub enum ResolvedMount {
         upper: PathBuf,
         /// The work directory beside the upper.
         work: PathBuf,
+        /// Whether the overlay is `noexec`, so that nothing in it runs. See
+        /// [`noexec_writable`](crate::CageBuilder::noexec_writable).
+        noexec: bool,
     },
 }
 
@@ -943,6 +1002,7 @@ impl ResolvedInputs {
             network_filter: project_network_filter(plan),
             process_filter: project_process_filter(plan),
             mount_filter: project_mount_filter(plan),
+            memfd_filter: project_memfd_filter(plan),
             pid_namespace: plan.pid_namespace,
             hostname: project_hostname(plan),
             streams: ResolvedStreams {
@@ -1051,6 +1111,22 @@ fn project_mount_filter(plan: &LaunchPlan) -> Option<ResolvedMountFilter> {
                     flags: permitted.flags,
                     none: permitted.none,
                 }),
+            })
+            .collect(),
+    })
+}
+
+/// Projects what the memfd filter refuses, or `None` where a launch of `plan`
+/// installs none.
+fn project_memfd_filter(plan: &LaunchPlan) -> Option<ResolvedMemfdFilter> {
+    seccomp::installs_memfd_filter(plan).then(|| ResolvedMemfdFilter {
+        refusals: seccomp::MEMFD_FILTER_REFUSALS
+            .iter()
+            .map(|refusal| ResolvedMemfdRefusal {
+                syscall: refusal.syscall.to_string(),
+                argument: refusal.argument,
+                required: refusal.required,
+                errno: refusal.errno,
             })
             .collect(),
     })
@@ -1191,10 +1267,12 @@ fn project_mount(action: &MountAction) -> ResolvedMount {
             source,
             target,
             read_only,
+            noexec,
         } => ResolvedMount::Bind {
             source: PathBuf::from(OsString::from_vec(source.as_bytes().to_vec())),
             target: sandbox_path(target),
             read_only: *read_only,
+            noexec: *noexec,
         },
         MountAction::Raw {
             source,
@@ -1237,11 +1315,16 @@ fn project_mount(action: &MountAction) -> ResolvedMount {
             target: sandbox_path(target),
             contents: String::from_utf8_lossy(contents).into_owned(),
         },
-        MountAction::Overlay { overlay, target } => ResolvedMount::Overlay {
+        MountAction::Overlay {
+            overlay,
+            target,
+            noexec,
+        } => ResolvedMount::Overlay {
             target: sandbox_path(target),
             lower: overlay.lower_paths(),
             upper: overlay.upper_path().to_path_buf(),
             work: overlay.work_path().to_path_buf(),
+            noexec: *noexec,
         },
     }
 }

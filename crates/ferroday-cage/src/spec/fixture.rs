@@ -158,6 +158,7 @@ pub(super) fn allocation() -> crate::ResolvedMap {
 pub(super) const EVERY_KEY_PROFILE: &str = r#"
 rootfs = "/srv/rootfs"
 read-only-rootfs = true
+noexec-writable = true
 command = "/bin/sh"
 args = ["-c", "true"]
 network = "host"
@@ -313,7 +314,7 @@ target = "/work/.git/hooks"
 
 /// The keys the profiles above render between them, in sorted order.
 #[cfg(all(feature = "serde", feature = "hardening"))]
-pub(super) const EXPECTED_PROFILE_KEYS: [&str; 116] = [
+pub(super) const EXPECTED_PROFILE_KEYS: [&str; 117] = [
     "args",
     "base-env",
     "cgroup",
@@ -395,6 +396,7 @@ pub(super) const EXPECTED_PROFILE_KEYS: [&str; 116] = [
     "mount[].work",
     "nameservers",
     "network",
+    "noexec-writable",
     "overlay",
     "overlay.lower",
     "overlay.upper",
