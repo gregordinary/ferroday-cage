@@ -283,6 +283,10 @@ fn a_profile_omitting_everything_is_the_default_builder() {
     assert!(builder.mount_tmp.is_none() && builder.managed_mounts.is_none());
     assert!(builder.get_mount_proc() && builder.get_mount_dev() && builder.get_mount_tmp());
     assert!(builder.get_managed_mounts() && builder.get_base_env());
+    assert_eq!(
+        (builder.get_tmp_size(), builder.get_shm_size()),
+        (None, None)
+    );
     assert!(builder.mount_filter.is_none() && builder.get_mount_filter());
     assert_eq!(builder.network, Network::Isolated);
     assert!(matches!(builder.stdin, Stdio::Inherit));
@@ -558,6 +562,8 @@ fn the_profile_key_set_is_pinned() {
         .mount_proc(false)
         .mount_dev(false)
         .mount_tmp(false)
+        .tmp_size(1 << 28)
+        .shm_size(1 << 26)
         .resolv_conf(false)
         .nameservers([IpAddr::from([10, 0, 2, 3])])
         .managed_mounts(true)
@@ -633,10 +639,12 @@ fn the_profile_key_set_is_pinned() {
             "rlimit",
             "rootfs",
             "run-as",
+            "shm-size",
             "stderr",
             "stdin",
             "stdout",
             "stop-with-caller",
+            "tmp-size",
             "workdir",
         ],
     );

@@ -746,6 +746,28 @@ rendered as text.
         /// What makes it no server.
         reason: &'static str,
     },
+    /// A size was given for a managed tmpfs that is turned off.
+    #[non_exhaustive]
+    TmpfsSizeContradiction {
+        /// The builder method naming the size:
+        /// [`tmp_size`](crate::CageBuilder::tmp_size) or
+        /// [`shm_size`](crate::CageBuilder::shm_size).
+        setting: &'static str,
+        /// The builder method that turned the mount off.
+        toggle: &'static str,
+    },
+    /// The size given for a managed tmpfs is one the kernel holds none to.
+    #[non_exhaustive]
+    TmpfsSizeInvalid {
+        /// The builder method naming the size:
+        /// [`tmp_size`](crate::CageBuilder::tmp_size) or
+        /// [`shm_size`](crate::CageBuilder::shm_size).
+        setting: &'static str,
+        /// The size as it was given, in bytes.
+        size: u64,
+        /// What makes it no limit.
+        reason: &'static str,
+    },
     /// A restriction's Landlock grant names a host path that could not be
     /// resolved.
     ///
@@ -1351,6 +1373,18 @@ impl fmt::Display for ConfigError {
             ConfigError::NameserverInvalid { nameserver, reason } => {
                 write!(f, "cannot name {nameserver} as a nameserver: {reason}")
             }
+            ConfigError::TmpfsSizeContradiction { setting, toggle } => write!(
+                f,
+                "{toggle}(false) declines the tmpfs {setting} gives a size; drop one of the two",
+            ),
+            ConfigError::TmpfsSizeInvalid {
+                setting,
+                size,
+                reason,
+            } => write!(
+                f,
+                "cannot hold a tmpfs to {size} bytes, as {setting} asks: {reason}"
+            ),
             ConfigError::NestedUsernsProcfsReadOnly { target } => write!(
                 f,
                 "the procfs at {target:?} is read-only, and the nested user namespace that locks \

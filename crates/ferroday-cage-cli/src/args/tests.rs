@@ -2966,6 +2966,14 @@ fn a_number_on_the_command_line_takes_no_leading_plus() {
             launch(&["--cgroup", "pids-max=+64"]),
         ),
         (
+            launch(&["--tmp-size", "4096"]),
+            launch(&["--tmp-size", "+4096"]),
+        ),
+        (
+            launch(&["--shm-size", "4096"]),
+            launch(&["--shm-size", "+4096"]),
+        ),
+        (
             bootstrap(&["--provision-debian", "x", "--debian-source-date-epoch", "5"]),
             bootstrap(&[
                 "--provision-debian",

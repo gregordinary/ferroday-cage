@@ -262,6 +262,11 @@ impl CageBuilder {
             mount_dev,
             mount_tmp,
             managed_mounts,
+            // Each bounds a tmpfs of the sandbox's own. One above the kernel's
+            // default reaches no more than the command's own memory does, which
+            // a cgroup limit bounds, and a consumer's own call replaces it.
+            tmp_size: _,
+            shm_size: _,
             resolv_conf: _,
             // Addresses written into a file of the launch's own, which maps
             // nothing of the host in.
@@ -654,6 +659,8 @@ managed-mounts = true
 mount-proc = true
 mount-dev = true
 mount-tmp = true
+tmp-size = 268435456
+shm-size = 67108864
 resolv-conf = false
 base-env = false
 path-lookup = true

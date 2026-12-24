@@ -45,6 +45,9 @@ pid-namespace = true        # default true
 mount-proc = true           # default true; see below before turning it off
 mount-dev = true            # default true
 mount-tmp = true            # default true
+tmp-size = 268435456        # bytes; default the kernel's own limit, half the
+                            # machine's memory
+shm-size = 67108864         # the same, for /dev/shm
 resolv-conf = true          # default true; binds the host resolv.conf with
                             # network = "host", or places the file below
 nameservers = ["10.0.2.3"]  # default none; the sandbox's resolv.conf names

@@ -2151,6 +2151,13 @@ pub ferroday_cage::ConfigError::SymlinkInHostRoot::target: std::path::PathBuf
 #[non_exhaustive] pub ferroday_cage::ConfigError::SymlinkTargetInvalid
 pub ferroday_cage::ConfigError::SymlinkTargetInvalid::path: std::path::PathBuf
 pub ferroday_cage::ConfigError::SymlinkTargetInvalid::target: std::path::PathBuf
+#[non_exhaustive] pub ferroday_cage::ConfigError::TmpfsSizeContradiction
+pub ferroday_cage::ConfigError::TmpfsSizeContradiction::setting: &'static str
+pub ferroday_cage::ConfigError::TmpfsSizeContradiction::toggle: &'static str
+#[non_exhaustive] pub ferroday_cage::ConfigError::TmpfsSizeInvalid
+pub ferroday_cage::ConfigError::TmpfsSizeInvalid::reason: &'static str
+pub ferroday_cage::ConfigError::TmpfsSizeInvalid::setting: &'static str
+pub ferroday_cage::ConfigError::TmpfsSizeInvalid::size: u64
 #[non_exhaustive] pub ferroday_cage::ConfigError::TooManyMounts
 pub ferroday_cage::ConfigError::TooManyMounts::count: usize
 pub ferroday_cage::ConfigError::TooManyMounts::max: usize
@@ -2987,10 +2994,12 @@ pub fn ferroday_cage::CageBuilder::get_reveal(&self) -> &[std::path::PathBuf]
 pub fn ferroday_cage::CageBuilder::get_rlimits(&self) -> impl core::iter::traits::iterator::Iterator<Item = (ferroday_cage::limits::Resource, ferroday_cage::limits::Limit, ferroday_cage::limits::Limit)>
 pub fn ferroday_cage::CageBuilder::get_rootfs(&self) -> core::option::Option<&std::path::Path>
 pub fn ferroday_cage::CageBuilder::get_run_as(&self) -> core::option::Option<&ferroday_cage::Identity>
+pub fn ferroday_cage::CageBuilder::get_shm_size(&self) -> core::option::Option<u64>
 pub fn ferroday_cage::CageBuilder::get_stderr(&self) -> &ferroday_cage::Stdio
 pub fn ferroday_cage::CageBuilder::get_stdin(&self) -> &ferroday_cage::Stdio
 pub fn ferroday_cage::CageBuilder::get_stdout(&self) -> &ferroday_cage::Stdio
 pub fn ferroday_cage::CageBuilder::get_stop_with_caller(&self) -> core::option::Option<bool>
+pub fn ferroday_cage::CageBuilder::get_tmp_size(&self) -> core::option::Option<u64>
 pub fn ferroday_cage::CageBuilder::hide(self, impl core::convert::AsRef<std::path::Path>) -> Self
 pub fn ferroday_cage::CageBuilder::host_rootfs(self) -> Self
 pub fn ferroday_cage::CageBuilder::hostname(self, impl core::convert::AsRef<std::ffi::os_str::OsStr>) -> Self
@@ -3018,11 +3027,13 @@ pub fn ferroday_cage::CageBuilder::reveal(self, impl core::convert::AsRef<std::p
 pub fn ferroday_cage::CageBuilder::rlimit(self, ferroday_cage::limits::Resource, impl core::convert::Into<ferroday_cage::limits::Limit>, impl core::convert::Into<ferroday_cage::limits::Limit>) -> Self
 pub fn ferroday_cage::CageBuilder::rootfs(self, impl core::convert::AsRef<std::path::Path>) -> Self
 pub fn ferroday_cage::CageBuilder::run_as(self, ferroday_cage::Identity) -> Self
+pub fn ferroday_cage::CageBuilder::shm_size(self, u64) -> Self
 pub fn ferroday_cage::CageBuilder::stderr(self, ferroday_cage::Stdio) -> Self
 pub fn ferroday_cage::CageBuilder::stdin(self, ferroday_cage::Stdio) -> Self
 pub fn ferroday_cage::CageBuilder::stdout(self, ferroday_cage::Stdio) -> Self
 pub fn ferroday_cage::CageBuilder::stop_with_caller(self, bool) -> Self
 pub fn ferroday_cage::CageBuilder::symlink(self, impl core::convert::AsRef<std::path::Path>, impl core::convert::AsRef<std::path::Path>) -> Self
+pub fn ferroday_cage::CageBuilder::tmp_size(self, u64) -> Self
 impl ferroday_cage::CageBuilder
 pub fn ferroday_cage::CageBuilder::build(self) -> core::result::Result<ferroday_cage::Cage, ferroday_cage::Error>
 impl ferroday_cage::CageBuilder

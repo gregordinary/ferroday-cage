@@ -25,8 +25,21 @@ consumer upgrading can skip it.
 
 ## [Unreleased]
 
+### Added
+
+- `CageBuilder::tmp_size` and `CageBuilder::shm_size` hold the managed `/tmp`
+  and `/dev/shm` to a size in bytes, and to a number of entries that follows from
+  it, with the profile keys `tmp-size` and `shm-size` and `fcage`'s `--tmp-size`
+  and `--shm-size`. `build` refuses a size the kernel would not hold the mount
+  to, with `ConfigError::TmpfsSizeInvalid`, and one for a mount the profile
+  declines, with `ConfigError::TmpfsSizeContradiction`.
+
 ### Changed
 
+- **Breaking.** The managed `/dev` is `noexec`, and holds a mebibyte and 1,024
+  entries at most. A command that keeps a program or data there finds that it
+  does not run, or that the write fails with `ENOSPC`; `/tmp` and `/dev/shm` take
+  both.
 - The guide's "Installing dependencies" says that pnpm, Yarn and Bun have no
   profile, and why `install-npm.toml` does not stand in for one.
 

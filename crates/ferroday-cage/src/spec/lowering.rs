@@ -20,7 +20,8 @@ use super::target::{
 use crate::command::{cstring, embedded_nul};
 use crate::error::{ConfigError, Error};
 use crate::mechanism::{
-    self, Arrival, FreshFs, FsParam, MountAction, MountDir, MountOp, RootPlan, latest_cover,
+    self, Arrival, FreshFs, FsParam, MountAction, MountDir, MountOp, RootPlan, TmpfsLimits,
+    latest_cover,
 };
 use crate::path;
 
@@ -120,20 +121,79 @@ fn claims_target(mount: &Mount, file: &CStr) -> bool {
 const STICKY_DIR_MODE: RawMode = 0o1777;
 
 /// The managed `/dev`: a tmpfs whose root has an ordinary directory's mode,
-/// `nosuid` and `nodev`; see [`Lowering::push_dev`].
+/// `nosuid`, `nodev` and `noexec`; see [`Lowering::push_dev`].
+///
+/// It holds mount points and links alone. Its limits leave a program that puts
+/// a small file or a node of its own there room to, and bound what is written
+/// there by one that takes it for a place to keep data.
 const DEV_TMPFS: FreshFs = FreshFs {
     fstype: c"tmpfs",
-    params: &[FsParam::String(c"mode", c"0755")],
-    attributes: MountAttrFlags::MOUNT_ATTR_NOSUID.union(MountAttrFlags::MOUNT_ATTR_NODEV),
+    params: &[
+        FsParam::String(c"mode", c"0755"),
+        FsParam::String(c"size", c"1048576"),
+        FsParam::String(c"nr_inodes", c"1024"),
+    ],
+    limits: None,
+    attributes: MountAttrFlags::MOUNT_ATTR_NOSUID
+        .union(MountAttrFlags::MOUNT_ATTR_NODEV)
+        .union(MountAttrFlags::MOUNT_ATTR_NOEXEC),
 };
 
 /// The managed `/tmp` and `/dev/shm`: a world-writable sticky tmpfs, `nosuid`
-/// and `nodev`.
+/// and `nodev`, which [`sticky_tmpfs`] gives the size the caller chose.
 const STICKY_TMPFS: FreshFs = FreshFs {
     fstype: c"tmpfs",
     params: &[FsParam::String(c"mode", c"1777")],
+    limits: None,
     attributes: MountAttrFlags::MOUNT_ATTR_NOSUID.union(MountAttrFlags::MOUNT_ATTR_NODEV),
 };
+
+/// The entries a sized tmpfs may hold beyond one for each 4 KiB of its size, so
+/// that a small one still holds a tree of directories and links.
+const SPARE_INODES: u64 = 1024;
+
+/// [`STICKY_TMPFS`], held to `size` bytes where the caller chose a size, which
+/// [`ensure_tmpfs_size`] has accepted.
+///
+/// tmpfs bounds the entries it holds apart from their bytes, at half the
+/// machine's pages unless told, so a size alone would leave empty files to fill
+/// the kernel's memory. A file with content takes a page at least. Trees of
+/// source and of packages hold a quarter to a half as many entries as pages, so
+/// one entry for each 4 KiB is never what stops one.
+fn sticky_tmpfs(size: Option<u64>) -> Result<FreshFs, Error> {
+    // More entries than this is a value the kernel refuses.
+    let most = usize::MAX as u64 / 1024;
+    let decimal = |value: u64| cstring(OsStr::new(&value.to_string()));
+    let limits = size
+        .map(|size| {
+            Ok::<_, Error>(TmpfsLimits {
+                size: decimal(size)?,
+                inodes: decimal((size.div_ceil(4096) + SPARE_INODES).min(most))?,
+            })
+        })
+        .transpose()?;
+    Ok(FreshFs {
+        limits,
+        ..STICKY_TMPFS
+    })
+}
+
+/// Refuses a size no tmpfs is held to: zero, which the kernel reads as no limit
+/// at all, and one whose pages the kernel cannot count, which can round to it.
+pub(super) fn ensure_tmpfs_size(setting: &'static str, size: u64) -> Result<(), ConfigError> {
+    let reason = if size == 0 {
+        "the kernel reads a size of zero as no limit"
+    } else if size > i64::MAX as u64 || usize::try_from(size.div_ceil(4096)).is_err() {
+        "it is more than the kernel can hold a tmpfs to"
+    } else {
+        return Ok(());
+    };
+    Err(ConfigError::TmpfsSizeInvalid {
+        setting,
+        size,
+        reason,
+    })
+}
 
 /// The managed `/dev/pts`: a devpts instance of the sandbox's own, `nosuid`
 /// and `noexec`.
@@ -147,6 +207,7 @@ const DEVPTS: FreshFs = FreshFs {
         FsParam::String(c"ptmxmode", c"0666"),
         FsParam::String(c"mode", c"0620"),
     ],
+    limits: None,
     attributes: MountAttrFlags::MOUNT_ATTR_NOSUID.union(MountAttrFlags::MOUNT_ATTR_NOEXEC),
 };
 
@@ -243,14 +304,16 @@ impl Lowering {
         Ok(())
     }
 
-    pub(super) fn push_dev(&mut self) -> Result<(), Error> {
-        // The /dev tmpfs is `nosuid` and `nodev`. The device nodes are bound
+    /// The minimal `/dev`, its `/dev/shm` held to `shm_size` bytes where the
+    /// caller chose a size.
+    pub(super) fn push_dev(&mut self, shm_size: Option<u64>) -> Result<(), Error> {
+        // The /dev tmpfs is `nosuid`, `nodev` and `noexec`. The device nodes are bound
         // from the host rather than made (`mknod` of a device is refused to an
         // unprivileged process, in a user namespace too), and each bind is a
         // mount of its own: the kernel asks whether a device may be opened of
         // the mount the node is reached through, which is the bind, carrying
-        // the host `/dev`'s flags. `nodev` on the tmpfs refuses a node made in
-        // the tmpfs itself, and nothing else.
+        // the host `/dev`'s flags. The tmpfs's own flags hold for what is made
+        // in the tmpfs itself, and nothing else.
         self.push(
             MountOp {
                 dirs: dir_chain(&["dev"], DIR_MODE)?,
@@ -315,7 +378,7 @@ impl Lowering {
                 create_file: None,
                 action: MountAction::Tmpfs {
                     target: rel_cstring(&["dev", "shm"])?,
-                    fs: STICKY_TMPFS,
+                    fs: sticky_tmpfs(shm_size)?,
                 },
             },
             "/dev/shm".to_string(),
@@ -323,14 +386,15 @@ impl Lowering {
         Ok(())
     }
 
-    pub(super) fn push_tmp(&mut self) -> Result<(), Error> {
+    /// The managed `/tmp`, held to `size` bytes where the caller chose a size.
+    pub(super) fn push_tmp(&mut self, size: Option<u64>) -> Result<(), Error> {
         self.push(
             MountOp {
                 dirs: dir_chain(&["tmp"], STICKY_DIR_MODE)?,
                 create_file: None,
                 action: MountAction::Tmpfs {
                     target: rel_cstring(&["tmp"])?,
-                    fs: STICKY_TMPFS,
+                    fs: sticky_tmpfs(size)?,
                 },
             },
             "/tmp".to_string(),

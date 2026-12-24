@@ -26,7 +26,7 @@ use super::stack::fd_path;
 use crate::error::SetupStep;
 use crate::mechanism::bounds::LINK_BUF;
 use crate::mechanism::overlay::{OverlayLayers, mount_overlay};
-use crate::mechanism::{FreshFs, FsParam, OverlayPlan};
+use crate::mechanism::{FreshFs, FsParam, OverlayPlan, TmpfsLimits};
 use crate::provision::containment;
 
 /// Mounts the filesystem instance `fs` describes onto the directory `target`
@@ -373,6 +373,7 @@ pub(in crate::mechanism) fn empty_tmpfs(
     fresh_mount(&FreshFs {
         fstype: c"tmpfs",
         params: &[FsParam::String(c"mode", c"0755")],
+        limits: None,
         attributes,
     })
 }
@@ -395,6 +396,9 @@ pub(in crate::mechanism) fn fresh_mount(fs: &FreshFs) -> Result<OwnedFd, Errno> 
             FsParam::Flag(key) => mount::fsconfig_set_flag(&context, key)?,
             FsParam::String(key, value) => mount::fsconfig_set_string(&context, key, value)?,
         }
+    }
+    for (key, value) in fs.limits.iter().flat_map(TmpfsLimits::params) {
+        mount::fsconfig_set_string(&context, key, value)?;
     }
     mount::fsconfig_create(&context)?;
     mount::fsmount(

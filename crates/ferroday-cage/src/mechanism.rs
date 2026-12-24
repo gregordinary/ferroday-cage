@@ -161,7 +161,8 @@ pub use plan::SockFilter;
 pub(crate) use plan::{
     Arrival, Confinement, FreshFs, FsParam, IdentityPlan, JoinTarget, LaunchPlan, MS_REMOUNT,
     ManagedPlaceholders, ManagedTarget, MountAction, MountDir, MountOp, NestedMap, NestedPlan,
-    OverlayPlan, PresentPlan, RlimitPlan, RootPlan, RunAsPlan, StdioPlan, raw_mount_flags,
+    OverlayPlan, PresentPlan, RlimitPlan, RootPlan, RunAsPlan, StdioPlan, TmpfsLimits,
+    raw_mount_flags,
 };
 #[cfg(feature = "hardening")]
 pub(crate) use plan::{

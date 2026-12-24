@@ -892,6 +892,7 @@ mod tests {
                 fs: FreshFs {
                     fstype: c"tmpfs",
                     params: &[],
+                    limits: None,
                     attributes: mount::MountAttrFlags::empty(),
                 },
             }),
@@ -1365,6 +1366,7 @@ mod tests {
             fs: FreshFs {
                 fstype: c"tmpfs",
                 params: &[],
+                limits: None,
                 attributes: mount::MountAttrFlags::empty(),
             },
         })];

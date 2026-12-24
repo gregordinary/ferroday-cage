@@ -12,7 +12,9 @@ use rustix::thread::UnshareFlags;
 
 use super::host_root::{HOST_ROOT_HIDDEN, HOST_ROOT_REPLACED, settle_host_root_targets};
 use super::landing::Landings;
-use super::lowering::{Lowering, refuse_own_entry_targets, require_found_hides, rests_on_a_name};
+use super::lowering::{
+    Lowering, ensure_tmpfs_size, refuse_own_entry_targets, require_found_hides, rests_on_a_name,
+};
 use super::mount::{Hide, Mount};
 use super::nested::build_nested_plan;
 use super::network::Network;
@@ -202,7 +204,8 @@ impl CageBuilder {
     /// Refuses a configuration that contradicts itself, reading nothing from
     /// the host: a managed mount asked for with the profile declined, and
     /// nameservers with no `resolv.conf` to go in, more of them than are read,
-    /// or one that names no server, and more mounts than a sandbox takes.
+    /// or one that names no server, a tmpfs's size with no tmpfs or that is no
+    /// size, and more mounts than a sandbox takes.
     fn check_contradictions(&self) -> Result<(), ConfigError> {
         // Opting out of the managed mounts while explicitly asking for one of
         // them is a contradiction. Refuse it rather than let either side win
@@ -219,6 +222,8 @@ impl CageBuilder {
                     (!self.nameservers.is_empty()).then_some(true),
                     "nameservers",
                 ),
+                (self.tmp_size.map(|_| true), "tmp_size"),
+                (self.shm_size.map(|_| true), "shm_size"),
             ] {
                 if toggle == Some(true) {
                     return Err(ConfigError::ManagedMountsContradiction { toggle: name });
@@ -229,6 +234,18 @@ impl CageBuilder {
         // declined, and the servers for it named.
         if self.resolv_conf == Some(false) && !self.nameservers.is_empty() {
             return Err(ConfigError::ResolvConfContradiction);
+        }
+        // A size for a tmpfs the profile does not mount, or one that would not
+        // hold it.
+        for (size, setting, mounted, toggle) in [
+            (self.tmp_size, "tmp_size", self.mount_tmp, "mount_tmp"),
+            (self.shm_size, "shm_size", self.mount_dev, "mount_dev"),
+        ] {
+            let Some(size) = size else { continue };
+            if mounted == Some(false) {
+                return Err(ConfigError::TmpfsSizeContradiction { setting, toggle });
+            }
+            ensure_tmpfs_size(setting, size)?;
         }
         if self.mounts.len() > MAX_MOUNTS {
             return Err(ConfigError::TooManyMounts {
@@ -370,10 +387,10 @@ impl CageBuilder {
             }
         }
         if mount_dev {
-            lowering.push_dev()?;
+            lowering.push_dev(self.shm_size)?;
         }
         if mount_tmp {
-            lowering.push_tmp()?;
+            lowering.push_tmp(self.tmp_size)?;
         }
         self.hide_host_root_defaults(&mut lowering, [mount_proc, mount_dev, mount_tmp])?;
         // The caller's mounts in declaration order, every kind in one pass.

@@ -342,12 +342,41 @@ fn dev_is_assembled() {
         test -L /dev/fd && test -L /dev/ptmx && \
         test -c /dev/pts/ptmx && \
         test -d /dev/shm && touch /dev/shm/scribble && \
-        grep -q ' /dev tmpfs rw,nosuid,nodev' /proc/mounts";
+        grep -q ' /dev tmpfs rw,nosuid,nodev,noexec' /proc/mounts";
     let status = run_sh(rootfs, script);
     assert!(
         status.success(),
-        "expected the minimal /dev profile, its tmpfs nosuid and nodev",
+        "expected the minimal /dev profile, its tmpfs nosuid, nodev and noexec",
     );
+}
+
+#[test]
+fn a_program_written_to_dev_does_not_run() {
+    let Some(rootfs) = common::fixture_rootfs() else {
+        return;
+    };
+    // The same file runs from `/tmp`, so it is `/dev` that refuses it: 126 is
+    // the shell's status for a file it found and could not run.
+    let script = "\
+        printf '#!/bin/sh\\nexit 7\\n' > /tmp/program && chmod 755 /tmp/program && \
+        cp -p /tmp/program /dev/program || exit 1; \
+        /tmp/program; [ $? = 7 ] || exit 2; \
+        /dev/program 2>/dev/null; [ $? = 126 ] || exit 3";
+    let status = run_sh(rootfs, script);
+    assert!(status.success(), "a program ran from /dev: {status:?}");
+}
+
+#[test]
+fn the_managed_dev_holds_little() {
+    let Some(rootfs) = common::fixture_rootfs() else {
+        return;
+    };
+    // `/dev/shm` is a mount of its own, and is not held with it.
+    let script = "\
+        head -c 2097152 /dev/zero > /dev/shm/data || exit 1; \
+        ! head -c 2097152 /dev/zero > /dev/data || exit 2";
+    let status = run_sh(rootfs, script);
+    assert!(status.success(), "/dev is not held: {status:?}");
 }
 
 #[test]
@@ -360,6 +389,50 @@ fn tmp_is_a_fresh_writable_tmpfs() {
         [ -z \"$(ls -A /tmp)\" ] && touch /tmp/scribble";
     let status = run_sh(rootfs, script);
     assert!(status.success(), "expected an empty tmpfs at /tmp");
+}
+
+#[test]
+fn a_sized_tmpfs_holds_its_size_and_no_more() {
+    let Some(rootfs) = common::fixture_rootfs() else {
+        return;
+    };
+    for at in ["/tmp", "/dev/shm"] {
+        let sized = |bytes| {
+            let builder = Cage::builder().rootfs(rootfs);
+            if at == "/tmp" {
+                builder.tmp_size(bytes)
+            } else {
+                builder.shm_size(bytes)
+            }
+        };
+        let run = |builder: ferroday_cage::CageBuilder, script: &str| {
+            builder
+                .command("/bin/sh")
+                .args(["-c", script, "sh", at])
+                .build()
+                .expect("a valid sandbox configuration")
+                .run()
+                .expect("the sandbox launches")
+        };
+        // The size itself fits, and a byte past it does not.
+        let status = run(
+            sized(1 << 20),
+            "head -c 1048576 /dev/zero > \"$1/full\" || exit 1; \
+             ! head -c 1 /dev/zero > \"$1/more\" || exit 2",
+        );
+        assert!(status.success(), "the size does not hold {at}: {status:?}");
+        // Files with nothing in them take none of the size, and are held too.
+        let status = run(
+            sized(4096),
+            "made=0; \
+             while [ $made -lt 4096 ] && true > \"$1/$made\"; do made=$((made + 1)); done; \
+             [ $made -ge 1000 ] || exit 1; [ $made -lt 1100 ] || exit 2",
+        );
+        assert!(
+            status.success(),
+            "empty files are not held in {at}: {status:?}"
+        );
+    }
 }
 
 #[test]

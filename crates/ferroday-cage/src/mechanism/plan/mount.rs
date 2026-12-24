@@ -71,15 +71,36 @@ pub(crate) struct MountDir {
 /// nothing resolves a path to place it, and the launch holds a descriptor of
 /// the mount itself; see `child::fresh_mount`. Each one the launch makes is a
 /// constant: the managed profile's, the launch's own tmpfs, and the procfs a
-/// probe mounts as a launch does.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// probe mounts as a launch does. The limits of a tmpfs whose size the caller
+/// chose are the one part that is not.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct FreshFs {
     /// The filesystem type.
     pub(crate) fstype: &'static CStr,
     /// The parameters, in the order they are set.
     pub(crate) params: &'static [FsParam],
+    /// What a tmpfs may hold, where the caller chose it; `None` leaves the
+    /// kernel's default, or what `params` states.
+    pub(crate) limits: Option<TmpfsLimits>,
     /// The attributes of the mount.
     pub(crate) attributes: MountAttrFlags,
+}
+
+/// What a tmpfs may hold, each a parameter's value in decimal, composed by the
+/// build so that the launch formats nothing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct TmpfsLimits {
+    /// `size`: the bytes its files may take.
+    pub(crate) size: CString,
+    /// `nr_inodes`: the entries it may hold.
+    pub(crate) inodes: CString,
+}
+
+impl TmpfsLimits {
+    /// The parameters, by the key each is set under.
+    pub(crate) fn params(&self) -> [(&'static CStr, &CStr); 2] {
+        [(c"size", &self.size), (c"nr_inodes", &self.inodes)]
+    }
 }
 
 /// One parameter `fsconfig` sets on a filesystem context.
@@ -119,21 +140,18 @@ impl FreshFs {
     /// mount states them: comma-separated, a flag by its name and a value as
     /// `key=value`.
     pub(crate) fn data(&self) -> String {
-        let mut data = String::new();
-        for param in self.params {
-            if !data.is_empty() {
-                data.push(',');
-            }
-            match param {
-                FsParam::Flag(key) => data.push_str(&key.to_string_lossy()),
-                FsParam::String(key, value) => {
-                    data.push_str(&key.to_string_lossy());
-                    data.push('=');
-                    data.push_str(&value.to_string_lossy());
-                }
-            }
-        }
-        data
+        let value = |key: &CStr, value: &CStr| {
+            format!("{}={}", key.to_string_lossy(), value.to_string_lossy())
+        };
+        let params = self.params.iter().map(|param| match param {
+            FsParam::Flag(key) => key.to_string_lossy().into_owned(),
+            FsParam::String(key, given) => value(key, given),
+        });
+        let limits = self.limits.iter().flat_map(TmpfsLimits::params);
+        params
+            .chain(limits.map(|(key, given)| value(key, given)))
+            .collect::<Vec<_>>()
+            .join(",")
     }
 }
 

@@ -123,6 +123,14 @@ name = "mount_tmp"
 flags = ["--tmp", "--no-tmp"]
 
 [[builder.setting]]
+name = "tmp_size"
+flags = ["--tmp-size"]
+
+[[builder.setting]]
+name = "shm_size"
+flags = ["--shm-size"]
+
+[[builder.setting]]
 name = "resolv_conf"
 flags = ["--resolv-conf", "--no-resolv-conf"]
 

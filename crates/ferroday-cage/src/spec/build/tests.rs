@@ -667,17 +667,18 @@ fn the_managed_filesystems_are_reported_as_mount_states_them() {
             .cloned()
             .unwrap_or_else(|| panic!("no mount at {at}: {mounts:?}"))
     };
-    // MS_NOSUID | MS_NODEV, for each tmpfs.
-    for (at, data) in [
-        ("/dev", "mode=0755"),
-        ("/dev/shm", "mode=1777"),
-        ("/tmp", "mode=1777"),
+    // MS_NOSUID | MS_NODEV for each tmpfs, and MS_NOEXEC for the one that
+    // holds mount points and links alone.
+    for (at, flags, data) in [
+        ("/dev", 0xe, "mode=0755,size=1048576,nr_inodes=1024"),
+        ("/dev/shm", 0x6, "mode=1777"),
+        ("/tmp", 0x6, "mode=1777"),
     ] {
         assert_eq!(
             fresh(at),
             crate::ResolvedMount::Tmpfs {
                 target: PathBuf::from(at),
-                flags: 0x6,
+                flags,
                 data: data.to_string(),
             },
         );
@@ -689,6 +690,103 @@ fn the_managed_filesystems_are_reported_as_mount_states_them() {
             data: "newinstance,ptmxmode=0666,mode=0620".to_string(),
         },
     );
+}
+
+/// The data string the build states for the tmpfs at `at`.
+fn tmpfs_data(builder: CageBuilder, at: &str) -> String {
+    let mounts = builder.build().unwrap().resolved_inputs().mounts;
+    mounts
+        .into_iter()
+        .find_map(|mount| match mount {
+            crate::ResolvedMount::Tmpfs { target, data, .. } if target == Path::new(at) => {
+                Some(data)
+            }
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("no tmpfs at {at}"))
+}
+
+#[test]
+fn a_size_holds_the_managed_tmpfs_it_names_and_no_other() {
+    let sized = sh_in("/tmp").tmp_size(1 << 20);
+    // 256 pages of content, and 1,024 entries more.
+    assert_eq!(
+        tmpfs_data(sized.clone(), "/tmp"),
+        "mode=1777,size=1048576,nr_inodes=1280",
+    );
+    assert_eq!(tmpfs_data(sized, "/dev/shm"), "mode=1777");
+
+    let sized = sh_in("/tmp").shm_size(4097);
+    // Two pages hold 4,097 bytes.
+    assert_eq!(
+        tmpfs_data(sized.clone(), "/dev/shm"),
+        "mode=1777,size=4097,nr_inodes=1026",
+    );
+    assert_eq!(tmpfs_data(sized, "/tmp"), "mode=1777");
+}
+
+#[test]
+fn a_size_no_tmpfs_is_held_to_is_refused() {
+    let largest = i64::MAX as u64;
+    for size in [0, largest + 1, u64::MAX] {
+        for (builder, name) in [
+            (sh_in("/tmp").tmp_size(size), "tmp_size"),
+            (sh_in("/tmp").shm_size(size), "shm_size"),
+        ] {
+            match builder.build().unwrap_err() {
+                Error::Config(ConfigError::TmpfsSizeInvalid {
+                    setting,
+                    size: refused,
+                    ..
+                }) => assert_eq!((setting, refused), (name, size)),
+                other => panic!("unexpected error: {other}"),
+            }
+        }
+    }
+    // The largest a target whose pages it can count takes, its entries held to
+    // the most the kernel reads.
+    if cfg!(target_pointer_width = "64") {
+        assert_eq!(
+            tmpfs_data(sh_in("/tmp").tmp_size(largest), "/tmp"),
+            format!(
+                "mode=1777,size={largest},nr_inodes={}",
+                (1_u64 << 51) + 1024
+            ),
+        );
+    }
+}
+
+#[test]
+fn a_size_for_a_tmpfs_that_is_not_mounted_is_refused() {
+    for (builder, expected) in [
+        (
+            sh_in("/tmp").mount_tmp(false).tmp_size(4096),
+            ("tmp_size", "mount_tmp"),
+        ),
+        (
+            sh_in("/tmp").mount_dev(false).shm_size(4096),
+            ("shm_size", "mount_dev"),
+        ),
+    ] {
+        match builder.build().unwrap_err() {
+            Error::Config(ConfigError::TmpfsSizeContradiction { setting, toggle }) => {
+                assert_eq!((setting, toggle), expected);
+            }
+            other => panic!("unexpected error: {other}"),
+        }
+    }
+    // Declining the whole profile contradicts it as the other settings do.
+    for (builder, expected) in [
+        (sh_in("/tmp").tmp_size(4096), "tmp_size"),
+        (sh_in("/tmp").shm_size(4096), "shm_size"),
+    ] {
+        match builder.managed_mounts(false).build().unwrap_err() {
+            Error::Config(ConfigError::ManagedMountsContradiction { toggle }) => {
+                assert_eq!(toggle, expected);
+            }
+            other => panic!("unexpected error: {other}"),
+        }
+    }
 }
 
 /// Whether the build of `builder` settles on the mount filter.
@@ -3752,6 +3850,16 @@ fn a_configuration_with_several_faults_reports_the_one_build_checks_first() {
             "nameservers for a resolv.conf that is declined",
             Box::new(|builder| builder.resolv_conf(false).nameservers(servers())),
             |err| matches!(err, ConfigError::ResolvConfContradiction),
+        ),
+        (
+            "a size for a /tmp that is declined",
+            Box::new(|builder| builder.mount_tmp(false)),
+            |err| matches!(err, ConfigError::TmpfsSizeContradiction { .. }),
+        ),
+        (
+            "a size that is no size",
+            Box::new(|builder| builder.tmp_size(0)),
+            |err| matches!(err, ConfigError::TmpfsSizeInvalid { size: 0, .. }),
         ),
         (
             "more nameservers than are read",

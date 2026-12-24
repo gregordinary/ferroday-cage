@@ -726,6 +726,7 @@ mod tests {
             fs: FreshFs {
                 fstype: c"tmpfs",
                 params: &[],
+                limits: None,
                 attributes: rustix::mount::MountAttrFlags::empty(),
             },
         })

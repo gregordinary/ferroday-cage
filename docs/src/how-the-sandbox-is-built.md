@@ -593,7 +593,8 @@ can be disabled:
   character devices is denied in an unprivileged user namespace — together
   with the `stdin`, `stdout`, `stderr`, `fd`, and `ptmx` symlinks, a fresh
   `devpts` instance on `/dev/pts`, and a tmpfs on `/dev/shm`. The `/dev`
-  tmpfs is `nosuid` and `nodev`. Each device node is a bind of its own, and
+  tmpfs is `nosuid`, `nodev` and `noexec`, and holds a mebibyte and 1,024
+  entries at most. Each device node is a bind of its own, and
   the kernel decides whether a node may be opened by the mount it is reached
   through, so the bound nodes work while a node made in the tmpfs itself
   would not. The bound nodes are the host's own, not fresh nodes the sandbox
@@ -606,6 +607,13 @@ can be disabled:
   [A terminal of the sandbox's own](terminal.md) for the posture where it
   resolves to a terminal the caller does not share.
 - **`/tmp`** is a fresh tmpfs.
+
+`/tmp` and `/dev/shm` hold what the kernel lets a tmpfs hold, half the machine's
+memory each. `CageBuilder::tmp_size` and `shm_size`, or `fcage`'s `--tmp-size`
+and `--shm-size`, hold each to a size in bytes, and to one entry for each 4 KiB
+of it and 1,024 more. A write past either fails with `ENOSPC`. A size bounds that
+mount alone: a cgroup's `memory-max` bounds the memory the command takes, and
+counts what it writes to either.
 
 The caller's own mounts apply after the managed profile, in configuration
 order. The managed `resolv.conf` is the one exception: it comes after them. Only

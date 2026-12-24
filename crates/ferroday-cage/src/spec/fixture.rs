@@ -170,6 +170,8 @@ managed-mounts = true
 mount-proc = true
 mount-dev = false
 mount-tmp = true
+tmp-size = 268435456
+shm-size = 67108864
 resolv-conf = false
 nameservers = ["10.0.2.3", "fd00::3"]
 mount-filter = false
@@ -310,7 +312,7 @@ target = "/work/.git/hooks"
 
 /// The keys the profiles above render between them, in sorted order.
 #[cfg(all(feature = "serde", feature = "hardening"))]
-pub(super) const EXPECTED_PROFILE_KEYS: [&str; 113] = [
+pub(super) const EXPECTED_PROFILE_KEYS: [&str; 115] = [
     "args",
     "base-env",
     "cgroup",
@@ -419,9 +421,11 @@ pub(super) const EXPECTED_PROFILE_KEYS: [&str; 113] = [
     "run-as.gid",
     "run-as.groups",
     "run-as.uid",
+    "shm-size",
     "stderr",
     "stdin",
     "stdout",
     "stop-with-caller",
+    "tmp-size",
     "workdir",
 ];

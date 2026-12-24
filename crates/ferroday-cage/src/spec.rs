@@ -548,6 +548,12 @@ pub struct CageBuilder {
     mount_dev: Option<bool>,
     #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
     mount_tmp: Option<bool>,
+    // The sizes of the managed `/tmp` and `/dev/shm`, in bytes; the kernel's
+    // default where unset.
+    #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
+    tmp_size: Option<u64>,
+    #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
+    shm_size: Option<u64>,
     #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
     resolv_conf: Option<bool>,
     #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Vec::is_empty"))]
@@ -708,6 +714,8 @@ impl Default for CageBuilder {
             mount_proc: None,
             mount_dev: None,
             mount_tmp: None,
+            tmp_size: None,
+            shm_size: None,
             resolv_conf: None,
             nameservers: Vec::new(),
             mount_filter: None,

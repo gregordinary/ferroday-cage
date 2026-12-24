@@ -199,6 +199,8 @@ pub(crate) struct Options {
     pub(crate) mount_proc: Option<bool>,
     pub(crate) mount_dev: Option<bool>,
     pub(crate) mount_tmp: Option<bool>,
+    pub(crate) tmp_size: Option<u64>,
+    pub(crate) shm_size: Option<u64>,
     pub(crate) resolv_conf: Option<bool>,
     pub(crate) nameservers: Vec<IpAddr>,
     pub(crate) managed_mounts: Option<bool>,
@@ -1103,7 +1105,9 @@ pub(crate) mod fixture {
             | "--gentoo-max-pointer-age"
             | "--timeout"
             | "--clamp-mtime"
-            | "--since" => &["1"],
+            | "--since"
+            | "--tmp-size"
+            | "--shm-size" => &["1"],
             "--protect" | "--only" => &["etc/hostname"],
             "--protect-name" => &["cache"],
             "--debian-identity-map" | "--alpine-identity-map" | "--identity-map" => &["single"],

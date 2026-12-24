@@ -44,6 +44,7 @@ pub(crate) enum ProcfsProbe {
 pub(super) const FRESH_PROCFS: FreshFs = FreshFs {
     fstype: c"proc",
     params: &[],
+    limits: None,
     attributes: MountAttrFlags::MOUNT_ATTR_NOSUID
         .union(MountAttrFlags::MOUNT_ATTR_NODEV)
         .union(MountAttrFlags::MOUNT_ATTR_NOEXEC),

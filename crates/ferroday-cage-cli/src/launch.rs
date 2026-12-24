@@ -467,6 +467,12 @@ impl Launch<CageBuilder> {
         if let Some(mount) = options.mount_tmp {
             builder = builder.mount_tmp(mount);
         }
+        if let Some(bytes) = options.tmp_size {
+            builder = builder.tmp_size(bytes);
+        }
+        if let Some(bytes) = options.shm_size {
+            builder = builder.shm_size(bytes);
+        }
         if let Some(bind) = options.resolv_conf {
             builder = builder.resolv_conf(bind);
         }

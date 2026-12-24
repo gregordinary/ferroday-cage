@@ -1038,7 +1038,8 @@ impl CageBuilder {
     /// The minimal `/dev` is a tmpfs holding the host's `null`, `zero`,
     /// `full`, `random`, `urandom`, and `tty` devices, the standard-stream
     /// and `fd` symlinks, a fresh `devpts` instance on `/dev/pts`, and a
-    /// tmpfs on `/dev/shm`.
+    /// tmpfs on `/dev/shm`. The `/dev` tmpfs itself is `noexec` and holds 1 MiB,
+    /// which leaves the devices, and the mounts beneath it, as they are.
     ///
     /// `/dev/tty` is not an ordinary device node. It is the character device
     /// `5:0`, whose open returns *the opening process's controlling terminal*,
@@ -1070,6 +1071,41 @@ impl CageBuilder {
     /// root's other default hides are hidden.
     pub fn mount_tmp(mut self, mount: bool) -> Self {
         self.mount_tmp = Some(mount);
+        self
+    }
+
+    /// Holds the managed `/tmp` to `bytes` (default: the kernel's own limit,
+    /// half the machine's memory). A write past it fails with `ENOSPC`.
+    ///
+    /// The kernel counts in pages, rounding up. The entries `/tmp` can hold are
+    /// held too, to one for each 4 KiB of the size and 1,024 more, since a file
+    /// with nothing in it takes the kernel's memory and none of the size.
+    ///
+    /// It bounds this one mount, and not the memory the command can take, which
+    /// it can fill by other means, a tmpfs it mounts itself among them. The
+    /// [cgroup's `memory-max`](Self::cgroup_limit) bounds that, and counts what
+    /// `/tmp` holds.
+    ///
+    /// [`build`](Self::build) refuses a size of zero, which the kernel reads as
+    /// no limit, with
+    /// [`ConfigError::TmpfsSizeInvalid`](crate::ConfigError::TmpfsSizeInvalid),
+    /// and any size alongside [`mount_tmp(false)`](Self::mount_tmp), with
+    /// [`ConfigError::TmpfsSizeContradiction`](crate::ConfigError::TmpfsSizeContradiction).
+    ///
+    /// ```toml
+    /// tmp-size = 268435456
+    /// ```
+    pub fn tmp_size(mut self, bytes: u64) -> Self {
+        self.tmp_size = Some(bytes);
+        self
+    }
+
+    /// Holds the managed `/dev/shm`, where POSIX shared memory and semaphores
+    /// live, to `bytes`, as [`tmp_size`](Self::tmp_size) holds `/tmp`. The mount
+    /// is the managed `/dev`'s, so [`mount_dev(false)`](Self::mount_dev)
+    /// contradicts it.
+    pub fn shm_size(mut self, bytes: u64) -> Self {
+        self.shm_size = Some(bytes);
         self
     }
 
@@ -1383,6 +1419,18 @@ impl CageBuilder {
     /// [`managed_mounts`](Self::managed_mounts) master switch folded in.
     pub fn get_mount_tmp(&self) -> bool {
         self.managed(self.mount_tmp)
+    }
+
+    /// The size the managed `/tmp` is held to, in bytes, when one is set; see
+    /// [`tmp_size`](Self::tmp_size).
+    pub fn get_tmp_size(&self) -> Option<u64> {
+        self.tmp_size
+    }
+
+    /// The size the managed `/dev/shm` is held to, in bytes, when one is set;
+    /// see [`shm_size`](Self::shm_size).
+    pub fn get_shm_size(&self) -> Option<u64> {
+        self.shm_size
     }
 
     /// Whether the library contributes any mount of its own.

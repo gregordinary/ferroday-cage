@@ -15,11 +15,11 @@ use ferroday_cage::{
 use super::seccomp::{parse_seccomp, parse_seccomp_errno, parse_seccomp_names, parse_seccomp_rule};
 use super::values::check_env_name;
 use super::values::{
-    fetchable_mirror, parse_alpine_keys, parse_alpine_repository, parse_caps, parse_cgroup_limit,
-    parse_destination_rule, parse_epoch, parse_host_address, parse_identity_map,
-    parse_list_disagreement, parse_mtu, parse_pointer_age, parse_port, parse_priority,
-    parse_raw_mount, parse_repository, parse_rlimit, parse_run_as, parse_scopes, parse_seconds,
-    parse_since, parse_source_date_epoch, parse_stdin, parse_subnet, parse_upstream,
+    fetchable_mirror, parse_alpine_keys, parse_alpine_repository, parse_bytes, parse_caps,
+    parse_cgroup_limit, parse_destination_rule, parse_epoch, parse_host_address,
+    parse_identity_map, parse_list_disagreement, parse_mtu, parse_pointer_age, parse_port,
+    parse_priority, parse_raw_mount, parse_repository, parse_rlimit, parse_run_as, parse_scopes,
+    parse_seconds, parse_since, parse_source_date_epoch, parse_stdin, parse_subnet, parse_upstream,
     protected_name, relative_value,
 };
 use super::{CapsChoice, Options, extend_comma, into_string, set_profile};
@@ -1636,6 +1636,32 @@ pub(super) const FLAGS: &[Flag] = &[
             options
                 .mounts
                 .push(Mount::Raw(parse_raw_mount(&into_string(flag, value)?)?));
+            Ok(())
+        }),
+        ..Flag::DEFAULTS
+    },
+    Flag {
+        long: "--tmp-size",
+        section: Section::Profiles,
+        placeholder: "BYTES",
+        help: &[
+            "Hold the sandbox's /tmp to BYTES (default half of the",
+            "machine's memory); a write past it fails. The memory",
+            "the command can take is --cgroup memory-max's to bound",
+        ],
+        take: Take::One(|options, flag, value| {
+            options.tmp_size = Some(parse_bytes(flag, &into_string(flag, value)?)?);
+            Ok(())
+        }),
+        ..Flag::DEFAULTS
+    },
+    Flag {
+        long: "--shm-size",
+        section: Section::Profiles,
+        placeholder: "BYTES",
+        help: &["Hold the sandbox's /dev/shm to BYTES, likewise"],
+        take: Take::One(|options, flag, value| {
+            options.shm_size = Some(parse_bytes(flag, &into_string(flag, value)?)?);
             Ok(())
         }),
         ..Flag::DEFAULTS

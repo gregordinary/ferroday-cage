@@ -67,6 +67,12 @@ pub(super) fn number<T: std::str::FromStr>(text: &str) -> Option<T> {
     text.parse().ok()
 }
 
+/// Parses the size in bytes that `flag` takes. The library refuses a size it
+/// cannot hold a mount to.
+pub(super) fn parse_bytes(flag: &str, value: &str) -> Result<u64, String> {
+    number::<u64>(value).ok_or_else(|| format!("{flag}: {value:?} is not a size in whole bytes"))
+}
+
 /// Parses the Unix timestamp in seconds that `flag` takes: `--clamp-mtime`'s
 /// ceiling, or the date a bootstrap's `--*-source-date-epoch` gives it.
 ///
