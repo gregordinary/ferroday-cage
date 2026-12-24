@@ -576,8 +576,9 @@ it:
   outlives `fcage` is the caller's to decide, so the tie is on unless the
   command line turns it off.
 - Hardening flags compose with a profile's `[hardening]` table. `--landlock-ro`,
-  `--landlock-rw`, `--landlock-unix`, `--landlock-bind`, and `--landlock-connect`
-  add grants to it. `--landlock-scope`, `--landlock-resolve-unix` and
+  `--landlock-rw`, `--landlock-fs`, `--landlock-unix`, `--landlock-bind`, and
+  `--landlock-connect` add grants to it. `--landlock-fs` takes the letters of the
+  table's `access` key and a path, as in `--landlock-fs rw /work`. `--landlock-scope`, `--landlock-resolve-unix` and
   `--no-landlock-resolve-unix`, `--drop-caps`, `--keep-caps`,
   `--seccomp-reports` and `--no-seccomp-reports`, and the seccomp flags that
   set a posture replace its scopes, unix-socket restriction, capability

@@ -978,7 +978,10 @@ grants are established successfully; and the seccomp filter, installed after the
 switch, never governs the switch's own syscalls. Each restriction is inherited
 across `execve`, and none touches the sandbox init or the supervisor.
 
-On the command line, `--landlock-ro` and `--landlock-rw` add filesystem grants,
+On the command line, `--landlock-fs rw /work` adds a filesystem grant, its access
+named by the letters a profile's `access` key takes: `r`, `w`, `x` and `u`, for
+`READ`, `WRITE`, `EXECUTE` and `RESOLVE_UNIX`. `--landlock-ro` and `--landlock-rw`
+are the grants of `rx` and `rwx`, and `--landlock-unix` that of `u`.
 `--landlock-bind` and `--landlock-connect` add network grants by port, and
 `--landlock-scope` names the scopes. `--seccomp curated` applies the curated
 roster, which the deny flags extend, and `--seccomp-allow` and `--seccomp-deny`

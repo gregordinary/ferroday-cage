@@ -98,8 +98,8 @@ pub(crate) struct ProcessArgs {
     /// like every other toggle, so a profile's setting survives: the default
     /// is applied where the profile is known rather than at the parse.
     pub(crate) stop_with_caller: Option<bool>,
-    /// The `--landlock-ro`, `--landlock-rw`, and `--landlock-unix` grants, in
-    /// the order given.
+    /// The `--landlock-ro`, `--landlock-rw`, `--landlock-fs`, and
+    /// `--landlock-unix` grants, in the order given.
     pub(crate) landlock: Vec<(PathBuf, FsAccess)>,
     pub(crate) landlock_net: Vec<(u16, NetAccess)>,
     pub(crate) landlock_scope: Option<Vec<LandlockScope>>,
@@ -606,7 +606,7 @@ fn launch_invocation(
         {
             return Err(
                 "--restrict requires at least one grant: a --landlock-ro, --landlock-rw, \
-                 --landlock-bind or --landlock-connect rule, or a seccomp filter; \
+                 --landlock-fs, --landlock-bind or --landlock-connect rule, or a seccomp filter; \
                  --landlock-scope alone leaves the filesystem and the network open"
                     .to_string(),
             );
@@ -1130,6 +1130,7 @@ pub(crate) mod fixture {
             "--netstack-publish" => &["8080", "80"],
             "--netstack-upstream" | "--nameserver" => &["127.0.0.53"],
             "--netstack-allow" | "--netstack-deny" => &["192.0.2.0/24"],
+            "--landlock-fs" => &["rx", "/srv/x"],
             "--landlock-scope" => &["signal"],
             "--seccomp" => &["curated"],
             "--seccomp-allow"

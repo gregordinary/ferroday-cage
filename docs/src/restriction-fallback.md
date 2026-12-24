@@ -413,11 +413,15 @@ facilities are rejected:
 
 ```console
 $ fcage --restrict \
-    --landlock-ro /usr --landlock-ro /lib --landlock-ro /etc \
-    --landlock-rw /work \
+    --landlock-ro /usr --landlock-ro /lib --landlock-fs r /etc \
+    --landlock-fs rw /work \
     --seccomp curated \
     -- /usr/bin/sort /work/input
 ```
+
+`--landlock-ro` grants reading and executing beneath a path and `--landlock-rw`
+writing too. `--landlock-fs` grants what its letters name: `r`, `w`, `x`, and `u`
+for a unix socket's connections.
 
 `--landlock-scope` replaces the default scopes, and an empty list turns them
 off. Scopes named this way are refused on a kernel that cannot enforce them.

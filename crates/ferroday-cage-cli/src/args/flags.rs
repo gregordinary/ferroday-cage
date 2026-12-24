@@ -2428,9 +2428,9 @@ pub(super) const FLAGS: &[Flag] = &[
             "no namespaces, no root filesystem swap, and paths are",
             "host paths. The fallback for hosts without",
             "unprivileged user namespaces; requires a Landlock",
-            "grant (--landlock-ro, --landlock-rw, --landlock-bind,",
-            "--landlock-connect) or a seccomp flag, and takes",
-            "only these flags beside it:",
+            "grant (--landlock-ro, --landlock-rw, --landlock-fs,",
+            "--landlock-bind, --landlock-connect) or a seccomp",
+            "flag, and takes only these flags beside it:",
         ],
         roster: Some(restriction_flags),
         restriction: true,
@@ -2473,6 +2473,32 @@ pub(super) const FLAGS: &[Flag] = &[
                 PathBuf::from(value),
                 FsAccess::READ | FsAccess::WRITE | FsAccess::EXECUTE,
             ));
+            Ok(())
+        }),
+        ..Flag::DEFAULTS
+    },
+    Flag {
+        long: "--landlock-fs",
+        section: Section::Hardening,
+        placeholder: "ACCESS PATH",
+        help: &[
+            "Grant the accesses ACCESS names beneath PATH: any of",
+            "the letters r, w, x and u, as a profile's access key",
+            "takes them. r reads, w writes, x executes, and u is",
+            "what --landlock-unix grants (repeatable)",
+        ],
+        needs: "an access set and a path",
+        restriction: true,
+        take: Take::Two(|options, flag, value, second| {
+            let access = value
+                .to_str()
+                .ok_or_else(|| format!("{flag}: invalid access set {value:?}"))?
+                .parse::<FsAccess>()
+                .map_err(|err| format!("{flag}: {err}"))?;
+            options
+                .process
+                .landlock
+                .push((PathBuf::from(second), access));
             Ok(())
         }),
         ..Flag::DEFAULTS

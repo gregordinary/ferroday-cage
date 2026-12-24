@@ -1,7 +1,7 @@
 use std::path::{Path, PathBuf};
 
 use ferroday_cage::provision::{Protected, ProvisionError};
-use ferroday_cage::{Cage, IdRange, Overlay, ResolvedCgroup, SeccompRules};
+use ferroday_cage::{Cage, CageBuilder, IdRange, Overlay, ResolvedCgroup, SeccompRules};
 
 use super::fixture::{parse_args, parse_error, rules_of, run_options, sysno};
 use super::flags::Section;
@@ -1450,6 +1450,74 @@ fn cgroup_limits_without_a_parent_are_refused_unless_they_are_not_required() {
         matches!(inputs.cgroup, Some(ResolvedCgroup::NotApplied { .. })),
         "{inputs:?}"
     );
+}
+
+#[test]
+fn a_landlock_grant_takes_the_access_letters_a_profile_does() {
+    let granted = |access: &str| {
+        let options = run_options(&["--empty-rootfs", "--landlock-fs", access, "/x", "/bin/true"]);
+        let [(path, access)] = &options.process.landlock[..] else {
+            panic!("one grant: {:?}", options.process.landlock);
+        };
+        assert_eq!(path, Path::new("/x"));
+        *access
+    };
+    let in_a_profile = |access: &str| {
+        let profile = format!("[[hardening.landlock-fs]]\naccess = \"{access}\"\npath = \"/x\"\n");
+        let builder: CageBuilder = toml::from_str(&profile).expect("the profile parses");
+        let (access, _) = builder.get_landlock_fs().next().expect("one grant");
+        access
+    };
+    for (letters, access) in [
+        ("r", FsAccess::READ),
+        ("w", FsAccess::WRITE),
+        ("x", FsAccess::EXECUTE),
+        ("u", FsAccess::RESOLVE_UNIX),
+        ("rw", FsAccess::READ | FsAccess::WRITE),
+        ("XR", FsAccess::READ | FsAccess::EXECUTE),
+        ("rwxu", FsAccess::all()),
+    ] {
+        assert_eq!(granted(letters), access, "{letters}");
+        assert_eq!(in_a_profile(letters), access, "{letters}");
+    }
+    // The shorthands are sets of it, and all of them are one list.
+    let options = run_options(&[
+        "--empty-rootfs",
+        "--landlock-ro",
+        "/a",
+        "--landlock-fs",
+        "rw",
+        "/b",
+        "--landlock-rw",
+        "/c",
+        "/bin/true",
+    ]);
+    let listed: Vec<_> = options
+        .process
+        .landlock
+        .iter()
+        .map(|(path, access)| (path.to_str().unwrap(), access.to_string()))
+        .collect();
+    let expected = [("/a", "rx"), ("/b", "rw"), ("/c", "rwx")];
+    assert_eq!(
+        listed,
+        expected.map(|(path, access)| (path, access.to_string()))
+    );
+
+    for refused in ["rz", "rr", "read"] {
+        let error = parse_error(&["--landlock-fs", refused, "/x", "/bin/true"]);
+        assert!(
+            error.contains("--landlock-fs") && error.contains(refused),
+            "{error}"
+        );
+    }
+    let error = parse_error(&["--landlock-fs", "r"]);
+    assert!(error.contains("an access set and a path"), "{error}");
+
+    // A restriction takes it, and a grant of `u` alone confines nothing.
+    run_options(&["--restrict", "--landlock-fs", "r", "/x", "/bin/true"]);
+    let error = parse_error(&["--restrict", "--landlock-fs", "u", "/x", "/bin/true"]);
+    assert!(error.contains("requires at least one grant"), "{error}");
 }
 
 #[test]

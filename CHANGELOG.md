@@ -43,6 +43,10 @@ consumer upgrading can skip it.
   host directory in view both writable and executable, with
   `ConfigError::NoexecWritableAliased`. It needs Linux 5.12. New steps are
   `SetupStep::NoexecMount` and `SetupStep::InstallMemfdFilter`.
+- `fcage --landlock-fs ACCESS PATH` grants any set of Landlock filesystem accesses
+  beneath a path, by the letters a profile's `access` key takes, so a grant can read
+  and write without executing. `--landlock-ro`, `--landlock-rw` and
+  `--landlock-unix` stay, as `rx`, `rwx` and `u`.
 - `ResolvedInputs::memfd_filter` records what the memfd filter refuses, and
   `ResolvedMount::Bind` and `ResolvedMount::Overlay` record `noexec`.
 - `CageBuilder::tmp_size` and `CageBuilder::shm_size` hold the managed `/tmp`

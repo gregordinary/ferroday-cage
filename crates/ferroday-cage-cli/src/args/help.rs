@@ -41,9 +41,10 @@ Each toggle has a counterpart to override a profile in the other direction:
 --netstack-ipv4, --netstack-ipv6, --netstack-nameserver,
 --netstack-no-host-loopback, and --netstack-no-report-servers.
 A profile's [hardening] table composes with the hardening flags:
---landlock-ro, --landlock-rw, --landlock-unix, --landlock-bind, and
---landlock-connect add grants to it, while --landlock-scope,
---landlock-resolve-unix and --no-landlock-resolve-unix, --drop-caps,
+--landlock-ro, --landlock-rw, --landlock-fs, --landlock-unix,
+--landlock-bind, and --landlock-connect add grants to it, while
+--landlock-scope, --landlock-resolve-unix and
+--no-landlock-resolve-unix, --drop-caps,
 --keep-caps, --seccomp-reports and --no-seccomp-reports, and the seccomp
 flags that set a posture replace its scopes, unix-socket restriction,
 capability posture, reports, or seccomp policy. Those

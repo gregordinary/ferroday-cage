@@ -248,7 +248,7 @@ flags = ["--seccomp-reports", "--no-seccomp-reports"]
 
 [[builder.setting]]
 name = "landlock_fs"
-flags = ["--landlock-ro", "--landlock-rw", "--landlock-unix"]
+flags = ["--landlock-ro", "--landlock-rw", "--landlock-fs", "--landlock-unix"]
 
 [[builder.setting]]
 name = "landlock_net"
@@ -361,7 +361,7 @@ flags = ["--seccomp-reports", "--no-seccomp-reports"]
 
 [[builder.setting]]
 name = "landlock_fs"
-flags = ["--landlock-ro", "--landlock-rw", "--landlock-unix"]
+flags = ["--landlock-ro", "--landlock-rw", "--landlock-fs", "--landlock-unix"]
 
 [[builder.setting]]
 name = "landlock_net"
