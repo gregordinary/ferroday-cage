@@ -47,6 +47,10 @@ consumer upgrading can skip it.
   beneath a path, by the letters a profile's `access` key takes, so a grant can read
   and write without executing. `--landlock-ro`, `--landlock-rw` and
   `--landlock-unix` stay, as `rx`, `rwx` and `u`.
+- The guide's "Running only the root's programs" puts `read_only_rootfs` and
+  `noexec_writable` together for a service that runs a few known programs over input
+  it does not trust, and says what the pair does not stop. The library's
+  `examples/fixed-programs.toml` is a profile for it.
 - `ResolvedInputs::memfd_filter` records what the memfd filter refuses, and
   `ResolvedMount::Bind` and `ResolvedMount::Overlay` record `noexec`.
 - `CageBuilder::tmp_size` and `CageBuilder::shm_size` hold the managed `/tmp`

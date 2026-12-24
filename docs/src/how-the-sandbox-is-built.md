@@ -835,7 +835,8 @@ A command that can write a file can by default run it. [`noexec_writable(true)`]
 `noexec-writable = true` in a profile and `fcage --noexec-writable`, makes every
 mount the command can write `noexec`. The command then runs what the sandbox was
 given, from the read-only root and the read-only binds, and no program it wrote or
-downloaded.
+downloaded. [Running only the root's
+programs](hardening.md#running-only-the-roots-programs) gives a profile built on it.
 
 ```toml
 rootfs = "/srv/rootfs/alpine"

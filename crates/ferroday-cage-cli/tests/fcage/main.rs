@@ -11,6 +11,7 @@ mod common;
 mod apparmor;
 mod changes;
 mod events;
+mod fixed_programs;
 mod forward;
 mod gentoo_installed;
 mod install;

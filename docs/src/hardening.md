@@ -890,6 +890,136 @@ pids-max = 1024
 A named parent that cannot hold the sandbox's cgroup is refused whether or not
 the limits are required.
 
+## Running only the root's programs
+
+A service that converts an upload or indexes a document runs a few programs it
+knows over input it does not. Such a sandbox can hold those programs and execute
+no others. It suits no compiler and no coding agent, which have to run what they
+write.
+
+Three settings make it up:
+
+- A provisioned root is the inventory: the packages named and what they depend on.
+- [`read_only_rootfs`](how-the-sandbox-is-built.md#a-read-only-root) keeps the
+  inventory as it was provisioned.
+- [`noexec_writable`](how-the-sandbox-is-built.md#writable-mounts-that-run-nothing)
+  executes nothing from the mounts the command can write.
+
+### What it does not stop
+
+- **A script.** An interpreter in the root runs any script it can read, and a shell is
+  one. A distribution's root usually holds a shell, since packages bring one in.
+- **Machine code in memory.** A program that is taken over, or an interpreter that can
+  call C, runs code it never writes to a file.
+- **A program in a read-only bind.** The setting governs what the command can write. A
+  read-only bind of a directory that others fill runs what they put there. [Passing the
+  input](#passing-the-input) gives three ways around it.
+
+So the three settings do not confine a command that is taken over. The rest of this
+page does: the denied network, the seccomp policy, and the limits.
+
+### What each restriction refuses
+
+Each column is one restriction on its own, over a writable directory of a plain root.
+The rows are ways to run a program the command wrote:
+
+| | [`noexec_writable`] | Landlock without `EXECUTE` | Curated seccomp | No capabilities |
+| --- | --- | --- | --- | --- |
+| Execute the file | refused | refused | runs | runs |
+| Give the file to the dynamic loader | refused | runs | runs | runs |
+| Load it as a shared library | refused | runs | runs | runs |
+| Execute a file in memory | refused | runs | runs | runs |
+| Mount a filesystem and execute from it | refused | refused | refused | refused |
+| The same, in a new user namespace | refused | refused | refused | runs |
+| Give a script to its interpreter | runs | runs | runs | runs |
+
+[The mount filter](how-the-sandbox-is-built.md#the-mount-filter) is part of
+`noexec_writable`, and a sandbox can carry it for other reasons. It refuses both mount
+rows wherever it is. The other three columns are for a sandbox without it.
+
+Landlock adds something else beside the setting: it narrows which of the root's own
+programs the command executes. These grants leave it `pdftotext` and the loader that
+starts it:
+
+```toml
+[[hardening.landlock-fs]]
+access = "r"
+path = "/"
+
+[[hardening.landlock-fs]]
+access = "rw"
+path = "/job"
+
+[[hardening.landlock-fs]]
+access = "rx"
+path = "/usr/bin/pdftotext"
+
+[[hardening.landlock-fs]]
+access = "rx"
+path = "/lib/ld-musl-x86_64.so.1"
+```
+
+Executing `/bin/sh` then fails with `EACCES`. Given to the loader by its path, a
+dynamically linked program of the root still runs.
+
+### A profile for it
+
+`crates/ferroday-cage/examples/fixed-programs.toml` holds the three settings with no
+network, the curated seccomp roster, a size for `/tmp` and `/dev/shm`, and the limits
+below them. The root comes first, once:
+
+```sh
+fcage --rootfs "$ROOT" --provision-alpine v3.23 --alpine-include poppler-utils
+```
+
+Then each file takes a launch of its own, in a directory that holds it and takes the
+output:
+
+```sh
+fcage --profile crates/ferroday-cage/examples/fixed-programs.toml \
+    --rootfs "$ROOT" --bind "$JOB" /job --timeout 60 \
+    -- pdftotext /job/report.pdf /job/report.txt
+```
+
+The profile's cgroup limits apply where `--cgroup-parent` names a delegated cgroup.
+Without one, `fcage` says that they do not, and the memory limit is on each process
+alone. See [Limits on the whole tree](#limits-on-the-whole-tree).
+
+### Passing the input
+
+`/job` is writable, so nothing in it executes, and the command can change the input.
+Where it must not, bind the file read-only and remount it with
+`MS_REMOUNT | MS_BIND | MS_RDONLY | MS_NOSUID | MS_NODEV | MS_NOEXEC`:
+
+```sh
+--ro-bind "$FILE" /in/report.pdf --raw-mount 'target=/in/report.pdf flags=0x102F'
+```
+
+A remount reaches one mount. Where the source of a bind holds other mounts, those keep
+their flags. `build` refuses to show a directory both ways, writable at one path and
+read-only at another, and does not count the remount. Bind the file from a directory
+of its own, or the directory writable and nothing else.
+
+Input on standard input needs no mount: `--stdin inherit` with a redirection, which
+`fcage` relays through a pipe.
+
+### What stops working
+
+A program that writes code to a file and then runs it fails:
+
+- `go run`, a compiler's output, and a `cargo` build with a build script or tests,
+  where the output is in `/tmp` or in a writable bind.
+- A shared library from a writable mount, and so a Python wheel with a compiled
+  extension that the command installs itself. Install it in the root, or bind it
+  read-only.
+- A script executed by its path. `sh script` runs where `./script` does not.
+- `memfd_create` without `MFD_NOEXEC_SEAL`, in a program that has not learned the flag.
+
+Python's `ctypes` callbacks and `multiprocessing`, a virtual environment's `python`
+where it links to the root's, and Node's just-in-time compiler all run as before.
+
+[`noexec_writable`]: https://docs.rs/ferroday-cage/latest/ferroday_cage/struct.CageBuilder.html#method.noexec_writable
+
 ## What this boundary does not cover
 
 Four things a reader configuring the strongest posture on this page might
@@ -917,7 +1047,8 @@ reasonably assume are covered, and are not:
   refuses `execve` of a file and not the dynamic loader given its path.
   [`noexec_writable`](how-the-sandbox-is-built.md#writable-mounts-that-run-nothing)
   closes this for native programs, and leaves scripts to the interpreters the sandbox
-  holds.
+  holds. [Running only the root's programs](#running-only-the-roots-programs) puts it
+  to use.
 - **A file's metadata, under Landlock.** Landlock governs a file's contents and
   a directory's entries. It does not govern `chmod`, `chown`, extended
   attributes, timestamps, `stat`, or `chdir`, which reach any path the command

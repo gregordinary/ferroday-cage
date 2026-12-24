@@ -1,0 +1,65 @@
+# Runs the programs of a provisioned root over a file from elsewhere, and none
+# that the file, or a program it took over, puts on disk. The root is an Alpine
+# one that holds poppler's tools and what they need:
+#
+#   fcage --rootfs "$ROOT" --provision-alpine v3.23 --alpine-include poppler-utils
+#
+# Each file then takes a launch of its own. JOB is a directory that holds the
+# file and takes the output:
+#
+#   fcage --profile fixed-programs.toml --rootfs "$ROOT" --bind "$JOB" /job \
+#       --timeout 60 -- pdftotext /job/report.pdf /job/report.txt
+#
+# The file is in a writable bind because no writable mount runs a program. A
+# --ro-bind runs what its source holds, so one of a directory that others fill
+# would run what they put there. To hold the file read-only as well, bind it so
+# and remount it noexec:
+#
+#   --ro-bind "$FILE" /in/report.pdf \
+#   --raw-mount 'target=/in/report.pdf flags=0x102F'
+#
+# The root holds BusyBox's shell, which reads a script from anywhere, /job
+# included. The profile leaves such a script this sandbox and no more.
+#
+# noexec-writable needs Linux 5.12.
+read-only-rootfs = true
+noexec-writable = true
+
+# The command runs as the caller's own uid and gid, with no capabilities.
+present-as = "own"
+
+# No network at all: not even the sandbox's own loopback is up.
+network = "none"
+
+stdin = "null"
+stop-with-caller = true
+path-lookup = true
+
+# /tmp and /dev/shm hold half the machine's memory each without a size.
+tmp-size = 268435456
+shm-size = 67108864
+
+[env]
+# The root is read-only, so the command's home is its own /tmp, empty at each
+# launch.
+HOME = "/tmp"
+
+[hardening]
+# fcage writes each call the roster refuses on standard error.
+seccomp-reports = true
+seccomp = "curated"
+
+# Limits on each process, which hold wherever the command runs.
+[rlimit]
+core-dump = 0
+data = 2147483648
+processes = 1024
+
+# Limits on the whole tree, where --cgroup-parent names a delegated cgroup to
+# apply them beneath. They are not required: without a parent the command runs
+# on the limits above, and fcage says so.
+[cgroup]
+required = false
+memory-max = 2147483648
+memory-swap-max = 0
+pids-max = 64
