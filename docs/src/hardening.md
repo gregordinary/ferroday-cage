@@ -902,14 +902,16 @@ reasonably assume are covered, and are not:
   cgroup parent, or on the filesystem the root lives on.
 - **The rootfs itself.** The command is root inside the sandbox and the rootfs
   is mounted read-write, so it can modify anything in the provisioned tree that
-  the calling user could modify on the host. A Landlock grant narrows this; so
-  does [`overlay_rootfs`](provisioning.md#keeping-a-provisioned-root-pristine),
+  the calling user could modify on the host.
+  [`read_only_rootfs`](how-the-sandbox-is-built.md#a-read-only-root) closes this,
+  leaving the command the mounts over the root to write. A Landlock grant
+  narrows it; so does [`overlay_rootfs`](provisioning.md#keeping-a-provisioned-root-pristine),
   which leaves the base untouched and sends every write to a disposable upper.
   The root is mounted `nosuid` inside the sandbox, so a file the command makes
   setuid raises no ids there. On the host the bit is live: such a file is
   setuid to the calling user for anyone who can reach the tree, as [Who can
-  reach a root](provisioning.md#who-can-reach-a-root) sets out. The tree's
-  contents are the command's to change.
+  reach a root](provisioning.md#who-can-reach-a-root) sets out. The contents of a
+  writable root are the command's to change.
 - **A file's metadata, under Landlock.** Landlock governs a file's contents and
   a directory's entries. It does not govern `chmod`, `chown`, extended
   attributes, timestamps, `stat`, or `chdir`, which reach any path the command

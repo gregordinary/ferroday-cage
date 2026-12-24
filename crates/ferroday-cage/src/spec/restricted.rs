@@ -244,6 +244,9 @@ impl CageBuilder {
             // Examined below: the host's whole tree, and a default hide of it
             // taken back.
             host_rootfs,
+            // It takes the root from the command's writes and gives it nothing, and
+            // a root of the consumer's stays as the consumer says after loading.
+            read_only_rootfs: _,
             reveal,
             command: _,
             args: _,
@@ -647,6 +650,7 @@ mod tests {
     #[cfg(feature = "hardening")]
     const RESTRICTED_ADMITTED: [&str; 2] = [
         r#"
+read-only-rootfs = true
 command = "/bin/sh"
 args = ["-c", "true"]
 network = "none"

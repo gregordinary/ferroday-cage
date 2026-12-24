@@ -159,7 +159,9 @@ model](process-model.md) describes.
     The restriction becomes a boundary at step 15, where the
     command enters a nested user namespace and the kernel locks it — see [A
     read-only bind is a boundary](#a-read-only-bind-is-a-boundary). An empty
-    root is made read-only once the profile is in place.
+    root is made read-only once the profile is in place, and so is a plain or an
+    overlay one where the sandbox asks for [a read-only
+    root](#a-read-only-root).
 14. **Pivot.** The init enters the new mount and calls
     `pivot_root(".", ".")`, stacking the old root on the same mount point,
     then lazily detaches the old root and changes directory to the new `/`.
@@ -437,15 +439,16 @@ of the launch's own, installed beside the network filter. They rest on one where
 the profile holds:
 
 - a path made [read-only](#a-read-only-bind-is-a-boundary);
-- a hidden path in a tree the command can write, the root included; or
+- a hidden path in a tree the command can write, a writable root included; or
 - any other mount inside a directory bound writable, an overlay mounted at a path,
   or a tree a raw mount brought. A bind over an entry keeps the entry from the
   command as much as it shows the command another.
 
 A mount placed in the root itself rests on none, since the root's contents [are the
 command's to change](hardening.md#what-this-boundary-does-not-cover). Nor does one
-in a read-only bind or the host's own root, whose names the command cannot change,
-or in a filesystem of the sandbox's own, which nothing outside reads.
+in a read-only bind, a [read-only root](#a-read-only-root) or the host's own, whose
+names the command cannot change, or in a filesystem of the sandbox's own, which
+nothing outside reads.
 
 A mount is in the tree the command finds it in, with [every symbolic
 link](#where-a-mount-target-leads) on the way followed. `/lib/app/key` in a root
@@ -771,6 +774,33 @@ the root mount itself takes the flag, and a mount the root bind carried keeps
 its own. No-new-privileges, which every non-root command runs with, covers both.
 From 5.12 on, an `ENOSYS` from the call is a seccomp policy's, and the launch
 fails at `SetupStep::NosuidRootfs`.
+
+### A read-only root
+
+A plain or an overlay root is mounted read-write, so what the command writes in it
+stays in the tree or in the overlay's upper. [`read_only_rootfs(true)`], or
+`read-only-rootfs = true` in a profile and `fcage --read-only-rootfs`, makes the
+root read-only to the command. A write to it fails with `EROFS`, as root and as any
+other identity, and the nested user namespace locks the flag as it locks a
+read-only bind's.
+
+The root becomes read-only once the profile is in place, so the launch still makes
+the mount points missing in it. The mounts over it keep their own flags: `/tmp`,
+`/dev/shm` and each writable bind stay writable, and are where such a command
+writes.
+
+A mount the host has beneath a plain rootfs comes with the bind. Each is made
+read-only before the profile is mounted, so a mount point missing in one fails the
+launch at `SetupStep::CreateMountTarget`. Below Linux 5.12, which lacks
+`mount_setattr`, only the root mount itself is made read-only, and those keep their
+own flags. A failure to make either read-only is `SetupStep::ReadOnlyRoot`.
+
+The flag is on the sandbox's mount and not on the files. The tree on the host is as
+writable as it was, to the host's own processes and to the command through a
+writable bind that shows it part of the same tree. An empty root and the host's own
+are read-only without the setting, which changes nothing there.
+
+[`read_only_rootfs(true)`]: https://docs.rs/ferroday-cage/latest/ferroday_cage/struct.CageBuilder.html#method.read_only_rootfs
 
 ### An empty root
 

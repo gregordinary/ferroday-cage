@@ -449,6 +449,9 @@ impl Launch<CageBuilder> {
         if let Some(enabled) = options.path_lookup {
             builder = builder.path_lookup(enabled);
         }
+        if let Some(read_only) = options.read_only_rootfs {
+            builder = builder.read_only_rootfs(read_only);
+        }
         if let Some(hostname) = options.hostname {
             builder = builder.hostname(hostname);
         }
@@ -886,6 +889,29 @@ mod tests {
             .expect("the profile is written");
         let loaded = load_profile(&silent, false).expect("the profile loads");
         assert_eq!(loaded.builder.get_stop_with_caller(), None);
+    }
+
+    #[test]
+    fn a_flag_says_whether_the_root_is_read_only_over_a_profile() {
+        let dir = ferroday_cage_testkit::scratch::scratch_dir("fcage-read-only-rootfs");
+        let profile = dir.join("read-only.toml");
+        std::fs::write(
+            &profile,
+            "command = \"/bin/true\"\nrootfs = \"/tmp\"\nread-only-rootfs = true\n",
+        )
+        .expect("the profile is written");
+        let profile = profile.to_str().expect("a UTF-8 scratch path");
+        let read_only = |args: &[&str]| {
+            Launch::prepare(*run_options(args))
+                .unwrap_or_else(|_| panic!("{args:?} composes"))
+                .builder
+                .get_read_only_rootfs()
+        };
+        assert!(read_only(&["--profile", profile]));
+        assert!(!read_only(&["--profile", profile, "--no-read-only-rootfs"]));
+        let given = ["--rootfs", "/tmp", "--read-only-rootfs", "/bin/true"];
+        assert!(read_only(&given));
+        assert!(!read_only(&["--rootfs", "/tmp", "/bin/true"]));
     }
 
     #[test]

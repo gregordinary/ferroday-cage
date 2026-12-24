@@ -552,6 +552,7 @@ fn the_profile_key_set_is_pinned() {
     // and the build is what refuses the combination.
     let builder = Cage::builder()
         .rootfs("/srv/rootfs")
+        .read_only_rootfs(true)
         .command("/bin/sh")
         .args(["-c", "true"])
         .network(Network::Host)
@@ -635,6 +636,7 @@ fn the_profile_key_set_is_pinned() {
             "path-lookup",
             "pid-namespace",
             "present-as",
+            "read-only-rootfs",
             "resolv-conf",
             "rlimit",
             "rootfs",

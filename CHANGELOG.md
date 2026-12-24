@@ -27,6 +27,11 @@ consumer upgrading can skip it.
 
 ### Added
 
+- `CageBuilder::read_only_rootfs` makes a plain or an overlay root read-only to the
+  command, with the profile key `read-only-rootfs` and `fcage`'s
+  `--read-only-rootfs` and `--no-read-only-rootfs`. The mounts over the root keep
+  their own flags. `ResolvedRoot::Plain` and `ResolvedRoot::Overlay` record it as
+  `read_only`, and a failure to apply it is `SetupStep::ReadOnlyRoot`.
 - `CageBuilder::tmp_size` and `CageBuilder::shm_size` hold the managed `/tmp`
   and `/dev/shm` to a size in bytes, and to a number of entries that follows from
   it, with the profile keys `tmp-size` and `shm-size` and `fcage`'s `--tmp-size`

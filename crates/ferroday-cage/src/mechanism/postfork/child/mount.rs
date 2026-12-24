@@ -270,7 +270,7 @@ fn set_attributes(
     recursive: bool,
     setattr: Setattr,
 ) -> Result<bool, Errno> {
-    match mount_setattr(target, attributes, recursive) {
+    match mount_setattr(target, attributes, 0, recursive) {
         Ok(()) => Ok(true),
         Err(Errno::NOSYS) if setattr == Setattr::Predated => Ok(false),
         Err(errno) => Err(errno),
@@ -359,6 +359,7 @@ pub(super) fn mount_host_root() -> Result<OwnedFd, Errno> {
     mount_setattr(
         tree.as_fd(),
         MOUNT_ATTR_RDONLY | MOUNT_ATTR_NOSUID | MOUNT_ATTR_NODEV,
+        0,
         true,
     )?;
     attach_over_root(tree.as_fd())?;
@@ -421,8 +422,8 @@ pub(in crate::mechanism) fn attach_over_root(root: BorrowedFd<'_>) -> Result<(),
 }
 
 /// Makes the mount `target` names read-only, and only it: every mount made
-/// beneath it keeps its own flags. That is an empty root once the profile is
-/// in place, where a writable bind and the managed `/tmp` stay writable, and a
+/// beneath it keeps its own flags. That is a root once the profile is in
+/// place, where a writable bind and the managed `/tmp` stay writable, and a
 /// hidden directory, where a working tree bound back in stays writable. Where
 /// the kernel predates `mount_setattr`, a remount by path does the same.
 pub(super) fn read_only_mount(target: BorrowedFd<'_>, setattr: Setattr) -> Result<(), Errno> {
@@ -430,6 +431,26 @@ pub(super) fn read_only_mount(target: BorrowedFd<'_>, setattr: Setattr) -> Resul
         true => Ok(()),
         false => remount_top(target, MountFlags::RDONLY),
     }
+}
+
+/// Makes every mount beneath `root` read-only, and leaves `root` as it is: the
+/// mounts a read-only root's tree carries, before the profile's own are made
+/// over them, which keep their flags. The root itself stays writable until the
+/// profile is in place, for the mount points made in it, and
+/// [`read_only_mount`] then makes it read-only.
+///
+/// `mount_setattr` reaches a tree from its top, so the top is made read-only
+/// with the rest and then writable again, unless it was read-only to begin with.
+/// Below Linux 5.12 nothing reaches the mounts beneath, which keep their flags
+/// as they do under a read-only bind; see [`Setattr`].
+pub(super) fn read_only_beneath(root: BorrowedFd<'_>, setattr: Setattr) -> Result<(), Errno> {
+    let writable = !fs::fstatvfs(root)?
+        .f_flag
+        .contains(StatVfsMountFlags::RDONLY);
+    if set_attributes(root, MOUNT_ATTR_RDONLY, true, setattr)? && writable {
+        mount_setattr(root, 0, MOUNT_ATTR_RDONLY, false)?;
+    }
+    Ok(())
 }
 
 /// `MOUNT_ATTR_RDONLY`: with `mount_setattr`, mark the mount read-only.
@@ -446,7 +467,7 @@ const AT_RECURSIVE: usize = 0x8000;
 const AT_EMPTY_PATH: usize = 0x1000;
 
 /// The kernel's `struct mount_attr`, the fifth `mount_setattr` argument. Only
-/// `attr_set` is used here; the rest are zero.
+/// `attr_set` and `attr_clr` are used here; the rest are zero.
 #[repr(C)]
 struct MountAttr {
     attr_set: u64,
@@ -460,19 +481,25 @@ struct MountAttr {
 #[expect(clippy::disallowed_macros)]
 const _: () = assert!(size_of::<MountAttr>() == 32);
 
-/// Sets `attr_set` on the mount `target` names, and with `recursive` on every
-/// mount beneath it, through `mount_setattr`.
+/// Sets `attr_set` and clears `attr_clr` on the mount `target` names, and with
+/// `recursive` on every mount beneath it, through `mount_setattr`.
 ///
-/// Only ever used to *add* a restriction, which is what makes the recursion
-/// safe to apply without locked-flag handling: the call never clears a flag the
-/// namespace holds locked.
+/// A recursive call only ever *adds* a restriction, which is what makes the
+/// recursion safe to apply without locked-flag handling: it clears no flag the
+/// namespace holds locked. [`read_only_beneath`] alone clears one, which it has
+/// just set itself.
 ///
 /// Returns `Errno::NOSYS` on a kernel that predates `mount_setattr` (before
 /// 5.12), which each caller answers with a top-level remount.
-fn mount_setattr(target: BorrowedFd<'_>, attr_set: u64, recursive: bool) -> Result<(), Errno> {
+fn mount_setattr(
+    target: BorrowedFd<'_>,
+    attr_set: u64,
+    attr_clr: u64,
+    recursive: bool,
+) -> Result<(), Errno> {
     let attr = MountAttr {
         attr_set,
-        attr_clr: 0,
+        attr_clr,
         propagation: 0,
         userns_fd: 0,
     };

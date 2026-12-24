@@ -604,6 +604,51 @@ fn a_read_only_bind_cannot_be_remounted_read_write() {
 }
 
 #[test]
+fn a_read_only_root_takes_no_write_and_what_is_mounted_over_it_does() {
+    let Some(rootfs) = common::scratch_rootfs("read-only-root") else {
+        return;
+    };
+    let host_dir = common::scratch_dir("read-only-root-bind");
+    // `/work` is missing from the tree, so the launch makes it before the root
+    // is read-only. The command may mount, so the refusal its remount meets is
+    // the lock's.
+    let script = "\
+        for at in /scribble /etc/scribble /work/../scribble; do \
+          { echo x > $at; } 2>&1 | grep -q 'Read-only file system' || exit 1; \
+        done; \
+        rm /etc/hostname 2>/dev/null && exit 2; \
+        for at in /work /tmp /dev/shm; do echo x > $at/made || exit 3; done; \
+        /bin/busybox mount -t tmpfs none /media || exit 4; \
+        /bin/busybox mount -o remount,bind,rw / 2>&1 \
+            | grep -q 'permission denied' || exit 5; \
+        ! touch /scribble 2>/dev/null || exit 6";
+    let sandbox = || {
+        Cage::builder()
+            .rootfs(&rootfs)
+            .bind(&host_dir, "/work")
+            .command("/bin/sh")
+    };
+    let run = |builder: ferroday_cage::CageBuilder| {
+        builder
+            .build()
+            .expect("a valid sandbox configuration")
+            .run()
+            .expect("the sandbox launches")
+    };
+    let status = run(sandbox().read_only_rootfs(true).args(["-c", script]));
+    assert!(status.success(), "the root is not read-only: {status:?}");
+    assert!(!rootfs.join("scribble").exists() && !rootfs.join("etc/scribble").exists());
+    assert_eq!(
+        std::fs::read_to_string(host_dir.join("made")).unwrap(),
+        "x\n"
+    );
+    // The tree itself is as writable as it was, to the next sandbox too.
+    let status = run(sandbox().args(["-c", "echo x > /scribble"]));
+    assert!(status.success(), "{status:?}");
+    assert!(rootfs.join("scribble").exists());
+}
+
+#[test]
 fn the_root_mount_is_nosuid_and_locked() {
     let Some(rootfs) = common::fixture_rootfs() else {
         return;

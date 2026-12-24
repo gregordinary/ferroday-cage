@@ -303,6 +303,18 @@ pub(super) const FLAGS: &[Flag] = &[
         ..Flag::DEFAULTS
     },
     Flag {
+        long: "--read-only-rootfs",
+        section: Section::Provisioning,
+        help: &[
+            "Make the --rootfs or --overlay root read-only to the",
+            "command. /tmp and each --bind stay writable",
+        ],
+        take: Take::Bare(|options| {
+            options.read_only_rootfs = Some(true);
+        }),
+        ..Flag::DEFAULTS
+    },
+    Flag {
         long: "--reveal",
         section: Section::Provisioning,
         placeholder: "PATH",
@@ -2916,6 +2928,14 @@ pub(super) const FLAGS: &[Flag] = &[
         restriction: true,
         take: Take::Bare(|options| {
             options.process.base_env = Some(true);
+        }),
+        ..Flag::DEFAULTS
+    },
+    Flag {
+        long: "--no-read-only-rootfs",
+        section: Section::Counterpart,
+        take: Take::Bare(|options| {
+            options.read_only_rootfs = Some(false);
         }),
         ..Flag::DEFAULTS
     },

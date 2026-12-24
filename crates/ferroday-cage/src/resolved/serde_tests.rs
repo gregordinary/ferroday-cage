@@ -16,7 +16,7 @@ use crate::limits::{Limit, Resource};
 use crate::{Cage, CageBuilder, Network, RawMount};
 
 /// The keys the records below render between them, in sorted order.
-const EXPECTED_RECORD_KEYS: [&str; 93] = [
+const EXPECTED_RECORD_KEYS: [&str; 94] = [
     "cgroup",
     "cgroup.kind",
     "cgroup.limits",
@@ -100,6 +100,7 @@ const EXPECTED_RECORD_KEYS: [&str; 93] = [
     "root.kind",
     "root.lower",
     "root.path",
+    "root.read-only",
     "root.upper",
     "root.work",
     "run-as",
@@ -134,6 +135,7 @@ fn every_shape() -> Vec<ResolvedInputs> {
     let everything = ResolvedInputs {
         root: ResolvedRoot::Plain {
             path: PathBuf::from("/srv/rootfs"),
+            read_only: false,
         },
         env: vec![(
             OsString::from("SOURCE_DATE_EPOCH"),
@@ -264,6 +266,7 @@ fn every_shape() -> Vec<ResolvedInputs> {
             lower: vec![PathBuf::from("/srv/base")],
             upper: PathBuf::from("/srv/upper"),
             work: PathBuf::from("/srv/.upper.work"),
+            read_only: true,
         },
         identity: ResolvedIdentity::Single,
         run_as: None,
@@ -465,6 +468,7 @@ fn the_record_renders_as_a_provenance_document() {
              [root]\n\
              kind = \"plain\"\n\
              path = \"/tmp\"\n\
+             read-only = false\n\
              \n\
              [env]\n\
              SOURCE_DATE_EPOCH = \"1700000000\"\n\
@@ -572,7 +576,7 @@ fn a_plain_root_and_an_overlay_root_produce_different_records() {
     assert_ne!(plain.root, layered.root, "the two roots record differently");
     assert_eq!(plain.mounts, layered.mounts, "and it is not the mounts");
 
-    let crate::ResolvedRoot::Plain { path } = &plain.root else {
+    let crate::ResolvedRoot::Plain { path, .. } = &plain.root else {
         panic!("a rootfs records as a plain root: {:?}", plain.root);
     };
     assert!(path.ends_with("base"), "{path:?}");

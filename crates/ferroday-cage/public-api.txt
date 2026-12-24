@@ -2659,10 +2659,12 @@ pub ferroday_cage::ResolvedRoot::Host
 pub ferroday_cage::ResolvedRoot::HostReadOnly
 #[non_exhaustive] pub ferroday_cage::ResolvedRoot::Overlay
 pub ferroday_cage::ResolvedRoot::Overlay::lower: alloc::vec::Vec<std::path::PathBuf>
+pub ferroday_cage::ResolvedRoot::Overlay::read_only: bool
 pub ferroday_cage::ResolvedRoot::Overlay::upper: std::path::PathBuf
 pub ferroday_cage::ResolvedRoot::Overlay::work: std::path::PathBuf
 #[non_exhaustive] pub ferroday_cage::ResolvedRoot::Plain
 pub ferroday_cage::ResolvedRoot::Plain::path: std::path::PathBuf
+pub ferroday_cage::ResolvedRoot::Plain::read_only: bool
 impl core::marker::Freeze for ferroday_cage::ResolvedRoot
 impl core::marker::Send for ferroday_cage::ResolvedRoot
 impl core::marker::Sync for ferroday_cage::ResolvedRoot
@@ -2852,6 +2854,7 @@ pub ferroday_cage::SetupStep::PlaceFile = 68
 pub ferroday_cage::SetupStep::PrivatizeMounts = 7
 pub ferroday_cage::SetupStep::ReadOnlyEmptyRoot = 60
 pub ferroday_cage::SetupStep::ReadOnlyPath = 66
+pub ferroday_cage::SetupStep::ReadOnlyRoot = 78
 pub ferroday_cage::SetupStep::RemountReadOnly = 15
 pub ferroday_cage::SetupStep::ReplaceSessionKeyring = 55
 pub ferroday_cage::SetupStep::ResetSignals = 22
@@ -2989,6 +2992,7 @@ pub fn ferroday_cage::CageBuilder::get_path_lookup(&self) -> bool
 pub fn ferroday_cage::CageBuilder::get_pid_namespace(&self) -> bool
 pub fn ferroday_cage::CageBuilder::get_present_as(&self) -> core::option::Option<ferroday_cage::PresentedIdentity>
 pub fn ferroday_cage::CageBuilder::get_raw_mounts(&self) -> impl core::iter::traits::iterator::Iterator<Item = &ferroday_cage::RawMount>
+pub fn ferroday_cage::CageBuilder::get_read_only_rootfs(&self) -> bool
 pub fn ferroday_cage::CageBuilder::get_resolv_conf(&self) -> bool
 pub fn ferroday_cage::CageBuilder::get_reveal(&self) -> &[std::path::PathBuf]
 pub fn ferroday_cage::CageBuilder::get_rlimits(&self) -> impl core::iter::traits::iterator::Iterator<Item = (ferroday_cage::limits::Resource, ferroday_cage::limits::Limit, ferroday_cage::limits::Limit)>
@@ -3022,6 +3026,7 @@ pub fn ferroday_cage::CageBuilder::pid_namespace(self, bool) -> Self
 pub fn ferroday_cage::CageBuilder::present_as(self, ferroday_cage::PresentedIdentity) -> Self
 pub fn ferroday_cage::CageBuilder::raw_mount(self, ferroday_cage::RawMount) -> Self
 pub fn ferroday_cage::CageBuilder::read_only(self, impl core::convert::AsRef<std::path::Path>) -> Self
+pub fn ferroday_cage::CageBuilder::read_only_rootfs(self, bool) -> Self
 pub fn ferroday_cage::CageBuilder::resolv_conf(self, bool) -> Self
 pub fn ferroday_cage::CageBuilder::reveal(self, impl core::convert::AsRef<std::path::Path>) -> Self
 pub fn ferroday_cage::CageBuilder::rlimit(self, ferroday_cage::limits::Resource, impl core::convert::Into<ferroday_cage::limits::Limit>, impl core::convert::Into<ferroday_cage::limits::Limit>) -> Self

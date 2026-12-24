@@ -266,6 +266,9 @@ pub enum ResolvedRoot {
         /// The rootfs as the build resolved it: an absolute, canonicalized host
         /// path.
         path: PathBuf,
+        /// Whether the command finds the root read-only; see
+        /// [`CageBuilder::read_only_rootfs`](crate::CageBuilder::read_only_rootfs).
+        read_only: bool,
     },
     /// An overlay assembled over the rootfs and pivoted into.
     #[non_exhaustive]
@@ -277,6 +280,9 @@ pub enum ResolvedRoot {
         upper: PathBuf,
         /// The work directory the overlay requires beside the upper.
         work: PathBuf,
+        /// Whether the command finds the root read-only; see
+        /// [`CageBuilder::read_only_rootfs`](crate::CageBuilder::read_only_rootfs).
+        read_only: bool,
     },
     /// An empty root: a tmpfs of the sandbox's own, holding only what the
     /// mount profile creates in it, and read-only once the profile is in
@@ -974,13 +980,17 @@ fn project_cgroup(plan: &LaunchPlan) -> Option<ResolvedCgroup> {
 fn project_root(plan: &LaunchPlan) -> ResolvedRoot {
     match &plan.root {
         RootPlan::Host => ResolvedRoot::Host,
-        RootPlan::Bind(path) => ResolvedRoot::Plain {
-            path: PathBuf::from(OsString::from_vec(path.as_bytes().to_vec())),
+        RootPlan::Bind { rootfs, read_only } => ResolvedRoot::Plain {
+            path: PathBuf::from(OsString::from_vec(rootfs.as_bytes().to_vec())),
+            read_only: *read_only,
         },
-        RootPlan::Overlay { overlay, .. } => ResolvedRoot::Overlay {
+        RootPlan::Overlay {
+            overlay, read_only, ..
+        } => ResolvedRoot::Overlay {
             lower: overlay.lower_paths(),
             upper: overlay.upper_path().to_path_buf(),
             work: overlay.work_path().to_path_buf(),
+            read_only: *read_only,
         },
         RootPlan::Empty => ResolvedRoot::Empty,
         RootPlan::HostReadOnly => ResolvedRoot::HostReadOnly,

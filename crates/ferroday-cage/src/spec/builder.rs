@@ -242,6 +242,51 @@ impl CageBuilder {
         self
     }
 
+    /// Makes the sandbox's root read-only to its command (default `false`).
+    ///
+    /// The command, a non-root one as much as root, can write nowhere in the
+    /// root: a write fails with `EROFS`, and the nested user namespace the command
+    /// runs in holds the mount so. What is mounted over the root keeps its own
+    /// answer. The managed `/tmp` and `/dev/shm` stay writable, and so does a
+    /// [bind](Self::bind) made writable, which is where such a command writes.
+    ///
+    /// ```no_run
+    /// # fn main() -> ferroday_cage::Result<()> {
+    /// let cage = ferroday_cage::Cage::builder()
+    ///     .rootfs("/srv/rootfs/alpine")
+    ///     .read_only_rootfs(true)
+    ///     .bind("/home/user/project", "/work")
+    ///     .current_dir("/work")
+    ///     .command("/usr/bin/make")
+    ///     .build()?;
+    /// # let _ = cage;
+    /// # Ok(())
+    /// # }
+    /// ```
+    ///
+    /// The root becomes read-only once every mount of the profile is in place, so
+    /// the launch still makes the mount points that are missing in it, on the host
+    /// for a plain [`rootfs`](Self::rootfs) and in the upper for an
+    /// [overlay](Self::overlay). Each mount a plain rootfs carries beneath it is
+    /// read-only before that, so a mount point missing there fails the launch at
+    /// [`SetupStep::CreateMountTarget`](crate::SetupStep::CreateMountTarget). Below
+    /// Linux 5.12 the kernel makes only the root's own mount read-only, and those
+    /// keep the flags they have on the host.
+    ///
+    /// It holds the root and not the files: another process of the host writes the
+    /// tree as before, and so does the command where a writable bind shows it the
+    /// same directory. It applies to whichever of the two roots the builder ends
+    /// with. An [empty root](Self::empty_rootfs) and the
+    /// [host's own](Self::host_rootfs) are read-only with it or without.
+    ///
+    /// ```toml
+    /// read-only-rootfs = true
+    /// ```
+    pub fn read_only_rootfs(mut self, read_only: bool) -> Self {
+        self.read_only_rootfs = read_only;
+        self
+    }
+
     /// Forgets whichever root the builder was given, so that the one a root
     /// setter then records is the only one.
     fn clear_root(&mut self) {
@@ -1294,6 +1339,13 @@ impl CageBuilder {
     /// Whether the sandbox is rooted on the [host's own root](Self::host_rootfs).
     pub fn get_host_rootfs(&self) -> bool {
         self.host_rootfs
+    }
+
+    /// Whether a plain or an overlay root is [made
+    /// read-only](Self::read_only_rootfs) to the command. An empty root and the
+    /// host's own are read-only whatever this says.
+    pub fn get_read_only_rootfs(&self) -> bool {
+        self.read_only_rootfs
     }
 
     /// The default hides of the host's root taken back with

@@ -507,6 +507,8 @@ pub struct CageBuilder {
     empty_rootfs: bool,
     #[cfg_attr(feature = "serde", serde(skip_serializing_if = "std::ops::Not::not"))]
     host_rootfs: bool,
+    #[cfg_attr(feature = "serde", serde(skip_serializing_if = "std::ops::Not::not"))]
+    read_only_rootfs: bool,
     // The host root's default hides the caller takes back. An array of strings
     // is a value rather than a table, so it may sit among the scalars.
     #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Vec::is_empty"))]
@@ -700,6 +702,7 @@ impl Default for CageBuilder {
             rootfs: None,
             empty_rootfs: false,
             host_rootfs: false,
+            read_only_rootfs: false,
             reveal: Vec::new(),
             command: None,
             args: Vec::new(),

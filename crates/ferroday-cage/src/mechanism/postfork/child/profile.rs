@@ -873,6 +873,7 @@ mod tests {
     use crate::mechanism::postfork::child::fixture::{
         c_path, contents, op, open_root, run_profile,
     };
+    use crate::mechanism::postfork::child::mount::{read_only_beneath, read_only_mount};
     use crate::mechanism::postfork::child::setup::finish_profile;
 
     /// A slot holding a descriptor, as one whose op mounted something.
@@ -988,6 +989,81 @@ mod tests {
         // An op that ran before the cover resolves from the first.
         let anchor = profile.anchor(1, c"run/x").expect("the hide covers it");
         assert_eq!((anchor.op, anchor.held), (0, 0));
+    }
+
+    #[test]
+    fn a_root_s_carried_mounts_are_read_only_before_the_root_itself_is() {
+        if !ferroday_cage_testkit::require::userns() {
+            return;
+        }
+        // A tree bound as a root is, with a mount standing in it, as a rootfs
+        // carries one the host has beneath it.
+        let dir = Scratch::new("read-only-beneath");
+        let base = std::fs::canonicalize(dir.path()).expect("the scratch directory resolves");
+        let root = base.join("root");
+        std::fs::create_dir_all(root.join("new")).unwrap();
+        let made = |fd: BorrowedFd<'_>, at: &CStr| {
+            fs::mkdirat(fd, at, Mode::RWXU).map_err(|errno| errno == Errno::ROFS)
+        };
+        for read_only in [false, true] {
+            let tree = base.join(format!("tree-{read_only}"));
+            std::fs::create_dir_all(tree.join("carried")).unwrap();
+            let ops = [
+                op(MountAction::Bind {
+                    source: c_path(&tree),
+                    target: c"new".into(),
+                    read_only,
+                }),
+                op(MountAction::Tmpfs {
+                    target: c"new/carried".into(),
+                    fs: FreshFs {
+                        fstype: c"tmpfs",
+                        params: &[],
+                        limits: None,
+                        attributes: mount::MountAttrFlags::empty(),
+                    },
+                }),
+            ];
+            let code = run_profile(
+                &c_path(&root),
+                &ops,
+                None,
+                || {},
+                |profile| {
+                    let Some(top) = profile.slots.first().and_then(|slot| slot.mount.take()) else {
+                        return 1;
+                    };
+                    let top = top.as_fd();
+                    if made(top, c"carried/before") != Ok(()) {
+                        return 2;
+                    }
+                    if read_only_beneath(top, profile.setattr).is_err() {
+                        return 3;
+                    }
+                    // Below Linux 5.12 the kernel makes only the top read-only.
+                    if profile.setattr == Setattr::Offered
+                        && made(top, c"carried/after") != Err(true)
+                    {
+                        return 4;
+                    }
+                    // A mount point is still made in the root, unless its own
+                    // mount was read-only to begin with.
+                    let expected = if read_only { Err(true) } else { Ok(()) };
+                    if made(top, c"point") != expected {
+                        return 5;
+                    }
+                    if read_only_mount(top, profile.setattr).is_err() {
+                        return 6;
+                    }
+                    if made(top, c"late") != Err(true) {
+                        return 7;
+                    }
+                    0
+                },
+            );
+            assert_eq!(code, Some(0), "a tree bound read-only: {read_only}");
+            assert_eq!(tree.join("point").exists(), !read_only);
+        }
     }
 
     #[test]
@@ -1177,7 +1253,7 @@ mod tests {
                 std::fs::create_dir_all(root.join("work/sub/.git")).unwrap();
             },
             |profile| {
-                if finish_profile(profile, false).is_err() {
+                if finish_profile(profile, None).is_err() {
                     return 1;
                 }
                 if fs::renameat(fs::CWD, &held, fs::CWD, &gone) != Err(Errno::BUSY) {

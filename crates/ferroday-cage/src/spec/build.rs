@@ -609,10 +609,14 @@ impl CageBuilder {
         Ok(match (canonical, overlay) {
             (None, _) if self.host_rootfs => RootPlan::HostReadOnly,
             (None, _) => RootPlan::Empty,
-            (Some(canonical), None) => RootPlan::Bind(cstring(canonical.as_os_str())?),
+            (Some(canonical), None) => RootPlan::Bind {
+                rootfs: cstring(canonical.as_os_str())?,
+                read_only: self.read_only_rootfs,
+            },
             (Some(canonical), Some(overlay)) => RootPlan::Overlay {
                 base: cstring(canonical.as_os_str())?,
                 overlay: overlay.plan,
+                read_only: self.read_only_rootfs,
             },
         })
     }
@@ -774,7 +778,7 @@ fn host_views(root: &RootPlan, ops: &[MountOp]) -> Vec<HostView> {
     };
     let root = match root {
         RootPlan::HostReadOnly => Some(PathBuf::from("/")),
-        RootPlan::Bind(rootfs) => Some(path(rootfs)),
+        RootPlan::Bind { rootfs, .. } => Some(path(rootfs)),
         RootPlan::Host | RootPlan::Overlay { .. } | RootPlan::Empty => None,
     };
     let binds = ops.iter().filter_map(|op| match &op.action {

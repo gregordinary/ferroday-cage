@@ -516,7 +516,7 @@ impl Tree {
         match root {
             RootPlan::Empty | RootPlan::Host => Tree::own(),
             RootPlan::HostReadOnly => Tree::directory(PathBuf::from("/"), None),
-            RootPlan::Bind(rootfs) => Tree::directory(host(rootfs), Some(host(rootfs))),
+            RootPlan::Bind { rootfs, .. } => Tree::directory(host(rootfs), Some(host(rootfs))),
             RootPlan::Overlay { overlay, .. } => Tree::overlay(overlay),
         }
     }
@@ -695,7 +695,10 @@ mod tests {
 
     /// A plain root at `tree`.
     fn plain(tree: &Path) -> RootPlan {
-        RootPlan::Bind(frozen(tree))
+        RootPlan::Bind {
+            rootfs: frozen(tree),
+            read_only: false,
+        }
     }
 
     /// An overlay root writing into `upper` over `lowers`, base first.
@@ -707,6 +710,7 @@ mod tests {
                 upper: frozen(upper),
                 work: frozen(&upper.with_extension("work")),
             },
+            read_only: false,
         }
     }
 

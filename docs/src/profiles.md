@@ -37,6 +37,8 @@ args = ["-j4", "all"]
 network = "host"            # "isolated" (default) | "host" | "none"
 hostname = "builder"
 workdir = "/build"
+read-only-rootfs = false    # default false; true makes the root read-only to
+                            # the command, and leaves the mounts over it
 stdin = "null"              # "inherit" (default) | "null"
 stdout = "inherit"          # "inherit" (default) | "null"; "null" discards
 stderr = "null"             # the same, per stream

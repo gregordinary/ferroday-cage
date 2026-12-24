@@ -51,6 +51,10 @@ name = "host_rootfs"
 flags = ["--host-rootfs"]
 
 [[builder.setting]]
+name = "read_only_rootfs"
+flags = ["--read-only-rootfs", "--no-read-only-rootfs"]
+
+[[builder.setting]]
 name = "reveal"
 flags = ["--reveal"]
 

@@ -226,6 +226,10 @@ wire_enum! {
         /// `ELOOP`. See
         /// [`ConfigError::MountTargetOwnProcess`](crate::ConfigError::MountTargetOwnProcess).
         FollowMountTargetIntoProc = 77 => "following a mount target's link into /proc, where the command could find another process's entry than the one covered",
+        /// Make a sandbox's own root read-only, the mounts its tree carries before
+        /// the profile is mounted and the root itself once it is. See
+        /// `CageBuilder::read_only_rootfs`.
+        ReadOnlyRoot = 78 => "making the root read-only",
     }
 }
 

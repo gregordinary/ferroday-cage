@@ -777,8 +777,9 @@ pub(super) fn require_found_hides(ops: &mut [MountOp], landings: &Landings) {
 ///
 /// - A path made read-only, whatever it lies in: its name is held wherever the
 ///   path leads.
-/// - A hidden path in a tree the command can write, the root included. Moved to
-///   another name, what it hides is in the next sandbox's view.
+/// - A hidden path in a tree the command can write, a root that is not read-only
+///   included. Moved to another name, what it hides is in the next sandbox's
+///   view.
 /// - Any other mount inside a tree bound, mounted or layered onto a path of the
 ///   sandbox: a bind over an entry of it keeps the entry from the command as much
 ///   as it shows the command another. Not one in the root itself, whose contents
@@ -793,7 +794,7 @@ pub(super) fn require_found_hides(ops: &mut [MountOp], landings: &Landings) {
 /// profile brings one.
 pub(super) fn rests_on_a_name(ops: &[MountOp], root: &RootPlan, landings: &Landings) -> bool {
     let root_writable = match root {
-        RootPlan::Bind(_) | RootPlan::Overlay { .. } => true,
+        RootPlan::Bind { read_only, .. } | RootPlan::Overlay { read_only, .. } => !read_only,
         RootPlan::Empty | RootPlan::HostReadOnly | RootPlan::Host => false,
     };
     ops.iter().enumerate().any(|(at, op)| {
@@ -981,6 +982,7 @@ mod tests {
                 upper: frozen(&upper),
                 work: frozen(&scratch.join("work")),
             },
+            read_only: false,
         };
         let landings = Landings::read(&lowering.ops, &root);
         let placeholders = created_file_targets(&lowering.ops, &landings);

@@ -158,7 +158,13 @@ pub(crate) enum RootPlan {
     /// without following a link: a descriptor opened before `unshare` still
     /// references the original namespace's mounts, and a mount refuses sources
     /// and targets that are not attached in the caller's namespace.
-    Bind(CString),
+    Bind {
+        /// The canonical rootfs.
+        rootfs: CString,
+        /// Whether the root is made read-only once the profile is in place, and
+        /// every mount its tree carries before that.
+        read_only: bool,
+    },
     /// An overlay mounted over the canonical rootfs, which is its read-only
     /// base lower, so writes land in a disposable upper. The path is opened
     /// anew as [`Bind`](Self::Bind)'s is.
@@ -167,6 +173,8 @@ pub(crate) enum RootPlan {
         base: CString,
         /// The overlay's frozen layers.
         overlay: OverlayPlan,
+        /// Whether the overlay is made read-only once the profile is in place.
+        read_only: bool,
     },
     /// A tmpfs of the sandbox's own, holding only what the mount profile
     /// creates in it and made read-only once the profile is in place.

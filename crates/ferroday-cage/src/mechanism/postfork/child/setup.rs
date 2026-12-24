@@ -17,7 +17,7 @@ use rustix::process;
 
 use super::mount::{
     attach, clone_tree, mount_empty_root, mount_host_root, nosuid_root, open_frozen,
-    read_only_mount,
+    read_only_beneath, read_only_mount,
 };
 use super::profile::{Profile, execute_op, hold_name, is_directory, last_led};
 use super::userns::{ensure_procfs, nested_procfs_op};
@@ -86,16 +86,20 @@ pub(super) fn setup_sandbox(context: &Context<'_>) -> Result<Option<OwnedFd>, Fa
     // mount-target resolution below and the pivot, so no path names the root
     // again.
     let newroot = match &plan.root {
-        RootPlan::Bind(rootfs) => {
+        RootPlan::Bind { rootfs, read_only } => {
             let failed = |errno| (SetupStep::BindRootfs, errno, 0);
             let rootfs = open_frozen(rootfs, OFlags::DIRECTORY).map_err(failed)?;
             let newroot = clone_tree(rootfs.as_fd()).map_err(failed)?;
             attach(newroot.as_fd(), rootfs.as_fd()).map_err(failed)?;
             nosuid_root(newroot.as_fd(), context.setattr)
                 .map_err(|errno| (SetupStep::NosuidRootfs, errno, 0))?;
+            if *read_only {
+                read_only_beneath(newroot.as_fd(), context.setattr)
+                    .map_err(|errno| (SetupStep::ReadOnlyRoot, errno, 0))?;
+            }
             newroot
         }
-        RootPlan::Overlay { base, overlay } => {
+        RootPlan::Overlay { base, overlay, .. } => {
             let failed = |errno| (SetupStep::MountOverlayRoot, errno, 0);
             let base = open_frozen(base, OFlags::DIRECTORY).map_err(failed)?;
             let layers = OverlayLayers {
@@ -158,7 +162,15 @@ pub(super) fn setup_sandbox(context: &Context<'_>) -> Result<Option<OwnedFd>, Fa
         None => None,
     };
 
-    finish_profile(&profile, matches!(plan.root, RootPlan::Empty))?;
+    let read_only_root = match &plan.root {
+        RootPlan::Empty => Some(SetupStep::ReadOnlyEmptyRoot),
+        RootPlan::Bind { read_only, .. } | RootPlan::Overlay { read_only, .. } => {
+            read_only.then_some(SetupStep::ReadOnlyRoot)
+        }
+        // The host's root is made read-only as it is cloned.
+        RootPlan::HostReadOnly | RootPlan::Host => None,
+    };
+    finish_profile(&profile, read_only_root)?;
 
     // Nothing past the profile resolves beneath a mount it kept.
     for slot in context.mounts {
@@ -184,11 +196,14 @@ pub(super) fn setup_sandbox(context: &Context<'_>) -> Result<Option<OwnedFd>, Fa
 }
 
 /// What the setup does once every op of `profile` has run: makes every hidden
-/// directory read-only, and the root where `empty_root` says it is the
-/// launch's own, then holds the name of every path made read-only.
-pub(super) fn finish_profile(profile: &Profile<'_>, empty_root: bool) -> Result<(), Failure> {
+/// directory read-only, and the root where `read_only_root` names the step that
+/// is, then holds the name of every path made read-only.
+pub(super) fn finish_profile(
+    profile: &Profile<'_>,
+    read_only_root: Option<SetupStep>,
+) -> Result<(), Failure> {
     // Last of all, once nothing more is made in them: every hidden
-    // directory, and an empty root.
+    // directory, and the root.
     for (index, op) in profile.ops.iter().enumerate() {
         // The slot of any other op keeps its mount: a path made read-only has
         // its name held from the mount it lies in, below.
@@ -209,9 +224,8 @@ pub(super) fn finish_profile(profile: &Profile<'_>, empty_root: bool) -> Result<
             made?;
         }
     }
-    if empty_root {
-        read_only_mount(profile.root, profile.setattr)
-            .map_err(|errno| (SetupStep::ReadOnlyEmptyRoot, errno, 0))?;
+    if let Some(step) = read_only_root {
+        read_only_mount(profile.root, profile.setattr).map_err(|errno| (step, errno, 0))?;
     }
 
     // Then the name of every path made read-only, now that each mount a hold

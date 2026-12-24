@@ -59,6 +59,38 @@ fn writes_land_in_the_upper_and_leave_the_lower_pristine() {
 }
 
 #[test]
+fn a_read_only_overlay_root_takes_no_write() {
+    let Some(lower) = common::fixture_rootfs() else {
+        return;
+    };
+    let dir = common::scratch_dir("overlay-read-only");
+    if !common::require::overlay(&dir) {
+        return;
+    }
+    let (upper, work) = (dir.join("upper"), dir.join("work"));
+    std::fs::create_dir(&work).unwrap();
+    let status = Cage::builder()
+        .overlay_rootfs(lower, &upper)
+        .read_only_rootfs(true)
+        .bind(&work, "/work")
+        .command("/bin/sh")
+        .args([
+            "-c",
+            "{ echo x > /etc/scribble; } 2>&1 | grep -q 'Read-only file system' || exit 1; \
+             rm /etc/hostname 2>/dev/null && exit 2; \
+             echo x > /work/made && echo x > /tmp/made || exit 3",
+        ])
+        .build()
+        .expect("a valid overlay configuration")
+        .run()
+        .expect("the overlay cage launches");
+    assert!(status.success(), "the overlay is not read-only: {status:?}");
+    assert!(work.join("made").exists());
+    // Nothing the command did reached the upper.
+    assert!(!upper.join("etc/scribble").exists() && !upper.join("etc/hostname").exists());
+}
+
+#[test]
 fn a_fresh_upper_is_disposable_and_a_reused_one_persists() {
     let Some(lower) = common::fixture_rootfs() else {
         return;

@@ -442,7 +442,10 @@ fn a_built_cage_clones_its_frozen_plan() {
     assert_eq!(clone.plan.args, cage.plan.args);
     assert!(matches!(
         (&clone.plan.root, &cage.plan.root),
-        (RootPlan::Bind(cloned), RootPlan::Bind(original)) if cloned == original
+        (
+            RootPlan::Bind { rootfs: cloned, .. },
+            RootPlan::Bind { rootfs: original, .. },
+        ) if cloned == original
     ));
 }
 
@@ -868,10 +871,41 @@ fn a_mount_rests_on_a_name_of_the_root_where_it_takes_something_from_it() {
     // default hides among what nobody can rename.
     assert!(!mount_filter(Cage::builder().empty_rootfs().hide("/f")));
     assert!(!mount_filter(Cage::builder().host_rootfs().hide("/etc")));
+    // Nor can the command rename anything in a root made read-only to it.
+    let read_only = || rooted().read_only_rootfs(true);
+    assert!(!mount_filter(read_only().hide("/f")));
+    // What a bind over it brings is writable as before.
+    assert!(mount_filter(
+        read_only().bind(&*tree, "/work").hide("/work/f")
+    ));
     // A path made read-only is held wherever it leads, so it counts anywhere.
+    assert!(mount_filter(read_only().read_only("/f")));
     assert!(mount_filter(
         Cage::builder().host_rootfs().read_only("/etc")
     ));
+}
+
+#[test]
+fn a_read_only_root_is_recorded_where_the_root_could_be_written() {
+    let root = |builder: CageBuilder| {
+        let builder = builder.command("/bin/sh");
+        builder.build().unwrap().resolved_inputs().root
+    };
+    let plain = |read_only| root(Cage::builder().rootfs("/tmp").read_only_rootfs(read_only));
+    for asked in [false, true] {
+        assert!(
+            matches!(plain(asked), crate::ResolvedRoot::Plain { read_only, .. } if read_only == asked),
+        );
+    }
+    // Each of the others is read-only already, and asking changes nothing.
+    assert_eq!(
+        root(Cage::builder().empty_rootfs().read_only_rootfs(true)),
+        crate::ResolvedRoot::Empty,
+    );
+    assert_eq!(
+        root(Cage::builder().host_rootfs().read_only_rootfs(true)),
+        crate::ResolvedRoot::HostReadOnly,
+    );
 }
 
 #[test]

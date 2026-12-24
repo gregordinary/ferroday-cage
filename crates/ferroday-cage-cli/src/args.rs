@@ -176,6 +176,7 @@ pub(crate) struct Options {
     /// What the flags say of the process the launch runs.
     pub(crate) process: ProcessArgs,
     pub(crate) path_lookup: Option<bool>,
+    pub(crate) read_only_rootfs: Option<bool>,
     /// What the six mount flags spell, `--bind`, `--ro-bind`, `--raw-mount`,
     /// `--symlink`, `--hide` and `--read-only`, in one sequence, so they apply
     /// in the order they appear on the command line: the same
