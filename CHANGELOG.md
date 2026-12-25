@@ -47,6 +47,13 @@ consumer upgrading can skip it.
   relative to its own directory. A profile then states only what it adds, and one
   that several share is laid once. The library refuses the key, as it does
   `netstack`, and so does `--restricted-profile`.
+- `fcage` holds two profiles, which `--profile` and `extends` name with a leading
+  colon. `:confined` runs a command on the host's own tree, read-only, with the
+  curated seccomp roster and limits. `:registries` adds the package registries to
+  a run that gives `--netstack`. The example profiles `agent-tools.toml`,
+  `install-npm.toml`, `install-python.toml` and `install-cargo.toml` extend them,
+  and compose to the settings they had. The library cannot load one that extends
+  another; `--print-profile` prints one it can.
 - `fcage --print-profile` prints the one profile that the `--profile` files
   compose, with what they extend, and names the file each setting came from. The
   TOML it prints is a profile that loads as they do. `--json` prints the profile

@@ -21,6 +21,7 @@ mod launch;
 mod learn;
 mod netstack;
 mod output;
+mod profiles;
 mod provision;
 mod rootfs;
 mod session;

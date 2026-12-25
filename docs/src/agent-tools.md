@@ -608,9 +608,11 @@ the signal that ended it. A command that outlives `--timeout` gives 124, as
 ## From the command line
 
 `crates/ferroday-cage/examples/agent-tools.toml` gives `fcage` the same sandbox.
-The profile holds what every command shares, the registries included. The
-command line adds the working tree, its repository read-only, and a forward of
-the loopback port to the runtime's service on the host:
+The profile extends the [preset](profiles.md#presets) `:registries`, which holds
+what every command shares, the registries included. `--profile :registries`
+names it where the file is not at hand. The command line adds the working tree,
+its repository read-only, and a forward of the loopback port to the runtime's
+service on the host:
 
 ```sh
 fcage --profile crates/ferroday-cage/examples/agent-tools.toml \
@@ -650,7 +652,9 @@ fcage --profile crates/ferroday-cage/examples/agent-tools.toml --netstack \
     --timeout 600 -- cargo fetch
 ```
 
-`--netstack-allow RULE` admits more, as `--allow` does.
+`--netstack-allow RULE` admits more, as `--allow` does. A project that needs more
+at every run states it in a profile of its own, which
+[extends](profiles.md#profiles-over-profiles) this one.
 
 The profile turns the seccomp filter's reports on, so `fcage` writes each call
 the roster refuses on standard error, and `--seccomp-relax SYSCALL` relaxes the

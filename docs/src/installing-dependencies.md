@@ -20,6 +20,10 @@ library's `crates/ferroday-cage/examples/`:
 | `install-python.toml` | uv and pip | `pypi.org`, `files.pythonhosted.org` |
 | `install-cargo.toml` | cargo | `index.crates.io`, `static.crates.io` |
 
+Each extends the [preset](profiles.md#presets) `:confined`, the sandbox they
+share, and adds its registry and its package manager's settings.
+`fcage --print-profile --profile FILE` prints the whole of one.
+
 pnpm, Yarn and Bun have no profile here. Do not fetch with them under
 `install-npm.toml`: pnpm 12 and Yarn do not read the setting that turns install
 scripts off there, and can run a dependency's script while the registry is in

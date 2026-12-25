@@ -8,7 +8,8 @@
 use std::os::unix::fs::MetadataExt as _;
 use std::path::{Path, PathBuf};
 
-use super::{Document, read_profile};
+use super::presets::{self, Preset};
+use super::{Document, parse_profile, read_profile};
 use crate::events::Fault;
 
 /// The most profiles in a chain, each extending the next, the one the command
@@ -17,7 +18,9 @@ const LONGEST: usize = 8;
 
 /// One of the profiles a run is composed of.
 pub(super) struct Layer {
-    pub(super) path: PathBuf,
+    /// What it is called: the path of a file as it was named, or a preset's
+    /// name.
+    pub(super) name: PathBuf,
     pub(super) document: Document,
 }
 
@@ -26,9 +29,9 @@ pub(super) struct Layer {
 /// # Errors
 ///
 /// Returns the [`Fault`] of the first profile that cannot be read or is
-/// refused, of a chain that comes back to itself or is longer than
-/// [`LONGEST`], or of a path that names a profile already taken, which would
-/// add nothing where it is given.
+/// refused, of a name no preset has, of a chain that comes back to itself or is
+/// longer than [`LONGEST`], or of a path that names a profile already taken,
+/// which would add nothing where it is given.
 pub(super) fn layers<P: AsRef<Path>>(paths: &[P], restricted: bool) -> Result<Vec<Layer>, Fault> {
     let mut taking = Taking {
         restricted,
@@ -41,23 +44,28 @@ pub(super) fn layers<P: AsRef<Path>>(paths: &[P], restricted: bool) -> Result<Ve
     Ok(taking.layers)
 }
 
-/// A file, however it is named: its device and inode.
-type File = (u64, u64);
+/// Which profile one is, however it is named.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Identity {
+    /// A file's device and inode.
+    File(u64, u64),
+    Preset(&'static str),
+}
 
 /// The profiles taken so far.
 struct Taking {
     restricted: bool,
-    /// Each file taken, with the profile that extends it, or `None` where the
+    /// Each profile taken, with the one that extends it, or `None` where the
     /// command line names it.
-    taken: Vec<(File, Option<PathBuf>)>,
+    taken: Vec<(Identity, Option<PathBuf>)>,
     layers: Vec<Layer>,
 }
 
 impl Taking {
-    /// Takes the profile at `path`, whatever it extends first. `chain` holds
+    /// Takes the profile `path` names, whatever it extends first. `chain` holds
     /// the profiles being taken, from the one the command line names to the
     /// one that extends this.
-    fn take(&mut self, path: &Path, chain: &mut Vec<(File, PathBuf)>) -> Result<(), Fault> {
+    fn take(&mut self, path: &Path, chain: &mut Vec<(Identity, PathBuf)>) -> Result<(), Fault> {
         let by = chain.last().map(|(_, path)| path.clone());
         let unread = |err: std::io::Error| match &by {
             None => super::unread(path, &err),
@@ -71,16 +79,30 @@ impl Taking {
                 &err,
             ),
         };
-        let file = std::fs::metadata(path).map_err(unread)?;
-        let file = (file.dev(), file.ino());
         let refused = |why: String| Err(Fault::plain("fcage", why));
-        if chain.iter().any(|(open, _)| *open == file) {
+        let preset = match presets::named(path) {
+            Ok(preset) => preset,
+            Err(why) => {
+                return refused(match &by {
+                    None => format!("cannot load profile {}: {why}", path.display()),
+                    Some(by) => format!("cannot load profile {}: {why}", by.display()),
+                });
+            }
+        };
+        let identity = match preset {
+            Some(preset) => Identity::Preset(preset.name),
+            None => {
+                let file = std::fs::metadata(path).map_err(unread)?;
+                Identity::File(file.dev(), file.ino())
+            }
+        };
+        if chain.iter().any(|(open, _)| *open == identity) {
             return refused(format!(
                 "a profile cannot extend itself: {}",
                 spelled(chain, path)
             ));
         }
-        if let Some((_, earlier)) = self.taken.iter().find(|(taken, _)| *taken == file) {
+        if let Some((_, earlier)) = self.taken.iter().find(|(taken, _)| *taken == identity) {
             return match (&by, earlier) {
                 (Some(_), _) => Ok(()),
                 (None, None) => refused(format!("--profile is given {} twice", path.display())),
@@ -97,8 +119,11 @@ impl Taking {
                 spelled(chain, path)
             ));
         }
-        let document = read_profile(path, unread, self.restricted)?;
-        chain.push((file, path.to_path_buf()));
+        let document = match preset {
+            Some(preset) => self.preset(preset)?,
+            None => read_profile(path, unread, self.restricted)?,
+        };
+        chain.push((identity, path.to_path_buf()));
         if let Some(base) = &document.extends {
             let base = resolved(path, base).map_err(|why| {
                 Fault::plain(
@@ -109,17 +134,29 @@ impl Taking {
             self.take(&base, chain)?;
         }
         chain.pop();
-        self.taken.push((file, by));
+        self.taken.push((identity, by));
         self.layers.push(Layer {
-            path: path.to_path_buf(),
+            name: path.to_path_buf(),
             document,
         });
         Ok(())
     }
+
+    /// Reads `preset`, which a run that trusts its profiles alone can name.
+    fn preset(&self, preset: &Preset) -> Result<Document, Fault> {
+        let read = match self.restricted {
+            false => parse_profile(Path::new(preset.name), preset.text, false),
+            true => Err(format!(
+                "--restricted-profile names a file; {} is a preset, which --profile loads",
+                preset.name
+            )),
+        };
+        read.map_err(|why| Fault::plain("fcage", why))
+    }
 }
 
 /// `chain` and the profile it comes to at `path`, as an error spells them.
-fn spelled(chain: &[(File, PathBuf)], path: &Path) -> String {
+fn spelled(chain: &[(Identity, PathBuf)], path: &Path) -> String {
     let mut spelled = String::new();
     for (_, profile) in chain {
         spelled.push_str(&format!("{} extends ", profile.display()));
@@ -127,10 +164,14 @@ fn spelled(chain: &[(File, PathBuf)], path: &Path) -> String {
     spelled + &path.display().to_string()
 }
 
-/// The path of the profile `named` by the `extends` of the one at `path`: a
-/// relative one is taken from that profile's directory.
+/// What the `extends` of the profile at `path` names, `named`, as a path the
+/// command line could give: a preset as it is, and a relative path taken from
+/// that profile's directory.
 fn resolved(path: &Path, named: &str) -> Result<PathBuf, String> {
     let named = Path::new(named);
+    if presets::is_a_name(named) {
+        return Ok(named.to_path_buf());
+    }
     if named.is_relative() && names_a_descriptor(path) {
         return Err(format!(
             "it is read from a descriptor, so it has no directory for {named:?}, which it extends, \
@@ -176,7 +217,7 @@ mod tests {
             .unwrap_or_else(|fault| panic!("{given:?}: {}", fault.message))
             .iter()
             .map(|layer| {
-                let name = layer.path.file_name().expect("a file");
+                let name = layer.name.file_name().expect("a file");
                 name.to_str().expect("a UTF-8 name").to_string()
             })
             .collect()
@@ -289,6 +330,43 @@ mod tests {
             let error = refusal(&dir, &[given]);
             assert!(error.contains(said), "{given}: {error}");
         }
+    }
+
+    #[test]
+    fn a_name_with_a_leading_colon_is_a_preset() {
+        let dir = written(
+            "fcage-extends-preset",
+            &[
+                ("mine.toml", "extends = \":registries\"\n"),
+                ("typo.toml", "extends = \":confind\"\n"),
+                (":confined", "hostname = \"mine\"\n"),
+                ("beside.toml", "extends = \"./:confined\"\n"),
+            ],
+        );
+        assert_eq!(
+            order(&dir, &["mine.toml"]),
+            [":confined", ":registries", "mine.toml"]
+        );
+        // A file of a preset's name is told from it by its path.
+        let layers_of = |given: &Path| layers(&[given], false).map(|layers| layers.len());
+        assert!(matches!(layers_of(&dir.join("beside.toml")), Ok(2)));
+        assert!(matches!(layers_of(&dir.join(":confined")), Ok(1)));
+        assert!(matches!(layers_of(Path::new(":registries")), Ok(2)));
+
+        let error = refusal(&dir, &["typo.toml"]);
+        assert!(
+            error.contains("typo.toml: no preset is named :confind")
+                && error.contains(":confined, :registries"),
+            "{error}"
+        );
+        // Named before a profile that extends it, a preset is laid once.
+        let both = [PathBuf::from(":confined"), dir.join("mine.toml")];
+        assert_eq!(layers(&both, false).map(|l| l.len()).ok(), Some(3));
+        // A preset maps the host in, so nothing restricted names one.
+        let Err(fault) = layers(&[":confined"], true) else {
+            panic!("a preset loaded as a restricted profile");
+        };
+        assert!(fault.message.contains("is a preset"), "{}", fault.message);
     }
 
     #[test]

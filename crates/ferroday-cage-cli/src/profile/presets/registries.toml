@@ -1,0 +1,27 @@
+# :registries, the sandbox of :confined with the package registries in reach of
+# a run that attaches the network stack:
+#
+#   fcage --profile :registries --netstack \
+#       --bind "$PWD" "$PWD" --chdir "$PWD" -- cargo fetch
+extends = ":confined"
+
+# The network stack --netstack attaches, which carries connections to these
+# registries alone, each by its name on port 443. The stack's nameserver
+# answers no other name, a connection reaches only an address it resolved for
+# one of them, and a server name the connection sends must be one of them too.
+# fcage prints each connection and lookup the stack refuses. Without --netstack
+# the table is unused, and fcage says so.
+[netstack]
+allow = [
+  # crates.io: the sparse index, and the crate files.
+  "index.crates.io:443",
+  "static.crates.io:443",
+  # PyPI: the index, and the distribution files.
+  "pypi.org:443",
+  "files.pythonhosted.org:443",
+  # npm: the registry, which serves both.
+  "registry.npmjs.org:443",
+  # Go: the module proxy, and the checksum database go verifies against.
+  "proxy.golang.org:443",
+  "sum.golang.org:443",
+]

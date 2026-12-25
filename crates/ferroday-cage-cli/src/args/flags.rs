@@ -25,6 +25,7 @@ use super::values::{
 use super::{CapsChoice, Options, extend_comma, into_string, set_profile};
 use crate::forward;
 use crate::modes::Removal;
+use crate::profile::preset_names;
 
 /// What follows a flag's name on the command line.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1464,8 +1465,11 @@ pub(super) const FLAGS: &[Flag] = &[
             "a profile you trust, or use --restricted-profile.",
             "Give it more than once to lay each profile over the",
             "ones before it. A profile's own extends = \"FILE\" lays",
-            "it over that one, relative to its directory",
+            "it over that one, relative to its directory. A name",
+            "that begins with a colon is a profile fcage holds,",
+            "which --print-profile prints:",
         ],
+        roster: Some(preset_names),
         modes: &[Mode::Launch, Mode::PrintProfile],
         take: Take::One(|options, _flag, value| {
             let path = PathBuf::from(value);

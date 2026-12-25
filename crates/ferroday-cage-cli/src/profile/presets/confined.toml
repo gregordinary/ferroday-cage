@@ -1,0 +1,48 @@
+# :confined, a command on the host's own tree, able to change none of it. The
+# working tree and the command come from the command line, or from a profile that
+# extends this one:
+#
+#   fcage --profile :confined --bind "$PWD" "$PWD" --chdir "$PWD" -- make test
+#
+# The host's own tree is the root, read-only. /home, /root, /run, /var/run and
+# /var/tmp are hidden, and Landlock refuses the command the pathname sockets
+# left in view where the kernel enforces it (Landlock ABI 9). A home elsewhere
+# takes --hide "$HOME", ahead of every other mount.
+host-rootfs = true
+
+# The command runs as the caller's own uid and gid, with no capabilities.
+present-as = "own"
+
+# A network namespace of the sandbox's own. Its loopback reaches what the caller
+# serves there with --forward-loopback, and nothing else leaves it but through
+# the network stack --netstack attaches.
+network = "isolated"
+
+stdin = "null"
+stop-with-caller = true
+path-lookup = true
+
+[env]
+# The home directory is hidden, so the command's home is its own /tmp, empty at
+# each launch.
+HOME = "/tmp"
+
+[hardening]
+# fcage writes each call the roster refuses on standard error.
+seccomp-reports = true
+seccomp = "curated"
+
+# Limits on each process, which hold wherever the command runs.
+[rlimit]
+core-dump = 0
+data = 4294967296
+processes = 1024
+
+# Limits on the whole tree, where --cgroup-parent names a delegated cgroup to
+# apply them beneath. They are not required: without a parent the command runs
+# on the limits above, and fcage says so.
+[cgroup]
+required = false
+memory-max = 4294967296
+memory-swap-max = 0
+pids-max = 1024

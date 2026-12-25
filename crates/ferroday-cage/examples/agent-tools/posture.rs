@@ -374,14 +374,20 @@ mod tests {
         }
     }
 
-    /// `fcage` reads the profile beside this file, and the guide's command line
-    /// adds the working tree. Composed the way `fcage` composes them, the two
-    /// give the sandbox the example builds, with a cgroup parent and without
-    /// one, and with `--netstack` the stack `--registries` attaches.
+    /// `fcage` reads `agent-tools.toml` with what it extends, and the guide's
+    /// command line adds the working tree. Composed the way `fcage` composes
+    /// them, the two give the sandbox the example builds, with a cgroup parent
+    /// and without one, and with `--netstack` the stack `--registries` attaches.
+    ///
+    /// What the profile and its bases come to is read from its record, which
+    /// `fcage`'s suite holds to what `fcage` makes of them.
     #[cfg(feature = "serde")]
     #[test]
     fn the_profile_describes_the_example_s_sandbox() {
-        const PROFILE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/examples/agent-tools.toml");
+        const PROFILE: &str = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/composed-profiles/agent-tools.toml"
+        );
         let text = std::fs::read_to_string(PROFILE).expect("the profile is readable");
         // `fcage` takes the [netstack] table apart, as the stack's own format,
         // and reads the rest as the sandbox's.

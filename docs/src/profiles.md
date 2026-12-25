@@ -658,20 +658,53 @@ The result is then checked as one profile. TOML and JSON profiles compose with
 each other. `fcage` refuses a `--profile` that an earlier one already is or
 extends.
 
-#### Seeing the result
+#### Presets
 
-`fcage --print-profile` prints the one profile the files compose and exits. Each
-setting is followed by the file it came from:
+`fcage` holds two profiles of its own. `--profile` and `extends` name them with a
+leading colon:
+
+| The preset | The sandbox |
+| --- | --- |
+| `:confined` | The host's own tree, read-only, with `/home`, `/root`, `/run`, `/var/run` and `/var/tmp` hidden. The command runs as the caller, with a `HOME` of its own in `/tmp`, an isolated network, the curated seccomp roster with its reports, and limits on memory and processes |
+| `:registries` | `:confined`, with a `[netstack]` table that admits crates.io, PyPI, npm and the Go module proxy to a run that gives `--netstack` |
 
 ```sh
-fcage --print-profile --profile agent-tools.toml --profile local.toml
+fcage --profile :confined --bind "$PWD" "$PWD" --chdir "$PWD" -- make test
+```
+
+A project's own profile states what it adds:
+
+```toml
+extends = ":registries"
+
+[env]
+CARGO_HOME = "/tmp/cargo"
+
+[netstack]
+allow = ["packages.example.com:443"]
+```
+
+A home directory outside `/home` and `/root` is in view. Hide it with
+`--hide "$HOME"`, ahead of every other mount.
+
+A preset can change with the version of `fcage`. `--print-profile` writes one
+out, and a file that holds the output stays as it is. A file whose name begins
+with a colon is named by a path that does not, as `./:name`.
+
+#### Seeing the result
+
+`fcage --print-profile` prints the one profile that the profiles given compose,
+and exits. Each setting is followed by the file or preset it came from:
+
+```sh
+fcage --print-profile --profile :confined --profile local.toml
 ```
 
 ```toml
-network = "isolated"  # agent-tools.toml
+network = "isolated"  # :confined
 
 [env]
-HOME = "/tmp"  # agent-tools.toml
+HOME = "/tmp"  # :confined
 RUST_LOG = "debug"  # local.toml
 ```
 
@@ -683,8 +716,9 @@ and profiles come to together, in the sandbox's own terms.
 
 A profile read from a descriptor, as `--profile /dev/fd/3`, has no directory, so
 it extends another by an absolute path alone. A `--restricted-profile` composes
-with nothing. A second one is refused, and so is `extends` in one, which would let
-its author choose which of the caller's files `fcage` reads.
+with nothing. A second one is refused, and so is a preset, which maps the host
+in. So is `extends` in one, which would let its author choose which of the
+caller's files `fcage` reads.
 
 The composition is `fcage`'s, and `extends` its key. The library refuses it, and a
 program that uses the library composes with builder calls, as below.

@@ -196,6 +196,15 @@ fcage --profile ./build.toml -- /usr/bin/make
 A profile is TOML, or JSON in the same schema where its first character is `{`. A program
 passes one through a descriptor, as `--profile /dev/fd/3`.
 
+Given more than once, `--profile` lays each profile over the ones before it, and a
+profile's `extends` names one it builds on. `fcage` holds two, `:confined` and
+`:registries`, which run a command on the host's own tree without letting it change
+any of it:
+
+```sh
+fcage --profile :confined --bind "$PWD" "$PWD" --chdir "$PWD" -- make test
+```
+
 `--restricted-profile` is the path for a profile from a source you do not control. It
 refuses the keys that map host resources in, write to the host, or share a host namespace,
 and the hardening keys the flags add to rather than replace. Such a profile names no root

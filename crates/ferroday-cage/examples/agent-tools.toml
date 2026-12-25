@@ -17,65 +17,8 @@
 # private gitdir whose commits come back checked, is the example's alone, since
 # it takes steps before and after the command.
 #
-# The host's own tree is the root, read-only. /home, /root, /run, /var/run and
-# /var/tmp are hidden, and Landlock refuses the command the pathname sockets
-# left in view where the kernel enforces it (Landlock ABI 9).
-host-rootfs = true
-
-# The command runs as the caller's own uid and gid, with no capabilities.
-present-as = "own"
-
-# A network namespace of the sandbox's own. Its loopback is a way out, through
-# a port the caller serves with --forward-loopback, and with --netstack the
-# network stack below is the other.
-network = "isolated"
-
-stdin = "null"
-stop-with-caller = true
-path-lookup = true
-
-# The network stack --netstack attaches, which carries connections to these
-# registries alone, each by its name on port 443. The stack's nameserver
-# answers no other name, a connection reaches only an address it resolved for
-# one of them, and a server name the connection sends must be one of them too.
-# fcage prints each connection and lookup the stack refuses. Without --netstack
-# the table is unused.
-[netstack]
-allow = [
-  # crates.io: the sparse index, and the crate files.
-  "index.crates.io:443",
-  "static.crates.io:443",
-  # PyPI: the index, and the distribution files.
-  "pypi.org:443",
-  "files.pythonhosted.org:443",
-  # npm: the registry, which serves both.
-  "registry.npmjs.org:443",
-  # Go: the module proxy, and the checksum database go verifies against.
-  "proxy.golang.org:443",
-  "sum.golang.org:443",
-]
-
-[env]
-# The home directory is hidden, so the command's home is its own /tmp, empty at
-# each launch.
-HOME = "/tmp"
-
-[hardening]
-# fcage writes each call the roster refuses on standard error.
-seccomp-reports = true
-seccomp = "curated"
-
-# Limits on each process, which hold wherever the command runs.
-[rlimit]
-core-dump = 0
-data = 4294967296
-processes = 1024
-
-# Limits on the whole tree, where --cgroup-parent names a delegated cgroup to
-# apply them beneath. They are not required: without a parent the command runs
-# on the limits above, and fcage says so.
-[cgroup]
-required = false
-memory-max = 4294967296
-memory-swap-max = 0
-pids-max = 1024
+# :registries is the whole of it: the host's own tree, read-only, with /home and
+# the rest of the caller's own hidden, the curated seccomp roster, limits, and the
+# package registries for a run that attaches the network stack.
+# `fcage --print-profile --profile agent-tools.toml` prints each setting.
+extends = ":registries"

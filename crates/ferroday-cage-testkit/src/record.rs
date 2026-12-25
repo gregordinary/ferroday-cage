@@ -14,9 +14,11 @@ pub const BLESS: &str = "FERRODAY_CAGE_BLESS";
 /// where the two differ; with [`BLESS`] set, writes `text` to `path` instead.
 ///
 /// A record that does not exist reads as empty, so a new one fails until it is
-/// first written.
+/// first written. An empty `text` fails the test either way: it is output the
+/// test did not collect, and a record of it would hold nothing to anything.
 #[track_caller]
 pub fn as_recorded(path: &Path, text: &str) {
+    assert!(!text.is_empty(), "{} would record nothing", path.display());
     if std::env::var_os(BLESS).is_some() {
         std::fs::write(path, text)
             .unwrap_or_else(|err| panic!("{} cannot be written: {err}", path.display()));

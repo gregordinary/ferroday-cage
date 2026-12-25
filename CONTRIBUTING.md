@@ -394,6 +394,13 @@ Two further gates matter when the public API moves:
   `FERRODAY_CAGE_BLESS=1 cargo test -p ferroday-cage-cli every_flag_is_answered`
   rewrites it; read the diff before committing it.
 
+- **What the shipped profiles compose to.**
+  `crates/ferroday-cage/tests/fixtures/composed-profiles/` holds, for each example
+  profile that extends another, what `fcage --print-profile` prints of it. A change
+  to a preset arrives as a diff of each profile it changes.
+  `FERRODAY_CAGE_BLESS=1 cargo test -p ferroday-cage-cli --test fcage
+  each_shipped_profile` rewrites them. Read the diff before committing it.
+
 - **What a Debian bootstrap does.** `crates/ferroday-cage/tests/fixtures/debian-runs/`
   records a whole-root bootstrap and the layers staged over it, run against a
   hermetic archive whose `dpkg` is a stand-in: what the observer is told, each
@@ -1021,6 +1028,7 @@ report name a package and its version bare.
 | Read a document `fcage`'s command line names, whole and bounded: a profile, a plan, a key | the CLI's `input::read_document` |
 | What does a profile laid over another do to each key? | the CLI's `profile::compose::Composition`, whose `KEYS` classifies every key of the format, and which a test holds to the keys the library and the network stack declare |
 | Which profiles does a run compose, with what each extends, and in what order? | the CLI's `profile::chain::layers` |
+| What does a shipped profile that extends a preset come to? | its record in the library's `tests/fixtures/composed-profiles`, which `each_shipped_profile_composes_to_its_record` holds to `--print-profile` |
 | Write a line of `fcage`'s own, deciding what a reader gone means | the CLI's `output` module: `print_stdout`, and `print_json` for a listing `--json` prints, `say`, `report`, `say_event` and `report_event`, which write to the run's event stream where it has one, `say_received` for an event `fcage --exec` received from a session, and `Reports` for a thread that must not wait on its reader, one per run, which the forwards and the network stack's reports share |
 | Name what `fcage` says for a program to read: a report, an outcome, a failure, a setup step, an errno, a change and an apply's verdict | the CLI's `events` module: `Event`, `Fault`, `events::error_kind`, `events::step_name`, `events::errno_name`, `events::Bytes` for a byte string, and its `listing` module for what `--changes` and `--apply-changes` print, as text and as JSON: `ChangeListing`, `ApplyListing`, `listing::entry_kind`, `listing::differences` |
 | Say how many reports were dropped: those a producer's full queue had no room for, or those `fcage`'s own writer dropped while its reader was not taking them | the CLI's `Event::queue_full` and `Event::not_taken`, one wording each |

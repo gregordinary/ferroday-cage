@@ -31,22 +31,12 @@
 # A registry's credentials go to the first launch alone, as
 # --ro-bind ~/.cargo/credentials.toml /tmp/cargo/credentials.toml.
 #
-# The host's own tree is the root, read-only. /home, /root, /run, /var/run and
-# /var/tmp are hidden, so the user's credentials and a toolchain rustup
-# installed are out of reach. The command lines bind the latter back.
-# A home elsewhere takes --hide "$HOME", ahead of every other mount.
-host-rootfs = true
-
-# The command runs as the caller's own uid and gid, with no capabilities.
-present-as = "own"
-
-# A network namespace of the sandbox's own. Nothing leaves it, except through
-# the network stack below where --netstack attaches it.
-network = "isolated"
-
-stdin = "null"
-stop-with-caller = true
-path-lookup = true
+# The sandbox is that of :confined. `fcage --print-profile --profile :confined`
+# prints it. The host's own tree is the root, read-only. /home, /root, /run,
+# /var/run and /var/tmp are hidden, so the user's credentials and a toolchain
+# rustup installed are out of reach. The command lines bind the latter back. A
+# home elsewhere takes --hide "$HOME", ahead of every other mount.
+extends = ":confined"
 
 # The network stack --netstack attaches, which carries connections to crates.io
 # alone, each by its name on port 443. fcage prints each connection and lookup
@@ -60,9 +50,6 @@ allow = [
 ]
 
 [env]
-# The home directory is hidden, so the command's home is its own /tmp, empty at
-# each launch.
-HOME = "/tmp"
 # cargo and its toolchain, where the command lines bind them.
 PATH = "/tmp/cargo-bin:/usr/local/bin:/usr/bin:/bin"
 RUSTUP_HOME = "/tmp/rustup"
@@ -71,23 +58,3 @@ CARGO_HOME = "/tmp/cargo"
 # A credentials file is read for a registry that asks for a token to fetch,
 # which cargo otherwise refuses.
 CARGO_REGISTRY_GLOBAL_CREDENTIAL_PROVIDERS = "cargo:token"
-
-[hardening]
-# fcage writes each call the roster refuses on standard error.
-seccomp-reports = true
-seccomp = "curated"
-
-# Limits on each process, which hold wherever the command runs.
-[rlimit]
-core-dump = 0
-data = 4294967296
-processes = 1024
-
-# Limits on the whole tree, where --cgroup-parent names a delegated cgroup to
-# apply them beneath. They are not required: without a parent the command runs
-# on the limits above, and fcage says so.
-[cgroup]
-required = false
-memory-max = 4294967296
-memory-swap-max = 0
-pids-max = 1024

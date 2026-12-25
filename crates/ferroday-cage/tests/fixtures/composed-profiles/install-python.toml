@@ -1,0 +1,38 @@
+host-rootfs = true  # :confined
+network = "isolated"  # :confined
+path-lookup = true  # :confined
+present-as = "own"  # :confined
+stdin = "null"  # :confined
+stop-with-caller = true  # :confined
+
+[cgroup]
+memory-max = 4294967296  # :confined
+memory-swap-max = 0  # :confined
+pids-max = 1024  # :confined
+required = false  # :confined
+
+[env]
+HOME = "/tmp"  # :confined
+PATH = "/tmp/bin:/usr/local/bin:/usr/bin:/bin"  # install-python.toml
+PIP_DISABLE_PIP_VERSION_CHECK = "1"  # install-python.toml
+PIP_ONLY_BINARY = ":all:"  # install-python.toml
+UV_CACHE_DIR = "/tmp/uv-cache"  # install-python.toml
+UV_LINK_MODE = "copy"  # install-python.toml
+UV_NO_BUILD = "1"  # install-python.toml
+UV_PROJECT_ENVIRONMENT = "/tmp/venv"  # install-python.toml
+UV_PYTHON_DOWNLOADS = "never"  # install-python.toml
+
+[hardening]
+seccomp = "curated"  # :confined
+seccomp-reports = true  # :confined
+
+[netstack]
+allow = [
+    "pypi.org:443",  # install-python.toml
+    "files.pythonhosted.org:443",  # install-python.toml
+]
+
+[rlimit]
+core-dump = 0  # :confined
+data = 4294967296  # :confined
+processes = 1024  # :confined

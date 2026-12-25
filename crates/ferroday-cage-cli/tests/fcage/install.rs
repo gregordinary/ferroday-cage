@@ -483,8 +483,13 @@ fn creates_environments() -> bool {
 #[test]
 fn each_profile_is_the_agent_s_sandbox_with_one_manager_s_registry() {
     let read = |name: &str| -> toml::Table {
-        let path = Path::new(EXAMPLES).join(name);
-        let text = std::fs::read_to_string(&path).expect("the profile is readable");
+        let out = fcage(&[
+            "--print-profile",
+            "--profile",
+            &format!("{EXAMPLES}/{name}"),
+        ]);
+        succeeded(&out);
+        let text = String::from_utf8(out.stdout).expect("UTF-8");
         text.parse().expect("the profile parses")
     };
     let allow = |table: &mut toml::Table| -> Vec<String> {

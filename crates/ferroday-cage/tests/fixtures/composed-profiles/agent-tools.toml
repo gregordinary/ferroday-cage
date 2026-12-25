@@ -1,0 +1,35 @@
+host-rootfs = true  # :confined
+network = "isolated"  # :confined
+path-lookup = true  # :confined
+present-as = "own"  # :confined
+stdin = "null"  # :confined
+stop-with-caller = true  # :confined
+
+[cgroup]
+memory-max = 4294967296  # :confined
+memory-swap-max = 0  # :confined
+pids-max = 1024  # :confined
+required = false  # :confined
+
+[env]
+HOME = "/tmp"  # :confined
+
+[hardening]
+seccomp = "curated"  # :confined
+seccomp-reports = true  # :confined
+
+[netstack]
+allow = [
+    "index.crates.io:443",  # :registries
+    "static.crates.io:443",  # :registries
+    "pypi.org:443",  # :registries
+    "files.pythonhosted.org:443",  # :registries
+    "registry.npmjs.org:443",  # :registries
+    "proxy.golang.org:443",  # :registries
+    "sum.golang.org:443",  # :registries
+]
+
+[rlimit]
+core-dump = 0  # :confined
+data = 4294967296  # :confined
+processes = 1024  # :confined

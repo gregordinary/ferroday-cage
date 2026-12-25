@@ -10,7 +10,10 @@
 
 mod chain;
 mod compose;
+mod presets;
 mod print;
+
+pub(crate) use presets::preset_names;
 
 use std::path::Path;
 
@@ -97,8 +100,9 @@ impl ProfileFormat {
 }
 
 /// Loads the profiles at `paths` as one, each laid over those before it and
-/// over whatever it extends: the sandbox they describe, and the network stack their `[netstack]` tables
-/// configure, where one has any. No profile at all is the default sandbox.
+/// over whatever it extends: the sandbox they describe, and the network stack
+/// their `[netstack]` tables configure, where one has any. No profile at all is
+/// the default sandbox.
 ///
 /// A profile is TOML, or JSON in the same schema, which [`ProfileFormat::of`]
 /// tells apart. A JSON document is read into TOML's data model, so everything
@@ -160,7 +164,7 @@ pub(crate) fn compose_profiles<P: AsRef<Path>>(
             format = document.format;
         }
         composition.lay(at, document.table);
-        names.push(layer.path.display().to_string());
+        names.push(layer.name.display().to_string());
     }
     let profile = admit(composition.table(), restricted, format).map_err(|refusal| {
         let named = match &names[..] {
