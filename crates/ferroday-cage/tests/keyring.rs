@@ -182,6 +182,61 @@ fn a_sandbox_does_not_possess_the_callers_session_keys() {
     );
 }
 
+/// A running sandbox takes one from what [`KeyQuota::sandboxes_left`] says is
+/// left, and what it is charged is what that figure divides the bytes by. It
+/// gives that back once it has ended and its handle is dropped.
+///
+/// The quota is the user's, so any other program of the user's moves it, this
+/// suite's other tests among them. A measurement one of them disturbed is made
+/// again.
+///
+/// [`KeyQuota::sandboxes_left`]: ferroday_cage::host::KeyQuota::sandboxes_left
+#[test]
+fn a_running_sandbox_takes_one_from_the_sandboxes_the_quota_has_left() {
+    let Some(rootfs) = common::fixture_rootfs() else {
+        return;
+    };
+    // Whether the kernel gives a keyring at all, which a policy can refuse.
+    if PrivateKey::add("quota").is_none() {
+        return;
+    }
+    let quota = || ferroday_cage::host::key_quota().expect("the quota is read");
+    let mut disturbed = Vec::new();
+    for _ in 0..50 {
+        let before = quota();
+        let mut running = ferroday_cage::Cage::builder()
+            .rootfs(rootfs)
+            .command("/bin/sleep")
+            .arg("86399")
+            .build()
+            .expect("a valid sandbox configuration")
+            .spawn()
+            .expect("the sandbox launches");
+        let during = quota();
+        running.kill().expect("the kill is delivered");
+        running.wait().expect("the wait completes after a kill");
+        drop(running);
+        // The kernel releases a keyring a moment after its last holder goes.
+        let released = (0..20).any(|_| {
+            std::thread::sleep(Duration::from_millis(10));
+            quota() == before
+        });
+        // One key, and the bytes of `_ses` with its terminator.
+        let charged = (
+            during.keys.checked_sub(before.keys),
+            during.bytes.checked_sub(before.bytes),
+        );
+        if released
+            && charged == (Some(1), Some(5))
+            && during.sandboxes_left() + 1 == before.sandboxes_left()
+        {
+            return;
+        }
+        disturbed.push(charged);
+    }
+    panic!("no sandbox was charged one key of five bytes, but these: {disturbed:?}");
+}
+
 #[cfg(feature = "hardening")]
 #[test]
 fn a_restriction_does_not_possess_the_callers_session_keys() {

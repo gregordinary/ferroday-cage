@@ -47,6 +47,10 @@ consumer upgrading can skip it.
   every mount beneath its source, and `Bind::is_noexec` reads it back. A profile's
   bind takes the key `noexec`, and `fcage` gains `--bind-noexec` and
   `--ro-bind-noexec`. It needs Linux 5.12.
+- `host::tun_blocker` says why a network stack cannot have `/dev/net/tun`, and
+  `host::key_quota` reads the calling user's key quota, with
+  `KeyQuota::sandboxes_left` for how many more sandboxes can run at once.
+  `fcage --host-report` gives both, as `tun` and `key-quota`.
 - `fcage --landlock-fs ACCESS PATH` grants any set of Landlock filesystem accesses
   beneath a path, by the letters a profile's `access` key takes, so a grant can read
   and write without executing. `--landlock-ro`, `--landlock-rw` and

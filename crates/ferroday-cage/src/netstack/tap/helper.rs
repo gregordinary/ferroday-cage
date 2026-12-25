@@ -251,13 +251,8 @@ pub(super) struct HelperContext<'a> {
 pub(super) fn build_tap(context: &HelperContext<'_>) -> Result<OwnedFd, (Step, Errno)> {
     // Open the clone device only now: a tun descriptor belongs to the
     // namespace its opener was in, and TUNSETIFF creates the interface
-    // there. Nonblocking, as the pump's poll loop requires.
-    let tap = rustix::fs::open(
-        c"/dev/net/tun",
-        OFlags::RDWR | OFlags::CLOEXEC | OFlags::NONBLOCK,
-        Mode::empty(),
-    )
-    .map_err(|errno| (Step::OpenTun, errno))?;
+    // there.
+    let tap = crate::host::open_tun().map_err(|errno| (Step::OpenTun, errno))?;
 
     // Exclusive, so the tap is always one this call creates: without it,
     // TUNSETIFF attaches to an interface of the name where one exists.

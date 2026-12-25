@@ -74,6 +74,20 @@ impl core::marker::Unpin for ferroday_cage::host::SysctlReading
 impl core::marker::UnsafeUnpin for ferroday_cage::host::SysctlReading
 impl core::panic::unwind_safe::RefUnwindSafe for ferroday_cage::host::SysctlReading
 impl core::panic::unwind_safe::UnwindSafe for ferroday_cage::host::SysctlReading
+#[non_exhaustive] pub enum ferroday_cage::host::TunBlocker
+pub ferroday_cage::host::TunBlocker::Absent
+pub ferroday_cage::host::TunBlocker::NoDriver
+#[non_exhaustive] pub ferroday_cage::host::TunBlocker::Refused
+pub ferroday_cage::host::TunBlocker::Refused::errno: i32
+impl core::fmt::Display for ferroday_cage::host::TunBlocker
+pub fn ferroday_cage::host::TunBlocker::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Freeze for ferroday_cage::host::TunBlocker
+impl core::marker::Send for ferroday_cage::host::TunBlocker
+impl core::marker::Sync for ferroday_cage::host::TunBlocker
+impl core::marker::Unpin for ferroday_cage::host::TunBlocker
+impl core::marker::UnsafeUnpin for ferroday_cage::host::TunBlocker
+impl core::panic::unwind_safe::RefUnwindSafe for ferroday_cage::host::TunBlocker
+impl core::panic::unwind_safe::UnwindSafe for ferroday_cage::host::TunBlocker
 #[non_exhaustive] pub enum ferroday_cage::host::UsernsBlocker
 pub ferroday_cage::host::UsernsBlocker::ApparmorRestrictsUnprivilegedUserns
 pub ferroday_cage::host::UsernsBlocker::MaxUserNamespacesBelowNesting
@@ -88,9 +102,24 @@ impl core::marker::Unpin for ferroday_cage::host::UsernsBlocker
 impl core::marker::UnsafeUnpin for ferroday_cage::host::UsernsBlocker
 impl core::panic::unwind_safe::RefUnwindSafe for ferroday_cage::host::UsernsBlocker
 impl core::panic::unwind_safe::UnwindSafe for ferroday_cage::host::UsernsBlocker
+#[non_exhaustive] pub struct ferroday_cage::host::KeyQuota
+pub ferroday_cage::host::KeyQuota::bytes: u64
+pub ferroday_cage::host::KeyQuota::keys: u64
+pub ferroday_cage::host::KeyQuota::max_bytes: u64
+pub ferroday_cage::host::KeyQuota::max_keys: u64
+impl ferroday_cage::host::KeyQuota
+pub fn ferroday_cage::host::KeyQuota::sandboxes_left(&self) -> u64
+impl core::marker::Freeze for ferroday_cage::host::KeyQuota
+impl core::marker::Send for ferroday_cage::host::KeyQuota
+impl core::marker::Sync for ferroday_cage::host::KeyQuota
+impl core::marker::Unpin for ferroday_cage::host::KeyQuota
+impl core::marker::UnsafeUnpin for ferroday_cage::host::KeyQuota
+impl core::panic::unwind_safe::RefUnwindSafe for ferroday_cage::host::KeyQuota
+impl core::panic::unwind_safe::UnwindSafe for ferroday_cage::host::KeyQuota
 pub fn ferroday_cage::host::apparmor_unconfined_restriction() -> ferroday_cage::host::SysctlReading
 pub fn ferroday_cage::host::cgroup_blocker(impl core::convert::AsRef<std::path::Path>, &[ferroday_cage::CgroupLimit]) -> core::option::Option<ferroday_cage::CgroupRefusal>
 pub fn ferroday_cage::host::confinement() -> core::option::Option<ferroday_cage::host::Confinement>
+pub fn ferroday_cage::host::key_quota() -> core::option::Option<ferroday_cage::host::KeyQuota>
 pub fn ferroday_cage::host::landlock_abi() -> core::option::Option<i32>
 pub fn ferroday_cage::host::landlock_enforces_fs(ferroday_cage::FsAccess) -> bool
 pub fn ferroday_cage::host::landlock_enforces_net(ferroday_cage::NetAccess) -> bool
@@ -104,6 +133,7 @@ pub fn ferroday_cage::host::ptrace_scope() -> ferroday_cage::host::SysctlReading
 pub fn ferroday_cage::host::range_map_blocker() -> core::option::Option<ferroday_cage::host::RangeMapBlocker>
 pub fn ferroday_cage::host::seccomp_available() -> bool
 pub fn ferroday_cage::host::seccomp_listener_available() -> bool
+pub fn ferroday_cage::host::tun_blocker() -> core::option::Option<ferroday_cage::host::TunBlocker>
 pub fn ferroday_cage::host::userns_blocker() -> core::option::Option<ferroday_cage::host::UsernsBlocker>
 pub mod ferroday_cage::limits
 #[non_exhaustive] pub enum ferroday_cage::limits::Resource

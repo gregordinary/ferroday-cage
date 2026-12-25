@@ -118,6 +118,8 @@ const _: () = assert_send_sync::<ferroday_cage::host::OverlayBlocker>();
 const _: () = assert_send_sync::<ferroday_cage::host::ProcfsBlocker>();
 const _: () = assert_send_sync::<ferroday_cage::host::Confinement>();
 const _: () = assert_send_sync::<ferroday_cage::host::SysctlReading>();
+const _: () = assert_send_sync::<ferroday_cage::host::TunBlocker>();
+const _: () = assert_send_sync::<ferroday_cage::host::KeyQuota>();
 
 // ---------------------------------------------------------------------------
 // Provisioning.

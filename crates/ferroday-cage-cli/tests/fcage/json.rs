@@ -33,10 +33,54 @@ fn printed(output: &Output, json: bool) -> serde_json::Value {
 
 #[test]
 fn the_host_report_in_json_is_its_toml_document() {
-    let text = printed(&fcage(&["--host-report"]), false);
-    let json = printed(&fcage(&["--host-report", "--json"]), true);
+    let mut text = printed(&fcage(&["--host-report"]), false);
+    let mut json = printed(&fcage(&["--host-report", "--json"]), true);
+    // The key quota's figures move as any program of the user's makes a key, so
+    // two reports need not agree on them.
+    let figures = |report: &mut serde_json::Value| {
+        let quota = report["key-quota"].take();
+        let table = quota.as_object().expect("the quota is a table").clone();
+        table
+            .into_iter()
+            .map(|(key, value)| (key, value.is_boolean(), value.is_u64()))
+            .collect::<Vec<_>>()
+    };
+    let quota = figures(&mut text);
+    assert_eq!(quota, figures(&mut json));
+    assert!(
+        quota.contains(&("available".to_string(), true, false)),
+        "{quota:?}"
+    );
     assert_eq!(text, json);
     assert!(json["user-namespaces"]["available"].is_boolean(), "{json}");
+}
+
+/// The report answers for where it runs: a host that offers the tun device
+/// says so, and inside a sandbox, whose `/dev` holds none, it is not there.
+#[test]
+fn the_host_report_says_whether_the_tun_device_is_there() {
+    if common::fixture_rootfs().is_none() || !common::require::tun() {
+        return;
+    }
+    let outside = printed(&fcage(&["--host-report", "--json"]), true);
+    assert_eq!(outside["tun"], serde_json::json!({ "available": true }));
+
+    let inside = printed(
+        &fcage(&[
+            "--host-rootfs",
+            "--ro-bind",
+            fcage_path(),
+            "/tmp/fcage",
+            "--",
+            "/tmp/fcage",
+            "--host-report",
+            "--json",
+        ]),
+        true,
+    );
+    assert_eq!(inside["tun"]["available"], false, "{inside}");
+    let reason = inside["tun"]["reason"].as_str().expect("a reason");
+    assert!(reason.starts_with("there is no /dev/net/tun"), "{reason}");
 }
 
 #[test]

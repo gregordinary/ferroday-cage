@@ -3,6 +3,8 @@
 
 use std::process::ExitCode;
 
+use ferroday_cage::host;
+
 use crate::apparmor::Install;
 use crate::args::{Invocation, Options};
 use crate::events::Fault;
@@ -34,16 +36,8 @@ impl HostReportRequest {
     /// be refused carries `available`, and a `reason` where it is not; the
     /// reason is the library's own description of the blocker.
     pub(crate) fn run(self) -> ExitCode {
-        use ferroday_cage::host;
         let HostReportRequest { json } = self;
-        let facility = |reason: Option<String>| {
-            let mut table = toml::Table::new();
-            table.insert("available".to_string(), reason.is_none().into());
-            if let Some(reason) = reason {
-                table.insert("reason".to_string(), reason.into());
-            }
-            toml::Value::Table(table)
-        };
+        let facility = |reason| toml::Value::Table(facility(reason));
         let mut report = toml::Table::new();
         report.insert(
             "user-namespaces".to_string(),
@@ -83,6 +77,12 @@ impl HostReportRequest {
             "range-map".to_string(),
             facility(host::range_map_blocker().map(|blocker| blocker.to_string())),
         );
+        // What `--netstack` needs beyond a sandbox.
+        report.insert(
+            "tun".to_string(),
+            facility(host::tun_blocker().map(|blocker| blocker.to_string())),
+        );
+        report.insert("key-quota".to_string(), key_quota().into());
         let mut cgroup = toml::Table::new();
         if let Some(own) = host::own_cgroup() {
             cgroup.insert("own".to_string(), own.display().to_string().into());
@@ -121,6 +121,48 @@ impl HostReportRequest {
         };
         output::print_stdout("the host report", |out| out.write_all(text.as_bytes()))
     }
+}
+
+/// A facility's table: whether it is `available`, and the `reason` where it is
+/// not.
+fn facility(reason: Option<String>) -> toml::Table {
+    let mut table = toml::Table::new();
+    table.insert("available".to_string(), reason.is_none().into());
+    if let Some(reason) = reason {
+        table.insert("reason".to_string(), reason.into());
+    }
+    table
+}
+
+/// The `key-quota` table: whether the caller's key quota holds another
+/// sandbox, and the figures that say so.
+///
+/// Where there is no quota to read, the table has no figures, and a launch is
+/// not refused for one.
+fn key_quota() -> toml::Table {
+    let Some(quota) = host::key_quota() else {
+        return facility(None);
+    };
+    let left = quota.sandboxes_left();
+    let mut table = facility((left == 0).then(|| {
+        "the key quota of the user this process runs as is spent, and every running sandbox holds \
+         a key; raise kernel.keys.maxkeys and kernel.keys.maxbytes, which are root_maxkeys and \
+         root_maxbytes for root, or run fewer sandboxes at once"
+            .to_string()
+    }));
+    for (key, figure) in [
+        ("sandboxes-left", left),
+        ("keys", quota.keys),
+        ("max-keys", quota.max_keys),
+        ("bytes", quota.bytes),
+        ("max-bytes", quota.max_bytes),
+    ] {
+        // TOML's integers are signed, and no limit the kernel keeps, a C int
+        // each, is near where that tells.
+        let figure = i64::try_from(figure).unwrap_or(i64::MAX);
+        table.insert(key.to_string(), figure.into());
+    }
+    table
 }
 
 /// The `apparmor-profile` table: what `fcage` can tell of its AppArmor

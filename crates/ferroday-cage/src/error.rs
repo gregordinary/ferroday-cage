@@ -145,11 +145,13 @@ pub enum Error {
     ///
     /// Every launch replaces the session keyring it inherited with a fresh one,
     /// so that the command cannot read the keys the caller's session holds, and
-    /// that keyring is charged against the calling user's quota for as long as
-    /// the sandbox runs. The quota is `kernel.keys.maxkeys` keys and
-    /// `kernel.keys.maxbytes` bytes per user, 200 and 20000 by default, shared
-    /// with every other key the user holds. A host running that many sandboxes
-    /// at once as one user reports this rather than a bare `EDQUOT`.
+    /// that keyring is charged against the calling user's quota until the
+    /// sandbox has ended and its [`Running`](crate::Running) is dropped. The
+    /// quota is `kernel.keys.maxkeys` keys and `kernel.keys.maxbytes` bytes per
+    /// user, 200 and 20000 by default, shared with every other key the user
+    /// holds. A host running that many sandboxes at once as one user reports
+    /// this rather than a bare `EDQUOT`.
+    /// [`host::key_quota`](crate::host::key_quota) reads how much is left.
     #[non_exhaustive]
     KeyQuotaExhausted {
         /// The error the kernel returned for the new keyring, `EDQUOT`.

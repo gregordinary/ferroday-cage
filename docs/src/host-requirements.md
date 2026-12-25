@@ -99,7 +99,20 @@ The kernel key quota is a second budget of the same kind. Every running sandbox
 holds a session keyring of its own (see [The session
 keyring](how-the-sandbox-is-built.md#the-session-keyring)), charged against the
 calling user's `kernel.keys.maxkeys`, 200 by default. A launch that finds the
-quota spent reports `Error::KeyQuotaExhausted`.
+quota spent reports `Error::KeyQuotaExhausted`. `host::key_quota` reads how much
+of it is used, and `KeyQuota::sandboxes_left` gives how many more sandboxes can
+run at once before it is spent. Every other key the user holds counts against it
+too, so the answer can change before a launch asks. Raise the limits for a user
+that runs more:
+
+```sh
+sysctl kernel.keys.maxkeys=2000 kernel.keys.maxbytes=200000
+```
+
+`host::tun_blocker` answers for the [native network
+stack](userspace-networking.md#the-native-stack), which opens `/dev/net/tun`. It
+opens the device as a launch does and says why where it cannot, as in [a
+container that was not given it](running-in-a-container.md#the-tun-device).
 
 A host that cannot be unblocked is not entirely without options: with the
 `hardening` feature, [the restriction fallback](restriction-fallback.md)
@@ -107,10 +120,10 @@ confines a command with Landlock and seccomp alone, which need no user
 namespace.
 
 `fcage --host-report` asks every such probe at once and prints the answers as
-TOML, a table for each facility. `--json` prints the same document as JSON. A facility a launch can be refused says whether
-it is `available`, and gives the probe's `reason` where it is not. The report
-also gives the Landlock ABI, this process's cgroup, and the security module's
-confinement.
+TOML, a table for each facility. `--json` prints the same document as JSON. A
+facility a launch can be refused says whether it is `available`, and gives the
+probe's `reason` where it is not. The report also gives the Landlock ABI, this
+process's cgroup, and the security module's confinement.
 
 `seccomp-listener` says whether a launch whose seccomp filter's refusals are
 reported can hold the listener it needs, which a filter this process already
@@ -120,13 +133,28 @@ no namespace. It reads the caller's capabilities and the helpers' files. It
 asks `id` and `getsubids`, or the subordinate files, for the caller's
 allocation.
 
+`tun` says whether `--netstack` can have the device it needs. `key-quota` gives
+the keys and bytes the calling user holds and may hold, and the number of
+sandboxes that leaves room for. It is not `available` where that is none.
+
 ```toml
+[key-quota]
+available = true
+bytes = 46
+keys = 4
+max-bytes = 20000
+max-keys = 200
+sandboxes-left = 196
+
 [landlock]
 abi = 6
 
 [procfs]
 available = false
 reason = "..."
+
+[tun]
+available = true
 
 [user-namespaces]
 available = true

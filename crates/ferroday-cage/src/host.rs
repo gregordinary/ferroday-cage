@@ -13,6 +13,8 @@
 //! [`ptrace_scope`] read two settings that decide whether a program's AppArmor
 //! exemption from the restriction of unprivileged user namespaces stays its
 //! own.
+//! [`tun_blocker`] says whether a network stack can have the device it needs,
+//! and [`key_quota`] how many more sandboxes the caller's key quota holds.
 
 use std::ffi::CString;
 use std::fmt;
@@ -23,6 +25,8 @@ use std::path::{Path, PathBuf};
 use rustix::fs::{AtFlags, Mode, OFlags, XattrFlags};
 use rustix::io::Errno;
 use rustix::rand::GetRandomFlags;
+
+use crate::number;
 
 /// A host configuration known to block unprivileged user namespace creation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -334,6 +338,209 @@ pub fn seccomp_available() -> bool {
 #[cfg(feature = "hardening")]
 pub fn seccomp_listener_available() -> bool {
     crate::mechanism::seccomp::listener_installable()
+}
+
+/// Why a network stack cannot open `/dev/net/tun`, the device a sandbox's tap
+/// interface is made through.
+///
+/// A launch meets the same refusal as the stack attaches, which the `netstack`
+/// feature reports as `NetStackError::TapOpen`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum TunBlocker {
+    /// There is no `/dev/net/tun`, as in a container whose runtime was not
+    /// asked for the device.
+    Absent,
+    /// The device node stands for no driver: the running kernel has neither
+    /// the tun driver nor a module of it that it could load.
+    NoDriver,
+    /// The open was refused, or failed for another reason.
+    ///
+    /// The node's permissions, a container's device rules and a security
+    /// module's policy each refuse it.
+    #[non_exhaustive]
+    Refused {
+        /// The error number the open failed with.
+        errno: i32,
+    },
+}
+
+impl TunBlocker {
+    /// The blocker an open of the device that failed with `errno` met.
+    fn of_errno(errno: Errno) -> Self {
+        match errno {
+            Errno::NOENT | Errno::NOTDIR => TunBlocker::Absent,
+            Errno::NXIO | Errno::NODEV => TunBlocker::NoDriver,
+            _ => TunBlocker::Refused {
+                errno: errno.raw_os_error(),
+            },
+        }
+    }
+}
+
+impl fmt::Display for TunBlocker {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            TunBlocker::Absent => f.write_str(
+                "there is no /dev/net/tun; load the kernel's tun module, or give a container the \
+                 device, with --device /dev/net/tun",
+            ),
+            TunBlocker::NoDriver => f.write_str(
+                "/dev/net/tun has no driver behind it; load the kernel's tun module, or run a \
+                 kernel that has one",
+            ),
+            TunBlocker::Refused { errno } => write!(
+                f,
+                "/dev/net/tun cannot be opened for reading and writing: {}; the node's \
+                 permissions, a container's device rules or a security module's policy can \
+                 refuse it",
+                std::io::Error::from_raw_os_error(*errno)
+            ),
+        }
+    }
+}
+
+/// Probes whether this process can open `/dev/net/tun`, which a sandbox with a
+/// network stack needs, returning why not where it cannot.
+///
+/// The probe opens the device as a launch does and closes it again. That
+/// creates no interface, and needs no capability. The kernel may load its tun
+/// module in answer, as it does for a launch.
+///
+/// `None` means the device opened. What else a stack needs is the sandbox's
+/// own: its interface is created in the sandbox's network namespace, over
+/// which the launch holds every capability.
+pub fn tun_blocker() -> Option<TunBlocker> {
+    open_tun().err().map(TunBlocker::of_errno)
+}
+
+/// Opens `/dev/net/tun`, close-on-exec and nonblocking, as a stack's poll loop
+/// requires.
+///
+/// The descriptor belongs to the network namespace this process is in as it
+/// opens the device, and an interface it creates is created there.
+///
+/// Post-fork safe: one syscall on a static path.
+pub(crate) fn open_tun() -> Result<OwnedFd, Errno> {
+    rustix::fs::open(
+        c"/dev/net/tun",
+        OFlags::RDWR | OFlags::CLOEXEC | OFlags::NONBLOCK,
+        Mode::empty(),
+    )
+}
+
+/// What a sandbox's session keyring is charged against its user's quota of
+/// bytes: its description, `_ses`, with the terminator. A keyring holding
+/// nothing is charged for nothing else.
+const SESSION_KEYRING_BYTES: u64 = 5;
+
+/// A user's kernel key quota, and how much of it is used.
+///
+/// The kernel holds each user to a number of keys and to the bytes they take,
+/// `kernel.keys.maxkeys` and `kernel.keys.maxbytes`, 200 and 20000 by default.
+/// Root has limits of its own, `kernel.keys.root_maxkeys` and
+/// `kernel.keys.root_maxbytes`. Every running sandbox holds one key, the
+/// session keyring it was given in place of the caller's, so the quota bounds
+/// how many run at once. A launch past it fails with
+/// [`Error::KeyQuotaExhausted`](crate::Error::KeyQuotaExhausted).
+///
+/// A sandbox that has ended gives its key back once its
+/// [`Running`](crate::Running) is dropped as well.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub struct KeyQuota {
+    /// How many keys the user holds, whichever program they belong to.
+    pub keys: u64,
+    /// How many keys the user may hold.
+    pub max_keys: u64,
+    /// How many bytes the user's keys are charged for.
+    pub bytes: u64,
+    /// How many bytes the user's keys may be charged for.
+    pub max_bytes: u64,
+}
+
+impl KeyQuota {
+    /// How many more sandboxes can run at once before the quota is spent, by
+    /// the keys left and by the bytes left, whichever is fewer.
+    ///
+    /// The quota is shared with every other key the user holds, so what is
+    /// left can change before a launch asks for it. Where the kernel has no
+    /// keyring to give, as in a container whose seccomp policy refuses
+    /// `keyctl`, a sandbox is charged nothing and this bounds nothing.
+    pub fn sandboxes_left(&self) -> u64 {
+        let keys = self.max_keys.saturating_sub(self.keys);
+        let bytes = self.max_bytes.saturating_sub(self.bytes);
+        keys.min(bytes / SESSION_KEYRING_BYTES)
+    }
+}
+
+/// The key quota of the user this process runs as, the one the sandboxes it
+/// launches are charged against.
+///
+/// Read from `/proc/key-users`, which lists each user holding a key, or for a
+/// user holding none from the sysctls that set the limits. The kernel charges
+/// a key to the real uid of the process that makes it, so that is the user
+/// asked about.
+///
+/// `None` where the kernel has no key support, so that a sandbox is given no
+/// keyring and no quota applies, and where what is asked cannot be read.
+pub fn key_quota() -> Option<KeyQuota> {
+    let uid = rustix::process::getuid().as_raw();
+    let users = std::fs::read_to_string("/proc/key-users").ok()?;
+    key_quota_of(&users, uid).or_else(|| {
+        let limit = |name: &str| {
+            let root = if uid == 0 && root_is_the_hosts() {
+                "root_"
+            } else {
+                ""
+            };
+            let limit = sysctl(&format!("/proc/sys/kernel/keys/{root}{name}")).value()?;
+            u64::try_from(limit).ok()
+        };
+        Some(KeyQuota {
+            keys: 0,
+            max_keys: limit("maxkeys")?,
+            bytes: 0,
+            max_bytes: limit("maxbytes")?,
+        })
+    })
+}
+
+/// The quota `users`, a `/proc/key-users`, gives `uid`, or `None` where it has
+/// no line for it, as for a user that holds no key.
+///
+/// A line is `uid: usage nkeys/nikeys qnkeys/maxkeys qnbytes/maxbytes`, of
+/// which the last two pairs are what the quota is weighed by.
+fn key_quota_of(users: &str, uid: u32) -> Option<KeyQuota> {
+    let line = users.lines().find_map(|line| {
+        let (user, rest) = line.split_once(':')?;
+        (number::digits::<u32>(user.trim()) == Some(uid)).then_some(rest)
+    })?;
+    let pair = |field: &str| {
+        let (used, limit) = field.split_once('/')?;
+        Some((number::digits(used)?, number::digits(limit)?))
+    };
+    let mut fields = line.split_whitespace().skip(2);
+    let (keys, max_keys) = pair(fields.next()?)?;
+    let (bytes, max_bytes) = pair(fields.next()?)?;
+    Some(KeyQuota {
+        keys,
+        max_keys,
+        bytes,
+        max_bytes,
+    })
+}
+
+/// Whether uid 0 of this process's user namespace is the host's, which the
+/// kernel holds to key limits of its own, and not a user a container's or a
+/// sandbox's namespace shows as 0.
+///
+/// The initial user namespace maps every id to itself, and so may a nested one
+/// whose uid 0 is then its parent's. A map that says anything else is taken
+/// for a user the ordinary limits hold.
+fn root_is_the_hosts() -> bool {
+    std::fs::read_to_string("/proc/self/uid_map")
+        .is_ok_and(|map| map.split_whitespace().eq(["0", "0", "4294967295"]))
 }
 
 /// Why a sandbox with a PID namespace of its own cannot mount the fresh procfs
@@ -2154,6 +2361,71 @@ mod tests {
             rustix::fs::mkdirat(&parent, "link", Mode::RWXU),
             Err(rustix::io::Errno::EXIST),
         );
+    }
+
+    #[test]
+    fn a_failed_open_of_the_tun_device_names_what_would_mend_it() {
+        assert_eq!(TunBlocker::of_errno(Errno::NOENT), TunBlocker::Absent);
+        assert_eq!(TunBlocker::of_errno(Errno::NODEV), TunBlocker::NoDriver);
+        assert_eq!(TunBlocker::of_errno(Errno::NXIO), TunBlocker::NoDriver);
+        let refused = TunBlocker::of_errno(Errno::ACCESS);
+        assert_eq!(
+            refused,
+            TunBlocker::Refused {
+                errno: libc::EACCES
+            }
+        );
+        assert!(
+            TunBlocker::Absent
+                .to_string()
+                .contains("--device /dev/net/tun")
+        );
+        assert!(
+            refused.to_string().contains("Permission denied"),
+            "{refused}"
+        );
+    }
+
+    #[test]
+    fn a_user_s_key_quota_is_its_own_line_of_the_table() {
+        // As the kernel writes it, the uid padded to five columns.
+        let users = "    0:   542 541/541 88/1000000 1947/25000000\n  \
+                     100:     1 1/1 1/200 9/20000\n \
+                     1000:     4 4/3 7/200 46/20000\n";
+        let quota = key_quota_of(users, 1000).expect("the user has a line");
+        assert_eq!(
+            quota,
+            KeyQuota {
+                keys: 7,
+                max_keys: 200,
+                bytes: 46,
+                max_bytes: 20000,
+            }
+        );
+        assert_eq!(quota.sandboxes_left(), 193);
+        assert_eq!(key_quota_of(users, 0).unwrap().max_keys, 1_000_000);
+        // A uid is matched whole, and one holding no key has no line.
+        assert_eq!(key_quota_of(users, 10), None);
+        assert_eq!(key_quota_of("1000: 4 4/4 7/200\n", 1000), None);
+        assert_eq!(key_quota_of("1000: 4 4/4 7 46/20000\n", 1000), None);
+    }
+
+    #[test]
+    fn the_sandboxes_left_are_bounded_by_the_keys_and_by_the_bytes() {
+        let quota = |keys, bytes| KeyQuota {
+            keys,
+            max_keys: 200,
+            bytes,
+            max_bytes: 20_000,
+        };
+        assert_eq!(quota(0, 0).sandboxes_left(), 200);
+        assert_eq!(quota(199, 0).sandboxes_left(), 1);
+        assert_eq!(quota(200, 0).sandboxes_left(), 0);
+        // One keyring's bytes short of the limit, and just inside it.
+        assert_eq!(quota(3, 19_996).sandboxes_left(), 0);
+        assert_eq!(quota(3, 19_995).sandboxes_left(), 1);
+        // A limit lowered below what the user already holds.
+        assert_eq!(quota(201, 20_001).sandboxes_left(), 0);
     }
 
     #[test]

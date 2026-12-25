@@ -111,7 +111,8 @@ device too.
 
 Give the container the device. It needs no capability: the stack creates its
 interface in the sandbox's own network namespace. `CAP_NET_ADMIN` without the
-device does not help.
+device does not help. `fcage --host-report`, run in the container, says under
+`tun` whether it has the device.
 
 ## Docker
 
