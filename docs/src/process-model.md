@@ -290,8 +290,11 @@ responds to its own signals is application policy. The defined behavior:
   the sandbox's group, or from a job a shell inside the sandbox gave it to. A
   sandbox still running then is in the background of the terminal. A read of the
   terminal there fails or stops the reader, and a `^C` reaches the caller's
-  group again. A `^Z` typed while the sandbox holds the terminal does nothing,
-  as [the caller's
+  group again. A shell with job control left running there takes the terminal
+  again as it starts a job or as one ends, and nothing outside the sandbox can
+  refuse it. A caller that needs the terminal afterwards ends the sandbox rather
+  than only dropping the handle. A `^Z` typed while the sandbox holds the
+  terminal does nothing, as [the caller's
   terminal](streaming.md#the-dispositions-and-the-callers-terminal) explains.
 - **Without a PID namespace, a command that inherits the caller's standard
   input shares the caller's process group**, as it shares the caller's PID

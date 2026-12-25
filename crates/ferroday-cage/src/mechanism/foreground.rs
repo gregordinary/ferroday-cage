@@ -47,6 +47,12 @@ use crate::error::Error;
 /// kernel at its first read of it. The sandbox runs on in the background from
 /// then, where a read of the terminal fails or stops the reader, and a `^C` no
 /// longer reaches it.
+///
+/// The hand-back moves the foreground once and holds nothing. The kernel lets
+/// any process of the terminal's session that ignores `SIGTTOU` take the
+/// foreground, and a shell with job control inside the sandbox does as it
+/// starts a job and as one ends. A sandbox running such a shell on after its
+/// handle is dropped takes the terminal again.
 pub(crate) struct Foreground {
     /// The caller's terminal, until the foreground is handed back.
     terminal: Option<OwnedFd>,
@@ -153,16 +159,29 @@ impl Foreground {
         if holder == self.caller {
             return;
         }
-        let lent = Some(holder) == self.sandbox
-            || process::test_kill_process_group(holder) == Err(Errno::SRCH)
-            || self
-                .namespace
-                .is_some_and(|namespace| PidNamespace::of_group(holder) == Some(namespace));
-        if lent {
+        if self.lent_holds(holder) {
             let _ = sys::with_blocked(&sys::SigSet::of(&[Signal::TTOU]), || {
                 rustix::termios::tcsetpgrp(&terminal, self.caller)
             });
         }
+    }
+
+    /// Whether `holder`, the terminal's foreground group, is one
+    /// [`hand_back`](Self::hand_back) takes the terminal from: the sandbox's
+    /// own group, one of its PID namespace, or one with no process left.
+    ///
+    /// A job inside the sandbox can end at any point here. One that ends after
+    /// the first look for a process of the group leaves none to read the
+    /// namespace of, which would pass for a group outside the sandbox, so the
+    /// group is looked for again after the namespace is.
+    fn lent_holds(&self, holder: Pid) -> bool {
+        let ended = || process::test_kill_process_group(holder) == Err(Errno::SRCH);
+        Some(holder) == self.sandbox
+            || ended()
+            || self
+                .namespace
+                .is_some_and(|namespace| PidNamespace::of_group(holder) == Some(namespace))
+            || ended()
     }
 }
 

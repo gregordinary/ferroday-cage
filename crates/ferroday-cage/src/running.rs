@@ -74,9 +74,13 @@ const PUMP_BUF: usize = 8192;
 /// back to the caller's process group, and so does dropping the handle. A
 /// sandbox still running when its handle is dropped runs on in the background
 /// of the terminal, where a read of it fails or stops the reader, and a `^C`
-/// typed at it reaches the caller's group rather than the sandbox. While the
-/// sandbox holds the terminal, the caller's group is the background job: a
-/// process in it that reads the terminal stops until its shell resumes it.
+/// typed at it reaches the caller's group rather than the sandbox. A shell with
+/// job control left running there takes the terminal again as it starts a job or
+/// as one ends, which nothing outside the sandbox can refuse it, so end the
+/// sandbox rather than only drop its handle where the caller needs the terminal
+/// afterwards. While the sandbox holds the terminal, the caller's group is the
+/// background job: a process in it that reads the terminal stops until its shell
+/// resumes it.
 ///
 /// A caller that drives many sandboxes from one thread, such as an async
 /// runtime's, waits on the handle's readiness descriptor instead of blocking a

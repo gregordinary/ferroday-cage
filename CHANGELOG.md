@@ -69,6 +69,12 @@ consumer upgrading can skip it.
 - The guide's "Installing dependencies" says that pnpm, Yarn and Bun have no
   profile, and why `install-npm.toml` does not stand in for one.
 
+### Fixed
+
+- A handle dropped, or a wait ended, as a job of a shell inside the sandbox ended
+  could leave the caller's terminal with the sandbox's process group. The caller's
+  group takes it back then too.
+
 ## [0.7.1] - 2026-12-23
 
 `fcage` 0.8.1, which requires this release of the library. The network stack
