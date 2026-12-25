@@ -252,11 +252,18 @@ fn a_host_that_never_reads_behind_a_finished_guest_is_reclaimed() {
     assert!(engine.flows.is_empty(), "the deadline reclaimed the flow");
 }
 
-/// Resets `peer`'s connection, what it sent ahead of that left for the flow's
-/// host socket to read.
-fn reset_peer(peer: std::net::TcpStream) {
+/// Resets `peer`'s connection, what it sent ahead of that left for the host
+/// socket of `flow` to read, and waits until the reset has reached that socket.
+fn reset_peer(peer: std::net::TcpStream, flow: &tcp::TcpFlow) {
     rustix::net::sockopt::set_socket_linger(&peer, Some(Duration::ZERO))
         .expect("the linger is settable");
+    drop(peer);
+    let host = flow.host().expect("the flow holds its host socket");
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    assert!(
+        ferroday_cage_testkit::fd::failed_by(host, deadline),
+        "the reset never reached the host socket"
+    );
 }
 
 /// A segment from the guest of [`guest_connects`] to the gateway's `port`: its
@@ -300,7 +307,7 @@ fn what_a_host_sends_ahead_of_its_reset_reaches_the_guest() {
             engine.service();
         }
         peer.write_all(ANSWER).expect("the host answers");
-        reset_peer(peer);
+        reset_peer(peer, &engine.flows[0]);
 
         let mut upload = 0;
         engine.flows[0].events = match found {
@@ -364,7 +371,7 @@ fn an_end_of_stream_ahead_of_a_hosts_reset_reaches_the_guest() {
         peer.write_all(b"done").expect("the host answers");
         peer.shutdown(std::net::Shutdown::Write)
             .expect("the host finishes");
-        reset_peer(peer);
+        reset_peer(peer, &engine.flows[0]);
 
         let mut upload = 0;
         if found_by_send {
@@ -416,7 +423,7 @@ fn a_guest_that_never_reads_behind_a_failed_host_is_reclaimed() {
     engine.flows[0].events = PollFlags::OUT;
     engine.service();
     peer.write_all(b"never read").expect("the host answers");
-    reset_peer(peer);
+    reset_peer(peer, &engine.flows[0]);
     engine.flows[0].events = PollFlags::IN | PollFlags::ERR | PollFlags::HUP;
     engine.service();
     engine.poll_interface();

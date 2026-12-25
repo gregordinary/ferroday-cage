@@ -1068,6 +1068,7 @@ report name a package and its version bare.
 | A sandbox running a shell script in a test, with nothing else set, or one that keeps running, an observer that keeps what it writes, and its outcome within a patience, killed past it | `ferroday_cage_testkit::sandbox::shell`, `sandbox::sleeper`, `sandbox::Collect`, `sandbox::outcome_within` |
 | Play the user at a pseudoterminal in a test | `ferroday_cage_testkit::pty` |
 | Wait in a test until a descriptor is readable or a deadline passes | `ferroday_cage_testkit::fd::readable_by`, which answers whether it became readable, for the caller to assert |
+| Wait in a test until a reset its peer sent has reached a socket | `ferroday_cage_testkit::fd::failed_by`, since the loopback delivers late on a busy host |
 | Wait in a test until a pipe whose read end it dropped has no reader left | `ferroday_cage_testkit::fd::readerless_by`, since a process another test forks holds a copy of the read end until it execs |
 | Wait in a test until something another thread or process brings about holds: a thread ended, a process's state, a file there | `ferroday_cage_testkit::wait::until`, which fails the test past a patience, saying what went wrong; `wait::within`, which answers whether it held, for a caller with something to do before it fails |
 | Run a probe with its standard descriptors closed, and put them back | `ferroday_cage_testkit::fd::with_standard_streams_closed`, and `fd::is_open` to ask of one without opening another |

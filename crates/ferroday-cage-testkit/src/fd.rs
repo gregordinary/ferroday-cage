@@ -38,6 +38,21 @@ pub fn readerless_by(fd: impl AsFd, deadline: Instant) -> bool {
     polled_by(fd.as_fd(), PollFlags::empty(), deadline).contains(PollFlags::ERR)
 }
 
+/// Waits until the connection of the socket `fd` has failed, as a peer's reset
+/// fails it, and reports whether that happened before `deadline`.
+///
+/// A reset sent over the loopback has not always arrived when the call that
+/// sent it returns: on a busy host the kernel delivers it later. What the peer
+/// sent ahead of it arrives ahead of it, so both are there once this returns
+/// `true`. The failure is left for the code under test to find.
+///
+/// # Panics
+///
+/// As [`readable_by`].
+pub fn failed_by(fd: impl AsFd, deadline: Instant) -> bool {
+    polled_by(fd.as_fd(), PollFlags::empty(), deadline).contains(PollFlags::ERR)
+}
+
 /// What `poll` reports of `fd` for `events`, or nothing where `deadline`
 /// passes first. An interrupted wait is resumed with what remains of the
 /// deadline.
@@ -121,5 +136,23 @@ mod tests {
         drop(copy);
         let later = Instant::now() + Duration::from_secs(10);
         assert!(readerless_by(&writer, later), "no reader is left");
+    }
+
+    #[test]
+    fn a_connection_has_failed_once_its_peer_resets_it() {
+        use std::net::{Ipv4Addr, Shutdown, TcpListener, TcpStream};
+
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("a listener binds");
+        let near = TcpStream::connect(listener.local_addr().expect("an address"))
+            .expect("the connection opens");
+        let (far, _) = listener.accept().expect("the connection arrives");
+        far.shutdown(Shutdown::Write).expect("the peer finishes");
+        let soon = Instant::now() + Duration::from_millis(50);
+        assert!(!failed_by(&near, soon), "an end of stream is no failure");
+        rustix::net::sockopt::set_socket_linger(&far, Some(Duration::ZERO))
+            .expect("the linger is settable");
+        drop(far);
+        let later = Instant::now() + Duration::from_secs(10);
+        assert!(failed_by(&near, later), "the peer reset it");
     }
 }

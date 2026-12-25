@@ -649,8 +649,12 @@ fn a_further_commands_kill_ends_what_it_started_and_nothing_else() {
     further.kill().expect("the kill is delivered");
     let status = further.wait().expect("the outcome is collected");
     assert_eq!(status.signal(), Some(9));
-    let status = exec_quietly(&sandbox, "! kill -0 $(cat /tmp/left) 2>/dev/null");
-    assert!(status.success(), "what the further command started is gone");
+    // The wait is the command's own. What it left behind is killed with it, and
+    // answers a signal until it has exited and the sandbox's init has reaped it.
+    let gone = common::wait::within(Duration::from_secs(10), || {
+        exec_quietly(&sandbox, "! kill -0 $(cat /tmp/left) 2>/dev/null").success()
+    });
+    assert!(gone, "what the further command started is gone");
     assert_eq!(
         sandbox.try_wait().expect("the handle polls"),
         None,
