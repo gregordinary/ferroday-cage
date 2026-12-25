@@ -113,7 +113,9 @@ pub(crate) struct ProcessArgs {
 /// leaves the profile's (or library's) value in place.
 #[derive(Default)]
 pub(crate) struct Options {
-    pub(crate) profile: Option<PathBuf>,
+    /// The `--profile` files, in the order given, or the one
+    /// `--restricted-profile`.
+    pub(crate) profiles: Vec<PathBuf>,
     /// Whether the profile is loaded under the restricted policy
     /// (`--restricted-profile`) rather than fully trusted (`--profile`).
     pub(crate) profile_restricted: bool,
@@ -755,7 +757,7 @@ fn launch_invocation(
         }
     }
     if options.rootfs.is_none()
-        && options.profile.is_none()
+        && options.profiles.is_empty()
         && !overlay_given
         && !options.empty_rootfs
         && !options.host_rootfs
@@ -853,7 +855,7 @@ fn launch_invocation(
         || options.provision_alpine.is_some()
         || options.provision_gentoo.is_some();
     if options.process.command_line.is_empty()
-        && options.profile.is_none()
+        && options.profiles.is_empty()
         && options.serve.is_none()
         && !provisioning
     {
@@ -864,7 +866,7 @@ fn launch_invocation(
     // silently dropping this one leaves a caller believing a sandbox was shaped
     // the way the command line said.
     if options.process.command_line.is_empty()
-        && options.profile.is_none()
+        && options.profiles.is_empty()
         && options.serve.is_none()
         && let Some(flag) = applied.into_iter().find(|flag| !provisions(flag.long))
     {
@@ -932,27 +934,26 @@ fn family_given(applied: &[&Flag], prefix: &str) -> bool {
     applied.iter().any(|flag| flag.long.starts_with(prefix))
 }
 
-/// Records the profile to load, refusing a second one.
+/// Records a profile to load.
 ///
-/// Repeating any other value option takes its last value, which replaces one
-/// setting. A profile holds the whole posture, so taking the last would run the
-/// command without the first one's seccomp filter, limits and identity, and say
-/// nothing of it. Naming both flags is refused as well: the two load a file
-/// under different trust, and there is no sensible way to choose between them.
+/// Several `--profile`s compose, so each is kept, in the order given. A
+/// restricted profile composes with nothing: laid over another it would replace
+/// settings its reader trusts, and the restricted policy bounds what a profile
+/// states, not what it takes off. A second `--restricted-profile` is therefore
+/// refused, and so are the two flags together.
 fn set_profile(options: &mut Options, path: PathBuf, restricted: bool) -> Result<(), String> {
-    if options.profile.is_some() && options.profile_restricted != restricted {
-        return Err("--profile and --restricted-profile are alternatives".to_string());
+    if let Some(first) = options.profiles.first() {
+        if options.profile_restricted != restricted {
+            return Err("--profile and --restricted-profile are alternatives".to_string());
+        }
+        if restricted {
+            return Err(format!(
+                "--restricted-profile is given twice, as {first:?} and {path:?}; a run takes one \
+                 restricted profile"
+            ));
+        }
     }
-    if let Some(first) = &options.profile {
-        let flag = match restricted {
-            true => "--restricted-profile",
-            false => "--profile",
-        };
-        return Err(format!(
-            "{flag} is given twice, as {first:?} and {path:?}; a run takes one profile"
-        ));
-    }
-    options.profile = Some(path);
+    options.profiles.push(path);
     options.profile_restricted = restricted;
     Ok(())
 }

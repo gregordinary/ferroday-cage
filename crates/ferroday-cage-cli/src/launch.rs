@@ -25,7 +25,7 @@ use crate::args::{CapsChoice, Joining, KILL_AFTER, Options, compose_seccomp};
 use crate::events::{EndReason, Event, Fault};
 use crate::exit::{Diagnostic, Failure, fail, usage_error};
 use crate::netstack::{LearnFile, Learner, unbounded};
-use crate::profile::{Profile, ProfileFormat, load_profile};
+use crate::profile::{Profile, load_profiles};
 use crate::provisioning::{provision, provisioner};
 use crate::{netstack, output, session, streams};
 use pending::{
@@ -80,7 +80,7 @@ pub(crate) fn run(options: Options) -> ExitCode {
 
     // A provisioning run with no command and no profile provisions and exits.
     if options.process.command_line.is_empty()
-        && options.profile.is_none()
+        && options.profiles.is_empty()
         && options.serve.is_none()
     {
         let rootfs = rootfs.as_deref().expect("checked at parse time");
@@ -255,14 +255,7 @@ impl Launch<CageBuilder> {
             mut builder,
             stack: profile_stack,
             format: profile_format,
-        } = match &options.profile {
-            Some(path) => load_profile(path, options.profile_restricted).map_err(fail)?,
-            None => Profile {
-                builder: Cage::builder(),
-                stack: None,
-                format: ProfileFormat::Toml,
-            },
-        };
+        } = load_profiles(&options.profiles, options.profile_restricted).map_err(fail)?;
         let stated = builder.get_stop_with_caller();
 
         // The stack is built before the sandbox is, so a configuration it
@@ -884,13 +877,13 @@ mod tests {
             "rootfs = \"/tmp\"\ncommand = \"/bin/true\"\nstop-with-caller = false\n",
         )
         .expect("the profile is written");
-        let loaded = load_profile(&stated, false).expect("the profile loads");
+        let loaded = load_profiles(&[&stated], false).expect("the profile loads");
         assert_eq!(loaded.builder.get_stop_with_caller(), Some(false));
 
         let silent = dir.join("silent.toml");
         std::fs::write(&silent, "rootfs = \"/tmp\"\ncommand = \"/bin/true\"\n")
             .expect("the profile is written");
-        let loaded = load_profile(&silent, false).expect("the profile loads");
+        let loaded = load_profiles(&[&silent], false).expect("the profile loads");
         assert_eq!(loaded.builder.get_stop_with_caller(), None);
     }
 
@@ -959,7 +952,7 @@ mod tests {
         let untied = untied.to_str().expect("a UTF-8 scratch path");
         let Err(Fault {
             message: refusal, ..
-        }) = load_profile(Path::new(untied), true)
+        }) = load_profiles(&[untied], true)
         else {
             panic!("a restricted profile stated the tie");
         };
@@ -1068,7 +1061,7 @@ mod tests {
              [[netstack.publish]]\nhost = \"127.0.0.1:0\"\nguest-port = 80\n",
         )
         .expect("the profile is written");
-        let loaded = load_profile(&profile, false).expect("the profile loads");
+        let loaded = load_profiles(&[&profile], false).expect("the profile loads");
         let table = loaded.stack.expect("the profile configures a stack");
         assert_eq!(table.get_allow(), ["example.com:443".parse().unwrap()]);
 
@@ -1157,7 +1150,8 @@ mod tests {
             (r#"{"rootfs": "/tmp",}"#, "trailing comma"),
         ] {
             std::fs::write(&profile, document).expect("the profile is written");
-            let Err(crate::events::Fault { message: error, .. }) = load_profile(&profile, false)
+            let Err(crate::events::Fault { message: error, .. }) =
+                load_profiles(&[&profile], false)
             else {
                 panic!("{document} loaded");
             };
@@ -1171,14 +1165,16 @@ mod tests {
             r#"{"rootfs": "/tmp", "netstack": {"gateway": "10.0.2.1"}}"#,
         )
         .expect("the profile is written");
-        let Err(crate::events::Fault { message: error, .. }) = load_profile(&profile, false) else {
+        let Err(crate::events::Fault { message: error, .. }) = load_profiles(&[&profile], false)
+        else {
             panic!("an unknown stack setting loaded");
         };
         assert!(error.contains("in its \"netstack\" member"), "{error}");
         assert!(error.contains("gateway"), "{error}");
         std::fs::write(&profile, r#"{"rootfs": "/tmp", "netstack": {}}"#)
             .expect("the profile is written");
-        let Err(crate::events::Fault { message: error, .. }) = load_profile(&profile, true) else {
+        let Err(crate::events::Fault { message: error, .. }) = load_profiles(&[&profile], true)
+        else {
             panic!("--restricted-profile accepted a stack");
         };
         assert!(error.contains("\"netstack\" member is refused"), "{error}");

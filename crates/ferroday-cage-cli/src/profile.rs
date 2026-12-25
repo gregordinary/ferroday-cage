@@ -4,13 +4,18 @@
 //! A profile is the library's sandbox format, in TOML or in JSON, with one
 //! table of `fcage`'s own for the stack. What `fcage` takes of one, trusted
 //! (`--profile`) or restricted (`--restricted-profile`), is decided in one
-//! place, [`admit`].
+//! place, [`admit`]. A run given several profiles takes them as one, which
+//! [`compose`] makes of them.
 
+mod compose;
+
+use std::os::unix::fs::MetadataExt as _;
 use std::path::Path;
 
 use ferroday_cage::{CageBuilder, NetStackBuilder, RestrictedProfile};
 
 use crate::events::Fault;
+use compose::{Composition, by_itself};
 
 /// A profile's parser's error, TOML's or JSON's, rendered as the body of one
 /// `fcage:` diagnostic.
@@ -84,8 +89,9 @@ impl ProfileFormat {
     }
 }
 
-/// Loads a profile: the sandbox it describes, and the network stack its
-/// `[netstack]` table configures, where it has one.
+/// Loads the profiles at `paths` as one, each laid over those before it: the
+/// sandbox they describe, and the network stack their `[netstack]` tables
+/// configure, where one has any. No profile at all is the default sandbox.
 ///
 /// A profile is TOML, or JSON in the same schema, which [`ProfileFormat::of`]
 /// tells apart. A JSON document is read into TOML's data model, so everything
@@ -93,26 +99,81 @@ impl ProfileFormat {
 /// what a TOML one can: a key stated twice, a `null`, and an integer past
 /// `i64` are refused, as TOML refuses them.
 ///
-/// What is taken of it, with `restricted` or without, [`admit`] decides.
+/// Each profile is checked by itself before it is composed, so what is wrong
+/// in one is said of its file. The composition is then checked as the one
+/// profile it is. What is taken of either, with `restricted` or without,
+/// [`admit`] decides.
 ///
 /// # Errors
 ///
 /// Returns what stopped it as a [`Fault`]: a profile that cannot be read names
 /// the errno beneath it, which one that does not parse or is refused has none
-/// of.
-pub(crate) fn load_profile(path: &Path, restricted: bool) -> Result<Profile, Fault> {
-    let text = crate::input::read_document(path).map_err(|err| {
-        Fault::doing(
-            "fcage",
-            format_args!("cannot read profile {}", path.display()),
-            &err,
-        )
-    })?;
-    read_profile(path, &text, restricted).map_err(|message| Fault::plain("fcage", message))
+/// of. A file given twice is refused, since the second would lay it over
+/// whatever came between the two.
+pub(crate) fn load_profiles<P: AsRef<Path>>(
+    paths: &[P],
+    restricted: bool,
+) -> Result<Profile, Fault> {
+    let mut composition = Composition::default();
+    let mut taken: Vec<(u64, u64)> = Vec::new();
+    // What a diagnostic calls the stack's table is what the last profile that
+    // holds one calls it.
+    let mut format = ProfileFormat::Toml;
+    for (layer, path) in paths.iter().enumerate() {
+        let path = path.as_ref();
+        let file = std::fs::metadata(path).map_err(|err| unread(path, &err))?;
+        let file = (file.dev(), file.ino());
+        if taken.contains(&file) {
+            return Err(Fault::plain(
+                "fcage",
+                format!("--profile is given {} twice", path.display()),
+            ));
+        }
+        taken.push(file);
+        let document = read_profile(path, restricted)?;
+        if document.table.contains_key(NETSTACK_TABLE) {
+            format = document.format;
+        }
+        composition.lay(layer, document.table);
+    }
+    admit(composition.table(), restricted, format).map_err(|refusal| {
+        let named = match paths {
+            [path] => format!("profile {}", path.as_ref().display()),
+            paths => {
+                let paths: Vec<String> = paths
+                    .iter()
+                    .map(|path| path.as_ref().display().to_string())
+                    .collect();
+                format!("the profiles {} as one", paths.join(", "))
+            }
+        };
+        Fault::plain("fcage", format!("cannot load {named}: {refusal}"))
+    })
 }
 
-/// [`load_profile`], of the profile's `text`, which `path` names in a refusal.
-fn read_profile(path: &Path, text: &str, restricted: bool) -> Result<Profile, String> {
+/// A profile as it is written, before anything is composed of it.
+struct Document {
+    table: toml::Table,
+    format: ProfileFormat,
+}
+
+/// A profile at `path` that cannot be read.
+fn unread(path: &Path, err: &std::io::Error) -> Fault {
+    Fault::doing(
+        "fcage",
+        format_args!("cannot read profile {}", path.display()),
+        err,
+    )
+}
+
+/// Reads the profile at `path` and checks it by itself.
+fn read_profile(path: &Path, restricted: bool) -> Result<Document, Fault> {
+    let text = crate::input::read_document(path).map_err(|err| unread(path, &err))?;
+    parse_profile(path, &text, restricted).map_err(|message| Fault::plain("fcage", message))
+}
+
+/// [`read_profile`], of the profile's `text`, which `path` names in a refusal.
+fn parse_profile(path: &Path, text: &str, restricted: bool) -> Result<Document, String> {
     let format = ProfileFormat::of(text);
     let parsed = match format {
         ProfileFormat::Toml => text.parse::<toml::Table>().map_err(|err| {
@@ -130,8 +191,10 @@ fn read_profile(path: &Path, text: &str, restricted: bool) -> Result<Profile, St
             )
         }),
     };
-    admit(parsed?, restricted, format)
-        .map_err(|refusal| format!("cannot load profile {}: {refusal}", path.display()))
+    let table = parsed?;
+    admit(by_itself(table.clone()), restricted, format)
+        .map_err(|refusal| format!("cannot load profile {}: {refusal}", path.display()))?;
+    Ok(Document { table, format })
 }
 
 /// What `fcage` takes of a profile's parsed `table`, by how far it trusts the
@@ -199,7 +262,7 @@ mod tests {
         ] {
             std::fs::write(&profile, format!("rootfs = \"/tmp\"\n{table}"))
                 .expect("the profile is written");
-            let Err(Fault { message: error, .. }) = load_profile(&profile, false) else {
+            let Err(Fault { message: error, .. }) = load_profiles(&[&profile], false) else {
                 panic!("{table:?} loaded");
             };
             assert!(error.contains("in its [netstack] table"), "{error}");
@@ -238,18 +301,18 @@ mod tests {
             ),
         ] {
             std::fs::write(&profile, table).expect("the profile is written");
-            let Err(Fault { message: error, .. }) = load_profile(&profile, true) else {
+            let Err(Fault { message: error, .. }) = load_profiles(&[&profile], true) else {
                 panic!("--restricted-profile accepted {table}");
             };
             assert!(error.contains(refused), "{error}");
-            assert!(load_profile(&profile, false).is_ok(), "{table}");
+            assert!(load_profiles(&[&profile], false).is_ok(), "{table}");
         }
     }
 
     /// What `fcage` says where `profile` does not load: the line its refusal
     /// is written as.
     fn said(profile: &Path, restricted: bool) -> String {
-        let Err(fault) = load_profile(profile, restricted) else {
+        let Err(fault) = load_profiles(&[profile], restricted) else {
             panic!("{} loaded", profile.display());
         };
         let event = crate::events::Event::failed(fault, crate::exit::FAILED);
@@ -326,14 +389,139 @@ mod tests {
     #[test]
     fn a_profile_without_end_is_refused_at_the_bound_by_its_path() {
         for restricted in [true, false] {
-            let Err(Fault { message: error, .. }) =
-                load_profile(Path::new("/dev/zero"), restricted)
+            let Err(Fault { message: error, .. }) = load_profiles(&["/dev/zero"], restricted)
             else {
                 panic!("/dev/zero loaded");
             };
             assert!(error.contains("/dev/zero"), "{error}");
             assert!(error.contains("16 MiB"), "{error}");
         }
+    }
+
+    /// Writes each of `profiles`, a name and its text, in the scratch
+    /// directory `name`, and answers their paths.
+    fn written(name: &str, profiles: &[(&str, &str)]) -> Vec<PathBuf> {
+        let dir = ferroday_cage_testkit::scratch::scratch_dir(name);
+        profiles
+            .iter()
+            .map(|(file, text)| {
+                let path = dir.join(file);
+                std::fs::write(&path, text).expect("the profile is written");
+                path
+            })
+            .collect()
+    }
+
+    fn refusal(paths: &[PathBuf]) -> String {
+        match load_profiles(paths, false) {
+            Err(fault) => fault.message,
+            Ok(_) => panic!("{paths:?} loaded"),
+        }
+    }
+
+    #[test]
+    fn a_second_profile_keeps_what_the_first_states() {
+        // Either format composes with the other.
+        let paths = written(
+            "fcage-profiles-compose",
+            &[
+                (
+                    "first.toml",
+                    "host-rootfs = true\npresent-as = \"own\"\n\
+                     [hardening]\nseccomp = \"curated\"\n\
+                     [rlimit]\nprocesses = 1024\n\
+                     [netstack]\nallow = [\"a.example:443\"]\n",
+                ),
+                (
+                    "second.json",
+                    r#"{"env": {"FOO": "bar"},
+                        "hardening": {"seccomp": {"relax": ["unshare"]}},
+                        "netstack": {"allow": ["b.example:443"]}}"#,
+                ),
+            ],
+        );
+        let loaded = load_profiles(&paths, false).expect("the two load as one");
+        let whole = "host-rootfs = true\npresent-as = \"own\"\n\
+                     [env]\nFOO = \"bar\"\n\
+                     [hardening.seccomp]\ncurated = true\nrelax = [\"unshare\"]\n\
+                     [rlimit]\nprocesses = 1024\n";
+        let whole: CageBuilder = toml::from_str(whole).expect("the whole parses");
+        assert_eq!(
+            toml::to_string(&loaded.builder).expect("the composition renders"),
+            toml::to_string(&whole).expect("the whole renders"),
+        );
+        let allowed: Vec<String> = loaded
+            .stack
+            .expect("a stack")
+            .get_allow()
+            .iter()
+            .map(ToString::to_string)
+            .collect();
+        assert_eq!(allowed, ["a.example:443", "b.example:443"]);
+        // The stack's table is called what the last profile holding one calls
+        // it.
+        assert_eq!(loaded.format, ProfileFormat::Json);
+    }
+
+    #[test]
+    fn a_profile_at_fault_is_named_among_several() {
+        let paths = written(
+            "fcage-profiles-refused",
+            &[
+                ("good.toml", "rootfs = \"/srv\"\n"),
+                ("typo.toml", "rootsf = \"/srv\"\n"),
+                (
+                    "relaxes.toml",
+                    "[hardening.seccomp]\nrelax = [\"unshare\"]\n",
+                ),
+                (
+                    "typo-beside-relax.toml",
+                    "[hardening.seccomp]\nrelax = [\"unshaer\"]\n",
+                ),
+            ],
+        );
+        let [good, typo, relaxes, misspelled] = &paths[..] else {
+            panic!("four profiles");
+        };
+        for wrong in [typo, misspelled] {
+            let error = refusal(&[good.clone(), wrong.clone()]);
+            assert!(
+                error.starts_with(&format!("cannot load profile {}: ", wrong.display())),
+                "{error}"
+            );
+        }
+        // Each of these loads where the roster is beneath it. The fault is in
+        // the two together, and both are named.
+        let error = refusal(&[good.clone(), relaxes.clone()]);
+        assert!(error.contains("lists no syscalls"), "{error}");
+        assert!(
+            error.contains(&good.display().to_string())
+                && error.contains(&relaxes.display().to_string()),
+            "{error}"
+        );
+        // Alone, it is the one profile at fault.
+        let error = refusal(std::slice::from_ref(relaxes));
+        assert!(
+            error.starts_with(&format!("cannot load profile {}: ", relaxes.display())),
+            "{error}"
+        );
+        // One file is one profile, by whichever path it is given.
+        let again = good.with_file_name("again.toml");
+        std::os::unix::fs::symlink(good, &again).expect("the link is made");
+        for second in [good.clone(), again] {
+            let error = refusal(&[good.clone(), second]);
+            assert!(error.contains("twice"), "{error}");
+        }
+    }
+
+    #[test]
+    fn no_profile_is_the_default_sandbox() {
+        let loaded = load_profiles::<&Path>(&[], false).expect("nothing loads");
+        assert_eq!(
+            format!("{:?}", loaded.builder),
+            format!("{:?}", ferroday_cage::Cage::builder())
+        );
+        assert!(loaded.stack.is_none());
     }
 
     #[test]
@@ -388,8 +576,8 @@ mod tests {
             for restricted in [false, true] {
                 let message = |fault: Fault| fault.message;
                 let (as_toml, as_json) = (
-                    load_profile(&toml_profile, restricted).map_err(message),
-                    load_profile(&json_profile, restricted).map_err(message),
+                    load_profiles(&[&toml_profile], restricted).map_err(message),
+                    load_profiles(&[&json_profile], restricted).map_err(message),
                 );
                 match (as_toml, as_json) {
                     (Ok(as_toml), Ok(as_json)) => {

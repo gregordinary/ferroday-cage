@@ -1460,7 +1460,8 @@ pub(super) const FLAGS: &[Flag] = &[
             "bind any host path, issue raw mounts, share the host",
             "network, and share the host PID namespace. Load only",
             "a profile you trust, or use --restricted-profile.",
-            "A run takes one profile",
+            "Give it more than once to lay each profile over the",
+            "ones before it",
         ],
         take: Take::One(|options, _flag, value| {
             let path = PathBuf::from(value);
@@ -1482,7 +1483,7 @@ pub(super) const FLAGS: &[Flag] = &[
             "lists each. A [netstack] table is refused as well.",
             "It names no root but an empty one: give the sandbox's",
             "root with --rootfs, --empty-rootfs, --host-rootfs or",
-            "--overlay-lower",
+            "--overlay-lower. A run takes one",
         ],
         take: Take::One(|options, _flag, value| {
             let path = PathBuf::from(value);

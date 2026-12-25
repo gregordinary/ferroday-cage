@@ -557,9 +557,10 @@ states the delegate's duty.
 
 ## Profiles at the command line
 
-`fcage --profile FILE` loads a profile. A run takes one, and a second
-`--profile` or `--restricted-profile` is refused. Flags given alongside compose
-with it:
+`fcage --profile FILE` loads a profile. Given more than once, it lays each
+profile over the ones before it, as [Profiles over
+profiles](#profiles-over-profiles) describes. Flags given alongside compose
+with the result:
 
 - Scalar flags override the profile's value. Every toggle has both
   directions for this purpose — `--share-net`/`--isolate-net`,
@@ -614,6 +615,40 @@ fcage --profile build.toml -- /bin/sh -c 'ls /build'
 # The profile with the network cut off:
 fcage --profile build.toml --isolate-net
 ```
+
+### Profiles over profiles
+
+`fcage` composes several profiles into one, a setting at a time. A later profile
+states only what it adds or changes:
+
+```sh
+fcage --profile agent-tools.toml --profile local.toml -- cargo test
+```
+
+What it does to an earlier one depends on the key:
+
+| The key | A later profile |
+| --- | --- |
+| `[env]`, `[rlimit]`, `[cgroup]` | Adds its entries, each replacing the earlier one of its name |
+| `[[mount]]`, `reveal`, `[[hardening.landlock-fs]]`, `[[hardening.landlock-net]]`, and the stack's `allow`, `deny`, `publish` and `host-loopback-ports` | Adds its entries after the earlier ones |
+| `rootfs`, `empty-rootfs`, `host-rootfs`, `overlay` | Replaces the root, whichever of them named it. Another root takes the host root's `reveal` with it |
+| `command` | Replaces the command and its `args` together. `args` alone replaces the arguments |
+| `drop-caps`, `keep-caps` | Replaces the capability posture, whichever of them set it |
+| `hardening.seccomp` | Replaces the policy, unless it is a table of `errno` or `relax` alone, which joins the policy as `--seccomp-errno` and `--seccomp-relax` do |
+| Every other key | Replaces the value, a list such as `nameservers` as a whole |
+
+No profile takes an entry out of an earlier one's list, so a deny rule stays
+whatever is laid over it. To have less, start from a profile that states less.
+
+Each profile is checked by itself first, so an error names the file it is in.
+The result is then checked as one profile. TOML and JSON profiles compose with
+each other. `fcage` refuses the same file given twice, and a second
+`--restricted-profile`, which composes with nothing.
+
+The composition is `fcage`'s. A program that uses the library composes with
+builder calls, as below.
+
+### Formats and trust
 
 A profile whose first character past whitespace is `{` is JSON, in the same
 schema, and any other is TOML. A program can pass one through a descriptor, as

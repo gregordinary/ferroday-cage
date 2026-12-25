@@ -1991,32 +1991,35 @@ fn landlock_scopes_parse_as_a_list() {
 fn profile_flags_set_the_trust_mode() {
     // --profile loads fully trusted.
     let options = run_options(&["--profile", "/p.toml", "/bin/true"]);
-    assert_eq!(options.profile.as_deref(), Some(Path::new("/p.toml")));
+    assert_eq!(options.profiles, [Path::new("/p.toml")]);
     assert!(!options.profile_restricted);
 
     // --restricted-profile loads under the restricted policy.
     let options = run_options(&["--restricted-profile", "/p.toml", "/bin/true"]);
-    assert_eq!(options.profile.as_deref(), Some(Path::new("/p.toml")));
+    assert_eq!(options.profiles, [Path::new("/p.toml")]);
     assert!(options.profile_restricted);
 
     // The two are mutually exclusive.
     parse_error(&["--profile", "/a", "--restricted-profile", "/b", "/bin/true"]);
 
-    // A second of either is refused, in either spelling and whatever stands
-    // between them: the last would drop the first one's posture unsaid.
-    for args in [
-        ["--profile", "/a", "--profile", "/b", "/bin/true"].as_slice(),
-        &["--profile=/a", "--share-net", "--profile=/b"],
-        &["--restricted-profile", "/a", "--restricted-profile", "/b"],
-        &["--profile", "/a", "--profile", "/a"],
-    ] {
-        let error = parse_error(args);
-        let flag = args[0].split('=').next().expect("a flag");
-        assert!(
-            error.starts_with(&format!("{flag} is given twice, as \"/a\" and ")),
-            "{args:?}: {error}"
-        );
-    }
+    // Trusted profiles compose, in the order given, whichever way each is
+    // spelled and whatever stands between them.
+    let options = run_options(&[
+        "--profile",
+        "/a",
+        "--share-net",
+        "--profile=/b",
+        "/bin/true",
+    ]);
+    assert_eq!(options.profiles, [Path::new("/a"), Path::new("/b")]);
+
+    // A second restricted one is refused: it would take off what the first put
+    // on.
+    let error = parse_error(&["--restricted-profile", "/a", "--restricted-profile=/b"]);
+    assert!(
+        error.starts_with("--restricted-profile is given twice, as \"/a\" and \"/b\""),
+        "{error}"
+    );
 }
 
 #[test]
