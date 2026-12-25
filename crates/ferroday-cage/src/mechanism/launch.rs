@@ -1078,6 +1078,13 @@ impl PendingLaunch {
         self.pidfd.as_fd()
     }
 
+    /// The pidfd of the init of the sandbox's PID namespace, which is the
+    /// supervisor, or `None` where the sandbox shares the caller's.
+    #[cfg(feature = "netstack")]
+    pub(crate) fn init(&self) -> Option<BorrowedFd<'_>> {
+        self.plan.pid_namespace.then(|| self.supervisor())
+    }
+
     /// Releases the gated command and blocks until it is executing, returning
     /// the launched sandbox or the typed setup error.
     ///

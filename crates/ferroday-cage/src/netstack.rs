@@ -380,7 +380,7 @@ impl NetStack {
                     source: Some(errno.into()),
                 })?;
 
-        let tap = tap::create(&namespaces, &self.plan)?;
+        let tap = tap::create(&namespaces, &self.plan, pending.init())?;
 
         // What wakes the pump to stop, which stop() and a dropped handle send.
         let (stop, polled) = poll::Stop::new().map_err(|source| NetStackError::Spawn { source })?;

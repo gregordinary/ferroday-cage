@@ -293,6 +293,19 @@ impl<'obs> Pending<'obs> {
         Namespaces::of(inner.netns_pid(), inner.supervisor())
     }
 
+    /// A pidfd of the init of the sandbox's PID namespace, whose exit means that
+    /// no process of the sandbox is left. `None` where the sandbox has no PID
+    /// namespace of its own, or where no descriptor is left to hold one.
+    #[cfg(feature = "netstack")]
+    pub(crate) fn init(&self) -> Option<std::os::fd::OwnedFd> {
+        self.inner
+            .as_ref()
+            .expect("a Pending holds its launch until proceed consumes it")
+            .init()?
+            .try_clone_to_owned()
+            .ok()
+    }
+
     /// The handled mask of the sandbox's Landlock network grants, zero where
     /// it has none: what a network stack attaching here checks the kernel can
     /// enforce.

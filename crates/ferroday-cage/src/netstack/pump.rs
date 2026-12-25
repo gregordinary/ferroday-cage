@@ -72,6 +72,7 @@ use super::plan::{GATEWAY_MAC, Plan};
 use super::policy::{Refused, Transport, host_target};
 use super::report::{FlowRefusal, NetStackReport, Reporter};
 use super::sniff::{self, Sniff};
+use super::tap::Tap;
 use super::tcp::{self, TcpFlow};
 use super::udp::UdpTables;
 use super::{Listener, PumpExit};
@@ -92,14 +93,14 @@ const SERVICE_ROUNDS: usize = 4;
 const ACCEPT_BATCH: usize = 32;
 
 /// Runs the pump until `stop`, the descriptor a [`Stop`](crate::poll::Stop)
-/// wakes, becomes readable. The tap descriptor's lifetime is the attachment's:
-/// it closes when this returns, and so do the published ports' listeners.
+/// wakes, becomes readable. The tap's lifetime is the attachment's:
+/// it closes when this returns, as [`Tap`] closes, and so do the published ports' listeners.
 ///
 /// `upstream` is the resolver the stack's nameserver asks, `None` where the
 /// configuration turns the nameserver off, and `reports` where the pump offers
 /// each decision it takes.
 pub(super) fn run(
-    tap: OwnedFd,
+    tap: Tap,
     stop: OwnedFd,
     plan: Plan,
     listeners: Vec<Listener>,
@@ -174,7 +175,7 @@ struct Engine {
 
 impl Engine {
     fn new(
-        tap: OwnedFd,
+        tap: Tap,
         plan: Plan,
         listeners: Vec<Listener>,
         upstream: Option<SocketAddr>,

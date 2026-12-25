@@ -66,6 +66,11 @@ consumer upgrading can skip it.
   entries at most. A command that keeps a program or data there finds that it
   does not run, or that the write fails with `ENOSPC`; `/tmp` and `/dev/shm` take
   both.
+- Stopping a network stack once its sandbox has ended no longer waits for the
+  kernel to remove the sandbox's interface, which goes with the sandbox's network
+  namespace instead. A `fcage --netstack` run of `/bin/true` takes 5 ms where it
+  took 26. A sandbox that shares the caller's PID namespace, or that still runs
+  as its stack stops, loses the interface as before.
 - The guide's "Installing dependencies" says that pnpm, Yarn and Bun have no
   profile, and why `install-npm.toml` does not stand in for one.
 

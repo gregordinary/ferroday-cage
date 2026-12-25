@@ -225,7 +225,9 @@ observes the sandbox's death on its own. Two rules follow:
   [`stop`][`NetStackHandle::stop`]. `stop` signals the pump, joins it, and
   reports any error the pump ended on. Stopping before the command exits
   simply cuts the network early. The host peer of each connection still open
-  is reset, and the guest's side is left to the guest's own timeouts.
+  is reset, and the guest's side is left to the guest's own timeouts. The
+  interface goes as the stack stops, so a connection the command opens after
+  that fails at once as unreachable.
 - **Dropping the handle is safe.** A dropped handle stops the pump the same
   way and discards its outcome. It never affects the sandbox: a running
   command merely loses connectivity. The stack is an attachment, not a

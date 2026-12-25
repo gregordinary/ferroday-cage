@@ -7,20 +7,21 @@
 //! path and writes transmitted frames straight to the tap.
 
 use std::collections::VecDeque;
-use std::os::fd::OwnedFd;
 
 use rustix::io::Errno;
 use smoltcp::phy::{self, DeviceCapabilities, Medium};
 use smoltcp::time::Instant;
+
+use super::tap::Tap;
 
 /// The Ethernet header in front of every frame on a tap device.
 const ETHERNET_HEADER: usize = 14;
 
 /// A queue-backed smoltcp device over a nonblocking tap descriptor.
 pub(super) struct TapDevice {
-    /// The tap descriptor, created inside the sandbox's namespace. Holding
-    /// it open pins the device and, transitively, the namespace.
-    tap: OwnedFd,
+    /// The tap, created inside the sandbox's namespace. Holding it open pins
+    /// the device and, transitively, the namespace.
+    tap: Tap,
     /// The interface MTU: the largest IP packet either side may carry.
     mtu: usize,
     /// Frames read from the tap and not yet consumed by the interface.
@@ -49,7 +50,7 @@ pub(super) struct TapDevice {
 }
 
 impl TapDevice {
-    pub(super) fn new(tap: OwnedFd, mtu: u16) -> TapDevice {
+    pub(super) fn new(tap: Tap, mtu: u16) -> TapDevice {
         TapDevice {
             tap,
             mtu: usize::from(mtu),
@@ -59,8 +60,8 @@ impl TapDevice {
         }
     }
 
-    /// The tap descriptor, for the pump's poll set.
-    pub(super) fn tap(&self) -> &OwnedFd {
+    /// The tap, for the pump's poll set.
+    pub(super) fn tap(&self) -> &Tap {
         &self.tap
     }
 
@@ -153,7 +154,7 @@ impl phy::RxToken for QueueRxToken<'_> {
 /// A transmit slot: the closure builds the frame in the device's reusable
 /// buffer and the token writes it to the tap.
 pub(super) struct TapTxToken<'a> {
-    tap: &'a OwnedFd,
+    tap: &'a Tap,
     frame: &'a mut Vec<u8>,
 }
 

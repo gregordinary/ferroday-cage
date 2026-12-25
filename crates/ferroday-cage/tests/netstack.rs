@@ -8,15 +8,18 @@ mod common;
 use common::dns::{self, KNOWN_NAME, Record, Resolver};
 use common::{Collect, sleeper, wait_gone};
 
+use std::fs::File;
 use std::io::{Read, Write};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener, UdpSocket};
+use std::os::fd::AsRawFd;
 use std::path::Path;
+use std::process::Command;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use ferroday_cage::{
     Cage, CageBuilder, FlowAdmission, FlowRefusal, NetStack, NetStackBuilder, NetStackError,
-    NetStackReport, Network, RawMount, Transport,
+    NetStackReport, Network, RawMount, Stdio, Transport,
 };
 
 #[test]
@@ -211,6 +214,149 @@ fn dropping_the_handle_does_not_kill_the_sandbox() {
     running.kill().expect("the kill is delivered");
     let status = running.wait().expect("the wait completes after a kill");
     assert_eq!(status.signal(), Some(9));
+}
+
+/// The sandbox's user and network namespaces, held open past the sandbox.
+struct Held {
+    user: File,
+    net: File,
+}
+
+impl Held {
+    /// The namespaces of the process `pid`, one of a sandbox held at its gate.
+    fn of(pid: u32) -> Held {
+        let open =
+            |kind: &str| File::open(format!("/proc/{pid}/ns/{kind}")).expect("the namespace opens");
+        Held {
+            user: open("user"),
+            net: open("net"),
+        }
+    }
+
+    /// Whether the network namespace has the stack's interface.
+    fn has_tap(&self) -> bool {
+        let path = |file: &File| format!("/proc/{}/fd/{}", std::process::id(), file.as_raw_fd());
+        let output = Command::new("nsenter")
+            .arg("--preserve-credentials")
+            .arg(format!("--user={}", path(&self.user)))
+            .arg(format!("--net={}", path(&self.net)))
+            .args(["cat", "/proc/self/net/dev"])
+            .output()
+            .expect("the host has util-linux's nsenter");
+        let table = String::from_utf8_lossy(&output.stdout);
+        // Loopback is in every network namespace, so its line says the table
+        // was read.
+        assert!(table.contains("lo:"), "{output:?}");
+        table.contains("tap0:")
+    }
+
+    /// Whether the stack's interface goes from the network namespace. A launch
+    /// on another of this process's threads can fork a copy of the tap's
+    /// descriptor, which keeps the interface until the copy is closed a moment
+    /// later, so it is given that moment.
+    fn loses_tap(&self) -> bool {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while self.has_tap() {
+            if Instant::now() >= deadline {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        true
+    }
+}
+
+/// Once the sandbox has ended, its tap is left to go with the network
+/// namespace rather than removed as the stack stops, which would hold the
+/// caller for as long as the kernel takes. One whose sandbox still runs, or has
+/// no PID namespace to say that nothing of it does, is removed by the stop.
+#[test]
+fn a_tap_is_left_to_its_namespace_only_once_the_sandbox_has_ended() {
+    let Some(rootfs) = common::fixture_rootfs() else {
+        return;
+    };
+    if !common::require::tun() {
+        return;
+    }
+    for (pid_namespace, ended, left) in [
+        (true, true, true),
+        (true, false, false),
+        (false, true, false),
+    ] {
+        let what = format!("a PID namespace: {pid_namespace}, ended: {ended}");
+        let pending = Cage::builder()
+            .rootfs(rootfs)
+            .command("/bin/sleep")
+            .arg("86399")
+            .pid_namespace(pid_namespace)
+            // Its command outlives a failed assertion otherwise.
+            .stop_with_caller(true)
+            .build()
+            .expect("a valid sandbox configuration")
+            .spawn_pending()
+            .expect("the pending sandbox launches");
+        let handle = NetStack::default()
+            .attach(&pending)
+            .expect("the stack attaches");
+        let held = Held::of(pending.netns_pid());
+        let mut running = pending.proceed().expect("the command is released");
+        assert!(held.has_tap(), "{what}");
+        let mut end = || {
+            running.kill().expect("the kill is delivered");
+            running.wait().expect("the wait completes after a kill");
+        };
+        if ended {
+            end();
+            handle.stop().expect("the stack stops cleanly");
+        } else {
+            handle.stop().expect("the stack stops cleanly");
+        }
+        match left {
+            true => assert!(held.has_tap(), "{what}"),
+            false => assert!(held.loses_tap(), "{what}"),
+        }
+        if !ended {
+            end();
+        }
+    }
+}
+
+/// A command still running when its stack stops finds the network gone at
+/// once: a connection is refused as unreachable rather than left to time out on
+/// an interface nothing serves.
+#[test]
+fn a_running_command_finds_the_network_unreachable_once_its_stack_stops() {
+    let Some(rootfs) = common::fixture_rootfs() else {
+        return;
+    };
+    if !common::require::tun() {
+        return;
+    }
+    let (reader, mut writer) = std::io::pipe().expect("a pipe");
+    let cage = Cage::builder()
+        .rootfs(rootfs)
+        .command("/bin/sh")
+        .args(["-c", "read go; nc -w 20 192.0.2.1 80; true"])
+        .stdin(Stdio::from_fd(reader.into()))
+        .build()
+        .expect("a valid sandbox configuration");
+    let pending = cage.spawn_pending().expect("the pending sandbox launches");
+    let handle = NetStack::default()
+        .attach(&pending)
+        .expect("the stack attaches");
+    let held = Held::of(pending.netns_pid());
+    let mut running = pending.proceed().expect("the command is released");
+    handle.stop().expect("the stack stops cleanly");
+    assert!(held.loses_tap(), "the interface goes with the stack");
+    let asked = Instant::now();
+    writer.write_all(b"go\n").expect("the command takes a line");
+    let status = running.wait().expect("the wait completes");
+    assert!(status.success());
+    assert!(
+        asked.elapsed() < Duration::from_secs(10),
+        "the connection waited {:?}",
+        asked.elapsed(),
+    );
 }
 
 #[test]

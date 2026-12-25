@@ -104,25 +104,26 @@ fn syn_v4(src: Ipv4Addr, dst: Ipv4Addr, port: u16) -> Vec<u8> {
 
 /// One end of a sequenced-packet pair for the engine, as its tap, and the
 /// guest's end for the test.
-fn tap_pair() -> (OwnedFd, OwnedFd) {
-    rustix::net::socketpair(
+fn tap_pair() -> (Tap, OwnedFd) {
+    let (tap, guest) = rustix::net::socketpair(
         AddressFamily::UNIX,
         SocketType::SEQPACKET,
         SocketFlags::CLOEXEC | SocketFlags::NONBLOCK,
         None,
     )
-    .expect("a socket pair stands in for the tap")
+    .expect("a socket pair stands in for the tap");
+    (Tap::new(tap, None), guest)
 }
 
 /// An engine over `tap`, for a test that drives it on its own thread. Its
 /// reports go nowhere.
-fn engine(tap: OwnedFd, plan: Plan, listeners: Vec<Listener>) -> Engine {
+fn engine(tap: Tap, plan: Plan, listeners: Vec<Listener>) -> Engine {
     reporting_engine(tap, plan, listeners).0
 }
 
 /// An engine over `tap`, and the receiving end of its reports.
 fn reporting_engine(
-    tap: OwnedFd,
+    tap: Tap,
     plan: Plan,
     listeners: Vec<Listener>,
 ) -> (Engine, Reports<NetStackReport>) {
@@ -438,7 +439,7 @@ fn query_frame(guest_port: u16, query: &[u8]) -> Vec<u8> {
 /// An engine over `tap` whose nameserver asks `upstream`, and the
 /// receiving end of its reports.
 fn naming_engine(
-    tap: OwnedFd,
+    tap: Tap,
     plan: Plan,
     upstream: StdSocketAddr,
 ) -> (Engine, Reports<NetStackReport>) {

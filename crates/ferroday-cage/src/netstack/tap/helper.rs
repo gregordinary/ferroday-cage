@@ -38,7 +38,7 @@ use crate::mechanism::netns::{self, IfreqFlags, RaiseStep};
 /// `TUNSETIFF`: create or attach to a tun/tap interface, `_IOW('T', 202,
 /// int)`, encoded as the architecture's own headers encode it: powerpc, mips
 /// and sparc place the direction bits elsewhere than the rest.
-const TUNSETIFF: ioctl::Opcode = ioctl::opcode::write::<c_int>(b'T', 202);
+pub(super) const TUNSETIFF: ioctl::Opcode = ioctl::opcode::write::<c_int>(b'T', 202);
 /// `IFF_TAP`: an Ethernet-level device, frames in and out whole.
 const IFF_TAP: i16 = 0x0002;
 /// `IFF_NO_PI`: no packet-information header before each frame.
