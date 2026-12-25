@@ -5,7 +5,8 @@
 //! runs wherever another mount shows the same directory without the flag. The
 //! build refuses such a profile where no writable mount is to run a program,
 //! through [`Landings::executable_alias`], which reads where each view comes to
-//! rest from the [`Landings`] of the profile.
+//! rest from the [`Landings`] of the profile. A read-only bind the caller made
+//! `noexec` is neither view.
 //!
 //! It compares host paths, each with no link on it. Two paths of the host's that
 //! lead to one directory or file without a link, as a bind mount of the host's

@@ -1,5 +1,6 @@
 //! Integration tests for `CageBuilder::noexec_writable`, under which no mount
-//! the command can write runs a program.
+//! the command can write runs a program, and for `Bind::noexec`, under which one
+//! bind runs none.
 //!
 //! The probe is this test binary, run again inside a sandbox on an empty root
 //! holding the host's own userland, bound read-only. At each place the command
@@ -21,7 +22,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 
-use ferroday_cage::{Cage, CageBuilder, Exec, Overlay};
+use ferroday_cage::{Bind, Cage, CageBuilder, Exec, Mount, Overlay};
 
 /// Set inside the sandbox to make the probe test probe rather than return: the
 /// places to write at, separated by colons.
@@ -266,8 +267,9 @@ fn kernel_seals() -> bool {
     memfd(NOEXEC_SEAL).is_ok()
 }
 
-/// Holds `report` to the setting: at none of `places` did a program run.
-fn assert_nothing_runs(report: &Report, places: &str, what: &str) {
+/// Holds `report` to the places' mounts being `noexec`: at none of `places` did a
+/// program run, whatever ran elsewhere.
+fn assert_places_run_nothing(report: &Report, places: &str, what: &str) {
     let outcome = |place: &str, way: &str| report.get(&(place.to_string(), way.to_string()));
     for place in places.split(':') {
         for (way, expected) in [
@@ -285,6 +287,13 @@ fn assert_nothing_runs(report: &Report, places: &str, what: &str) {
         let loader = outcome(place, "loader");
         assert_ne!(loader, Some(&Ok(())), "{what}: {place}: {report:?}");
     }
+}
+
+/// Holds `report` to the setting: at none of `places` did a program run, nor in
+/// memory, nor could the command mount a place of its own.
+fn assert_nothing_runs(report: &Report, places: &str, what: &str) {
+    assert_places_run_nothing(report, places, what);
+    let outcome = |place: &str, way: &str| report.get(&(place.to_string(), way.to_string()));
     let (sealed, mapped) = match kernel_seals() {
         true => (Err(libc::EACCES), Ok(())),
         false => (Err(libc::EINVAL), Err(libc::EINVAL)),
@@ -381,8 +390,9 @@ fn launch_the_inner_sandbox() {
     let Ok(noexec) = std::env::var(INNER) else {
         return;
     };
-    let cage = probing(sandbox().bind("/tree", "/tree"), "/tree/inner")
-        .noexec_writable(noexec == "true")
+    let bind = Bind::new("/tree", "/tree").noexec(noexec == "bind");
+    let cage = probing(sandbox().mount(Mount::Bind(bind)), "/tree/inner")
+        .noexec_writable(noexec == "setting")
         .build()
         .expect("a valid sandbox configuration");
     let output = cage.output().expect("the inner sandbox launches");
@@ -398,7 +408,7 @@ fn a_mount_beneath_a_bind_s_source_runs_nothing_either() {
         return;
     }
     let tree = tree("noexec-writable-submount");
-    for noexec in [true, false] {
+    for noexec in ["setting", "bind", "neither"] {
         let beneath = ferroday_cage::RawMount::new("/tree/inner")
             .source("tmpfs")
             .fstype("tmpfs");
@@ -411,13 +421,14 @@ fn a_mount_beneath_a_bind_s_source_runs_nothing_either() {
             .args(common::rerun_args(&common::test_name!(
                 launch_the_inner_sandbox
             )))
-            .env(INNER, noexec.to_string())
+            .env(INNER, noexec)
             .build()
             .expect("a valid sandbox configuration");
         let report = run_probe(&outer);
         match noexec {
-            true => assert_nothing_runs(&report, "/tree/inner", "a submount"),
-            false => assert_everything_runs(&report, "/tree/inner", "a submount"),
+            "setting" => assert_nothing_runs(&report, "/tree/inner", noexec),
+            "bind" => assert_places_run_nothing(&report, "/tree/inner", noexec),
+            _ => assert_everything_runs(&report, "/tree/inner", "a submount"),
         }
     }
     let left = std::fs::read_dir(tree.join("inner"))
@@ -517,6 +528,70 @@ fn a_read_only_bind_within_a_writable_one_runs_what_it_holds() {
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
+}
+
+/// A writable bind made `noexec` by itself runs nothing the command writes in
+/// it, and the sandbox's other mounts run programs as they did.
+#[test]
+fn a_noexec_bind_runs_nothing_and_leaves_the_other_mounts() {
+    if !host_runs_the_filters() {
+        return;
+    }
+    let tree = tree("noexec-bind-writable");
+    let bind = Bind::new(&tree, "/tree").noexec(true);
+    let cage = probing(sandbox().mount(Mount::Bind(bind)), "/tree:/tree/inner:/tmp")
+        .build()
+        .expect("a valid sandbox configuration");
+    let report = run_probe(&cage);
+    assert_places_run_nothing(&report, "/tree:/tree/inner", "a noexec bind");
+    assert_everything_runs(&report, "/tmp", "beside a noexec bind");
+}
+
+/// Input bound read-only and `noexec` is data: what the host put there does not
+/// run, by its path or through the loader, and the command cannot clear the flag.
+/// A bind of it without the flag runs it, and so does a copy where programs run.
+#[test]
+fn read_only_input_runs_only_without_the_flag() {
+    if !host_runs_the_filters() {
+        return;
+    }
+    let tree = tree("noexec-bind-input");
+    std::fs::copy(PROGRAM, tree.join("inner/tool")).expect("the tool is copied");
+    let loader = LOADERS
+        .iter()
+        .find(|loader| Path::new(loader).exists())
+        .expect("the host has a dynamic loader");
+    let script = format!(
+        "says() {{ \"$@\" 2>/dev/null && echo ran || echo refused; }}
+        says /in/inner/tool
+        says {loader} /in/inner/tool
+        says mount -o remount,bind,exec /in
+        says umount /in
+        says /in/inner/tool
+        cp /in/inner/tool /tmp/tool
+        says /tmp/tool"
+    );
+    for (noexec, expected) in [
+        (true, "refused\nrefused\nrefused\nrefused\nrefused\nran\n"),
+        // The remount succeeds only where it changes no locked flag.
+        (false, "ran\nran\n"),
+    ] {
+        let bind = Bind::new(&tree, "/in").read_only(true).noexec(noexec);
+        let output = sandbox()
+            .mount(Mount::Bind(bind))
+            .command("/bin/sh")
+            .args(["-c", &script])
+            .build()
+            .expect("a valid sandbox configuration")
+            .output()
+            .expect("the sandbox runs");
+        let said = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            said.starts_with(expected),
+            "noexec {noexec}: {said}{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
 }
 
 /// A sandbox that shares the caller's PID namespace shows the caller's

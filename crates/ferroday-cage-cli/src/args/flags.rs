@@ -1571,6 +1571,42 @@ pub(super) const FLAGS: &[Flag] = &[
         ..Flag::DEFAULTS
     },
     Flag {
+        long: "--bind-noexec",
+        section: Section::Profiles,
+        placeholder: "SRC DEST",
+        help: &[
+            "Bind-mount SRC read-write at DEST, where the command",
+            "can run nothing in it",
+        ],
+        needs: "a source and a target",
+        take: Take::Two(|options, _flag, source, target| {
+            options.mounts.push(Mount::Bind(
+                Bind::new(PathBuf::from(source), PathBuf::from(target)).noexec(true),
+            ));
+            Ok(())
+        }),
+        ..Flag::DEFAULTS
+    },
+    Flag {
+        long: "--ro-bind-noexec",
+        section: Section::Profiles,
+        placeholder: "SRC DEST",
+        help: &[
+            "Bind-mount SRC read-only at DEST, likewise, as for",
+            "input that is data and nothing else",
+        ],
+        needs: "a source and a target",
+        take: Take::Two(|options, _flag, source, target| {
+            options.mounts.push(Mount::Bind(
+                Bind::new(PathBuf::from(source), PathBuf::from(target))
+                    .read_only(true)
+                    .noexec(true),
+            ));
+            Ok(())
+        }),
+        ..Flag::DEFAULTS
+    },
+    Flag {
         long: "--symlink",
         section: Section::Profiles,
         placeholder: "TARGET PATH",

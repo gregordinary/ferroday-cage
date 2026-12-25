@@ -190,8 +190,9 @@ pub(crate) enum MountAction {
         /// Whether to remount the bind read-only.
         read_only: bool,
         /// Whether to make the bind `noexec`, every mount beneath it included.
-        /// Under [`LaunchPlan::noexec_writable`], each bind of the caller's
-        /// that is not read-only, and the managed `/proc` and `resolv.conf`.
+        /// A bind of the caller's that asks for it, and under
+        /// [`LaunchPlan::noexec_writable`] each one that is not read-only, and
+        /// the managed `/proc` and `resolv.conf`.
         ///
         /// [`LaunchPlan::noexec_writable`]: crate::mechanism::plan::LaunchPlan::noexec_writable
         noexec: bool,

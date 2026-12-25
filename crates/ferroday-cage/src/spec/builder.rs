@@ -295,7 +295,7 @@ impl CageBuilder {
     /// `EPERM`. It takes in the managed `/tmp` and `/dev/shm`, each writable
     /// [bind](Self::bind) with every mount beneath it, and each
     /// [overlay](Self::overlay_at). A read-only bind and the root run programs as
-    /// before.
+    /// before; [`Bind::noexec`] has one bind run none.
     ///
     /// ```no_run
     /// # fn main() -> ferroday_cage::Result<()> {
@@ -894,7 +894,7 @@ impl CageBuilder {
     /// holds a [`Mount`] rather than its parts: one read back from another
     /// builder, or one assembled with [`Bind::new`]. A [`Mount::Bind`] is the
     /// [`bind`](Self::bind) or [`bind_ro`](Self::bind_ro) its read-only flag
-    /// names, a [`Mount::Raw`] is a [`raw_mount`](Self::raw_mount), a
+    /// names, and runs no program where [`Bind::noexec`] says so, a [`Mount::Raw`] is a [`raw_mount`](Self::raw_mount), a
     /// [`Mount::Symlink`] is a [`symlink`](Self::symlink), a [`Mount::Hide`] is
     /// a [`hide`](Self::hide), a [`Mount::ReadOnly`] is a
     /// [`read_only`](Self::read_only), and a [`Mount::Overlay`] is an

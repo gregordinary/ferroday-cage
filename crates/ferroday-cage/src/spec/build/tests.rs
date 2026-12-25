@@ -13,7 +13,7 @@ use crate::idmap::testing::Scripted;
 use crate::limits::{Limit, Resource};
 use crate::mechanism::{self, Arrival, ManagedTarget, MountAction, NestedMap};
 use crate::spec::fixture::{allocation, open_null, placed_file, sh_in};
-use crate::spec::mount::{Hide, Mount, Overlay, RawMount};
+use crate::spec::mount::{Bind, Hide, Mount, Overlay, RawMount};
 use crate::spec::overlay::fixture::overlap_scratch;
 use crate::spec::stdio::Stdio;
 
@@ -1004,6 +1004,9 @@ fn a_directory_in_view_writable_and_executable_is_refused() {
         aliased(work().bind_ro(&*tree, "/opt")),
         found("", "/work", "/opt")
     );
+    // A read-only bind that runs nothing itself is no second view.
+    let input = Bind::new(&*tree, "/opt").read_only(true).noexec(true);
+    assert_eq!(aliased(work().mount(Mount::Bind(input))), None);
     assert_eq!(
         aliased(
             noexec_writable()

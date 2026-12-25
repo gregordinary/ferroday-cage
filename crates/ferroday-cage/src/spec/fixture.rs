@@ -314,7 +314,7 @@ target = "/work/.git/hooks"
 
 /// The keys the profiles above render between them, in sorted order.
 #[cfg(all(feature = "serde", feature = "hardening"))]
-pub(super) const EXPECTED_PROFILE_KEYS: [&str; 117] = [
+pub(super) const EXPECTED_PROFILE_KEYS: [&str; 118] = [
     "args",
     "base-env",
     "cgroup",
@@ -388,6 +388,7 @@ pub(super) const EXPECTED_PROFILE_KEYS: [&str; 117] = [
     "mount[].fstype",
     "mount[].kind",
     "mount[].lower",
+    "mount[].noexec",
     "mount[].path",
     "mount[].read-only",
     "mount[].source",

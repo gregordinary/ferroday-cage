@@ -2931,8 +2931,10 @@ impl core::panic::unwind_safe::UnwindSafe for ferroday_cage::Transport
 impl ferroday_cage::Bind
 pub fn ferroday_cage::Bind::get_source(&self) -> &std::path::Path
 pub fn ferroday_cage::Bind::get_target(&self) -> &std::path::Path
+pub fn ferroday_cage::Bind::is_noexec(&self) -> bool
 pub fn ferroday_cage::Bind::is_read_only(&self) -> bool
 pub fn ferroday_cage::Bind::new(impl core::convert::AsRef<std::path::Path>, impl core::convert::AsRef<std::path::Path>) -> ferroday_cage::Bind
+pub fn ferroday_cage::Bind::noexec(self, bool) -> ferroday_cage::Bind
 pub fn ferroday_cage::Bind::read_only(self, bool) -> ferroday_cage::Bind
 impl core::marker::Freeze for ferroday_cage::Bind
 impl core::marker::Send for ferroday_cage::Bind

@@ -230,10 +230,10 @@ wire_enum! {
         /// the profile is mounted and the root itself once it is. See
         /// `CageBuilder::read_only_rootfs`.
         ReadOnlyRoot = 78 => "making the root read-only",
-        /// Make a bind or an overlay the command can write `noexec`, every mount
-        /// beneath it included. `ENOSYS` below Linux 5.12, which cannot. See
+        /// Make a bind or an overlay `noexec`, every mount beneath it included.
+        /// `ENOSYS` below Linux 5.12, which cannot. See `Bind::noexec` and
         /// `CageBuilder::noexec_writable`.
-        NoexecMount = 79 => "making a writable mount noexec",
+        NoexecMount = 79 => "making a mount noexec",
         /// Install the memfd filter, the seccomp filter a command carries where
         /// no writable mount runs a program, which refuses it an executable file
         /// in memory. See `CageBuilder::noexec_writable`.

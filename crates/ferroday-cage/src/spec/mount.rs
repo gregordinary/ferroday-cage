@@ -141,6 +141,8 @@ pub struct Bind {
     pub(super) target: PathBuf,
     #[cfg_attr(feature = "serde", serde(default))]
     pub(super) read_only: bool,
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub(super) noexec: bool,
 }
 
 impl Bind {
@@ -161,12 +163,57 @@ impl Bind {
             source: source.as_ref().to_path_buf(),
             target: target.as_ref().to_path_buf(),
             read_only: false,
+            noexec: false,
         }
     }
 
     /// Sets whether the bind is remounted read-only.
     pub fn read_only(mut self, read_only: bool) -> Bind {
         self.read_only = read_only;
+        self
+    }
+
+    /// Sets whether the bind is `noexec`, so that nothing in it runs (default
+    /// `false`, which leaves the bind the flags its source has on the host).
+    ///
+    /// Executing a file the bind shows then fails with `EACCES`, and mapping one
+    /// executable, as a dynamic loader does, with `EPERM`. It takes in every
+    /// mount beneath the source, and the command cannot clear it, as it cannot
+    /// clear a [read-only bind's](crate::spec::CageBuilder::bind_ro) flag. A
+    /// mount declared after it, at a path beneath it, keeps its own flags.
+    ///
+    /// With [`read_only`](Self::read_only) it is how a sandbox is handed input
+    /// that is data and nothing else:
+    ///
+    /// ```no_run
+    /// use ferroday_cage::{Bind, Cage, Mount};
+    ///
+    /// # fn main() -> ferroday_cage::Result<()> {
+    /// let input = Bind::new("/srv/inbox/report.pdf", "/in/report.pdf")
+    ///     .read_only(true)
+    ///     .noexec(true);
+    /// let cage = Cage::builder()
+    ///     .rootfs("/srv/rootfs/alpine")
+    ///     .mount(Mount::Bind(input))
+    ///     .command("/usr/bin/pdftotext")
+    ///     .args(["/in/report.pdf", "-"])
+    ///     .build()?;
+    /// # let _ = cage;
+    /// # Ok(())
+    /// # }
+    /// ```
+    ///
+    /// The flag is on this mount and not on the files. What the command reads
+    /// here it can copy to a mount that runs programs, and another mount that
+    /// shows the same files runs them.
+    /// [`CageBuilder::noexec_writable`](crate::spec::CageBuilder::noexec_writable)
+    /// closes the first, and makes every writable bind `noexec` whatever this
+    /// says. An interpreter reads a script here as it reads any file.
+    ///
+    /// It needs Linux 5.12: below it, a launch fails at
+    /// [`SetupStep::NoexecMount`](crate::SetupStep::NoexecMount).
+    pub fn noexec(mut self, noexec: bool) -> Bind {
+        self.noexec = noexec;
         self
     }
 
@@ -183,6 +230,11 @@ impl Bind {
     /// Whether the bind is remounted read-only.
     pub fn is_read_only(&self) -> bool {
         self.read_only
+    }
+
+    /// Whether the bind is [`noexec`](Self::noexec) by its own setting.
+    pub fn is_noexec(&self) -> bool {
+        self.noexec
     }
 }
 

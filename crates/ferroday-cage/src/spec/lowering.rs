@@ -470,9 +470,10 @@ impl Lowering {
         };
 
         let label = format!(
-            "{source:?} at {:?}{}",
+            "{source:?} at {:?}{}{}",
             bind.target,
             if bind.read_only { ", read-only" } else { "" },
+            if bind.noexec { ", noexec" } else { "" },
         );
         self.push(
             MountOp {
@@ -482,7 +483,7 @@ impl Lowering {
                     source: cstring(source.as_os_str())?,
                     target: rel_cstring(&components)?,
                     read_only: bind.read_only,
-                    noexec: self.noexec_writable && !bind.read_only,
+                    noexec: bind.noexec || (self.noexec_writable && !bind.read_only),
                 },
             },
             label,

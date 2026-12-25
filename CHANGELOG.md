@@ -43,6 +43,10 @@ consumer upgrading can skip it.
   host directory in view both writable and executable, with
   `ConfigError::NoexecWritableAliased`. It needs Linux 5.12. New steps are
   `SetupStep::NoexecMount` and `SetupStep::InstallMemfdFilter`.
+- `Bind::noexec` has nothing in one bind run, read-only input above all, with
+  every mount beneath its source, and `Bind::is_noexec` reads it back. A profile's
+  bind takes the key `noexec`, and `fcage` gains `--bind-noexec` and
+  `--ro-bind-noexec`. It needs Linux 5.12.
 - `fcage --landlock-fs ACCESS PATH` grants any set of Landlock filesystem accesses
   beneath a path, by the letters a profile's `access` key takes, so a grant can read
   and write without executing. `--landlock-ro`, `--landlock-rw` and

@@ -13,10 +13,9 @@
 # The file is in a writable bind because no writable mount runs a program. A
 # --ro-bind runs what its source holds, so one of a directory that others fill
 # would run what they put there. To hold the file read-only as well, bind it so
-# and remount it noexec:
+# and noexec:
 #
-#   --ro-bind "$FILE" /in/report.pdf \
-#   --raw-mount 'target=/in/report.pdf flags=0x102F'
+#   --ro-bind-noexec "$FILE" /in/report.pdf
 #
 # The root holds BusyBox's shell, which reads a script from anywhere, /job
 # included. The profile leaves such a script this sandbox and no more.

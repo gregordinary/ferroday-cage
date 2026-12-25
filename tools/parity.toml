@@ -805,7 +805,12 @@ path = "ferroday_cage::Bind"
 
 [[builder.setting]]
 name = "read_only"
-flags = ["--bind", "--ro-bind"]
+flags = ["--bind", "--ro-bind", "--bind-noexec", "--ro-bind-noexec"]
+why = "Each flag is one of the two values."
+
+[[builder.setting]]
+name = "noexec"
+flags = ["--bind", "--ro-bind", "--bind-noexec", "--ro-bind-noexec"]
 why = "Each flag is one of the two values."
 
 [[builder]]

@@ -796,7 +796,9 @@ like every other, so the command cannot clear it.
 The scope is the root and whatever the root bind carried with it. A caller's own
 `bind` and `bind_ro` mounts keep inheriting their source's flags: a caller who
 binds a host tree in order to run what is in it is entitled to a different
-answer than the rootfs gets. Below Linux 5.12, which lacks `mount_setattr`, only
+answer than the rootfs gets. A bind of what is only read takes `noexec` of its
+own, as [Writable mounts that run nothing](#writable-mounts-that-run-nothing)
+describes. Below Linux 5.12, which lacks `mount_setattr`, only
 the root mount itself takes the flag, and a mount the root bind carried keeps
 its own. No-new-privileges, which every non-root command runs with, covers both.
 From 5.12 on, an `ENOSYS` from the call is a seccomp policy's, and the launch
@@ -895,10 +897,17 @@ to do:
   mount of the host's, or to one file through a hard link, are two to it, and it does
   not see into a raw mount.
 
-The setting needs Linux 5.12. Below it `mount_setattr` is missing, a remount reaches
+[`Bind::noexec(true)`], or `noexec = true` in a profile's bind and `fcage`'s
+`--bind-noexec` and `--ro-bind-noexec`, makes one bind `noexec` with every mount
+beneath it, with this setting or without. It is for a read-only bind of input that
+is data, which would otherwise run. By itself it says nothing of the sandbox's other
+mounts: the command can copy a program out of the bind to one that runs it.
+
+Either needs Linux 5.12. Below it `mount_setattr` is missing, a remount reaches
 only the top mount of a bind, and the launch fails at `SetupStep::NoexecMount`, or at
 `SetupStep::RemountReadOnly` for a read-only bind.
 
+[`Bind::noexec(true)`]: https://docs.rs/ferroday-cage/latest/ferroday_cage/struct.Bind.html#method.noexec
 [`noexec_writable(true)`]: https://docs.rs/ferroday-cage/latest/ferroday_cage/struct.CageBuilder.html#method.noexec_writable
 
 ### An empty root

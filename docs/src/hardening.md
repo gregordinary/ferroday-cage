@@ -988,17 +988,15 @@ alone. See [Limits on the whole tree](#limits-on-the-whole-tree).
 ### Passing the input
 
 `/job` is writable, so nothing in it executes, and the command can change the input.
-Where it must not, bind the file read-only and remount it with
-`MS_REMOUNT | MS_BIND | MS_RDONLY | MS_NOSUID | MS_NODEV | MS_NOEXEC`:
+Where it must not, bind the file read-only and `noexec`:
 
 ```sh
---ro-bind "$FILE" /in/report.pdf --raw-mount 'target=/in/report.pdf flags=0x102F'
+--ro-bind-noexec "$FILE" /in/report.pdf
 ```
 
-A remount reaches one mount. Where the source of a bind holds other mounts, those keep
-their flags. `build` refuses to show a directory both ways, writable at one path and
-read-only at another, and does not count the remount. Bind the file from a directory
-of its own, or the directory writable and nothing else.
+A plain `--ro-bind` runs what it shows, which here is the input. `build` therefore
+refuses it for a file or a directory that a writable bind shows as well, and takes
+`--ro-bind-noexec` for one.
 
 Input on standard input needs no mount: `--stdin inherit` with a redirection, which
 `fcage` relays through a pipe.

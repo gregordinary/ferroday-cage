@@ -202,6 +202,7 @@ kind = "bind"
 source = "/etc"
 target = "/host-etc"
 read-only = true
+noexec = true
 "#;
 
 #[test]
@@ -229,9 +230,9 @@ fn a_full_profile_deserializes_into_the_builder() {
     // Three mounts in one sequence, and the profile's declaration order is
     // preserved: the raw mount sits between the two binds.
     assert_eq!(builder.mounts.len(), 3);
-    assert!(matches!(builder.mounts[0], Mount::Bind(_)));
+    assert!(matches!(&builder.mounts[0], Mount::Bind(bind) if !bind.read_only && !bind.noexec));
     assert!(matches!(&builder.mounts[1], Mount::Raw(raw) if raw.flags == 6));
-    assert!(matches!(&builder.mounts[2], Mount::Bind(bind) if bind.read_only));
+    assert!(matches!(&builder.mounts[2], Mount::Bind(bind) if bind.read_only && bind.noexec));
 }
 
 #[test]
@@ -692,8 +693,14 @@ fn the_profile_key_set_is_pinned() {
         keys.sort();
         keys
     };
-    assert_eq!(mount_entry(0), ["kind", "read-only", "source", "target"]);
-    assert_eq!(mount_entry(1), ["kind", "read-only", "source", "target"]);
+    assert_eq!(
+        mount_entry(0),
+        ["kind", "noexec", "read-only", "source", "target"]
+    );
+    assert_eq!(
+        mount_entry(1),
+        ["kind", "noexec", "read-only", "source", "target"]
+    );
     assert_eq!(
         mount_entry(2),
         ["data", "flags", "fstype", "kind", "source", "target"],

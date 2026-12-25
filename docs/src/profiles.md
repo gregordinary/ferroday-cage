@@ -89,6 +89,7 @@ kind = "bind"
 source = "/home/user/cache"
 target = "/cache"
 read-only = true            # default false
+noexec = true               # default false; true runs no program from the bind
 
 [[mount]]
 kind = "raw"
@@ -181,7 +182,7 @@ maps](identity-maps.md), which sets out the one configuration that reads none.
 profile. The `kind` selects which fields the entry carries:
 
 - `kind = "bind"` presents a host path inside the sandbox: `source`, `target`,
-  and an optional `read-only`.
+  and an optional `read-only` and `noexec`.
 - `kind = "raw"` is the escape hatch for mounts the typed specification does
   not model: the target is validated and confined to the rootfs like every
   mount target, and the `source`, `fstype`, `flags` — the kernel's raw `MS_*`
@@ -563,8 +564,9 @@ with it:
 - Scalar flags override the profile's value. Every toggle has both
   directions for this purpose — `--share-net`/`--isolate-net`,
   `--share-pid`/`--pid-ns`, `--proc`/`--no-proc`, and so on.
-- `--bind`, `--ro-bind`, `--raw-mount`, `--symlink`, `--hide`, `--read-only`,
-  `--reveal`, and `--setenv` extend the profile's lists.
+- `--bind`, `--ro-bind`, `--bind-noexec`, `--ro-bind-noexec`, `--raw-mount`,
+  `--symlink`, `--hide`, `--read-only`, `--reveal`, and `--setenv` extend the
+  profile's lists.
 - A command on the command line replaces the profile's `command` and
   `args` as a unit.
 - `stop-with-caller` is the one key `fcage` defaults differently from the

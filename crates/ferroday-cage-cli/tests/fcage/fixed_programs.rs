@@ -72,6 +72,32 @@ fn the_profile_runs_the_root_s_programs_and_none_from_the_job() {
     let output = std::fs::read_to_string(job.join("output")).expect("the output");
     assert_eq!(output, "REPORT\n");
 
+    // The header's other way to pass the input: read-only beside the job, where
+    // the file is read and does not run either.
+    let out = fcage(&[
+        "--profile",
+        PROFILE,
+        "--rootfs",
+        rootfs.to_str().expect("a UTF-8 path"),
+        "--bind",
+        job.to_str().expect("a UTF-8 path"),
+        "/job",
+        "--ro-bind-noexec",
+        planted.to_str().expect("a UTF-8 path"),
+        "/in/planted",
+        "--",
+        "/bin/sh",
+        "-c",
+        "head -n 1 /in/planted; /in/planted 2>/dev/null || echo refused; \
+         (echo x > /in/planted) 2>/dev/null || echo kept",
+    ]);
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout),
+        "#!/bin/sh\nrefused\nkept\n",
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+
     let open = work(&["--read-only-rootfs"], rootfs, &job);
     for way in [
         "ran /job/true",

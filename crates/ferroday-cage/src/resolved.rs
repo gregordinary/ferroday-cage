@@ -877,6 +877,7 @@ pub enum ResolvedMount {
         read_only: bool,
         /// Whether the bind is `noexec`, so that nothing in it runs, whatever
         /// flags its source has on the host. See
+        /// [`Bind::noexec`](crate::Bind::noexec) and
         /// [`noexec_writable`](crate::CageBuilder::noexec_writable).
         noexec: bool,
     },
