@@ -2001,6 +2001,22 @@ fn profile_flags_set_the_trust_mode() {
 
     // The two are mutually exclusive.
     parse_error(&["--profile", "/a", "--restricted-profile", "/b", "/bin/true"]);
+
+    // A second of either is refused, in either spelling and whatever stands
+    // between them: the last would drop the first one's posture unsaid.
+    for args in [
+        ["--profile", "/a", "--profile", "/b", "/bin/true"].as_slice(),
+        &["--profile=/a", "--share-net", "--profile=/b"],
+        &["--restricted-profile", "/a", "--restricted-profile", "/b"],
+        &["--profile", "/a", "--profile", "/a"],
+    ] {
+        let error = parse_error(args);
+        let flag = args[0].split('=').next().expect("a flag");
+        assert!(
+            error.starts_with(&format!("{flag} is given twice, as \"/a\" and ")),
+            "{args:?}: {error}"
+        );
+    }
 }
 
 #[test]

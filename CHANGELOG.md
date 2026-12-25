@@ -66,6 +66,9 @@ consumer upgrading can skip it.
   entries at most. A command that keeps a program or data there finds that it
   does not run, or that the write fails with `ENOSPC`; `/tmp` and `/dev/shm` take
   both.
+- **Breaking.** `fcage` refuses a second `--profile` or `--restricted-profile`.
+  The last one replaced the others, seccomp filter, resource limits and identity
+  included, without saying so.
 - Stopping a network stack once its sandbox has ended no longer waits for the
   kernel to remove the sandbox's interface, which goes with the sandbox's network
   namespace instead. A `fcage --netstack` run of `/bin/true` takes 5 ms where it

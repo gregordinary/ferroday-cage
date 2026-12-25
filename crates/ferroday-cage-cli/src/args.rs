@@ -932,14 +932,25 @@ fn family_given(applied: &[&Flag], prefix: &str) -> bool {
     applied.iter().any(|flag| flag.long.starts_with(prefix))
 }
 
-/// Records the profile to load, refusing a mix of the two trust models.
+/// Records the profile to load, refusing a second one.
 ///
-/// Repeating one flag takes the last value, as repeating any other value option
-/// does. Naming both is refused instead: the two load a file under different
-/// trust, and there is no sensible way to choose between them.
+/// Repeating any other value option takes its last value, which replaces one
+/// setting. A profile holds the whole posture, so taking the last would run the
+/// command without the first one's seccomp filter, limits and identity, and say
+/// nothing of it. Naming both flags is refused as well: the two load a file
+/// under different trust, and there is no sensible way to choose between them.
 fn set_profile(options: &mut Options, path: PathBuf, restricted: bool) -> Result<(), String> {
     if options.profile.is_some() && options.profile_restricted != restricted {
         return Err("--profile and --restricted-profile are alternatives".to_string());
+    }
+    if let Some(first) = &options.profile {
+        let flag = match restricted {
+            true => "--restricted-profile",
+            false => "--profile",
+        };
+        return Err(format!(
+            "{flag} is given twice, as {first:?} and {path:?}; a run takes one profile"
+        ));
     }
     options.profile = Some(path);
     options.profile_restricted = restricted;

@@ -556,8 +556,9 @@ states the delegate's duty.
 
 ## Profiles at the command line
 
-`fcage --profile FILE` loads a profile; flags given alongside compose with
-it:
+`fcage --profile FILE` loads a profile. A run takes one, and a second
+`--profile` or `--restricted-profile` is refused. Flags given alongside compose
+with it:
 
 - Scalar flags override the profile's value. Every toggle has both
   directions for this purpose — `--share-net`/`--isolate-net`,

@@ -1459,7 +1459,8 @@ pub(super) const FLAGS: &[Flag] = &[
             "effect. A profile is trusted like a script: it can",
             "bind any host path, issue raw mounts, share the host",
             "network, and share the host PID namespace. Load only",
-            "a profile you trust, or use --restricted-profile",
+            "a profile you trust, or use --restricted-profile.",
+            "A run takes one profile",
         ],
         take: Take::One(|options, _flag, value| {
             let path = PathBuf::from(value);
