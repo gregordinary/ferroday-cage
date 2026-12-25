@@ -1265,7 +1265,9 @@ allow = [
 ]
 ```
 
-`--profile learned.toml --netstack` then holds a run to them.
+`--profile learned.toml --netstack` then holds a run to them. Given after another
+profile, the file [adds its rules](profiles.md#profiles-over-profiles) to that
+one's.
 
 The list is for review. The run is held to no allow rule, so the list has
 whatever the command asked for, wanted or not. Learn from a command whose inputs

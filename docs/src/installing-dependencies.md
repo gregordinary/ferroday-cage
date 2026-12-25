@@ -371,14 +371,16 @@ with no network, while no other package's script has written to the upper:
    registry out of reach.
 
    ```sh
+   LEARNED=~/.cache/installs/better-sqlite3.toml
    fcage --profile "$PROFILES/install-npm.toml" --netstack \
-       --netstack-learn "$UPPER.toml" --netstack-deny registry.npmjs.org \
+       --netstack-learn "$LEARNED" --netstack-deny registry.npmjs.org \
        --overlay-tree "$PWD" "$UPPER" --chdir "$PWD" \
        --ro-bind "$NODE" /tmp/node \
        -- npm rebuild --ignore-scripts=false better-sqlite3
    ```
 
-2. Read the list `fcage` wrote to `"$UPPER.toml"`.
+2. Read the list `fcage` wrote to `$LEARNED`, and take out what the script does
+   not need.
 
    ```toml
    [netstack]
@@ -389,13 +391,11 @@ with no network, while no other package's script has written to the upper:
    ```
 
 3. Fetch and allow the script again with a new `UPPER`, then run it held to that
-   list.
+   list, which is a profile over the first.
 
    ```sh
-   fcage --profile "$PROFILES/install-npm.toml" --netstack \
-       --netstack-deny registry.npmjs.org \
-       --netstack-allow github.com:443 \
-       --netstack-allow release-assets.githubusercontent.com:443 \
+   fcage --profile "$PROFILES/install-npm.toml" --profile "$LEARNED" \
+       --netstack --netstack-deny registry.npmjs.org \
        --overlay-tree "$PWD" "$UPPER" --chdir "$PWD" \
        --ro-bind "$NODE" /tmp/node \
        -- npm rebuild --ignore-scripts=false better-sqlite3
