@@ -625,6 +625,29 @@ fn the_apparmor_profile_takes_no_other_flag() {
 }
 
 #[test]
+fn print_profile_takes_the_profiles_and_no_flag_of_a_launch() {
+    let Invocation::PrintProfile(request) = parse_args(&[
+        "--profile",
+        "/a",
+        "--print-profile",
+        "--json",
+        "--profile=/b",
+    ])
+    .expect("the mode parses") else {
+        panic!("another mode");
+    };
+    assert_eq!(request.profiles, [Path::new("/a"), Path::new("/b")]);
+    assert!(request.json);
+    // A flag is no part of a profile, so what is printed would leave it out.
+    let error = parse_error(&["--print-profile", "--profile", "/a", "--share-net"]);
+    assert!(error.contains("--share-net"), "{error}");
+    let error = parse_error(&["--print-profile"]);
+    assert!(error.contains("requires --profile"), "{error}");
+    // A restricted profile composes with nothing.
+    parse_error(&["--print-profile", "--restricted-profile", "/a"]);
+}
+
+#[test]
 fn json_is_taken_by_every_listing_and_refused_by_a_launch_that_lists_nothing() {
     // Before or after the flag that selects the mode, since the pre-scan
     // walks past a bare flag as it walks past any other.
@@ -3352,6 +3375,7 @@ const MODE_COMMAND_LINES: &[&str] = &[
     "--debian-keyring-horizon {flag}",
     "--host-report {flag}",
     "--apparmor-profile {flag}",
+    "--print-profile --profile /etc/fcage/a.toml {flag}",
     "--help {flag}",
     "--version {flag}",
 ];
@@ -3390,6 +3414,7 @@ fn invocation_name(invocation: &Invocation) -> &'static str {
         Invocation::Help => "Help",
         Invocation::Version => "Version",
         Invocation::AppArmorProfile => "AppArmorProfile",
+        Invocation::PrintProfile(_) => "PrintProfile",
     }
 }
 

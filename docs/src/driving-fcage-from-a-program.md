@@ -269,13 +269,14 @@ sandbox stays a flag: attaching the network stack, a forward, a timeout,
 provisioning. A profile's paths are text in either format, so a path that is
 not UTF-8 is given by a flag.
 
-Four listings print one JSON document with `--json`, on a line of its own, on
+Five listings print one JSON document with `--json`, on a line of its own, on
 standard output:
 
 | Listing | Its document |
 | --- | --- |
 | `--host-report` | What the host offers a sandbox. The keys are the TOML document's, which [How a blocked host surfaces](host-requirements.md#how-a-blocked-host-surfaces) describes |
 | `--print-resolved` | The inputs a launch resolves to, without starting it. The keys are the TOML document's, which [Recording what a build ran under](embedding.md#recording-what-a-build-ran-under) describes |
+| `--print-profile` | `{"profile": {...}, "origins": {...}}`: the profile the `--profile` files compose, and in the same shape the file each setting came from. [Seeing the result](profiles.md#seeing-the-result) describes it |
 | `--changes` | `{"changes": [...]}`, an entry for each change a run wrote through an overlay |
 | `--apply-changes` | `{"applied": [...], "skipped": [...], "refused": [...]}`: the paths written and those passed over, or each change that refused the apply |
 

@@ -658,6 +658,29 @@ The result is then checked as one profile. TOML and JSON profiles compose with
 each other. `fcage` refuses a `--profile` that an earlier one already is or
 extends.
 
+#### Seeing the result
+
+`fcage --print-profile` prints the one profile the files compose and exits. Each
+setting is followed by the file it came from:
+
+```sh
+fcage --print-profile --profile agent-tools.toml --profile local.toml
+```
+
+```toml
+network = "isolated"  # agent-tools.toml
+
+[env]
+HOME = "/tmp"  # agent-tools.toml
+RUST_LOG = "debug"  # local.toml
+```
+
+What it prints is a profile with no `extends` left in it, and loads as the files
+do. It takes no flag of a launch. `--print-resolved` prints what a launch's flags
+and profiles come to together, in the sandbox's own terms.
+
+#### Where a profile comes from
+
 A profile read from a descriptor, as `--profile /dev/fd/3`, has no directory, so
 it extends another by an absolute path alone. A `--restricted-profile` composes
 with nothing. A second one is refused, and so is `extends` in one, which would let

@@ -83,19 +83,19 @@ const ROOTS: &[&str] = &["rootfs", "empty-rootfs", HOST_ROOT, "overlay"];
 const CAPABILITIES: &[&str] = &["drop-caps", "keep-caps"];
 
 /// A value a profile states, and which of the composed profiles does.
-struct Stated {
-    value: Value,
-    layer: usize,
+pub(super) struct Stated {
+    pub(super) value: Value,
+    pub(super) layer: usize,
 }
 
 /// One key of the composition, taken apart as far as profiles compose it.
-enum Setting {
+pub(super) enum Setting {
     Value(Stated),
     List(Vec<Stated>),
     Table(Settings),
 }
 
-type Settings = BTreeMap<String, Setting>;
+pub(super) type Settings = BTreeMap<String, Setting>;
 
 /// Profiles composed in order, each value of the result with the profile it
 /// came from.
@@ -136,6 +136,10 @@ impl Composition {
             replace_alternatives(hardening, CAPABILITIES, over);
         }
         merge(&mut self.settings, KEYS, layer, table);
+    }
+
+    pub(super) fn settings(&self) -> &Settings {
+        &self.settings
     }
 
     /// The composition as one profile's document.
@@ -245,7 +249,8 @@ pub(super) fn by_itself(mut table: Table) -> Table {
     table
 }
 
-fn lower(settings: &Settings) -> Table {
+/// `settings` as a profile's document holds them.
+pub(super) fn lower(settings: &Settings) -> Table {
     settings
         .iter()
         .map(|(key, setting)| {

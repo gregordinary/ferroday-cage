@@ -73,8 +73,10 @@ fcage --remove-overlay-upper ./run-42 --identity-map single
 
 `fcage --host-report` prints what the host offers a sandbox, as TOML, and
 `--print-resolved` prints the inputs a launch's flags and profile resolve to,
-without starting it. Given `--json`, each of these listings, and `--changes` and
-`--apply-changes`, prints one JSON document instead.
+without starting it. `--print-profile` prints the one profile that several
+`--profile` files compose, and which of them each setting came from. Given `--json`, each
+of these listings, and `--changes` and `--apply-changes`, prints one JSON document
+instead.
 
 For a program driving `fcage`, `--events PATH` writes what `fcage` says of its own to `PATH`
 as events, one JSON object per line. Standard error is left to the command. The command's

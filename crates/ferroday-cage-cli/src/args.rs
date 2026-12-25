@@ -34,10 +34,11 @@ use crate::forward;
 use crate::modes::{
     ApplyChangesRequest, ChangesArgs, ChangesRequest, DebianKeyringRequest, ExecRequest,
     ExportArgs, ExportRequest, GentooInstalledRequest, GentooPackagesRequest,
-    GentooVariantsRequest, HostReportRequest, ListingArgs, RemovalArgs, RemoveRequest,
-    apply_changes_invocation, changes_invocation, debian_keyring_invocation, exec_invocation,
-    export_invocation, gentoo_installed_invocation, gentoo_packages_invocation,
-    gentoo_variants_invocation, host_report_invocation, removal_invocation,
+    GentooVariantsRequest, HostReportRequest, ListingArgs, PrintProfileRequest, RemovalArgs,
+    RemoveRequest, apply_changes_invocation, changes_invocation, debian_keyring_invocation,
+    exec_invocation, export_invocation, gentoo_installed_invocation, gentoo_packages_invocation,
+    gentoo_variants_invocation, host_report_invocation, print_profile_invocation,
+    removal_invocation,
 };
 use flags::{Arity, FLAGS, Flag, Mode, Take};
 use help::{mode_conflict, unrecognized_option};
@@ -64,6 +65,8 @@ pub(crate) enum Invocation {
     DebianKeyring(DebianKeyringRequest),
     /// Print what this host offers a sandbox.
     HostReport(HostReportRequest),
+    /// Print the one profile that several compose.
+    PrintProfile(PrintProfileRequest),
     /// Write a provisioned rootfs to a tar archive, under the identity map it
     /// was written under.
     Export(ExportRequest),
@@ -418,6 +421,7 @@ pub(crate) fn parse(args: impl Iterator<Item = OsString>) -> Result<Invocation, 
         Mode::GentooKeyring => Ok(Invocation::GentooKeyring),
         Mode::DebianKeyring => Ok(debian_keyring_invocation(options)),
         Mode::HostReport => host_report_invocation(options),
+        Mode::PrintProfile => print_profile_invocation(options),
         Mode::Remove => removal_invocation(options),
         Mode::Export => export_invocation(options),
         Mode::Changes => changes_invocation(options),

@@ -75,6 +75,8 @@ pub(super) enum Mode {
     HostReport,
     /// `--apparmor-profile`.
     AppArmorProfile,
+    /// `--print-profile`.
+    PrintProfile,
 }
 
 impl Mode {
@@ -1464,6 +1466,7 @@ pub(super) const FLAGS: &[Flag] = &[
             "ones before it. A profile's own extends = \"FILE\" lays",
             "it over that one, relative to its directory",
         ],
+        modes: &[Mode::Launch, Mode::PrintProfile],
         take: Take::One(|options, _flag, value| {
             let path = PathBuf::from(value);
             set_profile(options, path, false)?;
@@ -3136,6 +3139,21 @@ pub(super) const FLAGS: &[Flag] = &[
         ..Flag::DEFAULTS
     },
     Flag {
+        long: "--print-profile",
+        section: Section::Help,
+        help: &[
+            "Print the one profile the --profile files compose,",
+            "with what they extend, as TOML that loads as they do,",
+            "and exit. Each setting is followed by a comment that",
+            "names the file it came from",
+        ],
+        modes: &[Mode::PrintProfile],
+        selects: true,
+        // Naming the mode is all it does.
+        take: Take::Bare(|_| {}),
+        ..Flag::DEFAULTS
+    },
+    Flag {
         long: "--print-resolved",
         section: Section::Help,
         help: &[
@@ -3154,9 +3172,10 @@ pub(super) const FLAGS: &[Flag] = &[
         long: "--json",
         section: Section::Help,
         help: &[
-            "Print the listing of --host-report, --print-resolved,",
-            "--changes or --apply-changes as one JSON document, on",
-            "a line of its own, in place of its text",
+            "Print the listing of --host-report, --print-profile,",
+            "--print-resolved, --changes or --apply-changes as one",
+            "JSON document, on a line of its own, in place of its",
+            "text",
         ],
         restriction: true,
         modes: &[
@@ -3164,6 +3183,7 @@ pub(super) const FLAGS: &[Flag] = &[
             Mode::Changes,
             Mode::ApplyChanges,
             Mode::HostReport,
+            Mode::PrintProfile,
         ],
         take: Take::Bare(|options| options.json = true),
         ..Flag::DEFAULTS

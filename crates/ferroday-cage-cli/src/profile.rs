@@ -10,6 +10,7 @@
 
 mod chain;
 mod compose;
+mod print;
 
 use std::path::Path;
 
@@ -119,30 +120,60 @@ pub(crate) fn load_profiles<P: AsRef<Path>>(
     paths: &[P],
     restricted: bool,
 ) -> Result<Profile, Fault> {
-    let layers = chain::layers(paths, restricted)?;
-    let named = match &layers[..] {
-        [layer] => format!("profile {}", layer.path.display()),
-        layers => {
-            let paths: Vec<String> = layers
-                .iter()
-                .map(|layer| layer.path.display().to_string())
-                .collect();
-            format!("the profiles {} as one", paths.join(", "))
-        }
-    };
+    compose_profiles(paths, restricted).map(|composed| composed.profile)
+}
+
+/// Several profiles composed into one.
+pub(crate) struct Composed {
+    /// The one they come to, as a launch loads it.
+    profile: Profile,
+    composition: Composition,
+    /// What each profile is called, by its place in the composition.
+    names: Vec<String>,
+}
+
+impl Composed {
+    /// The one profile as TOML, each setting with where it came from.
+    pub(crate) fn text(&self) -> String {
+        print::text(self.composition.settings(), &self.names)
+    }
+
+    /// The one profile as JSON, and where each setting came from beside it.
+    pub(crate) fn document(&self) -> serde_json::Value {
+        print::document(self.composition.settings(), &self.names)
+    }
+}
+
+/// [`load_profiles`], with what the profile was composed of.
+pub(crate) fn compose_profiles<P: AsRef<Path>>(
+    paths: &[P],
+    restricted: bool,
+) -> Result<Composed, Fault> {
     let mut composition = Composition::default();
+    let mut names = Vec::new();
     // What a diagnostic calls the stack's table is what the last profile that
     // holds one calls it.
     let mut format = ProfileFormat::Toml;
-    for (at, layer) in layers.into_iter().enumerate() {
+    for (at, layer) in chain::layers(paths, restricted)?.into_iter().enumerate() {
         let document = layer.document;
         if document.table.contains_key(NETSTACK_TABLE) {
             format = document.format;
         }
         composition.lay(at, document.table);
+        names.push(layer.path.display().to_string());
     }
-    admit(composition.table(), restricted, format)
-        .map_err(|refusal| Fault::plain("fcage", format!("cannot load {named}: {refusal}")))
+    let profile = admit(composition.table(), restricted, format).map_err(|refusal| {
+        let named = match &names[..] {
+            [name] => format!("profile {name}"),
+            names => format!("the profiles {} as one", names.join(", ")),
+        };
+        Fault::plain("fcage", format!("cannot load {named}: {refusal}"))
+    })?;
+    Ok(Composed {
+        profile,
+        composition,
+        names,
+    })
 }
 
 /// A profile as it is written, before anything is composed of it.

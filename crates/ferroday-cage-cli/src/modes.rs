@@ -2,8 +2,8 @@
 //! invocation it builds from the options the walk returns, and the execution
 //! it selects: removing a tree a launch left, exporting a root file system,
 //! listing and applying an overlay's changes, running a command in a session,
-//! the Gentoo listings, the keyring horizons, the host report, and the
-//! AppArmor profile.
+//! the Gentoo listings, the keyring horizons, the host report, the AppArmor
+//! profile, and the profile several compose.
 
 mod apparmor;
 mod changes;
@@ -12,6 +12,7 @@ mod export;
 mod gentoo;
 mod host_report;
 mod keyring;
+mod print_profile;
 mod remove;
 
 pub(crate) use apparmor::apparmor_profile;
@@ -26,4 +27,5 @@ pub(crate) use gentoo::{
 };
 pub(crate) use host_report::{HostReportRequest, host_report_invocation};
 pub(crate) use keyring::{DebianKeyringRequest, debian_keyring_invocation, gentoo_keyring_horizon};
+pub(crate) use print_profile::{PrintProfileRequest, print_profile_invocation};
 pub(crate) use remove::{Removal, RemovalArgs, RemoveRequest, removal_invocation};

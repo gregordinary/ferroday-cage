@@ -47,6 +47,10 @@ consumer upgrading can skip it.
   relative to its own directory. A profile then states only what it adds, and one
   that several share is laid once. The library refuses the key, as it does
   `netstack`, and so does `--restricted-profile`.
+- `fcage --print-profile` prints the one profile that the `--profile` files
+  compose, with what they extend, and names the file each setting came from. The
+  TOML it prints is a profile that loads as they do. `--json` prints the profile
+  and the origins as one document.
 - `Bind::noexec` has nothing in one bind run, read-only input above all, with
   every mount beneath its source, and `Bind::is_noexec` reads it back. A profile's
   bind takes the key `noexec`, and `fcage` gains `--bind-noexec` and
