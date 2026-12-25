@@ -250,14 +250,12 @@ fn helper_caller() {
     if dropped {
         // The handle goes while the job a shell inside the sandbox runs holds
         // the terminal, a live group of the sandbox's other than its own.
-        let init = Pid::from_raw(i32::try_from(running.pid()).expect("a pid fits"))
-            .expect("the init's pid is positive");
         common::wait::until(
             Duration::from_secs(10),
             "the job inside the sandbox never took the terminal",
             || {
                 rustix::termios::tcgetpgrp(rustix::stdio::stdin())
-                    .is_ok_and(|holder| holder != rustix::process::getpgrp() && holder != init)
+                    .is_ok_and(|holder| group_runs(holder, "sleep"))
             },
         );
         if scenario == "inner-pipeline-dropped" {
@@ -294,6 +292,34 @@ fn helper_caller() {
         status.code(),
         status.signal(),
     );
+}
+
+/// Whether a process of the process group `group` runs the program `name`.
+///
+/// This is how the caller tells that a job inside the sandbox has the terminal
+/// for good. That the terminal has left the caller's group and the sandbox's
+/// does not say so: `set -m` moves the shell itself, which the sandbox's init
+/// leads the group of, into a group of its own that takes the terminal before
+/// any job does. Each process of a job then takes the terminal for the job's
+/// group before it runs its program, so one that runs `name` has done so.
+fn group_runs(group: Pid, name: &str) -> bool {
+    std::fs::read_dir("/proc")
+        .expect("the process table is listed")
+        .flatten()
+        .filter_map(|entry| std::fs::read_to_string(entry.path().join("stat")).ok())
+        .any(|stat| {
+            // `pid (name) state ppid group ...`; the names sought hold no
+            // parenthesis.
+            let Some((_, rest)) = stat.split_once('(') else {
+                return false;
+            };
+            let Some((running, rest)) = rest.rsplit_once(')') else {
+                return false;
+            };
+            running == name
+                && rest.split_ascii_whitespace().nth(2)
+                    == Some(group.as_raw_nonzero().to_string().as_str())
+        })
 }
 
 /// Whether this process's group holds its terminal's foreground.
@@ -512,9 +538,8 @@ fn a_dropped_handle_takes_the_terminal_back_from_a_job_inside() {
     // terminal, a group other than the sandbox's own, and the caller drops its
     // handle while the job runs. The terminal comes back to the caller then,
     // where it would stay with the job, and with the caller in the background
-    // of its own terminal once the sandbox ended. The shell gives the job the
-    // terminal before the job writes a word, and the caller drops its handle
-    // as soon as the job holds it, so the job's `ready` may never be written.
+    // of its own terminal once the sandbox ended. The caller drops its handle
+    // only once the job runs its last program, so the job has written `ready`.
     let seen = session(
         "inner-job-dropped",
         &[
@@ -522,6 +547,7 @@ fn a_dropped_handle_takes_the_terminal_back_from_a_job_inside() {
             Step::Expect("caller-dropped"),
         ],
     );
+    assert!(seen.contains("ready"), "{seen}");
     assert!(seen.contains("caller-dropped foreground=true"), "{seen}");
     assert!(seen.contains("shell-report caller=exited(0)"), "{seen}");
 
