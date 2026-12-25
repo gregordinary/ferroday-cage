@@ -625,7 +625,20 @@ states only what it adds or changes:
 fcage --profile agent-tools.toml --profile local.toml -- cargo test
 ```
 
-What it does to an earlier one depends on the key:
+A profile can name the one it builds on instead, with `extends`:
+
+```toml
+extends = "agent-tools.toml"
+
+[env]
+RUST_LOG = "debug"
+```
+
+The path is relative to the directory of the profile that names it. A profile
+extends one other, which can extend another in turn, up to eight in a chain. One
+that several profiles extend is laid once, where the first of them names it.
+
+Either way, what a later profile does to an earlier one depends on the key:
 
 | The key | A later profile |
 | --- | --- |
@@ -642,11 +655,16 @@ whatever is laid over it. To have less, start from a profile that states less.
 
 Each profile is checked by itself first, so an error names the file it is in.
 The result is then checked as one profile. TOML and JSON profiles compose with
-each other. `fcage` refuses the same file given twice, and a second
-`--restricted-profile`, which composes with nothing.
+each other. `fcage` refuses a `--profile` that an earlier one already is or
+extends.
 
-The composition is `fcage`'s. A program that uses the library composes with
-builder calls, as below.
+A profile read from a descriptor, as `--profile /dev/fd/3`, has no directory, so
+it extends another by an absolute path alone. A `--restricted-profile` composes
+with nothing. A second one is refused, and so is `extends` in one, which would let
+its author choose which of the caller's files `fcage` reads.
+
+The composition is `fcage`'s, and `extends` its key. The library refuses it, and a
+program that uses the library composes with builder calls, as below.
 
 ### Formats and trust
 

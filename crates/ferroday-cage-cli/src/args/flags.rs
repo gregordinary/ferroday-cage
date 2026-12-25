@@ -1461,7 +1461,8 @@ pub(super) const FLAGS: &[Flag] = &[
             "network, and share the host PID namespace. Load only",
             "a profile you trust, or use --restricted-profile.",
             "Give it more than once to lay each profile over the",
-            "ones before it",
+            "ones before it. A profile's own extends = \"FILE\" lays",
+            "it over that one, relative to its directory",
         ],
         take: Take::One(|options, _flag, value| {
             let path = PathBuf::from(value);
@@ -1480,7 +1481,8 @@ pub(super) const FLAGS: &[Flag] = &[
             "into the sandbox, write to the host, or share a host",
             "namespace are refused, and so is the hardening the",
             "flags would add to; the library's RestrictedProfile",
-            "lists each. A [netstack] table is refused as well.",
+            "lists each. A [netstack] table and extends are refused",
+            "as well.",
             "It names no root but an empty one: give the sandbox's",
             "root with --rootfs, --empty-rootfs, --host-rootfs or",
             "--overlay-lower. A run takes one",

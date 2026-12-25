@@ -4,12 +4,13 @@
 //! A profile is the library's sandbox format, in TOML or in JSON, with one
 //! table of `fcage`'s own for the stack. What `fcage` takes of one, trusted
 //! (`--profile`) or restricted (`--restricted-profile`), is decided in one
-//! place, [`admit`]. A run given several profiles takes them as one, which
-//! [`compose`] makes of them.
+//! place, [`admit`]. A run given several profiles, or one that extends another,
+//! takes them as one: [`chain`] puts them in order, and [`compose`] makes one
+//! of them.
 
+mod chain;
 mod compose;
 
-use std::os::unix::fs::MetadataExt as _;
 use std::path::Path;
 
 use ferroday_cage::{CageBuilder, NetStackBuilder, RestrictedProfile};
@@ -46,6 +47,11 @@ fn profile_diagnostic(error: &impl std::fmt::Display) -> String {
 /// [`CageBuilder`] has no field for one, and the table holds the stack's own
 /// format, [`NetStackBuilder`]'s.
 pub(crate) const NETSTACK_TABLE: &str = "netstack";
+
+/// The key of the profile a profile is laid over, which is `fcage`'s own as
+/// [`NETSTACK_TABLE`] is: the library's format holds one sandbox, and reads no
+/// file.
+const EXTENDS: &str = "extends";
 
 /// A profile as `fcage` loads it.
 pub(crate) struct Profile {
@@ -89,8 +95,8 @@ impl ProfileFormat {
     }
 }
 
-/// Loads the profiles at `paths` as one, each laid over those before it: the
-/// sandbox they describe, and the network stack their `[netstack]` tables
+/// Loads the profiles at `paths` as one, each laid over those before it and
+/// over whatever it extends: the sandbox they describe, and the network stack their `[netstack]` tables
 /// configure, where one has any. No profile at all is the default sandbox.
 ///
 /// A profile is TOML, or JSON in the same schema, which [`ProfileFormat::of`]
@@ -108,52 +114,43 @@ impl ProfileFormat {
 ///
 /// Returns what stopped it as a [`Fault`]: a profile that cannot be read names
 /// the errno beneath it, which one that does not parse or is refused has none
-/// of. A file given twice is refused, since the second would lay it over
-/// whatever came between the two.
+/// of.
 pub(crate) fn load_profiles<P: AsRef<Path>>(
     paths: &[P],
     restricted: bool,
 ) -> Result<Profile, Fault> {
+    let layers = chain::layers(paths, restricted)?;
+    let named = match &layers[..] {
+        [layer] => format!("profile {}", layer.path.display()),
+        layers => {
+            let paths: Vec<String> = layers
+                .iter()
+                .map(|layer| layer.path.display().to_string())
+                .collect();
+            format!("the profiles {} as one", paths.join(", "))
+        }
+    };
     let mut composition = Composition::default();
-    let mut taken: Vec<(u64, u64)> = Vec::new();
     // What a diagnostic calls the stack's table is what the last profile that
     // holds one calls it.
     let mut format = ProfileFormat::Toml;
-    for (layer, path) in paths.iter().enumerate() {
-        let path = path.as_ref();
-        let file = std::fs::metadata(path).map_err(|err| unread(path, &err))?;
-        let file = (file.dev(), file.ino());
-        if taken.contains(&file) {
-            return Err(Fault::plain(
-                "fcage",
-                format!("--profile is given {} twice", path.display()),
-            ));
-        }
-        taken.push(file);
-        let document = read_profile(path, restricted)?;
+    for (at, layer) in layers.into_iter().enumerate() {
+        let document = layer.document;
         if document.table.contains_key(NETSTACK_TABLE) {
             format = document.format;
         }
-        composition.lay(layer, document.table);
+        composition.lay(at, document.table);
     }
-    admit(composition.table(), restricted, format).map_err(|refusal| {
-        let named = match paths {
-            [path] => format!("profile {}", path.as_ref().display()),
-            paths => {
-                let paths: Vec<String> = paths
-                    .iter()
-                    .map(|path| path.as_ref().display().to_string())
-                    .collect();
-                format!("the profiles {} as one", paths.join(", "))
-            }
-        };
-        Fault::plain("fcage", format!("cannot load {named}: {refusal}"))
-    })
+    admit(composition.table(), restricted, format)
+        .map_err(|refusal| Fault::plain("fcage", format!("cannot load {named}: {refusal}")))
 }
 
 /// A profile as it is written, before anything is composed of it.
 struct Document {
+    /// Its settings, without the profile it extends.
     table: toml::Table,
+    /// The profile it is laid over, as its [`EXTENDS`] names it.
+    extends: Option<String>,
     format: ProfileFormat,
 }
 
@@ -166,9 +163,14 @@ fn unread(path: &Path, err: &std::io::Error) -> Fault {
     )
 }
 
-/// Reads the profile at `path` and checks it by itself.
-fn read_profile(path: &Path, restricted: bool) -> Result<Document, Fault> {
-    let text = crate::input::read_document(path).map_err(|err| unread(path, &err))?;
+/// Reads the profile at `path` and checks it by itself. `unread` says that it
+/// cannot be read.
+fn read_profile(
+    path: &Path,
+    unread: impl FnOnce(std::io::Error) -> Fault,
+    restricted: bool,
+) -> Result<Document, Fault> {
+    let text = crate::input::read_document(path).map_err(unread)?;
     parse_profile(path, &text, restricted).map_err(|message| Fault::plain("fcage", message))
 }
 
@@ -191,10 +193,30 @@ fn parse_profile(path: &Path, text: &str, restricted: bool) -> Result<Document, 
             )
         }),
     };
-    let table = parsed?;
-    admit(by_itself(table.clone()), restricted, format)
-        .map_err(|refusal| format!("cannot load profile {}: {refusal}", path.display()))?;
-    Ok(Document { table, format })
+    let mut table = parsed?;
+    let refused = |refusal| format!("cannot load profile {}: {refusal}", path.display());
+    let extends = extended(&mut table, restricted).map_err(refused)?;
+    admit(by_itself(table.clone()), restricted, format).map_err(refused)?;
+    Ok(Document {
+        table,
+        extends,
+        format,
+    })
+}
+
+/// Takes the profile that `table` extends out of it, as it is named there.
+///
+/// A restricted profile extends none. Its author would otherwise choose which
+/// of the caller's files `fcage` reads, and a refusal quotes what is in one.
+fn extended(table: &mut toml::Table, restricted: bool) -> Result<Option<String>, String> {
+    match table.remove(EXTENDS) {
+        None => Ok(None),
+        Some(_) if restricted => Err(format!(
+            "a restricted profile cannot extend another, so its {EXTENDS} is refused"
+        )),
+        Some(toml::Value::String(base)) if !base.is_empty() => Ok(Some(base)),
+        Some(_) => Err(format!("{EXTENDS} names one profile, as a string")),
+    }
 }
 
 /// What `fcage` takes of a profile's parsed `table`, by how far it trusts the
