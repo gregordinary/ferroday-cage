@@ -153,8 +153,8 @@ happen the next time the sandbox writes something.
 `Pty::resize` sets the window size and sends `SIGWINCH` to the sandbox's
 foreground process group. That's how a full-screen program knows to redraw. In
 an interactive program, call it each time you get a `SIGWINCH` of your own, with
-the size that your terminal reports. Skip a size of zero, because `resize` sets
-exactly what you give it.
+the size that your terminal reports. A terminal that doesn't know its size
+reports zero, and `resize` leaves a dimension of zero as it is.
 
 `Pty::size` reads the size back.
 

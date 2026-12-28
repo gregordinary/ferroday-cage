@@ -236,6 +236,9 @@ consumer upgrading can skip it.
 - `fcage --events` says once on standard error that it cannot write the stream, on a
   full disk for one, and the run goes on. The events were lost in silence, so a
   stream cut short read like a run that was.
+- `Pty::resize` leaves a dimension of zero as it is, as `Terminal::size` does, since
+  a terminal reports zero for a size it does not know. It set the sandbox's terminal
+  to no rows or no columns.
 
 ### Internal
 

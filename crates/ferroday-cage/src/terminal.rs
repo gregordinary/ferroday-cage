@@ -245,7 +245,17 @@ impl Pty {
     /// Takes `&self`, so a `SIGWINCH` handler can call it while a reader thread
     /// holds the same `Pty` through an `Arc`. An interactive caller calls this
     /// on every `SIGWINCH` of its own, with the size its terminal reports.
+    ///
+    /// A zero dimension leaves that dimension as it is, as it does for
+    /// [`Terminal::size`], since a terminal reports zero for a size it does not
+    /// know. With both zero, nothing changes and no signal is sent.
     pub fn resize(&self, rows: u16, cols: u16) -> Result<(), Error> {
+        let (rows, cols) = match (rows, cols) {
+            (0, 0) => return Ok(()),
+            (0, cols) => (self.size()?.0, cols),
+            (rows, 0) => (rows, self.size()?.1),
+            stated => stated,
+        };
         termios::tcsetwinsize(
             &self.primary,
             Winsize {
@@ -425,6 +435,20 @@ mod tests {
         assert_eq!(pty.size().expect("the size reads back"), (11, 22));
         let size = termios::tcgetwinsize(&replica).expect("the replica sees the size");
         assert_eq!((size.ws_row, size.ws_col), (11, 22));
+    }
+
+    #[test]
+    fn a_resize_leaves_a_zero_dimension_as_it_is() {
+        let (primary, _replica) = allocate(&Terminal::new()).expect("a pseudoterminal");
+        let pty = Pty::new(primary);
+        for (to, comes_to) in [
+            ((0, 0), (24, 80)),
+            ((50, 0), (50, 80)),
+            ((0, 132), (50, 132)),
+        ] {
+            pty.resize(to.0, to.1).expect("the resize applies");
+            assert_eq!(pty.size().expect("the size reads back"), comes_to, "{to:?}");
+        }
     }
 
     #[test]

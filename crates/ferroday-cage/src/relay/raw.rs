@@ -417,22 +417,14 @@ pub(super) fn in_foreground(fd: BorrowedFd<'_>) -> bool {
     }
 }
 
-/// The window size `fd`'s terminal reports, or `None` where it reports none.
+/// The window size `fd`'s terminal reports, as (rows, columns), or `None` where
+/// `fd` is no terminal.
 ///
-/// A zero in either dimension is `None` rather than a size. That is what a
-/// terminal reports when its size is *unknown* — a pseudoterminal nobody has
-/// sized, which is what a terminal multiplexer or `script(1)` hands on when it
-/// was itself started without one — and passing it through would give the
-/// sandbox a terminal that answers "no size" to everything that asks. Programs
-/// treat that as an error rather than as a default: `stty size` refuses it
-/// outright, and a full-screen program has nothing to draw into.
-///
-/// [`Terminal::size`](crate::Terminal::size) takes the same position, so a
-/// launch would be sound either way; this answers `None` so that a `SIGWINCH`
-/// carrying a zero resizes nothing.
+/// A dimension the terminal does not know is zero, which
+/// [`Pty::resize`](crate::Pty::resize) leaves as it is.
 pub(super) fn window_size(fd: BorrowedFd<'_>) -> Option<(u16, u16)> {
     let size = termios::tcgetwinsize(fd).ok()?;
-    (size.ws_row != 0 && size.ws_col != 0).then_some((size.ws_row, size.ws_col))
+    Some((size.ws_row, size.ws_col))
 }
 
 #[cfg(test)]
@@ -640,25 +632,6 @@ mod tests {
                 .contains(LocalModes::ECHO),
             "a guard with raw mode not in force wrote the terminal anyway",
         );
-    }
-
-    #[test]
-    fn a_terminal_reporting_no_size_reports_none() {
-        // Zero is what a terminal says when its size is unknown, and a SIGWINCH
-        // carrying it must resize nothing.
-        let (primary, replica) = pair();
-        assert_eq!(window_size(replica.as_fd()), Some((24, 80)));
-        termios::tcsetwinsize(
-            &primary,
-            rustix::termios::Winsize {
-                ws_row: 0,
-                ws_col: 0,
-                ws_xpixel: 0,
-                ws_ypixel: 0,
-            },
-        )
-        .expect("the size is settable");
-        assert_eq!(window_size(replica.as_fd()), None);
     }
 
     #[test]
