@@ -4,7 +4,11 @@ A sandbox can run inside a container, such as a build step in a CI job. A
 harness deployed as a pod can confine the tools it runs the same way. A
 container runtime's defaults refuse what a sandbox is built from, in four
 places, and two more refuse what a sandbox can be given. This chapter says what
-each refuses and why, then gives the remedies for Docker and for Kubernetes.
+each refuses and why, then gives the remedies for Docker, Podman and Kubernetes.
+
+Where none of them can be applied, [the restriction
+fallback](restriction-fallback.md) needs none. `fcage --restrict` confines a
+command with Landlock and seccomp in a container started with no options at all.
 
 ## The seccomp profile
 
@@ -13,6 +17,10 @@ to a container that holds `CAP_SYS_ADMIN`, which a default container does not.
 Moby's default profile, the one Docker applies, refuses `pivot_root` and
 `keyctl` to every container. A launch then fails at its first namespace, and
 reports `Error::UsernsUnavailable`, since the kernel answered with `EPERM`.
+
+Podman's default profile allows every syscall a launch makes but one,
+`sethostname`. A sandbox under it needs no other profile unless it sets a
+hostname.
 
 These are the syscalls a launch makes that such a profile refuses, with what the
 launch makes each one for:
@@ -29,7 +37,8 @@ python3 tools/seccomp-profile.py default.json > fcage-seccomp.json
 ```
 
 For Docker, `default.json` is moby's `default.json`, from the
-[moby/profiles](https://github.com/moby/profiles) repository. Docker, Podman and
+[moby/profiles](https://github.com/moby/profiles) repository. For Podman, it is
+the installed `/usr/share/containers/seccomp.json`. Docker, Podman and
 CRI-O read profiles in moby's format, which grants some syscalls only to a
 container holding a capability. The containerd runtime reads the OCI runtime
 specification's format, which has no such conditions, so give it a profile
@@ -44,7 +53,9 @@ library that creates a thread with `clone3` falls back to `clone` on `ENOSYS`.
 
 Docker's `docker-default` profile denies `mount`, and so does containerd's
 `cri-containerd.apparmor.d`, which is built from the same template. Under either
-profile, the sandbox's first mount is refused. The launch reports
+profile, the sandbox's first mount is refused. So it is under
+`containers-default`, with a version after the name, which Podman applies when
+root runs it. Rootless Podman applies no profile. The launch reports
 `Error::MountRefused`, which names the profile and its mode. Run the container
 unconfined, or under an AppArmor profile of your own that allows `mount`,
 `remount`, `umount` and `pivot_root`.
@@ -91,6 +102,10 @@ a process no AppArmor profile grants them to. That includes a container run
 unconfined. Set it to `0` on the node, or run the container under a profile
 that grants `userns`.
 
+A rootless Podman container is not refused. Ubuntu ships a profile that grants
+`userns` to the program that starts it, and the container runs under that
+profile.
+
 ## A read-only cgroup filesystem
 
 A runtime mounts the container's cgroup filesystem read-only, unless the
@@ -99,6 +114,11 @@ cgroup in, so the [cgroup limits](hardening.md#limits-on-the-whole-tree) do
 not apply inside a default container, and a launch that names a parent there
 is refused with `CgroupRefusal::ReadOnly`. Limit the container itself instead,
 through the runtime's own resource settings.
+
+Podman's `--security-opt unmask=ALL` makes the cgroup filesystem writable. A
+sandbox can then have a cgroup of its own. First move the container's processes
+into a child cgroup, and enable in its root cgroup the controllers the limits
+need.
 
 ## The tun device
 
@@ -113,6 +133,23 @@ Give the container the device. It needs no capability: the stack creates its
 interface in the sandbox's own network namespace. `CAP_NET_ADMIN` without the
 device does not help. `fcage --host-report`, run in the container, says under
 `tun` whether it has the device.
+
+## Ranges of ids
+
+A sandbox with [a range map](identity-maps.md) runs the `newuidmap` and
+`newgidmap` of the container's image. The image also holds the subordinate-id
+allocation, which has to lie inside the ids the container has.
+
+Debian installs the helpers set-user-ID root. They then write the map only for a
+sandbox the container's root launches. For another user's they are refused,
+unless the container holds `CAP_SYS_ADMIN`. With file capabilities in place of
+the set-user-ID bit they write both:
+
+```sh
+chmod u-s /usr/bin/newuidmap /usr/bin/newgidmap
+setcap cap_setuid=ep /usr/bin/newuidmap
+setcap cap_setgid=ep /usr/bin/newgidmap
+```
 
 ## Docker
 
@@ -143,6 +180,33 @@ docker run \
     --device /dev/net/tun \
     IMAGE fcage --rootfs /srv/rootfs --netstack -- /bin/true
 ```
+
+## Podman
+
+Rootless Podman needs only an unmasked procfs:
+
+```sh
+podman run \
+    --security-opt 'unmask=/proc/*' \
+    IMAGE fcage --rootfs /srv/rootfs -- /bin/true
+```
+
+Run by root, Podman confines the container with an AppArmor profile as well,
+where the host has AppArmor:
+
+```sh
+sudo podman run \
+    --security-opt apparmor=unconfined \
+    --security-opt 'unmask=/proc/*' \
+    IMAGE fcage --rootfs /srv/rootfs -- /bin/true
+```
+
+`unmask=/proc/*` leaves the masks beneath `/sys` in place. Podman takes Docker's
+`systempaths=unconfined` too, and `unmask=ALL`, which unmask everything. To
+leave the procfs masked, share the PID namespace instead, as under Docker.
+
+Both take `--device /dev/net/tun` for a sandbox with a network stack, and
+`--security-opt seccomp=fcage-seccomp.json` for one that sets a hostname.
 
 ## Kubernetes
 
@@ -192,17 +256,25 @@ signals to processes outside the domain. Both need the `hardening` feature. See
 
 ## What the CI job checks
 
-The repository's CI runs `fcage` inside Docker, from a stock image, and asserts
-what this chapter says:
+The repository's CI runs `fcage` from a stock image inside Docker, inside Podman
+run by root, and inside rootless Podman. `tools/check-container.sh` asserts what
+this chapter says of each:
 
-- Under the generated profile and no AppArmor confinement, a default launch fails
-  with `Error::ProcfsRefused`, naming the remedies.
-- Sharing the PID namespace launches, as root and as another user.
-- An unmasked procfs launches.
-- Docker's own seccomp profile refuses the sandbox's namespaces.
-- Docker's own AppArmor profile refuses the sandbox's mounts, and the launch
-  names it.
+- The restriction fallback works in a container started with no options, as root
+  and as another user. The command writes where it is granted, and is refused a
+  write elsewhere.
+- With the masked procfs, a default launch fails with `Error::ProcfsRefused`,
+  naming the remedies.
+- Sharing the PID namespace launches, and so does an unmasked procfs, as root
+  and as another user.
+- Docker's own seccomp profile refuses the sandbox's namespaces, and Podman's
+  refuses a hostname alone.
+- Docker's own AppArmor profile refuses the sandbox's mounts, as does Podman's
+  for root, and the launch names it.
 - A network stack is refused without `/dev/net/tun`, and attaches with
   `--device /dev/net/tun`, as root and as another user.
+- The container's cgroup filesystem is read-only.
 
-It also records how the container's cgroup filesystem is mounted.
+Rootless Podman is checked with
+`kernel.apparmor_restrict_unprivileged_userns` at 1, and the other two with it at
+0.

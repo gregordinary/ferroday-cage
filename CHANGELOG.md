@@ -172,6 +172,10 @@ consumer upgrading can skip it.
   profile, and why `install-npm.toml` does not stand in for one.
 - `Error::ProcfsRefused` and `ProcfsBlocker` name Podman's way to unmask a
   container's procfs beside Docker's and Kubernetes'.
+- The guide's "Running inside a container" covers Podman, as root and rootless,
+  the restriction fallback in a container started with no options, and the map
+  helpers a range map needs in the image. CI checks both, and Docker, with
+  `tools/check-container.sh`.
 
 ### Fixed
 
