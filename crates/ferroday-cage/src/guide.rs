@@ -51,6 +51,7 @@ chapters! {
     "identity-maps.md" => identity_maps,
     "installing-dependencies.md" => installing_dependencies,
     "introduction.md" => introduction,
+    "mcp-servers.md" => mcp_servers,
     "process-model.md" => process_model,
     "profiles.md" => profiles,
     "provisioning.md" => provisioning,

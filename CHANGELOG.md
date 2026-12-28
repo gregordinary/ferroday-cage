@@ -138,6 +138,10 @@ consumer upgrading can skip it.
   `HideMatching`, and a `RestrictedProfile` refuses one. New refusals are
   `ConfigError::HideMatchingInvalid`, `ConfigError::HideMatchingUnread` for a
   directory the build cannot read, and `ConfigError::HideMatchingTooMany`.
+- The example profile `mcp-server.toml` runs a local MCP server under `fcage`, with
+  the client's standard input, no network and none of the user's files but those the
+  command line binds. The guide's "Confining an MCP server" installs one, configures
+  a client for it, and gives it a service and a token.
 
 ### Changed
 

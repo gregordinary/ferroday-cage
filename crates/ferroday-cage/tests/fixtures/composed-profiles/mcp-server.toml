@@ -1,0 +1,29 @@
+host-rootfs = true  # :confined
+network = "isolated"  # :confined
+path-lookup = true  # :confined
+present-as = "own"  # :confined
+stdin = "inherit"  # mcp-server.toml
+stop-with-caller = true  # :confined
+
+[cgroup]
+memory-max = 4294967296  # :confined
+memory-swap-max = 0  # :confined
+pids-max = 1024  # :confined
+required = false  # :confined
+
+[env]
+HOME = "/tmp"  # :confined
+PATH = "/tmp/node/bin:/usr/local/bin:/usr/bin:/bin"  # mcp-server.toml
+
+[hardening]
+seccomp = "curated"  # :confined
+seccomp-reports = true  # :confined
+
+[[mount]]  # mcp-server.toml
+kind = "hide"
+target = "/dev/tty"
+
+[rlimit]
+core-dump = 0  # :confined
+data = 4294967296  # :confined
+processes = 1024  # :confined

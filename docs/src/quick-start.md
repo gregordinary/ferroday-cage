@@ -210,6 +210,8 @@ interface.
 - Confine the commands a coding agent runs, with one service and the package
   registries as their way out: [Confining an agent's tool
   commands](agent-tools.md).
+- Run a local MCP server with the files it works on and nothing else of the
+  user's: [Confining an MCP server](mcp-servers.md).
 - Install a project's dependencies without giving their code the network or the
   user's credentials: [Installing dependencies](installing-dependencies.md).
 - Decide about each new destination while a command runs: [Asking before a

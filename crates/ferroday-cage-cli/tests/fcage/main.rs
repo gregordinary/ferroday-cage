@@ -21,6 +21,7 @@ mod json;
 mod keyring_horizon;
 mod launch;
 mod learn;
+mod mcp;
 mod netstack;
 mod output;
 mod profiles;

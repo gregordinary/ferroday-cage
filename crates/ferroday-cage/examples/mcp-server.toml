@@ -1,0 +1,44 @@
+# Runs an MCP server that speaks over its standard streams, as a client starts
+# one, able to read and write what the command line gives it and nothing else of
+# the user's. The client runs fcage in the server's place:
+#
+#   fcage --profile mcp-server.toml \
+#       --ro-bind "$NODE" /tmp/node --ro-bind "$SERVER" /tmp/server \
+#       --bind "$DATA" "$DATA" --chdir /tmp/server -- node index.js "$DATA"
+#
+# SERVER holds the server, already installed: this sandbox has no network to
+# fetch it over. DATA is what the server works on. NODE is the Node installation,
+# for a server that needs one:
+#
+#   NODE=$(dirname "$(dirname "$(command -v node)")")
+#
+# A server that calls a service takes --netstack --netstack-allow NAME:443 with
+# it. Give the rule each time: --netstack alone carries the server anywhere.
+#
+# The server's environment is the one below, and none of the client's. A token
+# goes in a profile of its own that only the user can read, given with a second
+# --profile, since other users can read a command line:
+#
+#   [env]
+#   API_TOKEN = "..."
+#
+# The sandbox is that of :confined. `fcage --print-profile --profile :confined`
+# prints it. The host's own tree is the root, read-only. /home, /root, /run,
+# /var/run and /var/tmp are hidden. A home elsewhere takes --hide "$HOME", ahead
+# of every other mount.
+extends = ":confined"
+
+# The client's end of the conversation. Standard output carries the server's
+# messages alone, since what fcage says goes to standard error.
+stdin = "inherit"
+
+[env]
+# A Node installation, where the command line binds it.
+PATH = "/tmp/node/bin:/usr/local/bin:/usr/bin:/bin"
+
+# A command that takes the client's standard input stays in its session, and
+# /dev/tty is that session's terminal. A client run from a shell has one, which
+# the server could draw on, or read what is typed at.
+[[mount]]
+kind = "hide"
+target = "/dev/tty"

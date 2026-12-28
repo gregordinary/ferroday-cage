@@ -21,6 +21,7 @@
 - [Asking before a refusal](asking-before-a-refusal.md)
 - [Driving fcage from a program](driving-fcage-from-a-program.md)
 - [Confining an agent's tool commands](agent-tools.md)
+- [Confining an MCP server](mcp-servers.md)
 - [Installing dependencies](installing-dependencies.md)
 - [Confining a virtual machine monitor](virtual-machine-monitor.md)
 - [Provisioning a rootfs](provisioning.md)
