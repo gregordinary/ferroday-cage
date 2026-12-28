@@ -324,7 +324,7 @@ fn group_runs(group: Pid, name: &str) -> bool {
 
 /// Whether this process's group holds its terminal's foreground.
 fn in_foreground() -> bool {
-    rustix::termios::tcgetpgrp(rustix::stdio::stdin()) == Ok(rustix::process::getpgrp())
+    rustix::termios::tcgetpgrp(rustix::stdio::stdin()) == Ok(common::own_group())
 }
 
 /// One step of playing the user at a session.

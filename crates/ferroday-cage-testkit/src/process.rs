@@ -16,6 +16,16 @@ pub fn process_exists(pid: u32) -> bool {
     Path::new(&format!("/proc/{pid}")).exists()
 }
 
+/// The process group this test binary is in.
+///
+/// A library caller asks `mechanism::sys::process_group`, which answers `None`
+/// for a group made outside the process's PID namespace. A test run is in a
+/// group its harness's shell made, so here the group is always there.
+#[expect(clippy::disallowed_methods)]
+pub fn own_group() -> Pid {
+    rustix::process::getpgrp()
+}
+
 /// Waits up to `within` for the process `pid` to be gone, and reports whether
 /// it went.
 ///

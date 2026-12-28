@@ -239,7 +239,7 @@ fn the_command_shares_the_inits_process_group_under_a_pid_namespace() {
 
     // Without a PID namespace the command shares the caller's PID space, and
     // its process group with it.
-    let caller = rustix::process::getpgrp().as_raw_nonzero().get();
+    let caller = common::own_group().as_raw_nonzero().get();
     let status = Cage::builder()
         .rootfs(rootfs)
         .pid_namespace(false)

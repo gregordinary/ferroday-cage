@@ -105,7 +105,8 @@ pub(super) fn take_process_group(context: &Context<'_>) -> Result<(), Failure> {
     }
     process::setpgid(None, None).map_err(|errno| (SetupStep::NewProcessGroup, errno, 0))?;
     if context.take_foreground {
-        termios::tcsetpgrp(rustix::stdio::stdin(), process::getpgrp())
+        // The group just made is this process's, and has its pid.
+        termios::tcsetpgrp(rustix::stdio::stdin(), process::getpid())
             .map_err(|errno| (SetupStep::TakeForeground, errno, 0))?;
     }
     Ok(())

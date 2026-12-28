@@ -16,6 +16,7 @@ use rustix::process::Pid;
 use rustix::termios::{self, OptionalActions, Termios};
 
 use super::RelayError;
+use crate::mechanism::sys;
 
 /// The raw session in force: its terminal, and the settings it found there.
 struct Saved {
@@ -411,7 +412,7 @@ impl Drop for RawMode<'_> {
 /// the session read and write.
 pub(super) fn in_foreground(fd: BorrowedFd<'_>) -> bool {
     match termios::tcgetpgrp(fd) {
-        Ok(foreground) => foreground == rustix::process::getpgrp(),
+        Ok(foreground) => sys::process_group() == Some(foreground),
         Err(_) => true,
     }
 }
@@ -866,7 +867,7 @@ mod tests {
         let in_the_background = termios::tcgetattr(terminal).expect("the settings are readable");
 
         // Back in the foreground, with the session's raw mode still its own.
-        termios::tcsetpgrp(terminal, rustix::process::getpgrp())
+        termios::tcsetpgrp(terminal, ferroday_cage_testkit::process::own_group())
             .expect("the foreground returns to the session");
         restore_terminal();
         let in_the_foreground = termios::tcgetattr(terminal).expect("the settings are readable");

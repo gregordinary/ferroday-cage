@@ -399,7 +399,7 @@ fn a_further_command_takes_a_process_group_of_its_own() {
                 .stdout(Stdio::Null),
         )
         .expect("the further command launches");
-    let ours = rustix::process::getpgrp().as_raw_nonzero().get();
+    let ours = common::own_group().as_raw_nonzero().get();
     let stat = std::fs::read_to_string(format!("/proc/{}/stat", further.pid()))
         .expect("the further command's stat reads");
     // The process group is the fifth field, the first after the name's close.

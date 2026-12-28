@@ -1,8 +1,8 @@
 //! The process-level system calls the launch path makes itself: fork, exec,
 //! exit, a signal's disposition, the signal mask, a descriptor signals are
-//! read from, and what reaped children used. Beside them, the two that name a
-//! unix socket's peer process, which rustix does not wrap, and the request
-//! that reads a pidfd's user namespace.
+//! read from, and what reaped children used. Beside them, the calling process's
+//! process group, the two that name a unix socket's peer process, which rustix
+//! does not wrap, and the request that reads a pidfd's user namespace.
 //!
 //! rustix keeps these in a module reserved for libc-like runtimes, whose name
 //! it does not hold stable for anyone else, so they are issued here through the
@@ -645,6 +645,27 @@ unsafe fn getsockopt<T>(socket: BorrowedFd<'_>, option: usize, value: &mut T) ->
     .map_err(errno)
 }
 
+/// The calling process's process group, or `None` where the group has no id in
+/// this process's PID namespace.
+///
+/// A group made outside the namespace has none. The first process of a PID
+/// namespace is in such a group until it makes one of its own, and what it
+/// starts inherits it: everything beneath an init that is a plain shell script,
+/// in a virtual machine or under `unshare --pid`.
+///
+/// Issued here rather than through rustix, whose `getpgrp` answers a `Pid`, a
+/// type with no value for the 0 the kernel reports there.
+pub(crate) fn process_group() -> Option<Pid> {
+    // SAFETY: the call takes a pid by value, 0 for the caller, and touches no
+    // memory.
+    let group = unsafe { syscalls::syscall!(Sysno::getpgid, 0usize) };
+    // The kernel refuses only a pid that names no process, which 0 always does.
+    group
+        .ok()
+        .and_then(|group| i32::try_from(group).ok())
+        .and_then(Pid::from_raw)
+}
+
 /// The credentials `SO_PEERCRED` gives the process that connected `socket`'s
 /// other end, or that listened for it.
 ///
@@ -864,6 +885,37 @@ mod tests {
         assert_eq!(is_ignored(Signal::URG), Ok(true));
         set_disposition(Signal::URG, Disposition::Default).expect("and put back");
         assert_eq!(is_ignored(Signal::URG), Ok(false));
+    }
+
+    #[test]
+    fn a_group_made_outside_the_pid_namespace_has_no_id_in_it() {
+        assert_eq!(
+            process_group(),
+            Some(ferroday_cage_testkit::process::own_group()),
+        );
+        if !ferroday_cage_testkit::require::userns() {
+            return;
+        }
+        // The first process of a new PID namespace, forked by one that made the
+        // namespace and stayed in this test's group.
+        let in_a_namespace_of_its_own = || {
+            let namespaces =
+                rustix::thread::UnshareFlags::NEWUSER | rustix::thread::UnshareFlags::NEWPID;
+            // SAFETY: the forked child holds one thread, so namespaces of its
+            // own change what no other thread observes.
+            if unsafe { rustix::thread::unshare_unsafe(namespaces) }.is_err() {
+                return 2;
+            }
+            // SAFETY: the child makes one system call and answers.
+            let answered = unsafe { probe(|| i32::from(process_group().is_some())) };
+            match answered {
+                Ok(Some(code)) => code,
+                _ => 3,
+            }
+        };
+        // SAFETY: the child unshares, forks and reaps, by system calls alone.
+        let answered = unsafe { probe(in_a_namespace_of_its_own) };
+        assert_eq!(answered, Ok(Some(0)));
     }
 
     #[test]

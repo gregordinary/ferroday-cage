@@ -184,6 +184,10 @@ consumer upgrading can skip it.
   `EOPNOTSUPP`. The launch fell back to naming the layers by path only on `EINVAL`
   and `EBADF`, so on such a kernel, Debian 12's among them, every overlay failed
   with `ConfigError::OverlayUnavailable`.
+- A launch, and a relay, work for a caller whose process group has no id in its PID
+  namespace, as everything beneath an init that made no group of its own is, in a
+  virtual machine or under `unshare --pid`. A debug build panicked there, and a
+  release one held an invalid process id.
 - A handle dropped, or a wait ended, as a job of a shell inside the sandbox ended
   could leave the caller's terminal with the sandbox's process group. The caller's
   group takes it back then too.

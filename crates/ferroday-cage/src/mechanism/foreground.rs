@@ -96,7 +96,11 @@ impl Foreground {
             return Ok(None);
         }
         let stdin = rustix::stdio::stdin();
-        let caller = process::getpgrp();
+        // A group with no id here holds no foreground this process can read, so
+        // there is no terminal to hand back to it.
+        let Some(caller) = sys::process_group() else {
+            return Ok(None);
+        };
         // A terminal that is not this process's controlling terminal answers
         // `ENOTTY`, and one whose foreground group is outside this process's
         // PID namespace answers zero, which rustix reports as an error too.

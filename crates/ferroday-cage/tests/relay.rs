@@ -1327,7 +1327,7 @@ fn helper_relay_started_in_the_background() {
             // `fg`: the foreground moves to the session's group, then the
             // continue. This thread inherited the relay's blocked SIGTTOU,
             // which is what lets a background group take the foreground.
-            let moved = termios::tcsetpgrp(terminal, rustix::process::getpgrp()).is_ok();
+            let moved = termios::tcsetpgrp(terminal, common::own_group()).is_ok();
             raised(Signal::CONT);
             let after_fg = common::wait::within(PROMPTLY, &raw_now);
             raised(Signal::TERM);
