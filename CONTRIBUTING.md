@@ -383,7 +383,8 @@ cargo test --workspace --all-features
 cargo doc --workspace --all-features --no-deps --document-private-items
 ```
 
-Two further gates matter when the public API moves:
+CI also holds a change to the records and guards below, each of which matters
+only where the change touches what it covers:
 
 - **The API snapshot.** `crates/ferroday-cage/public-api.txt` is committed, so
   any change to the public surface arrives as a reviewable diff. Regenerate it
@@ -592,11 +593,12 @@ therefore replaces the crate page with that line's metadata.
   open the descriptor those signals arrive on, and a provisioning run's
   `Interrupt` blocks `SIGINT` there the same way. `fcage` has none.
 
-  The only other `unsafe` is in test code that drives the kernel directly. Seven
+  The only other `unsafe` is in test code that drives the kernel directly. Eight
   suites hold it: `tests/keyring.rs`, `tests/relay.rs`,
-  `tests/network_filter.rs`, `tests/mount_filter.rs`, `tests/process.rs`,
-  `tests/cgroup.rs` and `tests/kvm.rs`. So do the two tests in `tests/hardening.rs` that run under
-  a seccomp filter of their own. The testkit holds it in its pseudoterminal
+  `tests/network_filter.rs`, `tests/mount_filter.rs`,
+  `tests/noexec_writable.rs`, `tests/process.rs`, `tests/cgroup.rs` and
+  `tests/kvm.rs`. So do the two tests in `tests/hardening.rs` that run under a
+  seccomp filter of their own. The testkit holds it in its pseudoterminal
   harness and in its closing of a probe's standard descriptors.
 - **Every `unsafe` block states its invariant.** Every crate in the workspace
   denies `unsafe` by default. Each block that needs it carries a `SAFETY:`
