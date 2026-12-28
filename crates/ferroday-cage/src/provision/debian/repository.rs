@@ -462,7 +462,9 @@ impl RepositoryBuilder {
     ///
     /// Choose one no package names its own keyring by, as `ubuntu-keyring` names
     /// `ubuntu-archive-keyring.gpg`: a package installed later, or upgraded,
-    /// would replace the anchor. The one Debian's own package ships is refused.
+    /// would replace the anchor. The archive keyring that Debian's own package
+    /// ships, `debian-archive-keyring`, is refused. The package's other names,
+    /// one for each of a release's keys, are not.
     ///
     /// The name must be a portable file-name stem — ASCII letters, digits, and
     /// `.`, `-`, `_` — so it cannot escape those directories. It must not begin
