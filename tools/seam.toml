@@ -685,6 +685,10 @@ item = "provision::rooted::Rooted::is_opaque"
 why = "Whether a directory hides the layers beneath it, which `merged_lookup` asks."
 
 [[kept]]
+item = "provision::rooted::Rooted::names_where"
+why = "What a launch looks through for the names a pattern hides."
+
+[[kept]]
 item = "provision::rooted::Rooted::whiteout"
 why = "Puts back the overlay whiteout a mount's target was created over."
 

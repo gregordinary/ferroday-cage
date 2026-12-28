@@ -13,7 +13,6 @@ use std::io;
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 
-use rustix::fs::FileType;
 use rustix::io::Errno;
 
 use super::{Entry, Found, Landing, Landings, Leaf, Opened, Shows, names};
@@ -160,9 +159,8 @@ impl Landings {
                     return Err(NOT_SEARCHABLE);
                 }
                 for layer in &opened.layers {
-                    let names = layer.names_where(as_path(rest), |name, kind| {
-                        matches!(kind, FileType::Directory | FileType::Unknown)
-                            || wanted.takes(name)
+                    let names = layer.names_where(as_path(rest), |name, may_be_directory| {
+                        may_be_directory || wanted.takes(name)
                     });
                     found.extend(names.map_err(|_| NOT_SEARCHABLE)?);
                 }

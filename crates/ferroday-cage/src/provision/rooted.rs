@@ -641,19 +641,21 @@ impl Rooted {
     }
 
     /// The names the directory `relative` holds that `wanted` takes, sorted, or
-    /// the tree's top for an empty path. `wanted` is given each name with the
-    /// kind its directory entry records, [`FileType::Unknown`] where the
-    /// filesystem keeps none there.
+    /// the tree's top for an empty path. `wanted` is given each name and whether
+    /// it may be a directory: its directory entry says that it is, or the
+    /// filesystem keeps no kind there.
     ///
     /// For a walk over a tree of the caller's own, which bounds what it holds by
     /// what it takes.
     pub(crate) fn names_where(
         &self,
         relative: impl AsRef<Path>,
-        wanted: impl Fn(&[u8], FileType) -> bool,
+        wanted: impl Fn(&[u8], bool) -> bool,
     ) -> io::Result<Vec<Vec<u8>>> {
         let names = self.listed(relative.as_ref(), &mut |_| true, |_, entry| {
-            wanted(entry.file_name().to_bytes(), entry.file_type())
+            let may_be_directory =
+                matches!(entry.file_type(), FileType::Directory | FileType::Unknown);
+            wanted(entry.file_name().to_bytes(), may_be_directory)
         })?;
         Ok(names.unwrap_or_default())
     }
