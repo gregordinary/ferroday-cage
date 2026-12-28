@@ -6,7 +6,6 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use super::super::coordinate::{self, Nesting};
 use super::super::{Delegate, Fetch, HttpFetch, compose_mirrors, settings};
 use super::error::DebianError;
 use super::index::Priority;
@@ -785,16 +784,6 @@ impl DebianBuilder {
             arch::host_architecture,
         )
         .map_err(DebianError::config)?;
-        // The architecture is a path segment of every index URL and of the
-        // merged-usr layout, so it passes the same check the suite and the
-        // components do at repository construction. It is a single segment: the
-        // archive spells it `binary-<architecture>`, one directory deep.
-        coordinate::check(
-            "the bootstrap's architecture",
-            &architecture,
-            Nesting::Single,
-        )
-        .map_err(DebianError::config)?;
         // The primary's anchor: the caller's keyring, the decision to trust it
         // unsigned, or the embedded archive keyring where the caller named
         // neither. Naming both is refused before the keyring is read.
@@ -922,8 +911,8 @@ fn validate_selection(
 /// A refusal quotes the suite and the architecture the plan states with `{:?}`:
 /// a document is a file the caller may have taken from elsewhere, and nothing
 /// holds its header to an alphabet. The configured suite and architecture have
-/// passed [`coordinate::check`], and are named bare. [`validate_pin`] quotes a
-/// pin's the same way.
+/// passed [`coordinate::check`](crate::provision::coordinate::check), and are
+/// named bare. [`validate_pin`] quotes a pin's the same way.
 pub(super) fn validate_plan(
     plan: &Plan,
     suite: &str,

@@ -1110,14 +1110,10 @@ impl Database {
 
         let mut out = Vec::new();
         for (_, raw) in order {
+            // Each record ends in a line feed: a carried one is the base's
+            // bytes through its last, and a base's database that ends without
+            // one is refused as it is read ([`parse`]).
             out.extend_from_slice(&raw);
-            // A carried record is the base's bytes through its last line feed,
-            // and a base whose database ended without one has a last record
-            // that lacks it, so a record is terminated here where it is not
-            // already.
-            if !raw.ends_with(b"\n") {
-                out.push(b'\n');
-            }
             out.push(b'\n');
         }
         out
