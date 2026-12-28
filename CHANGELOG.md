@@ -179,6 +179,9 @@ consumer upgrading can skip it.
   key quota at once. It was charged until the `Running` handle was dropped, so a
   program that kept the handles of ended sandboxes met `Error::KeyQuotaExhausted`
   sooner. A sandbox on a terminal is charged until its `Pty` is dropped.
+- The network stack always refuses the IPv6 metadata services of Akamai Cloud,
+  formerly Linode, `fd00:a9fe:a9fe::1`, and Scaleway, `fd00:42::42`, as it does
+  the other clouds'.
 - The profile `:registries`, and `agent-tools.toml` over it, admit
   `registry.yarnpkg.com`, the name Yarn reaches npm's registry by.
 - `Error::ProcfsRefused` and `ProcfsBlocker` name Podman's way to unmask a

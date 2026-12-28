@@ -32,8 +32,9 @@ use super::rule::{DestinationRule, Transport};
 ///   bound to `127.0.0.1` or `::1`. Link-local covers the IPv4 cloud metadata
 ///   services at `169.254.169.254`.
 /// - The clouds' instance services outside the link-local block: AWS's
-///   `fd00:ec2::/32`, the metadata servers of Google Cloud, Oracle Cloud and
-///   Alibaba Cloud, and Azure's WireServer; see [`INSTANCE_SERVICES`].
+///   `fd00:ec2::/32`, the metadata servers of Google Cloud, Oracle Cloud,
+///   Akamai Cloud, Scaleway and Alibaba Cloud, and Azure's WireServer; see
+///   [`INSTANCE_SERVICES`].
 /// - The whole IPv4 `0.0.0.0/8` "this network" block and the IPv6 addresses that
 ///   embed an IPv4 one — the mapped `::ffff:a.b.c.d` and the deprecated
 ///   compatible `::a.b.c.d` alike — so an IPv4 refusal cannot be re-expressed in
@@ -294,6 +295,9 @@ fn refusal_v6(addr: std::net::Ipv6Addr, v6: &PlanV6, v4: Option<&PlanV4>) -> Opt
 /// - Oracle Cloud serves the metadata service at `fd00:c1::a9fe:a9fe`, which
 ///   cloud-init's Oracle datasource reads. A network of its customers' may take
 ///   its range from anywhere in `fd00::/8`, so the address alone is refused.
+/// - Akamai Cloud, formerly Linode, serves the metadata service at
+///   `fd00:a9fe:a9fe::1`, and Scaleway at `fd00:42::42`, each beside its
+///   link-local IPv4 one. The addresses alone are refused, for the same reason.
 /// - Alibaba Cloud serves the metadata service at `100.100.100.200`, and with
 ///   it the temporary credentials of an instance's RAM role. Its other services
 ///   share `100.64.0.0/10`, its resolvers among them, so the address alone is
@@ -303,7 +307,7 @@ fn refusal_v6(addr: std::net::Ipv6Addr, v6: &PlanV6, v4: Option<&PlanV4>) -> Opt
 ///   the platform's DNS resolver and DHCP. The address is refused whole, the
 ///   resolver with it, as AWS's is. The stack's own nameserver asks the host's
 ///   resolver from the host, which the refusal does not reach.
-const INSTANCE_SERVICES: [(IpAddr, u8, &str); 5] = [
+const INSTANCE_SERVICES: [(IpAddr, u8, &str); 7] = [
     (
         IpAddr::V6(std::net::Ipv6Addr::new(0xfd00, 0x0ec2, 0, 0, 0, 0, 0, 0)),
         32,
@@ -322,6 +326,20 @@ const INSTANCE_SERVICES: [(IpAddr, u8, &str); 5] = [
         )),
         128,
         "Oracle Cloud",
+    ),
+    (
+        IpAddr::V6(std::net::Ipv6Addr::new(
+            0xfd00, 0xa9fe, 0xa9fe, 0, 0, 0, 0, 0x0001,
+        )),
+        128,
+        "Akamai Cloud",
+    ),
+    (
+        IpAddr::V6(std::net::Ipv6Addr::new(
+            0xfd00, 0x0042, 0, 0, 0, 0, 0, 0x0042,
+        )),
+        128,
+        "Scaleway",
     ),
     (
         IpAddr::V4(std::net::Ipv4Addr::new(100, 100, 100, 200)),
@@ -479,6 +497,8 @@ mod tests {
             (v6("fd00:ec2:ffff::1", 443), services("AWS")),
             (v6("fd20:ce::254", 80), services("Google Cloud")),
             (v6("fd00:c1::a9fe:a9fe", 80), services("Oracle Cloud")),
+            (v6("fd00:a9fe:a9fe::1", 80), services("Akamai Cloud")),
+            (v6("fd00:42::42", 80), services("Scaleway")),
             (v4(100, 100, 100, 200, 80), services("Alibaba Cloud")),
             (v4(168, 63, 129, 16, 80), services("Azure")),
             (v4(168, 63, 129, 16, 32526), services("Azure")),
@@ -503,6 +523,8 @@ mod tests {
             v6("fd20:ce::253", 80),
             v6("fd20:ce:1::254", 80),
             v6("fd00:c1::a9fe:a9ff", 80),
+            v6("fd00:a9fe:a9fe::2", 80),
+            v6("fd00:42::43", 80),
             v4(100, 100, 100, 201, 80),
             v4(168, 63, 129, 17, 80),
         ] {

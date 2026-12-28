@@ -298,6 +298,8 @@ providers also use other addresses, so the stack refuses these too:
 | AWS | `fd00:ec2::/32`, which also has the DNS resolver and the time service |
 | Google Cloud | `fd20:ce::254` |
 | Oracle Cloud | `fd00:c1::a9fe:a9fe` |
+| Akamai Cloud (Linode) | `fd00:a9fe:a9fe::1` |
+| Scaleway | `fd00:42::42` |
 | Alibaba Cloud | `100.100.100.200` |
 | Azure | `168.63.129.16`, which also has the DNS resolver. The [nameserver](#dns) can still use it |
 

@@ -19,9 +19,9 @@
 //! address, through the host's own addresses. Multicast, broadcast, loopback,
 //! and link-local destinations are refused, and link-local covers the IPv4
 //! cloud metadata services. The clouds' instance services at routable
-//! addresses, AWS's `fd00:ec2::/32`, Google Cloud's, Oracle Cloud's and Alibaba
-//! Cloud's metadata servers and Azure's WireServer, are refused too, under any
-//! configuration. A caller bounds the rest with destination rules, by address
+//! addresses, AWS's `fd00:ec2::/32`, the metadata servers of Google Cloud,
+//! Oracle Cloud, Akamai Cloud, Scaleway and Alibaba Cloud, and Azure's
+//! WireServer, are refused too, under any configuration. A caller bounds the rest with destination rules, by address
 //! or by name: [`allow`](NetStackBuilder::allow) names what the guest may
 //! reach, and [`deny`](NetStackBuilder::deny) what it may not. One exception is
 //! deliberate: [`host_loopback`](NetStackBuilder::host_loopback) and

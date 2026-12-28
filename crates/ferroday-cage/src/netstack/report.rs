@@ -632,8 +632,9 @@ pub enum FlowRefusal {
     /// A cloud's instance services outside the link-local block, where a
     /// metadata service answers the instance that asks with the instance's own
     /// credentials: AWS's block, `fd00:ec2::/32`, Google Cloud's metadata
-    /// server, `fd20:ce::254`, Oracle Cloud's, `fd00:c1::a9fe:a9fe`, Alibaba
-    /// Cloud's, `100.100.100.200`, and Azure's WireServer, `168.63.129.16`.
+    /// server, `fd20:ce::254`, Oracle Cloud's, `fd00:c1::a9fe:a9fe`, Akamai
+    /// Cloud's, `fd00:a9fe:a9fe::1`, Scaleway's, `fd00:42::42`, Alibaba Cloud's,
+    /// `100.100.100.200`, and Azure's WireServer, `168.63.129.16`.
     #[non_exhaustive]
     InstanceServices {
         /// The cloud whose services they are, as its own documentation names
