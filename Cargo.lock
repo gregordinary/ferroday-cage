@@ -710,9 +710,9 @@ dependencies = [
 
 [[package]]
 name = "ferrata"
-version = "0.2.0"
+version = "0.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "73531a03fc17ddbbf232bca9ed7455f690c1eb9da91d2a6cb008f4750e7fde5b"
+checksum = "51bede12c59497549a407dc41aa10e152fe75b09bcb2aefe6894bf824f88d613"
 
 [[package]]
 name = "ferroday-cage"

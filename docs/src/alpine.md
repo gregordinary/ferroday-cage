@@ -148,7 +148,7 @@ against. `fcage` prints a line if the two are different, or if no repository has
 `apk-tools`:
 
 ```text
-fcage: the repositories offer apk-tools 2.14.13-r0, and the package set follows apk-tools 3.0.13's rules
+fcage: the repositories offer apk-tools 2.14.13-r0, and the package set follows apk-tools 3.0.15's rules
 ```
 
 ## Repositories

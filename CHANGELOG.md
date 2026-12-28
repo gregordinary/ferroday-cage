@@ -25,6 +25,14 @@ consumer upgrading can skip it.
 
 ## [Unreleased]
 
+### Security
+
+- Resolving an Alpine increment over a crafted base no longer takes exponential
+  time. A base whose installed database is a few kilobytes could keep the
+  resolution busy for days. It affected a build over a base you don't control, and
+  not one into an empty root. The fix is ferrata 0.3.0's, which the `alpine`
+  feature now requires.
+
 ### Added
 
 - `CageBuilder::read_only_rootfs` makes a plain or an overlay root read-only to the
@@ -218,6 +226,10 @@ consumer upgrading can skip it.
   `.bash_aliases`, `.xprofile`, `.xinitrc`, `.xsession`, `.xsessionrc` and
   `.local/share/dbus-1/services`. An apply that changes one is refused until it is
   filtered out or `protected` gives another set.
+- An Alpine resolution follows apk-tools 3.0.15, which Alpine v3.23, v3.24, v3.25
+  and edge ship, in place of 3.0.13. `AlpineEvent::Rules` names it, and `fcage`
+  prints no line for those releases. As ferrata measures the two versions, they
+  choose the same packages.
 
 ### Fixed
 
