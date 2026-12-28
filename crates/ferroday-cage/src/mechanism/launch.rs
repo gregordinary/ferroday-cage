@@ -12,7 +12,7 @@ use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use rustix::event::PollFlags;
+use rustix::event::{PollFd, PollFlags, Timespec};
 use rustix::io::Errno;
 use rustix::net::{AddressFamily, SendFlags, SocketFlags, SocketType};
 use rustix::process;
@@ -1274,7 +1274,8 @@ fn receive_supervisor(
     }
     let pid = u32::from_le_bytes(payload);
     Ok(match pidfd {
-        Some(mut pidfd) => {
+        Some(pidfd) => {
+            let mut pidfd = reopened(pidfd, pid);
             // Kept off a standard number where a number above them is free;
             // see `above_stdio`.
             let _ = above_stdio(&mut pidfd);
@@ -1282,6 +1283,30 @@ fn receive_supervisor(
         }
         None => Publication::Unreceived(pid),
     })
+}
+
+/// The supervisor's pidfd opened by this process, in place of `sent`, the one the
+/// launch stage opened, or `sent` where that cannot be done.
+///
+/// An open file keeps the credentials it was opened with for as long as it is
+/// open, and a process's session keyring is among its credentials. The stage's
+/// is the sandbox's own, so `sent` would keep that charged against the calling
+/// user's key quota after the sandbox has ended, until the caller drops its
+/// handle.
+///
+/// `pid` names the supervisor for as long as the supervisor has not exited, which
+/// `sent` answers. One that had not exited after the open was the process the open
+/// named.
+fn reopened(sent: OwnedFd, pid: u32) -> OwnedFd {
+    let opened = i32::try_from(pid)
+        .ok()
+        .and_then(process::Pid::from_raw)
+        .and_then(|pid| process::pidfd_open(pid, process::PidfdFlags::empty()).ok());
+    // A poll that fails says nothing about the process, so only one that finds the
+    // pidfd not yet readable will do, unlike `has_exited`.
+    let mut exited = [PollFd::new(&sent, PollFlags::IN)];
+    let runs = rustix::event::poll(&mut exited, Some(&Timespec::default())) == Ok(0);
+    opened.filter(|_| runs).unwrap_or(sent)
 }
 
 #[cfg(test)]

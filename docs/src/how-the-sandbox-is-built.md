@@ -553,8 +553,8 @@ therefore stays visible, as the mount table does. See [What the sandbox does not
 hide](#what-the-sandbox-does-not-hide).
 
 The fresh keyring counts against the calling user's key quota until the sandbox
-has ended and its `Running` handle is dropped, so a program that keeps the
-handles of ended sandboxes keeps their keys too. The quota is
+has ended. The caller's end of a sandbox's terminal, a `Pty`, holds it for longer,
+until it is dropped. The quota is
 `kernel.keys.maxkeys` keys and `kernel.keys.maxbytes` bytes, 200 and 20000 by
 default. Every other key the user holds counts against it too. A launch that
 finds the quota spent reports `Error::KeyQuotaExhausted`, which names both

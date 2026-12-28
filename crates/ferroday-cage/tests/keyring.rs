@@ -184,7 +184,7 @@ fn a_sandbox_does_not_possess_the_callers_session_keys() {
 
 /// A running sandbox takes one from what [`KeyQuota::sandboxes_left`] says is
 /// left, and what it is charged is what that figure divides the bytes by. It
-/// gives that back once it has ended and its handle is dropped.
+/// gives that back once it has ended, its handle still held.
 ///
 /// The quota is the user's, so any other program of the user's moves it, this
 /// suite's other tests among them. A measurement one of them disturbed is made
@@ -215,12 +215,12 @@ fn a_running_sandbox_takes_one_from_the_sandboxes_the_quota_has_left() {
         let during = quota();
         running.kill().expect("the kill is delivered");
         running.wait().expect("the wait completes after a kill");
-        drop(running);
         // The kernel releases a keyring a moment after its last holder goes.
         let released = (0..20).any(|_| {
             std::thread::sleep(Duration::from_millis(10));
             quota() == before
         });
+        drop(running);
         // One key, and the bytes of `_ses` with its terminator.
         let charged = (
             during.keys.checked_sub(before.keys),

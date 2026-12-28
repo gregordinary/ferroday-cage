@@ -444,8 +444,8 @@ const SESSION_KEYRING_BYTES: u64 = 5;
 /// how many run at once. A launch past it fails with
 /// [`Error::KeyQuotaExhausted`](crate::Error::KeyQuotaExhausted).
 ///
-/// A sandbox that has ended gives its key back once its
-/// [`Running`](crate::Running) is dropped as well.
+/// A sandbox gives its key back once it has ended. One on a terminal gives it
+/// back once its [`Pty`](crate::Pty) is dropped as well.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub struct KeyQuota {

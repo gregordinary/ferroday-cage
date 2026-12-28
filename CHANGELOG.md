@@ -153,6 +153,10 @@ consumer upgrading can skip it.
   and anything else there are refused as before. The socket listens from its bind
   on, so a client that connects before `serving` waits for the session where it
   was refused.
+- A sandbox that has ended gives its session keyring back to the calling user's
+  key quota at once. It was charged until the `Running` handle was dropped, so a
+  program that kept the handles of ended sandboxes met `Error::KeyQuotaExhausted`
+  sooner. A sandbox on a terminal is charged until its `Pty` is dropped.
 - The guide's "Installing dependencies" says that pnpm, Yarn and Bun have no
   profile, and why `install-npm.toml` does not stand in for one.
 
