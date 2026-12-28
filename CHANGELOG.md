@@ -25,6 +25,16 @@ consumer upgrading can skip it.
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-28
+
+`fcage` 0.9.0, which requires this release of the library. The network stack can
+ask before it refuses a destination, a sandbox can be held to running only what
+its root holds, and profiles build on one another. The entries marked
+**Breaking.** matter to a command that runs a program or keeps more than a
+mebibyte in `/dev`, one that uses vsock or io_uring on the host's network or in a
+restriction, a run given several `--profile`s, and a caller of
+`host::seccomp_listener_available`.
+
 ### Security
 
 - Resolving an Alpine increment over a crafted base no longer takes exponential
@@ -193,8 +203,8 @@ consumer upgrading can skip it.
 - A DNS query over TCP that finds the network stack's nameserver relaying as many
   as it does at once, 64, is reported, as `FlowRefusal::TooManyQuestions`. It gets
   `SERVFAIL` as before.
-- The profile `:registries`, and `agent-tools.toml` over it, admit
-  `registry.yarnpkg.com`, the name Yarn reaches npm's registry by.
+- The example profile `agent-tools.toml` admits `registry.yarnpkg.com`, the name
+  Yarn reaches npm's registry by.
 - `Error::ProcfsRefused` and `ProcfsBlocker` name Podman's way to unmask a
   container's procfs beside Docker's and Kubernetes'.
 - The guide's "Running inside a container" covers Podman, as root and rootless,
@@ -219,6 +229,7 @@ consumer upgrading can skip it.
   glibc program creates no socket. `CageBuilder::allow_vsock(true)`,
   `RestrictionBuilder::allow_vsock(true)`, `allow-vsock = true` in a profile and
   `fcage --allow-vsock` allow all three, and a `RestrictedProfile` refuses the key.
+  `fcage --no-allow-vsock` turns off what a profile allowed.
   A host that installs no seccomp filter fails either launch without it.
 - `Protected::defaults` also holds, at the top of a tree, `.exrc`, `.nvimrc` and
   `.nvim.lua`, which Vim and Neovim can run from the directory they start in;
@@ -230,6 +241,7 @@ consumer upgrading can skip it.
   and edge ship, in place of 3.0.13. `AlpineEvent::Rules` names it, and `fcage`
   prints no line for those releases. As ferrata measures the two versions, they
   choose the same packages.
+- The README and the guide are rewritten in plainer English.
 
 ### Fixed
 
@@ -330,6 +342,10 @@ consumer upgrading can skip it.
 - `benches/launch.rs` measures what a launch costs, by default and with parts of
   the configuration left out. CI's checks job runs it, and it fails only where a
   default launch's median is past 20 ms.
+- CI and a checkout build with Rust 1.101.0. The minimum supported version stays
+  1.91.
+- Dependencies refreshed within their ranges, in the workspace's lockfile and
+  the fuzzing harness's alike.
 
 ## [0.7.1] - 2026-12-23
 
@@ -6442,7 +6458,8 @@ Initial public release. The [README](README.md) describes what the library
 does, and the [guide](https://gregordinary.github.io/ferroday-cage/) covers
 it in full.
 
-[Unreleased]: https://github.com/gregordinary/ferroday-cage/compare/v0.7.1...HEAD
+[Unreleased]: https://github.com/gregordinary/ferroday-cage/compare/v0.8.0...HEAD
+[0.8.0]: https://github.com/gregordinary/ferroday-cage/compare/v0.7.1...v0.8.0
 [0.7.1]: https://github.com/gregordinary/ferroday-cage/compare/v0.7.0...v0.7.1
 [0.7.0]: https://github.com/gregordinary/ferroday-cage/compare/v0.6.0...v0.7.0
 [0.6.0]: https://github.com/gregordinary/ferroday-cage/compare/v0.5.2...v0.6.0
