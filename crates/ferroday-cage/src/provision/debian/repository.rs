@@ -465,7 +465,8 @@ impl RepositoryBuilder {
     /// would replace the anchor. The one Debian's own package ships is refused.
     ///
     /// The name must be a portable file-name stem — ASCII letters, digits, and
-    /// `.`, `-`, `_` — so it cannot escape those directories. Without one, a
+    /// `.`, `-`, `_` — so it cannot escape those directories. It must not begin
+    /// with a `.`, since `apt` passes over a hidden file. Without one, a
     /// generated stem is used, which is enough for provisioning but rarely what
     /// a caller wants in the finished sources.
     pub fn name(mut self, name: impl Into<String>) -> Self {
@@ -641,9 +642,17 @@ fn is_authenticated_transport(url: &str) -> bool {
 /// settled. What remains is the narrower rule this name alone needs — an
 /// allow-list, because the stem also becomes a shell-visible file name in a
 /// finished rootfs, where a caller's locale-dependent or shell-significant
-/// character is a liability rather than merely unusual.
+/// character is a liability rather than merely unusual. A leading dot is
+/// refused too: apt passes over a hidden file in `sources.list.d` without a
+/// word, so the finished root would get no updates from the repository.
 fn validate_name(name: &str) -> Result<(), DebianError> {
     coordinate::check("the repository name", name, Nesting::Single).map_err(DebianError::config)?;
+    if name.starts_with('.') {
+        return Err(DebianError::config(format!(
+            "the repository name {name:?} begins with a '.', and apt ignores a hidden file in \
+             sources.list.d"
+        )));
+    }
     if name
         .chars()
         .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
@@ -763,6 +772,17 @@ mod tests {
             matches!(&err, DebianError::Config { reason } if reason.contains("local")),
             "{err}"
         );
+    }
+
+    #[test]
+    fn a_name_apt_would_pass_over_as_a_hidden_file_is_refused() {
+        let err = Repository::builder("trixie")
+            .mirror("https://deb.example.org/debian")
+            .name(".local")
+            .build()
+            .expect_err("a hidden file's name");
+        assert!(err.to_string().contains("begins with a '.'"), "{err}");
+        validate_name("local.example").expect("a dot elsewhere is ordinary");
     }
 
     #[test]

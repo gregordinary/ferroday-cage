@@ -256,6 +256,9 @@ consumer upgrading can skip it.
 - `Pool::publish` with two versions of a package leaves only the newer one in the
   pool, whichever comes first. Where the older one did, it was copied too, and no
   index named it.
+- `RepositoryBuilder::name` refuses a name that begins with a `.`. `apt` ignores
+  the hidden file it makes in `sources.list.d`, so the finished root had no updates
+  from that repository.
 
 ### Internal
 
