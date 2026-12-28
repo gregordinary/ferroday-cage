@@ -777,7 +777,7 @@ impl RestrictionBuilder {
     /// other TCP bind and connect is denied. Because a restriction runs on the
     /// host, these grants govern the command's TCP access to the host network.
     ///
-    /// Landlock's network rights confine TCP sockets alone. A Multipath TCP or
+    /// These grants confine TCP sockets alone. A Multipath TCP or
     /// an SMC socket falls back to TCP and so reaches every TCP service, and
     /// no right governs it, so a restriction with a network grant runs its
     /// command under the network filter, which refuses creating either, and

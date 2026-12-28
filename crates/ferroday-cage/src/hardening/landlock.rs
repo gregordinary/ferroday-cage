@@ -285,8 +285,8 @@ letter_set_text! {
 /// A set of Landlock network access rights, granted on a TCP port by
 /// [`CageBuilder::landlock_net`].
 ///
-/// Landlock's network rights cover TCP sockets alone: these govern a TCP
-/// socket's bind and connect and nothing else. A Multipath TCP or an SMC
+/// These govern a TCP socket's bind and connect and nothing else. The rights
+/// newer kernels have for UDP are not among them. A Multipath TCP or an SMC
 /// socket is not a TCP socket, though it falls back to TCP and so reaches
 /// every TCP service; wherever a network grant applies, the launch's network
 /// filter refuses creating one, with `io_uring_setup` and x86's `socketcall`,

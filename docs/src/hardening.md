@@ -107,8 +107,9 @@ port.
 
 ### What a network rule doesn't cover
 
-Landlock only controls TCP. UDP, `AF_UNIX` and every other kind of socket work
-as they would without the grant.
+A network grant only controls TCP. UDP, `AF_UNIX` and every other kind of socket
+work as they would without the grant. Newer kernels also have Landlock rights for
+UDP, but the library doesn't use them.
 
 Multipath TCP and SMC sockets aren't covered either, but they fall back to TCP
 if the other end doesn't support them. To close that gap, a network grant always
