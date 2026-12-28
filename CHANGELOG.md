@@ -260,6 +260,10 @@ consumer upgrading can skip it.
   the hidden file it makes in `sources.list.d`, so the finished root had no updates
   from that repository.
 - A Debian version with the epoch `-0` compares as one with none, as `dpkg` has it.
+- An apply looks again at everything beneath a directory the changes remove, just
+  before it removes the directory. An edit saved there while the apply was staging
+  was deleted with the directory, and the apply reported success. It now stops with
+  `ProvisionError::ApplyIncomplete`, and the directory stays whole.
 
 ### Internal
 

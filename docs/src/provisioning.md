@@ -1252,8 +1252,11 @@ any later edits to a lower. Suppose you edit a file that the run has already
 copied up. The run never sees your edit, and a plain copy would overwrite it.
 
 An apply first stages every file and link in a directory at the target's top,
-then moves each one into place. It checks each name again just before that. If
-staging fails, the target stays as it was. If a move fails, the apply stops
+then moves each one into place. It checks each name again just before that.
+Before it removes a directory, it checks everything below it again. If you save
+an edit there while the apply is staging, the directory stays.
+
+If staging fails, the target stays as it was. If a move fails, the apply stops
 there, and `ProvisionError::ApplyIncomplete` lists what was applied. Don't apply
 to a tree that a sandbox currently has mounted as a lower.
 

@@ -240,6 +240,74 @@ fn a_target_entry_changed_after_the_plan_is_refused_at_the_commit() {
     }
 }
 
+/// What lies beneath a directory a change removes is held to the run's
+/// beginning again just before the directory goes, at any depth: an edit in
+/// place, and an entry added in a subdirectory, neither of which moves the
+/// directory's own change time, each keep the directory.
+#[test]
+fn an_edit_beneath_a_removed_directory_after_the_plan_keeps_it() {
+    for edited in ["d/sub/f", "d/sub/added"] {
+        let (_scratch, overlay, lower, upper) = layers("apply-changed-beneath");
+        write(lower.join("d/sub/f"), "lower\n");
+        write(lower.join("d/other"), "lower\n");
+        let since = after_a_tick();
+        if !overlay::whiteout(&upper.join("d")) {
+            return;
+        }
+        let changes = ChangeSet::read(&overlay).unwrap();
+        let apply = changes.apply(&lower).since(since);
+        let plan = apply.plan().unwrap();
+        assert!(plan.refusals.is_empty(), "{edited}: {:?}", plan.refusals);
+        let staged = plan.stage(&upper).unwrap();
+        // The user, between the plan and the commit.
+        std::fs::write(lower.join(edited), "user\n").unwrap();
+        match plan.commit(staged, &upper) {
+            Err(ProvisionError::ApplyIncomplete {
+                applied,
+                path,
+                source,
+                ..
+            }) => {
+                assert!(applied.is_empty(), "{edited}: {applied:?}");
+                assert_eq!(path, Path::new("d"));
+                let refusal = source
+                    .get_ref()
+                    .and_then(|err| err.downcast_ref::<ApplyRefusal>())
+                    .unwrap_or_else(|| panic!("{edited}: {source:?}"));
+                assert_eq!(refusal.reason(), &ApplyRefusalReason::Changed, "{edited}");
+            }
+            other => panic!("{edited}: {other:?}"),
+        }
+        assert_eq!(
+            std::fs::read_to_string(lower.join(edited)).unwrap(),
+            "user\n"
+        );
+        assert!(lower.join("d/other").exists(), "nothing of it is removed");
+    }
+}
+
+/// A file with a name in each of two directories the changes remove goes with
+/// both: removing the first moves its change time, which is the apply's own
+/// doing when the second is looked at again.
+#[test]
+fn a_file_named_in_two_removed_directories_goes_with_both() {
+    let (_scratch, overlay, lower, upper) = layers("apply-linked-beneath");
+    write(lower.join("a/f"), "lower\n");
+    std::fs::create_dir(lower.join("b")).unwrap();
+    std::fs::hard_link(lower.join("a/f"), lower.join("b/f")).unwrap();
+    std::fs::hard_link(lower.join("a/f"), lower.join("c")).unwrap();
+    let since = after_a_tick();
+    if !overlay::whiteout(&upper.join("a")) {
+        return;
+    }
+    assert!(overlay::whiteout(&upper.join("b")));
+    assert!(overlay::whiteout(&upper.join("c")));
+    let changes = ChangeSet::read(&overlay).unwrap();
+    let report = changes.apply(&lower).since(since).run().unwrap();
+    assert_eq!(report.applied().len(), 3);
+    assert!(names(&lower).is_empty(), "{:?}", names(&lower));
+}
+
 /// An entry the changes add goes in at a name the target did not hold when the
 /// plan was made. One the user takes in between is refused at the commit, and
 /// what the user put there stays, whatever kind of entry was to be added.
