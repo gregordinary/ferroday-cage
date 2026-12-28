@@ -456,9 +456,12 @@ fn probe_traced_command() {
     let tracer_pid = Pid::from_raw(i32::try_from(tracer.id()).expect("a pid fits"))
         .expect("a child's pid is positive");
     // The tracer is no ancestor of this process, so Yama's relational scope
-    // admits it only by name.
-    rustix::process::set_ptracer(rustix::process::PTracer::ProcessID(tracer_pid))
-        .expect("the tracer is named");
+    // admits it only by name. A kernel without Yama knows no such name to take,
+    // and admits it without one.
+    match rustix::process::set_ptracer(rustix::process::PTracer::ProcessID(tracer_pid)) {
+        Ok(()) | Err(rustix::io::Errno::INVAL) => {}
+        Err(errno) => panic!("the tracer is named: {errno}"),
+    }
     let mut go = tracer.stdin.take().expect("the tracer's input is piped");
     go.write_all(b"go\n").expect("the tracer is told to seize");
     // The report is on the tracer's standard error, where its harness writes

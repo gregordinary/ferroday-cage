@@ -114,15 +114,26 @@ fn a_flow_the_drain_deadline_reclaims_resets_the_guest() {
     let _peer = writer.join().expect("the writer completes");
 
     // The hangup is reported once it has arrived, the guest is sent what its
-    // window takes, and the flow can move nothing more.
-    let host = engine.flows[0]
-        .host()
-        .expect("the flow holds its host socket");
+    // window takes, and the flow can move nothing more. The stack reads
+    // meanwhile: on Linux 6.1 the kernel's default window is smaller than
+    // what the host sent, and the end of stream waits behind it.
     let patience = std::time::Instant::now() + Duration::from_secs(5);
-    assert!(
-        ferroday_cage_testkit::fd::finished_by(host, patience),
-        "the host's end of stream never arrived"
-    );
+    loop {
+        let host = engine.flows[0]
+            .host()
+            .expect("the flow holds its host socket");
+        let soon = std::time::Instant::now() + Duration::from_millis(10);
+        if ferroday_cage_testkit::fd::finished_by(host, soon) {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < patience,
+            "the host's end of stream never arrived"
+        );
+        engine.flows[0].events = PollFlags::IN;
+        engine.service();
+        engine.poll_interface();
+    }
     engine.flows[0].events = PollFlags::IN | PollFlags::RDHUP;
     engine.service();
     engine.poll_interface();

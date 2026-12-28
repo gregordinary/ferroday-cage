@@ -2285,7 +2285,7 @@ mod tests {
             judge_helper(path(), HelperPrivilege::None, true),
             Err(RangeMapBlocker::HelperUnprivileged { path: path() })
         );
-        // The kernel mounts procfs nosuid wherever it mounts it.
+        // Every init that follows the usual flags mounts procfs nosuid.
         assert!(on_nosuid_mount(std::path::Path::new("/proc/self")));
     }
 

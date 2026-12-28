@@ -888,10 +888,13 @@ fn the_process_filter_reaches_the_record_where_the_signal_scope_needs_it() {
     assert_eq!(cage(true, &signal).expect("a valid sandbox"), None);
     assert_eq!(cage(false, &[]).expect("a valid sandbox"), None);
     assert_eq!(restriction(Some(&[])), None);
-    assert_eq!(
-        restriction(Some(&[LandlockScope::AbstractUnixSocket])),
-        None
-    );
+    // A kernel without scopes refuses one that a restriction names.
+    if crate::host::landlock_enforces_scope(LandlockScope::AbstractUnixSocket) {
+        assert_eq!(
+            restriction(Some(&[LandlockScope::AbstractUnixSocket])),
+            None
+        );
+    }
     // A kernel without scopes drops a restriction's default ones and
     // refuses a sandbox's that no namespace bounds.
     let enforced = crate::host::landlock_enforces_scope(LandlockScope::Signal);
