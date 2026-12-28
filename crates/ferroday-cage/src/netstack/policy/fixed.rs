@@ -58,7 +58,9 @@ use super::rule::{DestinationRule, Transport};
 ///
 /// The answer names the destination by the name a name rule matched where one
 /// decided, and otherwise by the name most recently resolved to its address,
-/// for the flow's report.
+/// for the flow's report. Where the stack is to ask about a name, it is that
+/// one: several can share the address, and what the caller reads beside the rule
+/// is what the rule admits.
 ///
 /// A destination in a special-purpose block that falls in the guest's subnet
 /// too, as a subnet the caller configures may make one, is refused for its
@@ -134,19 +136,26 @@ pub(in crate::netstack) fn host_target(
     let (decision, matched) =
         plan.policy
             .decide(transport, address, dst.port, names.clone(), aliases);
-    let name = matched.or(latest).cloned();
+    let name = matched.or(latest);
     match decision {
         Ok(admission) => Ok(Carried {
             target: SocketAddr::new(address, dst.port),
             admission,
-            name,
+            name: name.cloned(),
         }),
         Err(refusal) => {
             let ask = plan
                 .policy
-                .suggest_flow(transport, address, dst.port, names, &refusal)
+                .suggest_flow(transport, address, dst.port, names.clone(), &refusal)
                 .map(Box::new);
-            Err(Refused { refusal, name, ask })
+            let asked = ask
+                .as_deref()
+                .and_then(|rule| names.clone().find(|name| rule.matches_name(name)));
+            Err(Refused {
+                refusal,
+                name: asked.or(name).cloned(),
+                ask,
+            })
         }
     }
 }
@@ -397,6 +406,25 @@ mod tests {
             let ask = refused.ask.map(|rule| rule.to_string());
             assert_eq!(ask.as_deref(), asked, "{dst}");
         }
+    }
+
+    #[test]
+    fn a_question_names_the_destination_as_the_rule_it_suggests_does() {
+        // Two names at one address, the one resolved last declined, so the
+        // stack asks about the other.
+        let mut plan = plan(false);
+        let mut answers = Answers::default();
+        answers.decline("last.example".parse().unwrap());
+        plan.policy.answers = Some(answers);
+        let address = "198.51.100.7".parse().unwrap();
+        let mut pins = Pins::default();
+        pins.pin(address, &Arc::from("first.example"), &[]);
+        pins.pin(address, &Arc::from("last.example"), &[]);
+        let refused =
+            host_target(Transport::Tcp, v4(198, 51, 100, 7, 443), &plan, Some(&pins)).unwrap_err();
+        let ask = refused.ask.map(|rule| rule.to_string());
+        assert_eq!(ask.as_deref(), Some("first.example:443"));
+        assert_eq!(refused.name.as_deref(), Some("first.example"));
     }
 
     #[test]
