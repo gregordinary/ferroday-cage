@@ -120,6 +120,8 @@ const _: () = assert_send_sync::<ferroday_cage::host::ProcfsBlocker>();
 const _: () = assert_send_sync::<ferroday_cage::host::Confinement>();
 const _: () = assert_send_sync::<ferroday_cage::host::SysctlReading>();
 const _: () = assert_send_sync::<ferroday_cage::host::TunBlocker>();
+#[cfg(feature = "hardening")]
+const _: () = assert_send_sync::<ferroday_cage::host::SeccompListenerBlocker>();
 const _: () = assert_send_sync::<ferroday_cage::host::KeyQuota>();
 
 // ---------------------------------------------------------------------------

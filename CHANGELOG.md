@@ -176,6 +176,10 @@ consumer upgrading can skip it.
   the restriction fallback in a container started with no options, and the map
   helpers a range map needs in the image. CI checks both, and Docker, with
   `tools/check-container.sh`.
+- **Breaking.** `host::seccomp_listener_blocker` replaces
+  `host::seccomp_listener_available`, and answers why a process can hold no
+  seccomp listener, as a `host::SeccompListenerBlocker`. The host report said that
+  another filter held it on a kernel that offers none, as gVisor's is.
 
 ### Fixed
 

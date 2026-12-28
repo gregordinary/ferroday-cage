@@ -42,8 +42,10 @@ use rustix::thread::UnshareFlags;
 use super::plan::{LaunchPlan, SockFilter};
 use super::postfork::seccomp::install_in_probe;
 #[cfg(feature = "hardening")]
-use super::postfork::seccomp::install_listening_in_probe;
+use super::postfork::seccomp::{LISTENER_HELD, install_listening_in_probe};
 use super::sys;
+#[cfg(feature = "hardening")]
+use crate::host::SeccompListenerBlocker;
 
 /// Classic-BPF opcodes and `seccomp_data` field offsets.
 pub(crate) mod bpf {
@@ -1794,20 +1796,24 @@ pub(crate) fn installable() -> bool {
     installed == Ok(Some(0))
 }
 
-/// Whether this process can install a seccomp filter with a listener, found as
-/// [`installable`] is, by installing one in a forked child that does nothing
-/// else and exits.
+/// What keeps this process from installing a seccomp filter with a listener,
+/// found as [`installable`] is, by installing one in a forked child that does
+/// nothing else and exits.
 ///
-/// A process may be under one filter with a listener at most, so the answer is
-/// `false` where a filter this process runs under holds one, and wherever no
-/// filter can be installed at all.
+/// A child that answers nothing, or cannot be forked, is
+/// [`SeccompListenerBlocker::NoFilter`], as [`installable`] counts it.
 #[cfg(feature = "hardening")]
-pub(crate) fn listener_installable() -> bool {
+pub(crate) fn listener_blocker() -> Option<SeccompListenerBlocker> {
     // SAFETY: `install_listening_in_probe` makes only raw syscalls over static
     // data, with no allocation, no lock, no libc and no panic, and leaves every
     // signal blocked, as the fork hands it.
-    let installed = unsafe { sys::probe(install_listening_in_probe) };
-    installed == Ok(Some(0))
+    let answered = unsafe { sys::probe(install_listening_in_probe) };
+    match answered {
+        Ok(Some(0)) => None,
+        Ok(Some(LISTENER_HELD)) => Some(SeccompListenerBlocker::Held),
+        _ if installable() => Some(SeccompListenerBlocker::Unsupported),
+        _ => Some(SeccompListenerBlocker::NoFilter),
+    }
 }
 
 #[cfg(test)]

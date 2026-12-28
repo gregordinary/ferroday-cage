@@ -59,15 +59,7 @@ impl HostReportRequest {
         // What `--seccomp-reports` needs beyond a filter: a listener of its own.
         report.insert(
             "seccomp-listener".to_string(),
-            facility(match (seccomp, host::seccomp_listener_available()) {
-                (_, true) => None,
-                (false, false) => Some("this process cannot install a seccomp filter".to_string()),
-                (true, false) => Some(
-                    "a seccomp filter this process runs under holds the one listener a process \
-                     may have"
-                        .to_string(),
-                ),
-            }),
+            facility(host::seccomp_listener_blocker().map(|blocker| blocker.to_string())),
         );
         report.insert(
             "procfs".to_string(),

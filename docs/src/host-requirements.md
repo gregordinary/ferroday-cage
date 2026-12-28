@@ -126,10 +126,10 @@ probe's `reason` where it is not. The report also gives the Landlock ABI, this
 process's cgroup, and the security module's confinement.
 
 `seccomp-listener` says whether a launch whose seccomp filter's refusals are
-reported can hold the listener it needs, which a filter this process already
-runs under can hold instead. The procfs answer forks a child that unshares
-namespaces of its own and leaves nothing behind. The range-map answer creates
-no namespace. It reads the caller's capabilities and the helpers' files. It
+reported can hold the listener it needs. A filter this process already runs
+under can hold it instead, or the kernel can offer none. The procfs answer forks
+a child that unshares namespaces of its own and leaves nothing behind. The
+range-map answer creates no namespace. It reads the caller's capabilities and the helpers' files. It
 asks `id` and `getsubids`, or the subordinate files, for the caller's
 allocation.
 

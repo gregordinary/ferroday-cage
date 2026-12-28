@@ -1181,8 +1181,9 @@ fn a_caller_already_under_a_listener_cannot_have_reports() {
             .build()
             .expect("a valid sandbox configuration")
     };
-    assert!(
-        ferroday_cage::host::seccomp_listener_available(),
+    assert_eq!(
+        ferroday_cage::host::seccomp_listener_blocker(),
+        None,
         "nothing holds a listener on this process yet"
     );
     // A thread of its own takes a filter with a listener, as a runtime that
@@ -1197,7 +1198,10 @@ fn a_caller_already_under_a_listener_cannot_have_reports() {
         }];
         let listener = install_thread_filter(&allow, libc::SECCOMP_FILTER_FLAG_NEW_LISTENER);
         // The host's probe says so before a launch does.
-        assert!(!ferroday_cage::host::seccomp_listener_available());
+        assert_eq!(
+            ferroday_cage::host::seccomp_listener_blocker(),
+            Some(ferroday_cage::host::SeccompListenerBlocker::Held),
+        );
         let held = cage(true).spawn();
         assert!(
             matches!(held, Err(Error::SeccompListenerHeld { .. })),

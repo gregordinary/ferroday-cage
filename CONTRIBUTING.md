@@ -829,6 +829,7 @@ subjects, so search all of them before concluding that a question is not asked.
 | Read this process's mount table, and the mounts it lists | `host::mount_table`, read as bytes, each line read by `host::MountEntry` |
 | Can the sandboxes a provisioner runs the target's binaries in launch here, asked before it downloads anything? | `provision::preflight::sandbox_preflight`, over `preflight::network_filter_preflight`, which asks `host::seccomp_available`, and `provision::identity::Ownership::establishable`; `preflight::overlay_preflight` for a layered build's overlay |
 | Can this process install a seccomp filter? | `host::seccomp_available`, which installs one in a forked child through `mechanism::seccomp::installable` |
+| Can this process install a seccomp filter with a listener, and why not? | `host::seccomp_listener_blocker`, which installs one in a forked child through `mechanism::seccomp::listener_blocker` |
 | Can a sandbox with a PID namespace of its own mount its procfs here, and why not? | `host::procfs_blocker`, which mounts one in a forked child through `mechanism::probe_procfs_mount`, and `host::procfs_refusal` for the explanation alone |
 | Can this process open `/dev/net/tun`, and why not? | `host::tun_blocker`, over `host::open_tun`, through which a network stack's helper opens the device too |
 | How much of the calling user's kernel key quota is left? | `host::key_quota`, a `host::KeyQuota`, whose `sandboxes_left` weighs it by what one sandbox's session keyring is charged |

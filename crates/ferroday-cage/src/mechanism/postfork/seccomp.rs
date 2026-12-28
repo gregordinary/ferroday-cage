@@ -163,19 +163,29 @@ pub(in crate::mechanism) fn install_in_probe() -> i32 {
     if installed { 0 } else { 1 }
 }
 
-/// The probe child of [`listener_installable`], as [`install_in_probe`] is
+/// What [`install_listening_in_probe`] answers where a filter the process
+/// already runs under holds a listener.
+#[cfg(feature = "hardening")]
+pub(in crate::mechanism) const LISTENER_HELD: i32 = 2;
+
+/// The probe child of [`listener_blocker`], as [`install_in_probe`] is
 /// [`installable`]'s: installs a filter that allows everything, with a
-/// listener.
+/// listener. Answers 0, [`LISTENER_HELD`], or 1 for any other refusal.
 ///
 /// [`installable`]: crate::mechanism::seccomp::installable
-/// [`listener_installable`]: crate::mechanism::seccomp::listener_installable
+/// [`listener_blocker`]: crate::mechanism::seccomp::listener_blocker
 #[cfg(feature = "hardening")]
 pub(in crate::mechanism) fn install_listening_in_probe() -> i32 {
     const ALLOW_ALL: [SockFilter; 1] = [stmt(bpf::RET_K, RET_ALLOW)];
     let _ = crate::mechanism::postfork::child::sweep_fds_keeping(&[]);
-    let installed = rustix::thread::set_no_new_privs(true).is_ok()
-        && install_with(&ALLOW_ALL, FILTER_FLAG_NEW_LISTENER).is_ok();
-    if installed { 0 } else { 1 }
+    if rustix::thread::set_no_new_privs(true).is_err() {
+        return 1;
+    }
+    match install_with(&ALLOW_ALL, FILTER_FLAG_NEW_LISTENER) {
+        Ok(_) => 0,
+        Err(Errno::BUSY) => LISTENER_HELD,
+        Err(_) => 1,
+    }
 }
 
 /// A classic-BPF seccomp program, run the way the kernel runs it.

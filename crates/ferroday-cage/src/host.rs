@@ -325,19 +325,49 @@ pub fn seccomp_available() -> bool {
     crate::mechanism::seccomp::installable()
 }
 
-/// Whether this process can install a seccomp filter with a listener, which a
+/// Why this process cannot install a seccomp filter with a listener, which a
 /// launch whose filter's refusals are reported needs; see
 /// [`CageBuilder::seccomp_reports`](crate::CageBuilder::seccomp_reports).
+#[cfg(feature = "hardening")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum SeccompListenerBlocker {
+    /// This process can install no seccomp filter at all, as
+    /// [`seccomp_available`] reports.
+    NoFilter,
+    /// A filter this process already runs under holds a listener, as a runtime
+    /// that intercepts syscalls installs, and a process may be under one such
+    /// filter at most. The launch fails with
+    /// [`Error::SeccompListenerHeld`](crate::Error::SeccompListenerHeld).
+    Held,
+    /// The kernel installs a filter, and none with a listener. gVisor's kernel
+    /// is one.
+    Unsupported,
+}
+
+#[cfg(feature = "hardening")]
+impl fmt::Display for SeccompListenerBlocker {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            SeccompListenerBlocker::NoFilter => "this process cannot install a seccomp filter",
+            SeccompListenerBlocker::Held => {
+                "a seccomp filter this process runs under holds the one listener a process may have"
+            }
+            SeccompListenerBlocker::Unsupported => {
+                "the kernel installs no seccomp filter with a listener"
+            }
+        })
+    }
+}
+
+/// Probes for what keeps this process from installing a seccomp filter with a
+/// listener, or `None` where it can install one.
 ///
-/// `false` wherever [`seccomp_available`] is, and where a filter this process
-/// already runs under holds a listener, as a runtime that intercepts syscalls
-/// installs: a process may be under one such filter at most, and the launch
-/// fails with [`Error::SeccompListenerHeld`](crate::Error::SeccompListenerHeld).
 /// The probe forks as [`seccomp_available`]'s does, and changes nothing in the
 /// calling process.
 #[cfg(feature = "hardening")]
-pub fn seccomp_listener_available() -> bool {
-    crate::mechanism::seccomp::listener_installable()
+pub fn seccomp_listener_blocker() -> Option<SeccompListenerBlocker> {
+    crate::mechanism::seccomp::listener_blocker()
 }
 
 /// Why a network stack cannot open `/dev/net/tun`, the device a sandbox's tap
