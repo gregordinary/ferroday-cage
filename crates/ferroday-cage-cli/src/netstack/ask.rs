@@ -218,7 +218,7 @@ struct Watcher {
 
 /// A client's answer to a request, whose every other member is refused.
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(deny_unknown_fields, expecting = "an object")]
 struct Verdict {
     allow: bool,
 }
@@ -586,5 +586,24 @@ mod tests {
         assert!(sent());
         wake.clear();
         assert!(!sent(), "one clear takes every wake sent before it");
+    }
+
+    /// The text goes to whoever wrote the client, who knows nothing of the types
+    /// here.
+    #[test]
+    fn an_answer_refused_is_told_in_the_protocol_s_own_terms() {
+        for result in ["true", "7", "{}", r#"{"allow": 1}"#, r#"{"deny": true}"#] {
+            let message = format!(r#"{{"id": "ask-1", "result": {result}}}"#);
+            let Ok(Message::Response(response)) = Message::parse(message.as_bytes()) else {
+                panic!("{message} is a response");
+            };
+            let Err(refusal) = response.result_as::<Verdict>(EXPECTED) else {
+                panic!("{message} answers nothing");
+            };
+            let line = refusal.response(&json!("ask-1"));
+            let text = String::from_utf8(line).expect("the refusal is text");
+            assert!(!text.contains("Verdict"), "{text}");
+            assert!(!text.contains("struct"), "{text}");
+        }
     }
 }
