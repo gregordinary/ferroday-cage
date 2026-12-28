@@ -288,6 +288,10 @@ consumer upgrading can skip it.
   `svn`, `uploadpack` and `gc` that name a program. It accepted a change to each. The
   `agent-tools` example holds them read-only too, and the guide lists every setting
   read.
+- Runs of the `agent-tools` example that overlap over a tree that is no
+  repository's hold the name `.git` until the last of them ends. The first to end
+  took the directory away, and the other's command could make a repository there.
+  A `.git` that is no longer empty after a run is refused.
 
 ### Internal
 

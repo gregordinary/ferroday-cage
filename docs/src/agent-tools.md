@@ -236,10 +236,13 @@ the same paths.
 
 - **The tree isn't a repository.** The command can't make it one. Your own git
   would obey a `.git` made there, and a later run would treat it as yours. The
-  example puts an empty directory in its place and removes it afterwards, so
-  `git init` at the top fails in the sandbox. If the command needs a repository,
-  run `git init` on the host first and make a first commit. `--git isolated`
-  refuses such a tree, because it has no `HEAD` to check out.
+  example puts an empty directory in its place, so `git init` at the top fails
+  in the sandbox. Runs that overlap share the directory, and the last one
+  removes it. If it isn't empty after a run, the example tells you to check it.
+
+  If the command needs a repository, run `git init` on the host first and make a
+  first commit. `--git isolated` refuses such a tree, because it has no `HEAD` to
+  check out.
 - **The tree is a git directory itself.** Every mode refuses it.
 - **The tree is a directory inside a repository.** Every mode refuses it. Use
   the top of the repository. This can happen if you leave out `--worktree`,

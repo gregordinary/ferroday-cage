@@ -61,7 +61,7 @@ use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{self, Child, Command, ExitStatus, Output};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use ferroday_cage::{CageBuilder, ErrorChain, Network, Resource, Stdio};
 
@@ -251,26 +251,87 @@ pub(crate) struct Session {
 
 /// An empty directory made at a name of the caller's tree for a mount to hold
 /// the name by, and removed again once nothing does.
-struct Placeholder(PathBuf);
+///
+/// Runs over one tree at a time share one. A directory removed from beneath a
+/// mount takes the mount with it, so the run that ended first would let the
+/// other's command take the name. Each run holds a shared lock on the directory
+/// for as long as it stands, and the one that can take the lock alone, the last,
+/// removes it.
+///
+/// A second answer to the library's `provision::staging::lock_exclusive`, which
+/// makes a lock file and holds it alone. This locks the directory held, shared,
+/// so nothing else is left in the tree.
+struct Placeholder {
+    path: PathBuf,
+    /// Whether the directory held nothing when the run began.
+    empty: bool,
+    /// The directory, under this run's shared lock, or `None` where it can be
+    /// given none, as on a filesystem without locks. It then stays, since
+    /// nothing says whether another run holds it.
+    locked: Option<fs::File>,
+}
 
 impl Placeholder {
     /// Makes the directory at `path`, or takes the one there. An empty one,
     /// which a run that was killed leaves, is taken away like one just made, and
     /// one that holds anything stays.
     fn at(path: PathBuf) -> Result<Placeholder, String> {
-        match fs::create_dir(&path) {
-            Err(err) if err.kind() != io::ErrorKind::AlreadyExists => {
-                Err(format!("cannot hold the name {}: {err}", path.display()))
+        loop {
+            if let Err(err) = fs::create_dir(&path)
+                && err.kind() != io::ErrorKind::AlreadyExists
+            {
+                return Err(format!("cannot hold the name {}: {err}", path.display()));
             }
-            _ => Ok(Placeholder(path)),
+            let opened = fs::OpenOptions::new()
+                .read(true)
+                .custom_flags(
+                    (rustix::fs::OFlags::DIRECTORY | rustix::fs::OFlags::NOFOLLOW).bits() as i32,
+                )
+                .open(&path);
+            let locked = match opened {
+                // Another run removed it since it was made or found.
+                Err(err) if err.kind() == io::ErrorKind::NotFound => continue,
+                opened => opened.ok().filter(|dir| {
+                    let shared = rustix::fs::FlockOperation::LockShared;
+                    #[expect(clippy::disallowed_methods)]
+                    let locked = rustix::io::retry_on_intr(|| rustix::fs::flock(dir, shared));
+                    locked.is_ok()
+                }),
+            };
+            // The lock may have been waited for while a last run removed it.
+            if let Some(dir) = &locked
+                && dir.metadata().ok().map(|meta| identity_of(&meta)) != identity(&path)
+            {
+                continue;
+            }
+            return Ok(Placeholder {
+                empty: is_empty(&path),
+                path,
+                locked,
+            });
         }
     }
 }
 
 impl Drop for Placeholder {
     fn drop(&mut self) {
-        let _ = fs::remove_dir(&self.0);
+        let Some(dir) = &self.locked else {
+            return;
+        };
+        let alone = rustix::fs::FlockOperation::NonBlockingLockExclusive;
+        #[expect(clippy::disallowed_methods)]
+        let last = rustix::fs::flock(dir, alone).is_ok();
+        if last
+            && dir.metadata().ok().map(|meta| identity_of(&meta)) == identity(&self.path)
+        {
+            let _ = fs::remove_dir(&self.path);
+        }
     }
+}
+
+/// Whether the directory at `path` can be read and holds nothing.
+fn is_empty(path: &Path) -> bool {
+    fs::read_dir(path).is_ok_and(|mut entries| entries.next().is_none())
 }
 
 /// What the command's commits are taken in under.
@@ -284,14 +345,21 @@ pub(crate) struct Import {
     pub(crate) within: Duration,
 }
 
-/// What an entry is, as its filesystem and inode number say, whatever its name.
-type Identity = (u64, u64);
+/// What an entry is, whatever its name: its filesystem, its inode number, and
+/// when it was made, where the filesystem says. A filesystem can give an entry
+/// the inode number of one just removed, as ext4 does.
+type Identity = (u64, u64, Option<SystemTime>);
+
+/// The identity of the entry `meta` describes.
+fn identity_of(meta: &fs::Metadata) -> Identity {
+    (meta.dev(), meta.ino(), meta.created().ok())
+}
 
 /// The entry at `path`, not following a link there, or `None` where nothing is.
 fn identity(path: &Path) -> Option<Identity> {
     fs::symlink_metadata(path)
         .ok()
-        .map(|meta| (meta.dev(), meta.ino()))
+        .map(|meta| identity_of(&meta))
 }
 
 impl Session {
@@ -545,7 +613,8 @@ impl Session {
     }
 
     /// Refuses a tree in which a held path, or a directory above one, is no
-    /// longer the entry it was before the command.
+    /// longer the entry it was before the command, or in which the name `.git`,
+    /// held empty, holds anything.
     ///
     /// The sandbox holds them all: a held path is a read-only mount point, and
     /// each directory above it is bound onto itself, so the command can rename
@@ -562,6 +631,16 @@ impl Session {
                     path.display()
                 ));
             }
+        }
+        if let Some(held) = &self.placeholder
+            && held.empty
+            && !is_empty(&held.path)
+        {
+            return Err(format!(
+                "{} was empty before the command and is not now; check what it holds before \
+                 running git in the tree",
+                held.path.display()
+            ));
         }
         Ok(())
     }
@@ -2427,6 +2506,76 @@ mod tests {
         let config = crate::fixture::parse_run(&line);
         let sandbox = crate::posture::import_posture(&config.posture(), &tree, None);
         (session, Import { sandbox, within })
+    }
+
+    /// Two runs at a time over a tree that is no repository's hold the name
+    /// `.git` by one directory, which stays until the last of them ends: taken
+    /// away with the first, it would take the other's mount with it.
+    #[test]
+    fn the_name_git_is_held_until_the_last_run_over_a_tree_ends() {
+        let scratch = ferroday_cage_testkit::scratch::Scratch::new("agent-tools-git-shared");
+        let tree = canonical(&scratch).unwrap();
+        let open = || Session::open(&tree, Mode::Private, None, false).expect("a session opens");
+        let (first, second) = (open(), open());
+        first.discard();
+        second.check_held().expect("the name is still held");
+        let third = open();
+        second.discard();
+        third.check_held().expect("the name is still held");
+        third.discard();
+        assert!(!tree.join(".git").exists());
+    }
+
+    /// An entry removed and made again is another entry, though a filesystem such
+    /// as ext4 gives it the inode number of the one removed.
+    #[test]
+    fn an_entry_made_again_is_another_entry() {
+        let scratch = ferroday_cage_testkit::scratch::Scratch::new("agent-tools-identity");
+        let entry = scratch.join("entry");
+        fs::create_dir(&entry).unwrap();
+        if fs::symlink_metadata(&entry).unwrap().created().is_err() {
+            ferroday_cage_testkit::require::premise_unmet(
+                "the filesystem does not say when an entry was made",
+            );
+            return;
+        }
+        let was = identity(&entry);
+        fs::remove_dir(&entry).unwrap();
+        // Past the tick of the clock a filesystem stamps an entry from.
+        std::thread::sleep(Duration::from_millis(20));
+        fs::create_dir(&entry).unwrap();
+        assert_ne!(identity(&entry), was);
+    }
+
+    /// A tree whose held `.git` was taken away and made again, whatever inode
+    /// number the new one has, or has something in it that it had not, is
+    /// refused after the command.
+    #[test]
+    fn a_held_name_that_changed_is_refused() {
+        let scratch = ferroday_cage_testkit::scratch::Scratch::new("agent-tools-git-replaced");
+        let tree = canonical(&scratch).unwrap();
+        let held = tree.join(".git");
+        let open = || Session::open(&tree, Mode::Private, None, false).expect("a session opens");
+
+        let session = open();
+        fs::remove_dir(&held).unwrap();
+        fs::create_dir(&held).unwrap();
+        let refused = session.check_held().unwrap_err();
+        assert!(refused.contains("not the entry it was"), "{refused}");
+        session.discard();
+        assert!(held.exists(), "a directory the run did not make stays");
+        fs::remove_dir(&held).unwrap();
+
+        let session = open();
+        fs::write(held.join("config"), "[core]\n").unwrap();
+        let refused = session.check_held().unwrap_err();
+        assert!(refused.contains("was empty before"), "{refused}");
+        session.discard();
+        assert!(held.join("config").exists());
+        // What the caller's directory held already is the caller's.
+        let session = open();
+        session.check_held().expect("nothing changed");
+        session.discard();
     }
 
     /// A gitdir git never finishes reading, as one with a named pipe in place of
