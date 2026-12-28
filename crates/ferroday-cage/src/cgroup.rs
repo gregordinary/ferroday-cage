@@ -1188,7 +1188,9 @@ impl Cgroup {
     ///
     /// The errno a step met, `ENOENT` where the kernel has no `cgroup.freeze`,
     /// and `ETIMEDOUT` where a process had not stopped within
-    /// [`PAUSING_BOUND`]. The tree runs on after either.
+    /// [`PAUSING_BOUND`]. The tree runs on after either, but where the write
+    /// that undoes the pause fails: the errno is then that write's, and the
+    /// tree is paused until a [`resume`](Self::resume).
     pub(crate) fn pause(&self) -> Result<(), Errno> {
         let mut paused = self.paused();
         if *paused || !self.freeze(true)? {

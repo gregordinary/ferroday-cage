@@ -148,7 +148,9 @@ impl<'obs> Running<'obs> {
     /// own, and [`Error::Pause`] where it could not be stopped. A process waiting
     /// on an unresponsive filesystem cannot stop until its wait ends: the pause
     /// gives it five seconds, and is then undone and fails with `ETIMEDOUT`. The
-    /// sandbox runs on after either.
+    /// sandbox runs on after either. Should undoing the pause fail too, the
+    /// error is that failure's, and the sandbox stays paused until a
+    /// [`resume`](Self::resume).
     pub fn pause(&mut self) -> Result<(), Error> {
         pause(self.cgroup.as_deref())
     }

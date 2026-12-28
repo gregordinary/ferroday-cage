@@ -424,7 +424,9 @@ pub enum Error {
     /// would stop before it began. Nothing was started. See
     /// [`Running::pause`](crate::Running::pause).
     SandboxPaused,
-    /// The sandbox could not be paused through its cgroup, and runs on.
+    /// The sandbox could not be paused through its cgroup. It runs on, unless
+    /// undoing the pause is what failed; see
+    /// [`Running::pause`](crate::Running::pause).
     #[non_exhaustive]
     Pause {
         /// The error the pause met: `ENOENT` where the kernel has no
