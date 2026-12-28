@@ -68,7 +68,7 @@ error on standard error and exit code 2. If it finds a mistake later, you get a
 This is a launch whose seccomp filter refuses a system call:
 
 ```json
-{"event":"hello","protocol":1,"fcage":"0.8.1"}
+{"event":"hello","protocol":1,"fcage":"0.9.0"}
 {"event":"started","pid":220894}
 {"event":"seccomp","report":"denied","syscall":"unshare","number":272,"audit-arch":"0xc000003e","thread":220895,"command":"unshare","arguments":["0x10000000","0x7ffe77868e70","0x0","0x8","0x7ffe77869060","0x0"],"errno":"EPERM","text":"fcage: the seccomp filter denied unshare to thread 220895 (unshare): EPERM"}
 {"event":"exited","code":1,"core-dumped":false,"timed-out":false,"shell-code":1,"usage":{"user-time-us":0,"system-time-us":1623,"peak-rss-bytes":6840320}}
@@ -318,7 +318,7 @@ library has a newer name that this version of `fcage` doesn't know, you get
 If the command doesn't exist, the step that runs it fails:
 
 ```json
-{"event":"hello","protocol":1,"fcage":"0.8.1"}
+{"event":"hello","protocol":1,"fcage":"0.9.0"}
 {"event":"failed","error":"setup","step":"exec","errno":"ENOENT","shell-code":127,"text":"fcage: sandbox setup failed while executing the command (\"/nonexistent\"): No such file or directory (os error 2)"}
 ```
 
@@ -607,7 +607,7 @@ terminal](#an-exec-on-a-terminal), the terminal comes with the first byte of the
 
 ### `hello`
 
-`hello` has no `params`. It returns `{"protocol": 1, "fcage": "0.8.1"}`, the
+`hello` has no `params`. It returns `{"protocol": 1, "fcage": "0.9.0"}`, the
 same members as a stream's `hello` event. Use it to find out what the server
 supports. You don't have to call it.
 

@@ -226,7 +226,7 @@ checksum = "51bede12c59497549a407dc41aa10e152fe75b09bcb2aefe6894bf824f88d613"
 
 [[package]]
 name = "ferroday-cage"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "aes",
  "aes-gcm",
