@@ -121,6 +121,11 @@ consumer upgrading can skip it.
   namespace instead. A `fcage --netstack` run of `/bin/true` takes 5 ms where it
   took 26. A sandbox that shares the caller's PID namespace, or that still runs
   as its stack stops, loses the interface as before.
+- `fcage --serve` replaces a socket at its path that nothing listens on, as an
+  `fcage` that was killed leaves behind, where it refused the path. A live socket
+  and anything else there are refused as before. The socket listens from its bind
+  on, so a client that connects before `serving` waits for the session where it
+  was refused.
 - The guide's "Installing dependencies" says that pnpm, Yarn and Bun have no
   profile, and why `install-npm.toml` does not stand in for one.
 

@@ -1,12 +1,20 @@
-//! The socket a session serves on, and the input whose end ends a session.
+//! The socket a flag has `fcage` serve on, a session's or the one that puts the
+//! network stack's requests to a program, and the input whose end ends a
+//! session.
 //!
-//! The server binds the socket with mode 0600 at the path `--serve` names,
+//! The server binds the socket with mode 0600 at the path the flag names,
 //! refusing a directory another user owns or its group or others can write,
 //! and a path that exists, and removes it once done, where the entry is still
 //! the one its bind made. A run that provisions checks the path before it
 //! starts and binds once the root filesystem is there. The bind and the
 //! removal go through the descriptor of the directory whose ownership was
 //! checked, so each acts on that directory whatever its path names by then.
+//!
+//! One thing at the path is not refused: a socket that nothing listens on, as
+//! an `fcage` that a signal killed leaves behind, which the bind replaces. So
+//! that no other `fcage` takes a socket for such a one before it listens, a
+//! bind and the listen after it hold a lock on the directory, and so does a
+//! replacement.
 //!
 //! A client checks no directory. It opens the one the path names and connects
 //! through that descriptor, so a path of any length is reached, and it holds
@@ -20,8 +28,9 @@ use std::os::fd::{AsRawFd as _, OwnedFd};
 use std::os::unix::ffi::OsStrExt as _;
 use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
-use rustix::fs::{Access, AtFlags, FileType, Mode, OFlags};
+use rustix::fs::{Access, AtFlags, FileType, FlockOperation, Mode, OFlags};
 use rustix::io::Errno;
 use rustix::net::{AddressFamily, SocketAddrUnix, SocketFlags, SocketType};
 
@@ -31,10 +40,20 @@ use crate::events::Fault;
 /// them.
 const BACKLOG: i32 = 64;
 
-/// Where a session's socket goes, checked: a directory that only the caller's
-/// user can write, held open, and a name in it that nothing holds.
+/// How long a bind waits for the lock on its socket's directory.
+///
+/// Another `fcage` holds it for a few system calls, so a longer wait is for
+/// another program's lock, which can last for good. The bind then goes ahead
+/// without it, and replaces nothing.
+const LOCK_PATIENCE: Duration = Duration::from_secs(1);
+
+/// Where a socket goes, checked: a directory that only the caller's user can
+/// write, held open, and a name in it that nothing holds but, at most, a socket
+/// nothing listens on.
 pub struct Place {
-    /// The path, as `--serve` named it.
+    /// The flag that names the socket, which a refusal names.
+    flag: &'static str,
+    /// The path, as the flag named it.
     path: PathBuf,
     /// The directory, opened once, so what is checked of it and what is done
     /// in it are the same directory's.
@@ -46,19 +65,20 @@ pub struct Place {
 }
 
 impl Place {
-    /// Checks `path` for a session's socket, creating nothing: refuses a
+    /// Checks `path` for the socket `flag` names, creating nothing: refuses a
     /// directory another user owns, or its group or others can write, or
-    /// `fcage` cannot, and a path that exists.
+    /// `fcage` cannot, and a path that exists, but for a socket nothing
+    /// listens on, which [`bind`](Self::bind) replaces.
     ///
     /// A run that provisions checks first and [binds](Self::bind) once the
-    /// root filesystem is there, after a check of its own. A path the session
-    /// cannot use then costs no bootstrap, and a run that ends while it
+    /// root filesystem is there, after a check of its own. A path the
+    /// server cannot use then costs no bootstrap, and a run that ends while it
     /// provisions, however it ends, has placed no socket to leave behind.
-    pub fn check(path: &Path) -> Result<Place, Fault> {
+    pub fn check(flag: &'static str, path: &Path) -> Result<Place, Fault> {
         let refused = |message: String| Fault::plain("fcage", message);
         let (parent, name) = place(path).ok_or_else(|| {
             refused(format!(
-                "--serve {}: the path names no socket; give the directory and the socket's \
+                "{flag} {}: the path names no socket; give the directory and the socket's \
                  name in it",
                 path.display()
             ))
@@ -77,9 +97,8 @@ impl Place {
         let user = rustix::process::geteuid().as_raw();
         if held.st_uid != user {
             return Err(refused(format!(
-                "--serve {}: {} belongs to uid {}, not to fcage's user, uid {user}; a session's \
-                 socket goes in a directory only its user can write, such as \
-                 $XDG_RUNTIME_DIR",
+                "{flag} {}: {} belongs to uid {}, not to fcage's user, uid {user}; the socket \
+                 goes in a directory only its user can write, such as $XDG_RUNTIME_DIR",
                 path.display(),
                 parent.display(),
                 held.st_uid,
@@ -87,8 +106,8 @@ impl Place {
         }
         if held.st_mode & 0o022 != 0 {
             return Err(refused(format!(
-                "--serve {}: {} is writable by its group or by others (mode {:o}); a session's \
-                 socket goes in a directory only its user can write, such as $XDG_RUNTIME_DIR",
+                "{flag} {}: {} is writable by its group or by others (mode {:o}); the socket \
+                 goes in a directory only its user can write, such as $XDG_RUNTIME_DIR",
                 path.display(),
                 parent.display(),
                 held.st_mode & 0o7777,
@@ -96,20 +115,14 @@ impl Place {
         }
         let address = address_in(&directory, &name).ok_or_else(|| {
             refused(format!(
-                "--serve {}: the socket's name is too long for a unix socket's address",
+                "{flag} {}: the socket's name is too long for a unix socket's address",
                 path.display()
             ))
         })?;
-        match rustix::fs::statat(&directory, &name, AtFlags::SYMLINK_NOFOLLOW) {
-            Ok(_) => return Err(exists(path)),
-            Err(Errno::NOENT) => {}
-            Err(errno) => {
-                return Err(Fault::doing(
-                    "fcage",
-                    format_args!("reading the status of {}", path.display()),
-                    &io::Error::from(errno),
-                ));
-            }
+        match occupant(&directory, &name) {
+            Ok(Occupant::Nothing | Occupant::DeadSocket) => {}
+            Ok(Occupant::Another) => return Err(exists(flag, path)),
+            Err(error) => return Err(unread(path, &error)),
         }
         // What a bind asks of the directory, which a read-only mount and a mode
         // that denies its owner write both refuse.
@@ -127,6 +140,7 @@ impl Place {
             )
         })?;
         Ok(Place {
+            flag,
             path: path.to_path_buf(),
             directory,
             name,
@@ -134,30 +148,48 @@ impl Place {
         })
     }
 
-    /// Binds the socket, mode 0600.
+    /// Binds the socket, mode 0600, and starts listening on it, replacing a
+    /// socket nothing listens on.
     ///
     /// Called while `fcage` holds one thread, since the mode comes from a
     /// process-wide umask set around the bind.
     pub fn bind(self) -> Result<Socket, Fault> {
         let Place {
+            flag,
             path,
             directory,
             name,
             address,
         } = self;
+        let failed =
+            |doing: std::fmt::Arguments<'_>, error: io::Error| Fault::doing("fcage", doing, &error);
         let socket = rustix::net::socket_with(
             AddressFamily::UNIX,
             SocketType::STREAM,
-            SocketFlags::CLOEXEC,
+            SocketFlags::CLOEXEC | SocketFlags::NONBLOCK,
             None,
         )
         .map_err(|errno| {
-            Fault::doing(
-                "fcage",
-                format_args!("creating the socket for --serve {}", path.display()),
-                &io::Error::from(errno),
+            failed(
+                format_args!("creating the socket for {flag} {}", path.display()),
+                errno.into(),
             )
         })?;
+        // Held until the socket listens, so another `fcage` that finds it
+        // there finds it live. Replacing needs the lock too: without it, what
+        // was found dead can be another's new socket by the time it is
+        // removed.
+        let locked = lock(&directory);
+        if locked.is_some()
+            && matches!(occupant(&directory, &name), Ok(Occupant::DeadSocket))
+            && let Err(errno) = rustix::fs::unlinkat(&directory, &name, AtFlags::empty())
+            && errno != Errno::NOENT
+        {
+            return Err(failed(
+                format_args!("replacing {}, which nothing serves", path.display()),
+                errno.into(),
+            ));
+        }
         // The bind creates the entry with the umask's permissions, so the
         // umask is narrowed to the owner around it, and the socket is 0600
         // from the moment it exists.
@@ -167,81 +199,160 @@ impl Place {
         let bound = rustix::net::bind(&socket, &address);
         rustix::process::umask(previous);
         bound.map_err(|errno| match errno {
-            Errno::ADDRINUSE => exists(&path),
-            errno => Fault::doing(
-                "fcage",
-                format_args!("binding {}", path.display()),
-                &io::Error::from(errno),
-            ),
+            Errno::ADDRINUSE => exists(flag, &path),
+            errno => failed(format_args!("binding {}", path.display()), errno.into()),
         })?;
-        let entry =
-            rustix::fs::statat(&directory, &name, AtFlags::SYMLINK_NOFOLLOW).map_err(|errno| {
-                Fault::doing(
-                    "fcage",
-                    format_args!("reading the status of {}", path.display()),
-                    &io::Error::from(errno),
-                )
-            })?;
-        Ok(Socket {
+        let entry = rustix::fs::statat(&directory, &name, AtFlags::SYMLINK_NOFOLLOW)
+            .map_err(|errno| unread(&path, &errno.into()))?;
+        // Made before the listen, so a listen that fails leaves no entry.
+        let bound = Socket {
             path,
             directory,
             name,
-            socket: Some(socket),
+            listener: Some(UnixListener::from(socket)),
             made: (entry.st_dev, entry.st_ino),
-        })
+        };
+        if let Some(listener) = &bound.listener {
+            rustix::net::listen(listener, BACKLOG).map_err(|errno| {
+                failed(
+                    format_args!("listening on {}", bound.path.display()),
+                    errno.into(),
+                )
+            })?;
+        }
+        Ok(bound)
     }
 }
 
-/// The refusal of a `--serve` path that something holds already.
-fn exists(path: &Path) -> Fault {
+/// What holds a socket's name in its directory.
+enum Occupant {
+    /// Nothing does.
+    Nothing,
+    /// A socket that nothing listens on: what is left of one whose server was
+    /// killed.
+    DeadSocket,
+    /// Anything else: a live socket, a file, a directory, a symbolic link.
+    Another,
+}
+
+/// What holds `name` in `directory`. A socket is asked by connecting to it,
+/// which its server sees as a connection that ends at once.
+fn occupant(directory: &OwnedFd, name: &OsStr) -> io::Result<Occupant> {
+    let entry = match rustix::fs::statat(directory, name, AtFlags::SYMLINK_NOFOLLOW) {
+        Ok(entry) => entry,
+        Err(Errno::NOENT) => return Ok(Occupant::Nothing),
+        Err(errno) => return Err(errno.into()),
+    };
+    if FileType::from_raw_mode(entry.st_mode) != FileType::Socket {
+        return Ok(Occupant::Another);
+    }
+    // Every other answer, a socket that cannot be opened or asked included,
+    // is of one that may be live.
+    let refused = socket_in(directory, name).is_ok_and(|(_entry, address)| {
+        rustix::net::socket_with(
+            AddressFamily::UNIX,
+            SocketType::STREAM,
+            SocketFlags::CLOEXEC | SocketFlags::NONBLOCK,
+            None,
+        )
+        .is_ok_and(|probe| rustix::net::connect(&probe, &address) == Err(Errno::CONNREFUSED))
+    });
+    Ok(match refused {
+        true => Occupant::DeadSocket,
+        false => Occupant::Another,
+    })
+}
+
+/// Takes the lock on `directory` that every `fcage` binds a socket in it under,
+/// and releases with the descriptor returned.
+///
+/// `None` where the directory takes no lock, one its owner cannot read or one
+/// on a filesystem that locks only what is open for writing, and where another
+/// program holds the lock past [`LOCK_PATIENCE`]. Every `fcage` then goes
+/// without, and none replaces a socket.
+///
+/// A second answer to the library's `provision::staging::lock_exclusive`, which
+/// makes a lock file and keeps it. This locks the directory itself, so nothing
+/// is left beside the socket, and has no file whose name must be checked again.
+fn lock(directory: &OwnedFd) -> Option<OwnedFd> {
+    // A descriptor of its own, since the one held is a path's, which takes no
+    // lock.
+    let opened = rustix::fs::openat(
+        directory,
+        ".",
+        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
+        Mode::empty(),
+    )
+    .ok()?;
+    let deadline = Instant::now().checked_add(LOCK_PATIENCE);
+    loop {
+        #[expect(clippy::disallowed_methods)]
+        let tried = rustix::fs::flock(&opened, FlockOperation::NonBlockingLockExclusive);
+        match tried {
+            Ok(()) => return Some(opened),
+            Err(Errno::INTR) => {}
+            Err(Errno::WOULDBLOCK) if deadline.is_some_and(|at| Instant::now() < at) => {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            Err(_) => return None,
+        }
+    }
+}
+
+/// The refusal of a `flag` path that something holds already.
+fn exists(flag: &str, path: &Path) -> Fault {
     Fault::plain(
         "fcage",
         format!(
-            "--serve {}: the path exists; remove it, or name another",
+            "{flag} {}: the path exists; remove it, or name another",
             path.display()
         ),
     )
 }
 
-/// The socket a session serves on, bound at the path `--serve` names, in a
-/// directory that only the caller's user can write.
+/// The failure to read what is at `path`.
+fn unread(path: &Path, error: &io::Error) -> Fault {
+    Fault::doing(
+        "fcage",
+        format_args!("reading the status of {}", path.display()),
+        error,
+    )
+}
+
+/// A socket `fcage` serves on, bound and listening at the path its flag names,
+/// in a directory that only the caller's user can write.
+///
+/// A client that connects before the server takes connections waits for it,
+/// and one the server never takes finds its connection closed.
 ///
 /// Dropping it removes the socket from the directory, where the entry is still
 /// the one this bind made.
 pub struct Socket {
-    /// The path, as `--serve` named it.
+    /// The path, as the flag named it.
     path: PathBuf,
     /// The directory holding it, opened once: the bind and the removal go
     /// through it, so both act on the directory whose ownership was checked.
     directory: OwnedFd,
     /// The socket's name in the directory.
     name: OsString,
-    /// The bound socket, until [`listen`](Self::listen) makes it the
-    /// session's listener.
-    socket: Option<OwnedFd>,
+    /// The listener, until [`take_listener`](Self::take_listener) hands it to
+    /// the server.
+    listener: Option<UnixListener>,
     /// The device and inode of the entry the bind made.
     made: (u64, u64),
 }
 
 impl Socket {
-    /// The path, as `--serve` named it.
+    /// The path, as the flag named it.
     pub fn path(&self) -> &Path {
         &self.path
     }
 
-    /// Starts listening, and hands the session the listener, which it takes
-    /// connections from without waiting. A client that connects before this is
-    /// refused rather than left waiting, and so is one after the listener has
-    /// closed: the listener is the bound socket's one descriptor.
-    pub fn listen(&mut self) -> io::Result<UnixListener> {
-        let socket = self
-            .socket
-            .take()
-            .ok_or_else(|| io::Error::other("the session's socket listens already"))?;
-        rustix::net::listen(&socket, BACKLOG)?;
-        let listener = UnixListener::from(socket);
-        listener.set_nonblocking(true)?;
-        Ok(listener)
+    /// The listener, for the server to take connections from without waiting:
+    /// `Some` the first time. It is the socket's one descriptor, so a client
+    /// that connects once the server has closed it is refused.
+    pub fn take_listener(&mut self) -> Option<UnixListener> {
+        self.listener.take()
     }
 }
 

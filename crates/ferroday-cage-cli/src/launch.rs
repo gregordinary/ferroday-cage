@@ -204,7 +204,7 @@ impl Serving {
                 })
             })
             .transpose()?;
-        session::Place::check(&path).map_err(|fault| fail(Diagnostic(fault)))?;
+        session::Place::check("--serve", &path).map_err(|fault| fail(Diagnostic(fault)))?;
         Ok(Serving { path, until_closed })
     }
 }
@@ -560,7 +560,7 @@ impl Launch<CageBuilder> {
     /// what a launch attaches, and serves further commands in it on the socket
     /// until the session ends: `--serve`.
     ///
-    /// Says `serving` once the socket listens, which is the session's
+    /// Says `serving` once the sandbox stands, which is the session's
     /// readiness, and `ended` last, once the sandbox has ended and the socket
     /// is gone. A session that ended as asked exits 0, and one whose sandbox
     /// ended on its own exits as its init did.
@@ -580,10 +580,11 @@ impl Launch<CageBuilder> {
             Ok(signals) => signals,
             Err(error) => return fail(error),
         };
-        let mut socket = match session::Place::check(&path).and_then(session::Place::bind) {
-            Ok(socket) => socket,
-            Err(fault) => return fail(Diagnostic(fault)),
-        };
+        let mut socket =
+            match session::Place::check("--serve", &path).and_then(session::Place::bind) {
+                Ok(socket) => socket,
+                Err(fault) => return fail(Diagnostic(fault)),
+            };
         let path_lookup = builder.get_path_lookup();
         let pending = match start(builder, Cage::start_pending) {
             Ok(pending) => pending,
@@ -593,21 +594,11 @@ impl Launch<CageBuilder> {
             Ok(released) => released,
             Err(failure) => return failure.report(),
         };
-        let listener = match socket.listen() {
-            Ok(listener) => listener,
-            Err(error) => {
-                let _ = sandbox.kill();
-                let _ = sandbox.wait();
-                beside.abandon();
-                return fail(Diagnostic(Fault::doing(
-                    "fcage",
-                    format_args!("listening on {}", socket.path().display()),
-                    &error,
-                )));
-            }
-        };
-        // Said once the socket listens: a program waiting for this connects
-        // and is served. A reader that has gone is told nothing more, so the
+        let listener = socket
+            .take_listener()
+            .expect("a socket just bound holds its listener");
+        // Said once the session is about to serve: a program waiting for this
+        // connects and is served. A reader that has gone is told nothing more, so the
         // session ends before it serves anyone.
         if output::say_event(&Event::serving(socket.path(), sandbox.pid())).is_err() {
             drop(listener);

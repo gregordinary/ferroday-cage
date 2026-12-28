@@ -723,7 +723,7 @@ subjects, so search all of them before concluding that a question is not asked.
 | Stage a layer into an overlay upper, removing the upper on failure only where this call created it | `provision::layer::Staging` |
 | Create the top directory of a tree the library builds on the host, holding no list a default above it would give, or say what holds its name | `provision::staging::create_tree_top`, which a publication's staging tree, a layered build's upper and a launch's overlay layers are all made by, and whose `Occupant` says whether a directory already there is one to adopt |
 | Remove a tree a sandbox wrote, however deep | `provision::remove_tree`, which `provision::Remove` reaches from outside the crate, over the walk in `mechanism::delete_tree` |
-| Take a lock file | `provision::staging::lock_exclusive`, or `provision::staging::lock_exclusive_unless` where the wait for it can be called off |
+| Take a lock file | `provision::staging::lock_exclusive`, or `provision::staging::lock_exclusive_unless` where the wait for it can be called off. The CLI's `session::Place` locks the directory it binds a socket in instead, which leaves no file there |
 | What hidden name does a directory kept beside a path take? | `path::hidden_sibling_name`, `.<name>.<role>`: a publication's `provision::staging::staging_path`, a removal's `staging::removing_path`, and an overlay's `mechanism::overlay_work_name` |
 | Write a file beside its destination and publish it by rename | `provision::Staged`, or `provision::durable::write_atomically` for bytes in hand |
 | Hold what an untrusted producer writes to a ceiling | `provision::LimitedWriter` |
@@ -1031,6 +1031,7 @@ report name a package and its version bare.
 | The question | The answer |
 | --- | --- |
 | Reach a unix socket by its path, however long | the CLI's `session::place`, the directory a path names the socket in, and `session::open_directory`. `fcage --serve` binds at `session::socket::address_in`, the name through that directory's descriptor. A connect goes through `session::socket_in`. It opens the entry at the name without following a link, refuses anything but a socket, and answers the address of that entry's own descriptor. `fcage --exec` reaches a session through it, and `--forward-loopback` a unix target, in the directory the forward held from the run's start |
+| Place a socket `fcage` serves on, where a flag names it | the CLI's `session::Place`, whose `check` refuses a path before anything starts and whose `bind` replaces only a socket nothing listens on |
 | Take the clients of a socket `fcage` serves, each only from `fcage`'s own user namespace and only so many at once, and read and write one within bounds | the CLI's `session::Door`, whose `accept` hands over each connection it takes as a `session::Client`. `fcage --serve` takes its clients through it. The caller polls both beside whatever else it waits on, from one thread |
 | Hand the run's writer a failure `fcage` goes on past, from a thread that must not wait on standard error | the CLI's `output::Reporter::report_failure` |
 | Read a document `fcage`'s command line names, whole and bounded: a profile, a plan, a key | the CLI's `input::read_document` |

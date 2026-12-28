@@ -346,9 +346,9 @@ The server writes what concerns the sandbox as a whole on its own stream, or
 as lines on standard error where it has none. What concerns one `exec` goes to
 that exec's connection.
 
-After `hello`, the server writes `serving` once the socket listens. That is
-the session's readiness: a client that connects earlier is refused. Its
-`socket` is the path as `--serve` named it, a byte string, and its `pid` is the
+After `hello`, the server writes `serving` once the sandbox is up. That is the
+session's readiness. A client that connects earlier waits until then, and one
+whose session never starts finds its connection closed. Its `socket` is the path as `--serve` named it, a byte string, and its `pid` is the
 host's process id of the sandbox's init.
 
 While it serves, the server writes the `network`, `published` and `dropped`
@@ -402,15 +402,16 @@ The caller names the socket's path, and `fcage` holds the path to four rules:
 
 - The directory belongs to the user `fcage` runs as, and neither its group nor
   others can write it. `$XDG_RUNTIME_DIR` is such a directory.
-- Nothing exists at the path. `fcage` replaces no file and no stale socket.
+- Nothing exists at the path, but for a socket that nothing listens on, which
+  an `fcage` that was killed leaves behind. `fcage` replaces such a socket. It
+  refuses a live one, and anything else.
 - The socket's mode is 0600 from the moment it exists.
 - `fcage` removes the socket once the session is done.
 
 `fcage` checks the path before it provisions or starts anything, so a path it
 refuses costs nothing. The refusal is a failure with exit code 125. It creates
 the socket once the root filesystem is there. A run that a signal ends while it
-provisions therefore leaves no socket behind. The socket listens only once the
-sandbox is up, which `serving` reports.
+provisions therefore leaves no socket behind.
 
 `fcage` binds through a descriptor of the directory. A path longer than the
 108 bytes a unix socket's address holds therefore works. A client reaches such

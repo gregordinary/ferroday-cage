@@ -1375,6 +1375,56 @@ fn descriptors_inside_a_message_close_the_connection() {
     assert_eq!(client.next(), None, "the connection is closed");
 }
 
+/// A socket whose server was killed stops no later session at its path, and one
+/// whose server lives does, and goes on serving.
+#[test]
+fn a_dead_socket_is_replaced_and_a_live_one_is_refused() {
+    let Some(mut server) = Server::start("fcage-session-dead", &[]) else {
+        return;
+    };
+    let serve = || {
+        let mut command = Command::new(fcage_path());
+        command
+            .args(["--host-rootfs", "--serve"])
+            .arg(&server.socket)
+            .args(["--serve-until-closed", "/dev/null"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        common::run_bounded(&mut command, PATIENCE)
+    };
+    let refused = serve();
+    let stderr = String::from_utf8_lossy(&refused.stderr);
+    assert_eq!(refused.status.code(), Some(125), "{stderr}");
+    assert!(stderr.contains("the path exists"), "{stderr}");
+    let (_, hello) = server.connect().call(&json!({"id": 1, "method": "hello"}));
+    assert_eq!(hello["result"]["protocol"], 1, "{hello}");
+
+    let mut child = server.child.take().expect("the server runs");
+    child.kill().expect("the server is killed");
+    child.wait().expect("the server is reaped");
+    assert!(server.socket.exists(), "a killed server removes nothing");
+
+    // A replacement is made under a lock on the directory. While another
+    // program holds it nothing is replaced, and one that lets go of it in time
+    // is waited for.
+    let lock = File::open(server.socket.parent().expect("a directory")).expect("it opens");
+    lock.lock().expect("the directory is locked");
+    let refused = serve();
+    let stderr = String::from_utf8_lossy(&refused.stderr);
+    assert_eq!(refused.status.code(), Some(125), "{stderr}");
+    assert!(stderr.contains("the path exists"), "{stderr}");
+    let releasing = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(300));
+        drop(lock);
+    });
+    let replaced = serve();
+    releasing.join().expect("the lock is released");
+    let stderr = String::from_utf8_lossy(&replaced.stderr);
+    assert_eq!(replaced.status.code(), Some(0), "{stderr}");
+    assert!(!server.socket.exists(), "the session removes its own");
+}
+
 #[test]
 fn an_unsafe_directory_and_an_existing_path_are_refused() {
     let directory = socket_directory("fcage-session-placement");
