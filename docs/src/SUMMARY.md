@@ -18,6 +18,7 @@
 - [Hardening](hardening.md)
 - [The restriction fallback](restriction-fallback.md)
 - [Userspace networking](userspace-networking.md)
+- [Asking before a refusal](asking-before-a-refusal.md)
 - [Driving fcage from a program](driving-fcage-from-a-program.md)
 - [Confining an agent's tool commands](agent-tools.md)
 - [Installing dependencies](installing-dependencies.md)

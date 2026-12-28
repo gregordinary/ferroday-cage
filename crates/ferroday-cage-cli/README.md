@@ -160,7 +160,10 @@ profile's `[netstack]` table to review.
 `--netstack-ask SOCKET` has the stack ask before it refuses a destination that no rule
 matches. A program outside the sandbox connects to `SOCKET`, and allows the destination or
 refuses it for the rest of the run. At its end the run prints the rules that were allowed.
-`fcage --approve SOCKET`, in a terminal of its own, puts each request to a person.
+`fcage --approve SOCKET`, in a terminal of its own, puts each request to a person. The
+guide's chapter [Asking before a
+refusal](https://gregordinary.github.io/ferroday-cage/asking-before-a-refusal.html) sets out
+what is asked about and who can answer.
 
 Instead of a stack, `--forward-loopback PORT TARGET` gives the command one way out. The
 command connects to `PORT` on its loopback, and `fcage` carries each connection to a unix

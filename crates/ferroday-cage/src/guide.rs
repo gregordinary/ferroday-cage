@@ -35,6 +35,7 @@ chapters! {
     "agent-tools.md" => agent_tools,
     "alpine.md" => alpine,
     "apparmor-profile.md" => apparmor_profile,
+    "asking-before-a-refusal.md" => asking_before_a_refusal,
     "building-a-debian-package.md" => building_a_debian_package,
     "building-an-orchestrator.md" => building_an_orchestrator,
     "cross-architecture.md" => cross_architecture,

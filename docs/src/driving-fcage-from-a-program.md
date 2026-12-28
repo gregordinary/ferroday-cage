@@ -2,15 +2,17 @@
 
 `fcage` is the library at a shell prompt, and a program can drive it as a person
 does. A program in any language then confines commands without a binding to the
-library. Three parts of `fcage` are there for such a program:
+library. Four parts of `fcage` are there for such a program:
 
 - An [event stream](#the-event-stream), which carries what `fcage` says of its
   own as JSON, apart from the command's output
 - A [profile and the listings in JSON](#json-profiles-and-listings)
 - A [session](#a-session), which keeps one sandbox and runs many commands in
   it, each asked for over a unix socket
+- [Requests](#answering-a-runs-requests) that a run makes before it refuses a
+  destination, for the program to answer over a unix socket
 
-The stream and the session share one vocabulary of events. [A client in
+The stream and both sockets share one vocabulary of events. [A client in
 Python](#a-client-in-python) speaks the session's protocol whole, and [`fcage
 --exec`](#fcage---exec) is the session's client at a shell prompt.
 
@@ -95,6 +97,10 @@ unused bits of the last group zero.
 | [`failed`](#failed) | For a failure that decides the exit status of `fcage` | See its section |
 | [`serving`](#the-servers-events) | Once a session's server listens | `socket`, `pid`, `text` |
 | [`ended`](#the-servers-events) | Once a session has ended, by its server | `reason`, `signal`, `code`, `shell-code`, `text` |
+| [`asking`](#asking-asked-answered-and-granted) | Once the socket `--netstack-ask` names takes clients | `socket`, `text` |
+| [`asked`](#asking-asked-answered-and-granted) | For each request about a destination | See its section |
+| [`answered`](#asking-asked-answered-and-granted) | Once a request is answered, or its time runs out | See its section |
+| [`granted`](#asking-asked-answered-and-granted) | At the end of a run whose answers allowed anything | `rules`, `text` |
 
 A `started` event's `pid` is the host's process id of the process the launch's
 handle holds. That is the sandbox's init where the sandbox has a PID namespace,
@@ -121,9 +127,9 @@ is the bytes as the command wrote them, which need not end a line.
 ### `network`
 
 Under destination rules, `--netstack-allow` or `--netstack-deny`, a run writes
-each refusal of the stack's. `--netstack-log` writes every report, and
-`--netstack-report-servers` with it has the stack report the server each flow
-asks for.
+each refusal of the stack's, and so does one with `--netstack-ask`.
+`--netstack-log` writes every report, and `--netstack-report-servers` with it has
+the stack report the server each flow asks for.
 [Reports](userspace-networking.md#reports) sets out what the stack reports and
 why.
 
@@ -135,9 +141,9 @@ why.
 | `destination` | The destination's address and port, for a flow |
 | `name` | The name a flow's destination was resolved from, or the name a question asks about |
 | `record-type` | A question's record type, by the number DNS gives it |
-| `admission` | Why the stack carried a flow or relayed a question: `default`, `allowed` or `host-loopback` |
+| `admission` | Why the stack carried a flow or relayed a question: `default`, `allowed`, `granted` or `host-loopback` |
 | `refusal` | Why the stack refused a flow or a question |
-| `rule` | The destination rule that decided, as a rule is written |
+| `rule` | The destination rule that decided, as a rule is written. For the admission `granted` and the refusals `declined` and `server-name-declined`, it is one the run's answers allowed or refused |
 | `cloud` | The cloud whose instance services a refused address belongs to |
 | `server-name` | The server a flow asks for, or was refused for |
 | `server-resolved` | Whether the server a flow asks for is at the flow's address: a name the stack resolved to it, or the address itself |
@@ -151,6 +157,50 @@ An event carries the members its report has. A `refusal` is the library's
 ```json
 {"event":"network","report":"question-refused","guest":"10.0.2.15:35209","name":"example.net","record-type":1,"refusal":"not-allowed","text":"fcage: the network stack refused the A question for example.net from 10.0.2.15:35209: no allow rule admits it"}
 ```
+
+A run that [asks](#answering-a-runs-requests) has four refusals of its own:
+
+- `declined`: an answer refused the destination.
+- `server-name-declined`: the flow asks for a server whose name an answer refused.
+- `unanswered`: no answer came in time.
+- `too-many-asked`: too much else waited for an answer.
+
+### `asking`, `asked`, `answered` and `granted`
+
+A run with `--netstack-ask` writes what it asks and what came of it, whether or
+not a client is connected:
+
+```json
+{"event":"asking","socket":"/run/user/1000/ask.sock","text":"fcage: asking on /run/user/1000/ask.sock before a destination is refused"}
+{"event":"started","pid":41904}
+{"event":"asked","id":"ask-1","name":"example.com","rule":"example.com","expires-in":120,"text":"fcage: ask-1: the sandbox asks for example.com; allowing it adds the rule example.com"}
+{"event":"answered","id":"ask-1","rule":"example.com","outcome":"allowed","pid":41877,"text":"fcage: ask-1: example.com is allowed by process 41877"}
+{"event":"granted","rules":["example.com"],"text":"fcage: allowed while it ran, for a profile's [netstack] table to keep: allow = [\"example.com\"]"}
+```
+
+`asking` comes before `started`, or before a session's `serving`. Its `socket` is
+the path as `--netstack-ask` named it, a byte string.
+
+An `asked` event has the request's `id` and the [members a client is
+sent](#the-request). An `answered` event says what became of it:
+
+| Member | Value |
+| --- | --- |
+| `id` | The request's, from its `asked` event |
+| `rule` | The rule it was about, as a rule is written |
+| `outcome` | `allowed`, `refused` or `unanswered` |
+| `pid` | The host's process id of the client that answered, where its connection names one |
+| `text` | The line standard error carries |
+
+The `pid` is of the process that connected. One that handed its connection on is
+still the one named, so the member is a record and proves nothing.
+
+A request answered after its time has two `answered` events: `unanswered`, and
+then what the answer was. One still open as the run ends is `unanswered`.
+
+`granted` lists each rule allowed, once, as a profile's `[netstack]` table spells
+it. A run that allowed none writes no such event, and neither does one that a
+signal ends.
 
 ### `seccomp`
 
@@ -660,6 +710,138 @@ launch:
 The figures are medians of 300 runs of a release build on a 16-core x86_64
 host, with every stream on `/dev/null`. Passing three descriptors adds nothing
 measurable to a request.
+
+## Answering a run's requests
+
+A run with `--netstack-ask SOCKET` [asks before its network stack refuses a
+destination](asking-before-a-refusal.md) that no rule matches. A program answers
+over the socket. [`fcage --approve`](asking-before-a-refusal.md#at-a-terminal) is
+the client for a person.
+
+`SOCKET` is held to [the rules of a session's socket](#the-socket), and its clients
+to [the same check](#who-can-use-a-session). A session that asks has two sockets,
+and `fcage` refuses one path for both. A program that answers for a sandbox then
+need not be one that runs commands in it.
+
+`--netstack-ask` needs `--netstack`. It is refused beside `--print-resolved`, which
+starts nothing, and beside `--netstack-learn`, whose run is held to no allow rule.
+`--netstack-ask-timeout SECONDS` changes how long a request waits, which is 120
+seconds.
+
+The socket takes clients from before the command starts until the run ends, and a
+client connects at any time between. The messages are [a session's](#the-protocol),
+with one addition. The server sends its clients a request too, and they respond to
+it as it responds to them:
+
+```json
+{"id":1,"method":"watch"}
+{"id":1,"result":{}}
+{"id":"ask-1","method":"allow-destination","params":{"expires-in":120,"name":"example.com","rule":"example.com","text":"fcage: ask-1: the sandbox asks for example.com; allowing it adds the rule example.com"}}
+{"id":"ask-1","result":{"allow":true}}
+{"event":"answered","id":"ask-1","rule":"example.com","outcome":"allowed","pid":41877,"text":"fcage: ask-1: example.com is allowed by process 41877"}
+```
+
+A client sends the first and the fourth of these. It has two methods, neither of
+which takes `params`:
+
+- `hello` answers as [a session's](#hello) does.
+- `watch` answers `{}`. From then on the client is sent each request, beginning
+  with those still in their time.
+
+### The request
+
+The `params` of an `allow-destination` request say what the sandbox attempted:
+
+| Member | Value |
+| --- | --- |
+| `rule` | The rule an answer allows or refuses, as a rule is written |
+| `name` | The name to be resolved. For a flow, the name its destination was resolved from, where there is one |
+| `transport` | `tcp` or `udp`, for a flow |
+| `destination` | The destination's address and port, for a flow |
+| `local` | Whether a flow's destination is a [local address](asking-before-a-refusal.md#what-is-asked-about). A name has not been resolved, so its request leaves this out |
+| `expires-in` | The whole seconds left to answer in |
+| `text` | The line standard error carries |
+
+A client ignores the members it does not know, as in an event.
+
+### The answer
+
+A client answers with the request's `id` and `{"allow": true}` or `{"allow":
+false}`. It allows or refuses the request's `rule` for the rest of the run, and [no
+other](asking-before-a-refusal.md#who-can-answer).
+
+The first answer counts. Every client that watches is then sent the `answered`
+event, the one that answered included. The stack has the answer before anyone is
+told of it, so an attempt made on that news is decided by it.
+
+Where nobody answers in time, the event's `outcome` is `unanswered`. The request
+can still be answered, for the sandbox's next attempt. That holds until the sandbox
+asks for the same rule again, which is a new request, or until 32 others have run
+out. A client that connects later is not sent such a request.
+
+### What is refused
+
+An answer the server refuses leaves the request open. The error comes under the
+`id` that was answered, with one of these codes or one of [a session's](#errors):
+
+| Code | The message was refused because |
+| --- | --- |
+| `invalid-result` | The result is not `{"allow": true}` or `{"allow": false}`. One that states a `rule` or any other member is refused, and so is a response with an `error` |
+| `no-such-request` | No request of that `id` can be answered. Another client has usually answered it first |
+| `invalid-request` | The client answered before it sent `watch`, or the message has a member that a response does not have |
+| `busy` | The client watches already |
+
+The socket serves at most 16 clients at once. A message and what the server holds
+for a client that does not read have [a session's bounds](#bounds).
+
+### An answering program in Python
+
+This program allows the names in one domain and refuses the rest:
+
+```python
+"""Answers an fcage --netstack-ask run: allows the names in one domain."""
+
+import json
+import socket
+import sys
+
+
+def allows(asked, domain):
+    """Whether the sandbox may have what it asked for, a request's params."""
+    if "destination" in asked:
+        return False
+    return asked["name"] == domain or asked["name"].endswith("." + domain)
+
+
+def answer(path, domain):
+    """Answers each request of the run at path until the run ends."""
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as run:
+        run.connect(path)
+        run.sendall(b'{"id": 1, "method": "watch"}\n')
+        for received in run.makefile("rb"):
+            message = json.loads(received)
+            if message.get("method") == "allow-destination":
+                result = {"allow": allows(message["params"], domain)}
+                response = json.dumps({"id": message["id"], "result": result})
+                run.sendall(response.encode() + b"\n")
+            elif "error" in message:
+                print(message["error"]["text"], file=sys.stderr)
+            elif "text" in message:
+                print(message["text"])
+
+
+if __name__ == "__main__":
+    answer(sys.argv[1], sys.argv[2])
+```
+
+```sh
+python3 answer.py "$XDG_RUNTIME_DIR/ask.sock" example.com
+```
+
+It refuses every request about a flow. A connection to an allowed name goes without
+a request, so such a request is about a bare address, a local one, or a datagram.
+
+`fcage`'s own test suite runs this listing as printed too.
 
 ## A client in Python
 

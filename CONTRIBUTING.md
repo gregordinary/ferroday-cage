@@ -513,10 +513,10 @@ above. A block that no longer builds fails there. A new chapter is added to that
 module as well as to `docs/src/SUMMARY.md`. A test beside it holds the list to
 what the guide publishes.
 
-The guide's one Python listing is the session client in
-`docs/src/driving-fcage-from-a-program.md`. `fcage`'s session tests run it as
-the chapter prints it, so a change to the listing or to the protocol fails
-there. They need a `python3` of 3.9 or later on the host.
+The guide's two Python listings are in `docs/src/driving-fcage-from-a-program.md`:
+a program that answers a run's requests, and the session client. `fcage`'s ask
+and session tests run each as the chapter prints it, so a change to a listing or
+to the protocol fails there. They need a `python3` of 3.9 or later on the host.
 
 ## Releasing
 

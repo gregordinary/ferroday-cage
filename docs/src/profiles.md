@@ -603,7 +603,9 @@ with the result:
 - A `[netstack]` table configures the [native network
   stack](userspace-networking.md#the-native-stack) that `--netstack` attaches,
   in the stack's own format, which [`NetStackBuilder`] reads. Without
-  `--netstack` the table is unused, and `fcage` says so on standard error.
+  `--netstack` the table is unused, and `fcage` says so on standard error. The
+  table cannot have the stack [ask before it
+  refuses](asking-before-a-refusal.md), which is the command line's to turn on.
   `--netstack-allow`, `--netstack-deny`, `--netstack-host-port` and
   `--netstack-publish` extend its lists, and the other `--netstack-*` flags
   replace its settings. `--netstack-learn` [sets its allow rules

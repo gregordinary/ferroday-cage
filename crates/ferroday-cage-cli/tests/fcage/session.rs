@@ -2369,29 +2369,32 @@ fn a_client_passes_nothing_to_another_users_server() {
 // The guide's client
 // ---------------------------------------------------------------------------
 
-/// The guide's chapter for a program that drives `fcage`, which prints a
-/// client of the protocol in Python.
+/// The guide's chapter for a program that drives `fcage`, which prints two
+/// programs in Python: one that answers a run's requests, and a client of a
+/// session's.
 const CHAPTER: &str = include_str!("../../../../docs/src/driving-fcage-from-a-program.md");
 
-/// The client as the chapter prints it: its one Python listing.
-fn guide_client() -> &'static str {
-    let mut listings = CHAPTER.split("\n```python\n").skip(1);
-    let listing = listings
-        .next()
-        .expect("the chapter prints a client in Python");
-    assert!(
-        listings.next().is_none(),
-        "the chapter prints one Python listing, its client"
-    );
-    let (client, _) = listing
-        .split_once("\n```\n")
-        .expect("the listing has an end");
-    client
+/// The chapter's Python listings as it prints them: the program that answers a
+/// run's requests, which the ask tests run, and the session's client.
+pub(super) fn guide_listings() -> [&'static str; 2] {
+    let listings: Vec<&str> = CHAPTER
+        .split("\n```python\n")
+        .skip(1)
+        .map(|listing| {
+            let (listing, _) = listing
+                .split_once("\n```\n")
+                .expect("the listing has an end");
+            listing
+        })
+        .collect();
+    listings
+        .try_into()
+        .expect("the chapter prints two Python listings")
 }
 
 /// Whether the host has a `python3` that runs the client, which attaches its
 /// descriptors with `socket.send_fds`, Python 3.9's.
-fn python_runs_the_client() -> bool {
+pub(super) fn python_runs_the_client() -> bool {
     Command::new("python3")
         .args([
             "-c",
@@ -2433,7 +2436,8 @@ fn the_guides_python_client_runs_commands_in_a_session() {
         return;
     };
     let directory = server.socket.parent().expect("a directory");
-    std::fs::write(directory.join("client.py"), guide_client()).expect("the client is written");
+    let [_, client] = guide_listings();
+    std::fs::write(directory.join("client.py"), client).expect("the client is written");
     // Run in the socket's directory, naming the socket alone: the scratch path
     // can be longer than a socket's address holds.
     let run = |command: &[&OsStr]| {

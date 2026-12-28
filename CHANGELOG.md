@@ -119,6 +119,9 @@ consumer upgrading can skip it.
   time runs out stays shown, since an answer still counts for the next attempt.
 - `host::peer_pid` answers the pid of the process at the other end of a unix
   socket, for a record of who asked for something.
+- The guide's "Asking before a refusal" sets out what the network stack asks about,
+  what an answer does and who can give one. "Driving fcage from a program" gives the
+  protocol, with a program in Python that answers a run.
 
 ### Changed
 

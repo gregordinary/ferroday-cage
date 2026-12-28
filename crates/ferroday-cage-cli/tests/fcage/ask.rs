@@ -1,5 +1,5 @@
 //! Integration tests for `fcage --netstack-ask`: what a program that answers
-//! the network stack's requests is sent, what its answers do, and who may give
+//! the network stack's requests is sent, what its answers do, and who can give
 //! one.
 //!
 //! Each test runs `fcage` on the fixture's root with its events on its standard
@@ -19,7 +19,8 @@ use serde_json::{Value, json};
 use crate::common::dns::{KNOWN_NAME, Resolver};
 use crate::common::{self, fcage_path, kinds};
 use crate::session::{
-    Client, PATIENCE, Run, Server, answer_inside_a_sandbox, socket_directory, spawn,
+    Client, PATIENCE, Run, Server, answer_inside_a_sandbox, guide_listings, python_runs_the_client,
+    socket_directory, spawn,
 };
 
 /// Looks up the name the stand-in resolver knows.
@@ -513,6 +514,63 @@ fn a_session_asks_on_a_socket_of_its_own() {
         "{events:?}"
     );
     assert!(!socket.exists(), "the session removes both sockets");
+}
+
+/// The answering program the guide prints, run as it is printed: it allows a
+/// name in its domain, refuses one outside it and a flow, and ends with the run.
+#[test]
+fn the_guides_python_program_answers_a_run() {
+    if !common::require::USERNS.holds(
+        python_runs_the_client(),
+        "the host has no python3 with socket.send_fds, Python 3.9's, to run the guide's program",
+    ) {
+        return;
+    }
+    let script = format!(
+        "while ! [ -e /mnt/go ]; do sleep 0.05; done; {LOOK_UP} || exit 8; \
+         /usr/bin/getent hosts example.net && exit 9; \
+         /usr/bin/nc -w 5 10.9.8.7 81 < /dev/null && exit 10; true"
+    );
+    let Some(asker) = Asker::start("fcage-ask-guide", &[], &script) else {
+        return;
+    };
+    let [program, _] = guide_listings();
+    std::fs::write(asker.directory.join("answer.py"), program).expect("the program is written");
+    let (_, domain) = KNOWN_NAME.split_once('.').expect("a name in a domain");
+    // In the socket's directory, whose path can be longer than a socket's
+    // address holds.
+    let program = common::spawn_grouped(
+        Command::new("python3")
+            .args(["answer.py", "ask.sock", domain])
+            .current_dir(&asker.directory)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped()),
+    );
+    std::fs::write(asker.directory.join("go"), b"").expect("the command goes on");
+    let (status, stderr, events) = asker.run.finish();
+    assert!(status.success(), "{stderr}");
+    let answered: Vec<(&str, &str)> = events
+        .iter()
+        .filter(|event| event["event"] == "answered")
+        .map(|event| {
+            let member = |name: &str| event[name].as_str().expect("a string");
+            (member("rule"), member("outcome"))
+        })
+        .collect();
+    assert_eq!(
+        answered,
+        [
+            (KNOWN_NAME, "allowed"),
+            ("example.net", "refused"),
+            ("tcp:10.9.8.7:81", "refused"),
+        ]
+    );
+    let output = common::finish_bounded(program, PATIENCE);
+    assert!(output.status.success(), "{output:?}");
+    let said = String::from_utf8_lossy(&output.stdout);
+    assert_eq!(said.lines().count(), 3, "each answer once: {output:?}");
+    assert!(output.stderr.is_empty(), "{output:?}");
 }
 
 /// A process of a sandbox cannot answer for one.

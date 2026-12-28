@@ -204,6 +204,7 @@ prefix, and an ordinary unicast range.
 | Published ports | none | [`publish`][`NetStackBuilder::publish`] |
 | Nameserver | on, asking the host's resolver | [`nameserver`][`NetStackBuilder::nameserver`], [`upstream`][`NetStackBuilder::upstream`] |
 | Destination rules | none | [`allow`][`NetStackBuilder::allow`], [`deny`][`NetStackBuilder::deny`] |
+| Asking before a refusal | off | [`ask`][`NetStackBuilder::ask`] |
 
 With the `serde` feature the builder is also the stack's profile format: it
 serializes and deserializes as the stack specification, for embedding in a
@@ -212,7 +213,8 @@ the two networks read and write as `"address/length"` strings, and the `allow` a
 `deny` lists hold each rule as its text. Each setting reads back through a
 getter named for it, such as [`get_allow`][`NetStackBuilder::get_allow`] for
 `allow`. A consumer can then inspect a specification it loaded before it
-builds the stack.
+builds the stack. Asking is the one setting left out of the specification, and a
+document that states it is refused.
 
 ### The handle owns the stack
 
@@ -285,6 +287,9 @@ The buffers behind those flows bound what an attachment holds in memory:
   to datagrams wait in a queue of 64, one packet each at most: about 94 KB at
   the default MTU, and 4 MiB at the largest. Each of the 64 queries in flight
   holds about 8 KiB at most.
+- A stack that [asks](asking-before-a-refusal.md) holds at most 64 questions of 4
+  KiB each, and the first frame of at most 64 flows. The frames take about 96 KB
+  at the default MTU, and 4 MiB at the largest.
 
 Those caps are per attachment, not per process. The pump and every host socket
 run in the caller's own process. Several attachments in one process therefore
@@ -437,6 +442,11 @@ connection is reset and a datagram is dropped. The stack [reports](#reports)
 each refusal, naming the rule that took it. The rules belong to the stack's
 configuration, so every attachment of one `NetStack` applies them, and they do
 not change while a sandbox runs.
+
+The stack can also [ask its caller](asking-before-a-refusal.md) about a
+destination that no rule matches, and hold the attempt for the answer. What the
+caller allows holds for that attachment alone, and a deny rule still refuses
+without a request.
 
 Some of the stack's behaviour sits outside the rules:
 
@@ -841,14 +851,17 @@ address where it resolved one. It then says what admitted the flow or why the
 stack refused it:
 
 - A [`FlowAdmission`] says what admitted the flow: no rule refuses it, a named
-  allow rule admits it, or the gateway's loopback mapping carries it.
+  allow rule admits it, or the gateway's loopback mapping carries it. It can also
+  name a rule the caller allowed during the run.
 - A [`FlowRefusal`] says why the stack refused it: no allow rule admits it, or a
   named deny rule refuses it. A name rule's refusals say no name was resolved to
   the address. Otherwise they name the rule that leaves out a UDP flow or a
   private address. A refusal of what a flow asks for names the server, or says
   why the stack does not read it.
   Otherwise it names the kind of destination the stack always refuses, or says
-  the stack already carries all the flows it holds.
+  the stack already carries all the flows it holds. A stack that
+  [asks](asking-before-a-refusal.md) has more to say: the caller refused the rule,
+  no answer came in time, or too much else waits for one.
 
 The nameserver's questions are reported too, each once: relayed to the host's
 resolver, refused, or answered with no records under name rules. A question's
@@ -857,7 +870,8 @@ question whose answer passes through an alias a deny rule refuses is reported a
 second time, refused.
 
 A server the stack reads a flow to ask for is reported as well; see [The server
-a flow asks for](#the-server-a-flow-asks-for).
+a flow asks for](#the-server-a-flow-asks-for). So is each request the stack makes
+of its caller, as [`DestinationAsked`][`NetStackReport::DestinationAsked`].
 
 A report writes as one line:
 
@@ -1147,6 +1161,11 @@ given up after five seconds, and serves at most 16 TCP connections. A datagram
 past those bounds is dropped, and a query on a TCP connection is answered with
 SERVFAIL. So is a query the resolver refuses.
 
+Where the stack [asks](asking-before-a-refusal.md), the guest's resolver waits
+far longer before it repeats a query. The nameserver therefore sends a datagram's
+query to the resolver a second time once five seconds have passed. It answers
+SERVFAIL after five more.
+
 [`nameserver(false)`][`NetStackBuilder::nameserver`] turns the nameserver off.
 Host 3 is then refused, as the rest of the guest's subnet is. The sandbox
 resolves through whatever its `resolv.conf` names that the stack forwards to.
@@ -1222,7 +1241,8 @@ fcage: the network stack read tcp from 10.0.2.15:41236 to 192.0.2.7:443 (example
 ```
 
 `--netstack-learn FILE` [writes the allow rules](#learning-an-allowlist) that
-admit what a run reached.
+admit what a run reached. `--netstack-ask SOCKET` has a person or a program [decide
+while the command runs](asking-before-a-refusal.md).
 
 `--netstack-publish HOST GUEST_PORT` publishes a guest port, where `HOST` is an
 `ADDRESS:PORT` or a bare port on `127.0.0.1`. A publication on port 0 has
@@ -1411,6 +1431,8 @@ outside the sandbox and is not filtered.
 [`NetStackBuilder::upstream`]: https://docs.rs/ferroday-cage/latest/ferroday_cage/struct.NetStackBuilder.html#method.upstream
 [`NetStackBuilder::allow`]: https://docs.rs/ferroday-cage/latest/ferroday_cage/struct.NetStackBuilder.html#method.allow
 [`NetStackBuilder::deny`]: https://docs.rs/ferroday-cage/latest/ferroday_cage/struct.NetStackBuilder.html#method.deny
+[`NetStackBuilder::ask`]: https://docs.rs/ferroday-cage/latest/ferroday_cage/struct.NetStackBuilder.html#method.ask
+[`NetStackReport::DestinationAsked`]: https://docs.rs/ferroday-cage/latest/ferroday_cage/enum.NetStackReport.html#variant.DestinationAsked
 [`NetStackBuilder::get_allow`]: https://docs.rs/ferroday-cage/latest/ferroday_cage/struct.NetStackBuilder.html#method.get_allow
 [`NetStackBuilder::build`]: https://docs.rs/ferroday-cage/latest/ferroday_cage/struct.NetStackBuilder.html#method.build
 [`DestinationRule`]: https://docs.rs/ferroday-cage/latest/ferroday_cage/struct.DestinationRule.html

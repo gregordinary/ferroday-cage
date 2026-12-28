@@ -408,6 +408,11 @@ A host admitted here is one the script can send the project's files to. [Learnin
 an allowlist](userspace-networking.md#learning-an-allowlist) sets out what the
 list holds and leaves out.
 
+Where someone is there to decide, `--netstack-ask` replaces the first two steps.
+The script is held to the profile's rules, and each further host [waits for an
+answer](asking-before-a-refusal.md). What the script sends to a host once it is
+allowed is still the script's to choose.
+
 ## A private registry
 
 Admit the registry's name beside the profile's own, with `--netstack-allow
