@@ -25,9 +25,14 @@
 //! Under `--netstack-learn` the same thread hands every report to a
 //! [`Learner`], written or not, which makes the run's allow rules of them
 //! ([`learn`]).
+//!
+//! Under `--netstack-ask` the stack asks before it refuses a destination no
+//! rule matches, and the clients of a socket answer ([`ask`]).
 
+mod ask;
 mod learn;
 
+pub(crate) use ask::Asking;
 pub(crate) use learn::{LearnFile, Learner, unbounded};
 
 use std::io;
@@ -41,7 +46,7 @@ use crate::output::Reporter;
 /// Which of the stack's reports a run writes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Shown {
-    /// Its refusals: a run with destination rules.
+    /// Its refusals: a run with destination rules, or one that asks.
     Refusals,
     /// Every report: a run with `--netstack-log`.
     Every,
@@ -49,7 +54,8 @@ pub(crate) enum Shown {
 
 impl Shown {
     /// What a run writes: every report under `--netstack-log`, the refusals
-    /// where it has destination rules, and nothing otherwise.
+    /// where something can refuse, destination rules or an answer, and nothing
+    /// otherwise.
     pub(crate) fn of(log: bool, ruled: bool) -> Option<Shown> {
         match (log, ruled) {
             (true, _) => Some(Shown::Every),
@@ -108,7 +114,10 @@ fn hand_on(
             Some(Shown::Refusals) => report.is_refusal(),
             None => false,
         };
-        if written {
+        // That the stack asks is said once, by what puts it to the clients,
+        // under the id they answer to.
+        let said = matches!(report, NetStackReport::DestinationAsked { .. });
+        if written && !said {
             reporter.offer(events::network(&report));
         }
     }

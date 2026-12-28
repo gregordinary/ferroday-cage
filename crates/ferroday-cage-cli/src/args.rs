@@ -266,6 +266,11 @@ pub(crate) struct Options {
     /// `--netstack-learn`: the file the allow rules that admit what the run
     /// reached are written to.
     pub(crate) netstack_learn: Option<PathBuf>,
+    /// `--netstack-ask`: the socket whose clients the stack asks before it
+    /// refuses a destination no rule matches.
+    pub(crate) netstack_ask: Option<PathBuf>,
+    /// `--netstack-ask-timeout`: how long it waits for an answer.
+    pub(crate) netstack_ask_timeout: Option<Duration>,
     /// The `--forward-loopback` listeners, each with its target on the host.
     pub(crate) forwards: Vec<(SocketAddr, forward::Target)>,
     /// What the Gentoo listings take of their own.
@@ -700,6 +705,11 @@ fn launch_invocation(
                 "it learns from the server each flow asks for",
             ),
             (
+                options.netstack_ask.is_some(),
+                "--netstack-ask",
+                "the run it learns from is held to no allow rule, so nothing is asked about",
+            ),
+            (
                 options.print_resolved,
                 "--print-resolved",
                 "it prints a launch's inputs and starts nothing",
@@ -709,6 +719,26 @@ fn launch_invocation(
             return Err(format!(
                 "--netstack-learn cannot be used with {flag}: {why}"
             ));
+        }
+    }
+    if options.netstack_ask_timeout.is_some() && options.netstack_ask.is_none() {
+        return Err("--netstack-ask-timeout requires --netstack-ask".to_string());
+    }
+    if options.netstack_ask.is_some() {
+        let refused = [
+            (
+                options.netstack_ask == options.serve,
+                "the same socket as --serve",
+                "a client that may answer for the sandbox need not be one that runs commands in it",
+            ),
+            (
+                options.print_resolved,
+                "--print-resolved",
+                "it prints a launch's inputs and starts nothing",
+            ),
+        ];
+        if let Some((_, flag, why)) = refused.iter().find(|(given, _, _)| *given) {
+            return Err(format!("--netstack-ask cannot be used with {flag}: {why}"));
         }
     }
     // A forward listens on the isolated network's loopback, which neither of
@@ -1116,6 +1146,9 @@ pub(crate) mod fixture {
         let value: &[&'static str] = match flag.long {
             "--kill-after" => return vec!["--timeout", "1", "--kill-after", "1"],
             "--json" => return vec!["--print-resolved", "--json"],
+            "--netstack-ask-timeout" => {
+                return vec!["--netstack-ask-timeout", "1", "--netstack-ask", "/srv/x"];
+            }
             // A relaxation needs the curated roster it relaxes.
             "--seccomp-relax" => return vec!["--seccomp", "curated", "--seccomp-relax", "ptrace"],
             "--debian-base-priority" => &["required"],

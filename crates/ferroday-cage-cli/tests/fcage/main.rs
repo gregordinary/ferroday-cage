@@ -9,6 +9,7 @@
 mod common;
 
 mod apparmor;
+mod ask;
 mod changes;
 mod events;
 mod fixed_programs;

@@ -7,7 +7,9 @@
 //!
 //! - **Each event names its kind** in its `event` member: `hello`, `started`,
 //!   `published`, `network`, `seccomp`, `dropped`, `provision`, `warning`,
-//!   `exited` or `failed`, and for a session's server `serving` and `ended`.
+//!   `exited` or `failed`, for a session's server `serving` and `ended`, and
+//!   for a run that asks before it refuses a destination `asking`, `asked`,
+//!   `answered` and `granted`.
 //! - **A stream begins with `hello`.** Its `protocol` is this vocabulary's
 //!   version, [`PROTOCOL`], and its `fcage` is the release that wrote it.
 //! - **A reader ignores the members and the kinds it does not know.** Within one
@@ -35,12 +37,13 @@
 //! the library adds steps more often than any other kind of name.
 
 use std::net::SocketAddr;
+use std::os::unix::ffi::OsStrExt as _;
 use std::time::Duration;
 
 use ferroday_cage::provision::Stream;
 use ferroday_cage::{
-    Error, ExitStatus, FlowAdmission, FlowRefusal, NetStackReport, RequestedDestination,
-    ResourceUsage, SeccompReport, SetupStep, Transport,
+    Error, ExitStatus, FlowAdmission, FlowRefusal, NetStackReport, NetStackRequest,
+    RequestedDestination, ResourceUsage, SeccompReport, SetupStep, Transport,
 };
 use serde::de::{self, Deserializer, MapAccess, Visitor};
 use serde::ser::{SerializeMap as _, Serializer};
@@ -50,6 +53,12 @@ use crate::line::Line;
 
 /// The version of the vocabulary, which every stream's `hello` carries.
 pub const PROTOCOL: u32 = 1;
+
+/// What a socket's server answers `hello` with: the vocabulary's version, and
+/// the release that speaks it.
+pub fn release() -> serde_json::Value {
+    serde_json::json!({"protocol": PROTOCOL, "fcage": env!("CARGO_PKG_VERSION")})
+}
 
 /// Something `fcage` says of its own, as a program reads it.
 #[derive(Debug, Clone, Serialize)]
@@ -79,6 +88,14 @@ pub enum Event {
     Serving(Serving),
     /// A session's server is done.
     Ended(SessionEnded),
+    /// The socket that answers the network stack's requests listens.
+    Asking(Asking),
+    /// The network stack asks about a destination before it refuses it.
+    Asked(Box<Asked>),
+    /// A request of the network stack's was answered, or was not in time.
+    Answered(Answered),
+    /// What the run's answers allowed.
+    Granted(Granted),
 }
 
 /// `hello`: the stream's first event.
@@ -349,6 +366,145 @@ pub struct SessionEnded {
     /// other end is one the caller asked for.
     #[serde(skip_serializing_if = "Option::is_none")]
     text: Option<Line>,
+}
+
+/// `asking`: the socket `--netstack-ask` names listens for the clients that
+/// answer the network stack's requests.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub struct Asking {
+    /// The socket's path, as `--netstack-ask` named it.
+    socket: Bytes,
+    /// The line standard error carries.
+    text: Line,
+}
+
+/// `asked`: the network stack asks about a destination before it refuses it.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub struct Asked {
+    /// The request's id, which its `answered` carries too.
+    id: String,
+    /// What is asked, as the request's own params state it.
+    #[serde(flatten)]
+    requested: Requested,
+}
+
+/// What a request of the network stack's asks: the members of `asked`, and the
+/// params of the request a client of the ask socket is sent.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub struct Requested {
+    /// `tcp` or `udp`, for a flow.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    transport: Option<&'static str>,
+    /// The destination's address and port, for a flow.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    destination: Option<String>,
+    /// The name the sandbox asked for, or the one a flow's destination was
+    /// resolved from.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    name: Option<String>,
+    /// Whether a flow's destination is a local address. A name asked for is not
+    /// resolved before the answer, so nothing says where it leads.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    local: Option<bool>,
+    /// The rule an answer allows or refuses, as a rule is written.
+    rule: String,
+    /// The whole seconds left to answer in, rounded up, where the time has an
+    /// end.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    expires_in: Option<u64>,
+    /// The line standard error carries.
+    text: Line,
+}
+
+impl Requested {
+    /// What `request`, known to `fcage`'s clients as `id`, asks.
+    pub fn of(id: &str, request: &NetStackRequest) -> Requested {
+        let rule = request.suggested().to_string();
+        let destination = request.destination();
+        let mut requested = Requested {
+            transport: None,
+            destination: None,
+            name: None,
+            local: None,
+            expires_in: seconds_left(request.time_left()),
+            text: Line::of(format_args!(
+                "fcage: {id}: the sandbox asks for {destination}; allowing it adds the rule {rule}"
+            )),
+            rule,
+        };
+        match destination {
+            RequestedDestination::Name { name, .. } => requested.name = Some(name.clone()),
+            RequestedDestination::Flow {
+                transport,
+                destination,
+                name,
+                local,
+                ..
+            } => {
+                requested.transport = Some(transport_name(*transport));
+                requested.destination = Some(destination.to_string());
+                requested.name.clone_from(name);
+                requested.local = Some(*local);
+            }
+            _ => {}
+        }
+        requested
+    }
+}
+
+/// `left`, what a request has left of its time, in whole seconds rounded up, or
+/// `None` where its time has no end.
+fn seconds_left(left: Duration) -> Option<u64> {
+    let begun = u64::from(left.subsec_nanos() > 0);
+    (left != Duration::MAX).then(|| left.as_secs().saturating_add(begun))
+}
+
+/// `answered`: a request of the network stack's was answered, or was not in
+/// time.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub struct Answered {
+    /// The request's id, from its `asked`.
+    id: String,
+    /// The rule it was about, as a rule is written.
+    rule: String,
+    /// `allowed`, `refused` or `unanswered`.
+    outcome: &'static str,
+    /// The host's process id of the client that answered, where its connection
+    /// names one: the process that connected.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pid: Option<u32>,
+    /// The line standard error carries.
+    text: Line,
+}
+
+/// What became of a request of the network stack's, as [`Event::answered`]
+/// names it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Outcome {
+    /// A client allowed its rule: the process with this pid, where its
+    /// connection names one.
+    Allowed(Option<u32>),
+    /// A client refused it.
+    Refused(Option<u32>),
+    /// Nobody answered in the time it had.
+    Expired,
+    /// Nobody had answered when the run ended.
+    RunEnded,
+}
+
+/// `granted`: the rules the run's answers allowed, at its end.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub struct Granted {
+    /// The rules, as a profile's `[netstack]` table spells them, in the order
+    /// they were first allowed.
+    rules: Vec<String>,
+    /// The line standard error carries.
+    text: Line,
 }
 
 /// Why a session ended, as [`Event::ended`] names it.
@@ -727,7 +883,6 @@ impl Event {
     /// `serving`: the session's server listens on `socket`, and its sandbox's
     /// init is `pid`.
     pub fn serving(socket: &std::path::Path, pid: u32) -> Event {
-        use std::os::unix::ffi::OsStrExt as _;
         Event::Serving(Serving {
             socket: Bytes(socket.as_os_str().as_bytes().to_vec()),
             pid,
@@ -760,6 +915,71 @@ impl Event {
         })
     }
 
+    /// `asking`: the clients that answer the network stack's requests are
+    /// served on `socket`.
+    pub fn asking(socket: &std::path::Path) -> Event {
+        Event::Asking(Asking {
+            socket: Bytes(socket.as_os_str().as_bytes().to_vec()),
+            text: Line::of(format_args!(
+                "fcage: asking on {} before a destination is refused",
+                socket.display()
+            )),
+        })
+    }
+
+    /// `asked`: the network stack makes the request known as `id`, which asks
+    /// what `requested` says.
+    pub fn asked(id: &str, requested: Requested) -> Event {
+        Event::Asked(Box::new(Asked {
+            id: id.to_owned(),
+            requested,
+        }))
+    }
+
+    /// `answered`: the request known as `id`, about `rule`, came to `outcome`.
+    pub fn answered(id: &str, rule: &str, outcome: Outcome) -> Event {
+        let by = |pid: Option<u32>| match pid {
+            Some(pid) => format!(" by process {pid}"),
+            None => String::new(),
+        };
+        let (name, pid, text) = match outcome {
+            Outcome::Allowed(pid) => ("allowed", pid, format!("{rule} is allowed{}", by(pid))),
+            Outcome::Refused(pid) => ("refused", pid, format!("{rule} is refused{}", by(pid))),
+            Outcome::Expired => (
+                "unanswered",
+                None,
+                format!(
+                    "{rule} is refused, as nobody answered in time; an answer still counts for \
+                     the next attempt"
+                ),
+            ),
+            Outcome::RunEnded => (
+                "unanswered",
+                None,
+                format!("nobody had answered about {rule} when the run ended"),
+            ),
+        };
+        Event::Answered(Answered {
+            id: id.to_owned(),
+            rule: rule.to_owned(),
+            outcome: name,
+            pid,
+            text: Line::of(format_args!("fcage: {id}: {text}")),
+        })
+    }
+
+    /// `granted`: the run's answers allowed `rules`.
+    pub fn granted(rules: Vec<String>) -> Event {
+        let allow = toml::Value::from(rules.clone());
+        Event::Granted(Granted {
+            text: Line::of(format_args!(
+                "fcage: allowed while it ran, for a profile's [netstack] table to keep: allow = \
+                 {allow}"
+            )),
+            rules,
+        })
+    }
+
     /// The line standard error carries for the event, where it carries one.
     pub fn text(&self) -> Option<&Line> {
         match self {
@@ -773,6 +993,10 @@ impl Event {
             Event::Failed(failed) => Some(&failed.text),
             Event::Serving(serving) => Some(&serving.text),
             Event::Ended(ended) => ended.text.as_ref(),
+            Event::Asking(asking) => Some(&asking.text),
+            Event::Asked(asked) => Some(&asked.requested.text),
+            Event::Answered(answered) => Some(&answered.text),
+            Event::Granted(granted) => Some(&granted.text),
         }
     }
 
@@ -886,6 +1110,15 @@ pub fn network(report: &NetStackReport) -> Event {
     Event::Network(Box::new(event))
 }
 
+/// `transport` as an event names it.
+fn transport_name(transport: Transport) -> &'static str {
+    match transport {
+        Transport::Tcp => "tcp",
+        Transport::Udp => "udp",
+        _ => "other",
+    }
+}
+
 impl Network {
     /// Fills in a flow's members.
     fn flow(
@@ -901,11 +1134,7 @@ impl Network {
 
     /// Fills in where a flow goes.
     fn toward(&mut self, transport: Transport, destination: SocketAddr, name: Option<&str>) {
-        self.transport = Some(match transport {
-            Transport::Tcp => "tcp",
-            Transport::Udp => "udp",
-            _ => "other",
-        });
+        self.transport = Some(transport_name(transport));
         self.destination = Some(destination.to_string());
         self.name = name.map(str::to_owned);
     }
@@ -1179,6 +1408,15 @@ mod tests {
     }
 
     #[test]
+    fn what_is_left_of_a_request_s_time_is_rounded_up() {
+        assert_eq!(seconds_left(Duration::ZERO), Some(0));
+        assert_eq!(seconds_left(Duration::from_millis(1)), Some(1));
+        assert_eq!(seconds_left(Duration::from_secs(120)), Some(120));
+        assert_eq!(seconds_left(Duration::from_millis(119_001)), Some(120));
+        assert_eq!(seconds_left(Duration::MAX), None);
+    }
+
+    #[test]
     fn each_kind_writes_the_members_it_names() {
         let address: SocketAddr = "127.0.0.1:41234".parse().expect("an address");
         let cases: Vec<(Event, &[&str])> = vec![
@@ -1216,6 +1454,22 @@ mod tests {
             (
                 Event::failed(Fault::plain("usage", "no command".into()), 2),
                 &["error", "event", "shell-code", "text"],
+            ),
+            (
+                Event::asking(std::path::Path::new("/run/ask.sock")),
+                &["event", "socket", "text"],
+            ),
+            (
+                Event::answered("ask-1", "example.com", Outcome::Allowed(Some(7))),
+                &["event", "id", "outcome", "pid", "rule", "text"],
+            ),
+            (
+                Event::answered("ask-1", "example.com", Outcome::Expired),
+                &["event", "id", "outcome", "rule", "text"],
+            ),
+            (
+                Event::granted(vec!["example.com".into()]),
+                &["event", "rules", "text"],
             ),
         ];
         for (event, expected) in cases {
@@ -1442,7 +1696,7 @@ mod tests {
         for (path, function) in [
             ("ferroday_cage::Error", "error_kind"),
             ("ferroday_cage::NetStackReport", "network"),
-            ("ferroday_cage::Transport", "toward"),
+            ("ferroday_cage::Transport", "transport_name"),
             ("ferroday_cage::FlowAdmission", "admitted"),
             ("ferroday_cage::FlowRefusal", "refused"),
             ("ferroday_cage::SeccompReport", "seccomp"),

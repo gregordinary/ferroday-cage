@@ -32,19 +32,79 @@ use crate::common::{self, events_in, fcage_path, kinds, pty};
 use crate::terminal;
 
 /// How long a test waits for any one thing the server does.
-const PATIENCE: Duration = Duration::from_secs(30);
+pub(super) const PATIENCE: Duration = Duration::from_secs(30);
 
-/// A server under test.
-struct Server {
-    /// The `fcage --serve` process, leading a process group of its own,
-    /// until [`finish`](Self::finish) collects it.
+/// An `fcage` under test, its events read as it writes them.
+pub(super) struct Run {
+    /// The process, leading a process group of its own, until
+    /// [`finish`](Self::finish) collects it.
     child: Option<Child>,
     /// Its events, read on a thread of their own.
     events: Receiver<Value>,
     /// Every event read so far, in order.
     seen: Vec<Value>,
+}
+
+impl Run {
+    /// The `fcage` started as `child`, its events on its standard output.
+    pub(super) fn of(mut child: Child) -> Run {
+        let events = events_of(&mut child);
+        Run {
+            child: Some(child),
+            events,
+            seen: Vec::new(),
+        }
+    }
+
+    /// The next event of `kind`, failing the test past [`PATIENCE`].
+    pub(super) fn wait_for(&mut self, kind: &str) -> Value {
+        loop {
+            let event = self.events.recv_timeout(PATIENCE).unwrap_or_else(|_| {
+                panic!("no {kind} event within {PATIENCE:?}; seen {:?}", self.seen)
+            });
+            self.seen.push(event.clone());
+            if event["event"] == kind {
+                return event;
+            }
+        }
+    }
+
+    /// Waits for `fcage` to exit, and returns its status, its standard error,
+    /// and every event it wrote.
+    pub(super) fn finish(mut self) -> (ExitStatus, String, Vec<Value>) {
+        let child = self.child.take().expect("the run is collected once");
+        let output = common::finish_bounded(child, PATIENCE);
+        while let Ok(event) = self.events.recv_timeout(PATIENCE) {
+            self.seen.push(event);
+        }
+        (
+            output.status,
+            String::from_utf8_lossy(&output.stderr).into_owned(),
+            std::mem::take(&mut self.seen),
+        )
+    }
+}
+
+/// An `fcage` a test is done with and did not finish: asked to end, as a signal
+/// asks it, and collected, so none outlives its test.
+impl Drop for Run {
+    fn drop(&mut self) {
+        if let Some(mut child) = self.child.take()
+            && let Ok(None) = child.try_wait()
+        {
+            let pid = rustix::process::Pid::from_raw(child.id() as i32).expect("a pid");
+            let _ = rustix::process::kill_process(pid, rustix::process::Signal::TERM);
+            let _ = child.wait();
+        }
+    }
+}
+
+/// A server under test.
+pub(super) struct Server {
+    /// The `fcage --serve` process.
+    run: Run,
     /// The socket's path.
-    socket: PathBuf,
+    pub(super) socket: PathBuf,
     /// The socket's directory, held open so a client reaches a path longer
     /// than a socket's address through it.
     directory: File,
@@ -53,7 +113,7 @@ struct Server {
 }
 
 /// A directory for a test's socket, empty, writable by its owner alone.
-fn socket_directory(test: &str) -> PathBuf {
+pub(super) fn socket_directory(test: &str) -> PathBuf {
     let directory = common::scratch_dir(test);
     std::fs::set_permissions(&directory, std::fs::Permissions::from_mode(0o700))
         .expect("the scratch directory's mode is set");
@@ -62,7 +122,7 @@ fn socket_directory(test: &str) -> PathBuf {
 
 /// `fcage` with `args`, its events on its standard output and its standard
 /// error kept, started as the leader of a process group of its own.
-fn spawn(args: &[&str]) -> Child {
+pub(super) fn spawn(args: &[&str]) -> Child {
     common::spawn_grouped(
         Command::new(fcage_path())
             .args(["--events", "/dev/stdout"])
@@ -94,13 +154,13 @@ impl Server {
     /// Starts a server on the host's root with `args` besides, its socket in
     /// a directory of `test`'s own, and waits until it serves. `None` where the
     /// host cannot make a sandbox, the skip said.
-    fn start(test: &str, args: &[&str]) -> Option<Server> {
+    pub(super) fn start(test: &str, args: &[&str]) -> Option<Server> {
         Server::start_with(test, args, spawn)
     }
 
     /// [`start`](Self::start), on the root at `rootfs` in place of the host's:
     /// the fixture's, for a test that needs its tools.
-    fn start_on(test: &str, rootfs: &str, args: &[&str]) -> Option<Server> {
+    pub(super) fn start_on(test: &str, rootfs: &str, args: &[&str]) -> Option<Server> {
         let mut all = vec!["--rootfs", rootfs];
         all.extend(args);
         Server::start_with(test, &all, |args| {
@@ -124,13 +184,10 @@ impl Server {
         let socket_arg = socket.to_str().expect("a UTF-8 scratch path").to_string();
         let mut all = vec!["--serve", socket_arg.as_str(), "--host-rootfs"];
         all.extend(args);
-        let mut child = run(&all);
-        let events = events_of(&mut child);
+        let run = Run::of(run(&all));
         let directory = File::open(&directory_path).expect("the socket's directory opens");
         let mut server = Server {
-            child: Some(child),
-            events,
-            seen: Vec::new(),
+            run,
             socket,
             directory,
             init: 0,
@@ -142,16 +199,8 @@ impl Server {
     }
 
     /// The next event of `kind`, failing the test past [`PATIENCE`].
-    fn wait_for(&mut self, kind: &str) -> Value {
-        loop {
-            let event = self.events.recv_timeout(PATIENCE).unwrap_or_else(|_| {
-                panic!("no {kind} event within {PATIENCE:?}; seen {:?}", self.seen)
-            });
-            self.seen.push(event.clone());
-            if event["event"] == kind {
-                return event;
-            }
-        }
+    pub(super) fn wait_for(&mut self, kind: &str) -> Value {
+        self.run.wait_for(kind)
     }
 
     /// The socket's path as this process reaches it: through the directory's
@@ -161,33 +210,14 @@ impl Server {
     }
 
     /// A client connected to the server.
-    fn connect(&self) -> Client {
-        let stream = UnixStream::connect(self.reachable()).expect("the client connects");
-        stream
-            .set_read_timeout(Some(PATIENCE))
-            .expect("a read timeout");
-        Client {
-            reader: BufReader::new(stream.try_clone().expect("the stream clones")),
-            stream,
-        }
+    pub(super) fn connect(&self) -> Client {
+        Client::connect(&self.reachable())
     }
 
     /// Waits for the server to exit, and returns its status, its standard
     /// error, and every event it wrote.
-    fn finish(mut self) -> (ExitStatus, String, Vec<Value>) {
-        let child = self
-            .child
-            .take()
-            .expect("the server runs until it is finished");
-        let output = common::finish_bounded(child, PATIENCE);
-        while let Ok(event) = self.events.recv_timeout(PATIENCE) {
-            self.seen.push(event);
-        }
-        (
-            output.status,
-            String::from_utf8_lossy(&output.stderr).into_owned(),
-            std::mem::take(&mut self.seen),
-        )
+    pub(super) fn finish(self) -> (ExitStatus, String, Vec<Value>) {
+        self.run.finish()
     }
 
     /// Sends the server `signal`.
@@ -197,7 +227,7 @@ impl Server {
 
     /// The server's own process.
     fn pid(&self) -> rustix::process::Pid {
-        let child = self.child.as_ref().expect("the server runs");
+        let child = self.run.child.as_ref().expect("the server runs");
         rustix::process::Pid::from_raw(child.id() as i32).expect("a pid")
     }
 
@@ -227,8 +257,8 @@ impl Server {
     }
 }
 
-/// A client of a session.
-struct Client {
+/// A client of a session, or of another socket that speaks its protocol.
+pub(super) struct Client {
     /// Where requests are written.
     stream: UnixStream,
     /// Where messages are read.
@@ -236,8 +266,27 @@ struct Client {
 }
 
 impl Client {
+    /// A client connected to the socket at `path`.
+    pub(super) fn connect(path: &Path) -> Client {
+        let stream = UnixStream::connect(path).expect("the client connects");
+        stream
+            .set_read_timeout(Some(PATIENCE))
+            .expect("a read timeout");
+        Client {
+            reader: BufReader::new(stream.try_clone().expect("the stream clones")),
+            stream,
+        }
+    }
+
+    /// Shuts the sending side: nothing more is asked.
+    pub(super) fn half_close(&mut self) {
+        self.stream
+            .shutdown(std::net::Shutdown::Write)
+            .expect("the sending side is shut");
+    }
+
     /// Sends `request` as a line.
-    fn send(&mut self, request: &Value) {
+    pub(super) fn send(&mut self, request: &Value) {
         let mut line = serde_json::to_vec(request).expect("JSON");
         line.push(b'\n');
         self.stream.write_all(&line).expect("the request is sent");
@@ -251,7 +300,7 @@ impl Client {
     }
 
     /// The next message, or `None` at the end of the connection.
-    fn next(&mut self) -> Option<Value> {
+    pub(super) fn next(&mut self) -> Option<Value> {
         let mut line = String::new();
         match self.reader.read_line(&mut line) {
             Ok(0) => None,
@@ -281,7 +330,7 @@ impl Client {
     }
 
     /// Sends `request` and returns its response, with the events before it.
-    fn call(&mut self, request: &Value) -> (Vec<Value>, Value) {
+    pub(super) fn call(&mut self, request: &Value) -> (Vec<Value>, Value) {
         self.send(request);
         self.response(request["id"].as_u64().expect("a numeric id"))
     }
@@ -1400,7 +1449,7 @@ fn a_dead_socket_is_replaced_and_a_live_one_is_refused() {
     let (_, hello) = server.connect().call(&json!({"id": 1, "method": "hello"}));
     assert_eq!(hello["result"]["protocol"], 1, "{hello}");
 
-    let mut child = server.child.take().expect("the server runs");
+    let mut child = server.run.child.take().expect("the server runs");
     child.kill().expect("the server is killed");
     child.wait().expect("the server is reaped");
     assert!(server.socket.exists(), "a killed server removes nothing");
@@ -1561,20 +1610,41 @@ fn a_peer_inside_a_sandbox_is_refused() {
     let Some(mut server) = Server::start("fcage-session-peer", &[]) else {
         return;
     };
-    // The socket's directory is bound into another sandbox, whose Landlock
-    // rules are lifted so its command can reach the socket at all: the peer
-    // check is all that is left to refuse it.
+    let answer = answer_inside_a_sandbox(&server.socket);
+    assert_eq!(answer["error"]["code"], "peer-refused", "{answer}");
+    let warning = server.wait_for("warning");
+    assert!(
+        warning["text"]
+            .as_str()
+            .is_some_and(|text| text.contains("refused a connection")),
+        "{warning}"
+    );
+    // A client of the caller's own is served all the same.
+    let (_, hello) = server.connect().call(&json!({"id": 1, "method": "hello"}));
+    assert_eq!(hello["result"]["protocol"], 1, "{hello}");
+}
+
+/// What a process inside a sandbox is answered at `socket`, by
+/// [`probe_session_peer`].
+///
+/// The socket's directory is bound into that sandbox, whose Landlock rules are
+/// lifted so its command can reach the socket at all: the peer check is all
+/// that is left to refuse it.
+pub(super) fn answer_inside_a_sandbox(socket: &Path) -> Value {
     let exe = std::env::current_exe().expect("the test binary has a path");
-    let directory = server.socket.parent().expect("a directory").to_path_buf();
+    let directory = socket.parent().expect("a directory");
+    let name = socket.file_name().expect("the socket's name");
     let output = common::run_bounded(
         Command::new(fcage_path())
             .args(["--host-rootfs", "--no-landlock-resolve-unix", "--bind"])
-            .arg(&directory)
+            .arg(directory)
             .arg("/tmp/s")
             .arg("--ro-bind")
             .arg(&exe)
             .arg("/tmp/probe")
-            .args(["--setenv", PROBE, "/tmp/s/s.sock", "--", "/tmp/probe"])
+            .args(["--setenv", PROBE])
+            .arg(Path::new("/tmp/s").join(name))
+            .args(["--", "/tmp/probe"])
             .args(common::rerun_args(&common::test_name!(probe_session_peer)))
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
@@ -1591,18 +1661,7 @@ fn a_peer_inside_a_sandbox_is_refused() {
                 String::from_utf8_lossy(&output.stderr)
             )
         });
-    let answer: Value = serde_json::from_str(answer).expect("the refusal is JSON");
-    assert_eq!(answer["error"]["code"], "peer-refused", "{answer}");
-    let warning = server.wait_for("warning");
-    assert!(
-        warning["text"]
-            .as_str()
-            .is_some_and(|text| text.contains("refused a connection")),
-        "{warning}"
-    );
-    // A client of the caller's own is served all the same.
-    let (_, hello) = server.connect().call(&json!({"id": 1, "method": "hello"}));
-    assert_eq!(hello["result"]["protocol"], 1, "{hello}");
+    serde_json::from_str(answer).expect("the refusal is JSON")
 }
 
 // ---------------------------------------------------------------------------
@@ -2408,18 +2467,4 @@ fn the_guides_python_client_runs_commands_in_a_session() {
         stderr.contains("fcage: the seccomp filter denied mount"),
         "{stderr}"
     );
-}
-
-/// A server a test is done with and did not finish: asked to end, as a signal
-/// asks it, and collected, so no session outlives its test.
-impl Drop for Server {
-    fn drop(&mut self) {
-        if let Some(mut child) = self.child.take()
-            && let Ok(None) = child.try_wait()
-        {
-            let pid = rustix::process::Pid::from_raw(child.id() as i32).expect("a pid");
-            let _ = rustix::process::kill_process(pid, rustix::process::Signal::TERM);
-            let _ = child.wait();
-        }
-    }
 }

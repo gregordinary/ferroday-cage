@@ -2187,6 +2187,7 @@ fn a_run_that_learns_is_refused_what_contradicts_it() {
     for flags in [
         &["--netstack-allow", "example.com"][..],
         &["--netstack-no-report-servers"],
+        &["--netstack-ask", "ask.sock"],
         &["--print-resolved"],
     ] {
         let err = parse_error(&learn(flags));
@@ -2194,6 +2195,34 @@ fn a_run_that_learns_is_refused_what_contradicts_it() {
         assert!(err.contains(&named), "{err}");
     }
     let err = parse_error(&["--rootfs", "/r", "--netstack-learn", "l.toml", "/x"]);
+    assert!(err.contains("require --netstack"), "{err}");
+}
+
+#[test]
+fn a_run_that_asks_is_refused_what_contradicts_it() {
+    let ask = |flags: &[&'static str], command: &[&'static str]| {
+        let line = ["--rootfs", "/r", "--netstack", "--netstack-ask", "a.sock"];
+        [&line[..], flags, command].concat()
+    };
+    let options = run_options(&ask(&["--netstack-ask-timeout", "2.5"], &["/x"]));
+    assert_eq!(options.netstack_ask.as_deref(), Some(Path::new("a.sock")));
+    let window = Duration::from_millis(2500);
+    assert_eq!(options.netstack_ask_timeout, Some(window));
+    run_options(&ask(&["--serve", "s.sock"], &[]));
+
+    let err = parse_error(&ask(&["--serve", "a.sock"], &[]));
+    assert!(err.contains("the same socket as --serve"), "{err}");
+    let err = parse_error(&ask(&["--print-resolved"], &["/x"]));
+    assert!(
+        err.contains("cannot be used with --print-resolved"),
+        "{err}"
+    );
+    let err = parse_error(&ask(&["--netstack-ask-timeout", "0"], &["/x"]));
+    assert!(err.contains("a positive number of seconds"), "{err}");
+    let timeout = ["--netstack", "--netstack-ask-timeout", "5", "/x"];
+    let err = parse_error(&[&["--rootfs", "/r"], &timeout[..]].concat());
+    assert!(err.contains("requires --netstack-ask"), "{err}");
+    let err = parse_error(&["--rootfs", "/r", "--netstack-ask", "a.sock", "/x"]);
     assert!(err.contains("require --netstack"), "{err}");
 }
 

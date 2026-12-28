@@ -102,6 +102,16 @@ consumer upgrading can skip it.
   the wait a stack that asks its caller needs, without which a resolver often
   gives up before the answer. While the stack asks, its nameserver asks the
   host's resolver a second time where an answer is lost.
+- `fcage --netstack-ask SOCKET` has a launch or a session ask before its network
+  stack refuses a destination no rule matches. `fcage` creates the socket under the
+  rules a session's has. A client that sends `watch` is sent each request, as
+  `allow-destination`, and answers `{"allow": true}` or `{"allow": false}` for the
+  rest of the run. An answer allows the rule the request shows and no other. The
+  first one counts, and one that comes after its time counts for the next attempt.
+  `--netstack-ask-timeout` changes how long a request waits, 120 seconds by
+  default. The event stream gains `asking`, `asked`, `answered`, which carries the
+  pid of the client that answered, and `granted`, which lists at the end the rules
+  that were allowed. Without an event stream each is a line on standard error.
 - `host::peer_pid` answers the pid of the process at the other end of a unix
   socket, for a record of who asked for something.
 

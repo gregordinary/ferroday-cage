@@ -16,8 +16,16 @@ use super::start::{route_streams, start, supervise, wait_with_deadline};
 use crate::args::Options;
 use crate::events::{Event, Fault};
 use crate::exit::{Failure, fail, finish, settle, settled_code};
-use crate::netstack::{LearnFile, Learner};
-use crate::{forward, netstack, output, streams, terminal};
+use crate::netstack::{Asking, LearnFile, Learner};
+use crate::{forward, netstack, output, session, streams, terminal};
+
+/// How long the stack waits for an answer under `--netstack-ask`, where
+/// `--netstack-ask-timeout` does not say: about as long as glibc's resolver and
+/// Go's can be told to wait for one.
+const ASK_TIMEOUT: Duration = Duration::from_secs(120);
+
+/// Written out as 120 in the flag's help.
+const _: () = assert!(ASK_TIMEOUT.as_secs() == 120);
 
 /// Composes the native network stack a `--netstack` run attaches: the
 /// `--netstack-*` flags over `base`, the stack a profile's `[netstack]` table
@@ -63,6 +71,10 @@ pub(super) fn netstack_builder(options: &Options, base: NetStackBuilder) -> NetS
     }
     if let Some(subnet) = options.netstack_cidr6 {
         stack = stack.ipv6_cidr(subnet);
+    }
+    // Only the flag has it ask: a profile that states it is refused.
+    if options.netstack_ask.is_some() {
+        stack = stack.ask(options.netstack_ask_timeout.unwrap_or(ASK_TIMEOUT));
     }
     if let Some(name) = &options.netstack_interface {
         stack = stack.interface(name);
@@ -165,6 +177,10 @@ pub(super) struct Wanted {
     /// What learns from the stack's reports, and where what it learns goes,
     /// where the run learns.
     pub(super) learning: Option<(Learner, LearnFile)>,
+    /// The bound socket whose clients answer the stack's requests, where the
+    /// stack asks. A launch binds it as it starts, since the bind sets a
+    /// process-wide umask and so comes before any thread.
+    pub(super) asking: Option<session::Socket>,
     /// The stack's publications as requested, each a host address and the
     /// sandbox's port behind it.
     pub(super) publications: Vec<(SocketAddr, u16)>,
@@ -196,6 +212,9 @@ pub(super) struct Beside {
     stack_reports: Option<netstack::StackReports>,
     /// Where what the run learns goes, where it learns.
     learned: Option<LearnFile>,
+    /// What puts the stack's requests to the clients that answer them, where
+    /// the stack asks.
+    asking: Option<Asking>,
     /// The thread every report of the run's goes through to standard error,
     /// where the run writes any.
     reports: Option<output::Reports>,
@@ -237,6 +256,7 @@ impl Beside {
             stack,
             shown,
             learning,
+            asking,
             publications,
             forwards,
             session_reports,
@@ -248,6 +268,9 @@ impl Beside {
         self.start_forwards_and_reports(pending, forwards, shown, learning)?;
         if session_reports {
             self.start_reports()?;
+        }
+        if let Some(socket) = asking {
+            self.start_asking(socket)?;
         }
         // A publication that left the port to the kernel is useless until the
         // caller knows which one it got, so standard error says that one; an
@@ -309,6 +332,34 @@ impl Beside {
         Ok(())
     }
 
+    /// Starts putting the stack's requests to the clients of `socket`, and says
+    /// where they are asked.
+    ///
+    /// Said before the sandbox is released, so a program that waits for it is
+    /// connected before the sandbox can ask. A reader that has gone is told
+    /// nothing, so the sandbox is not released.
+    fn start_asking(&mut self, socket: session::Socket) -> Result<(), Failure> {
+        let said = Event::asking(socket.path());
+        let reporter = self.start_reports()?;
+        let requests = self
+            .handle
+            .as_mut()
+            .and_then(NetStackHandle::take_requests)
+            .expect("a run that asks attaches a stack that does");
+        let started = Asking::start(requests, socket, reporter).map_err(|err| {
+            Failure::Fcage(
+                Fault::doing(
+                    "fcage",
+                    "starting the threads that put the network stack's requests",
+                    &err,
+                )
+                .into(),
+            )
+        })?;
+        self.asking = Some(started);
+        output::say_event(&said).map_err(|output::ReaderGone| Failure::ReaderGone)
+    }
+
     /// A reporter writing through the run's reports thread, which this starts
     /// where nothing has yet.
     fn start_reports(&mut self) -> Result<output::Reporter, Failure> {
@@ -336,8 +387,9 @@ impl Beside {
 
     /// Stops what started, once the sandbox is gone or was never released: the
     /// forwards first, since nothing reaches their listeners without the
-    /// sandbox, then the stack, and then the reports, once every report of
-    /// both is written. So `fcage`'s own last lines follow them.
+    /// sandbox, then the stack, which ends its requests and so what puts them to
+    /// the clients, and then the reports, once every report of them all is
+    /// written. So `fcage`'s own last lines follow them.
     ///
     /// What is left to say and to write comes back rather than being done here,
     /// for the caller to [`settle`](Stopped::settle) once the stream relays have
@@ -348,12 +400,14 @@ impl Beside {
         }
         let stopped = self.handle.map(NetStackHandle::stop).transpose();
         let learner = self.stack_reports.and_then(netstack::StackReports::finish);
+        let granted = self.asking.map(Asking::finish).unwrap_or_default();
         if let Some(reports) = self.reports {
             reports.finish();
         }
         Stopped {
             stack: stopped.map(|_| ()),
             learned: self.learned.map(|file| (file, learner)),
+            granted,
         }
     }
 
@@ -374,12 +428,15 @@ pub(super) struct Stopped {
     /// Where what the run learned goes, and what learned it, where the run
     /// learns.
     learned: Option<(LearnFile, Option<Learner>)>,
+    /// The rules the answers to the stack's requests allowed.
+    granted: Vec<String>,
 }
 
 impl Stopped {
     /// Says that the network stack did not stop cleanly, where it did not, and
-    /// writes what the run learned, where it learns and `ran` says its command
-    /// did.
+    /// what the answers to its requests allowed, where they allowed anything,
+    /// and writes what the run learned, where it learns and `ran` says its
+    /// command did.
     ///
     /// The first is a warning, since the stack loses no data, and so is a list
     /// that leaves something out, which admits less than the run reached. A
@@ -390,6 +447,9 @@ impl Stopped {
                 "fcage: the network stack did not stop cleanly: {}",
                 ErrorChain::new(error)
             ));
+        }
+        if !self.granted.is_empty() {
+            output::report_event(&Event::granted(self.granted));
         }
         let Some((file, learner)) = self.learned.filter(|_| ran) else {
             return Ok(());
@@ -412,8 +472,8 @@ impl Stopped {
 }
 
 /// Names the native stack's nameserver in the sandbox's `resolv.conf`, so the
-/// sandbox resolves through the stack, and has its resolver wait for a stack
-/// that asks before it answers.
+/// sandbox resolves through the stack, and has its resolver wait `asks`, how
+/// long the stack waits for an answer where it asks.
 ///
 /// Nothing is named where the run opts out of the managed `resolv.conf`, names
 /// nameservers of its own, or mounts something of its own at the file.
@@ -426,13 +486,19 @@ impl Stopped {
 /// `resolv.conf` its root ships.
 ///
 /// A wait the run states stands. The stack's goes to whichever nameservers are
-/// named, since a question for another's is held as any flow is.
-pub(super) fn resolve_through_the_stack(mut builder: CageBuilder, stack: &NetStack) -> CageBuilder {
+/// named, since a question for another's is held as any flow is. So `asks` is
+/// the setting itself, and not [`NetStack::resolver_wait`], which answers for
+/// the stack's own nameserver alone.
+pub(super) fn resolve_through_the_stack(
+    mut builder: CageBuilder,
+    stack: &NetStack,
+    asks: Option<Duration>,
+) -> CageBuilder {
     if builder.get_nameservers().is_empty() && builder.get_resolv_conf() {
         builder = builder.nameservers(stack.nameservers());
     }
     if builder.get_resolver_wait().is_none() && !builder.get_nameservers().is_empty() {
-        builder = builder.resolver_wait(stack.resolver_wait());
+        builder = builder.resolver_wait(asks);
     }
     builder
 }
@@ -565,7 +631,7 @@ mod tests {
     fn netstack_names_the_stacks_nameserver_unless_the_run_says_otherwise() {
         let stack = NetStack::default();
         let named = |builder: CageBuilder| {
-            resolve_through_the_stack(builder, &stack)
+            resolve_through_the_stack(builder, &stack, None)
                 .get_nameservers()
                 .to_vec()
         };
@@ -586,7 +652,7 @@ mod tests {
             .build()
             .expect("a stack without a nameserver");
         assert!(
-            resolve_through_the_stack(base(), &off)
+            resolve_through_the_stack(base(), &off, None)
                 .get_nameservers()
                 .is_empty()
         );
@@ -594,16 +660,29 @@ mod tests {
 
     #[test]
     fn the_sandboxs_resolver_waits_for_a_stack_that_asks() {
-        let window = Duration::from_secs(120);
-        let asking = NetStack::builder().ask(window).build().expect("a stack");
-        let base = || Cage::builder().rootfs("/r").command("/bin/true");
-        let wait = |builder, stack: &NetStack| {
-            resolve_through_the_stack(builder, stack).get_resolver_wait()
+        let window = Duration::from_secs(90);
+        let asks = |flags: &[&str]| {
+            let line = [&["--rootfs", "/r", "--netstack"], flags, &["/bin/true"]].concat();
+            netstack_builder(&run_options(&line), NetStack::builder())
         };
-        assert_eq!(wait(base(), &NetStack::default()), None);
+        let silent = asks(&[]);
+        assert_eq!(silent.get_ask(), None);
+        let ask = ["--netstack-ask", "/run/ask.sock"];
+        assert_eq!(asks(&ask).get_ask(), Some(ASK_TIMEOUT));
+        let timed = [&ask[..], &["--netstack-ask-timeout", "90"]].concat();
+        let asking = asks(&timed);
+        let unnamed = asks(&[&timed[..], &["--netstack-no-nameserver"]].concat());
+        let base = || Cage::builder().rootfs("/r").command("/bin/true");
+        let wait = |builder, stack: &NetStackBuilder| {
+            let built = stack.clone().build().expect("a stack");
+            resolve_through_the_stack(builder, &built, stack.get_ask()).get_resolver_wait()
+        };
+        assert_eq!(wait(base(), &silent), None);
         assert_eq!(wait(base(), &asking), Some(window));
-        let own = base().nameservers([IpAddr::from([192, 0, 2, 53])]);
-        assert_eq!(wait(own, &asking), Some(window), "held as any flow is");
+        let own = || base().nameservers([IpAddr::from([192, 0, 2, 53])]);
+        assert_eq!(wait(own(), &asking), Some(window), "held as any flow is");
+        assert_eq!(wait(own(), &unnamed), Some(window), "and so here");
+        assert_eq!(wait(base(), &unnamed), None, "no nameserver is named");
         let stated = Duration::from_secs(20);
         assert_eq!(wait(base().resolver_wait(stated), &asking), Some(stated));
         // With no file to state it in, none is asked for, and the run builds.

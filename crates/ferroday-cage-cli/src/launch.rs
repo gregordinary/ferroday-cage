@@ -129,8 +129,8 @@ pub(crate) fn run(options: Options) -> ExitCode {
         }
         return launch.print_resolved(json);
     }
-    // A session's input is opened, and its socket's path checked, before
-    // anything is provisioned or started, so one the session cannot use costs
+    // A session's input is opened, and each socket's path checked, before
+    // anything is provisioned or started, so one the run cannot use costs
     // nothing. The socket itself is bound once the root filesystem is there:
     // a signal ends a provisioning run as it ends any process, and what had
     // been bound by then would be left behind.
@@ -141,6 +141,11 @@ pub(crate) fn run(options: Options) -> ExitCode {
         },
         None => None,
     };
+    if let Some(path) = &launch.ask
+        && let Err(fault) = session::Place::check(ASK_FLAG, path)
+    {
+        return fail(Diagnostic(fault));
+    }
     if let Some(provisioner) = provisioner.as_mut() {
         let rootfs = rootfs.as_deref().expect("checked at parse time");
         if let Err(code) = provision(rootfs, provisioner) {
@@ -178,6 +183,10 @@ pub(crate) fn open_event_stream(path: Option<&Path>) -> Result<(), ExitCode> {
         )))
     })
 }
+
+/// The flag that names the socket whose clients answer the network stack's
+/// requests, as a refusal of its path names it.
+const ASK_FLAG: &str = "--netstack-ask";
 
 /// What `--serve` settles before the root filesystem is provisioned: the
 /// socket's path, and the input whose end ends the session, where
@@ -220,6 +229,9 @@ struct Launch<B> {
     /// The settings that stack was built from, which `--print-resolved`
     /// prints.
     stack_settings: Option<NetStackBuilder>,
+    /// Where the socket goes whose clients answer the stack's requests, where
+    /// the stack asks.
+    ask: Option<PathBuf>,
     /// The standard streams the launch hands over, judged, or `None` where a
     /// pseudoterminal of the launch's own replaces all three.
     streams: Option<streams::Judged>,
@@ -267,6 +279,7 @@ impl Launch<CageBuilder> {
         // exists. What the run writes of its reports, and which ports the
         // kernel chose, are read from the stack's settings first.
         let mut ruled = false;
+        let mut asks = None;
         let mut publications = Vec::new();
         let mut stack_settings = None;
         let mut learning = None;
@@ -287,7 +300,10 @@ impl Launch<CageBuilder> {
                 composed = unbounded(&composed).map_err(fail)?;
                 learning = Some((Learner::new(&composed).map_err(fail)?, file));
             }
-            ruled = !composed.get_allow().is_empty() || !composed.get_deny().is_empty();
+            ruled = !composed.get_allow().is_empty()
+                || !composed.get_deny().is_empty()
+                || composed.get_ask().is_some();
+            asks = composed.get_ask();
             publications = composed.get_publications().collect();
             stack_settings = Some(composed.clone());
             Some(composed.build().map_err(fail)?)
@@ -494,7 +510,7 @@ impl Launch<CageBuilder> {
         }
 
         if let Some(stack) = &stack {
-            builder = resolve_through_the_stack(builder, stack);
+            builder = resolve_through_the_stack(builder, stack, asks);
         }
 
         if let Some(made) = &made {
@@ -523,11 +539,13 @@ impl Launch<CageBuilder> {
                 stack,
                 shown: netstack::Shown::of(options.netstack_log, ruled),
                 learning,
+                asking: None,
                 publications,
                 forwards: options.forwards,
                 session_reports: options.serve.is_some(),
             },
             stack_settings,
+            ask: options.netstack_ask,
             streams,
             terminal: options.terminal,
             timeout: options.timeout,
@@ -535,10 +553,25 @@ impl Launch<CageBuilder> {
         })
     }
 
+    /// Binds the socket whose clients answer the stack's requests, where the
+    /// stack asks. Called before anything of the launch's starts a thread, as a
+    /// [bind](session::Place::bind) must be.
+    fn place_the_ask_socket(&mut self) -> Result<(), ExitCode> {
+        let Some(path) = &self.ask else {
+            return Ok(());
+        };
+        let placed = session::Place::check(ASK_FLAG, path).and_then(session::Place::bind);
+        self.beside.asking = Some(placed.map_err(|fault| fail(Diagnostic(fault)))?);
+        Ok(())
+    }
+
     /// Starts the launch's stream relays, builds the sandbox, and runs it:
     /// held at the pending seam while what runs beside it starts, where
     /// anything does.
     fn run(mut self) -> ExitCode {
+        if let Err(code) = self.place_the_ask_socket() {
+            return code;
+        }
         // A launch held at the pending seam takes `fcage`'s streams, on a
         // terminal of its own or not, so they were judged.
         if self.beside.holds()
@@ -564,13 +597,7 @@ impl Launch<CageBuilder> {
     /// readiness, and `ended` last, once the sandbox has ended and the socket
     /// is gone. A session that ended as asked exits 0, and one whose sandbox
     /// ended on its own exits as its init did.
-    fn serve(self, serving: Serving) -> ExitCode {
-        let Launch {
-            builder,
-            beside,
-            kill_after,
-            ..
-        } = self;
+    fn serve(mut self, serving: Serving) -> ExitCode {
         let Serving { path, until_closed } = serving;
         // Blocked before any thread of the run's exists, so each inherits the
         // mask, and before the socket is bound, so a signal that ends the
@@ -585,6 +612,15 @@ impl Launch<CageBuilder> {
                 Ok(socket) => socket,
                 Err(fault) => return fail(Diagnostic(fault)),
             };
+        if let Err(code) = self.place_the_ask_socket() {
+            return code;
+        }
+        let Launch {
+            builder,
+            beside,
+            kill_after,
+            ..
+        } = self;
         let path_lookup = builder.get_path_lookup();
         let pending = match start(builder, Cage::start_pending) {
             Ok(pending) => pending,

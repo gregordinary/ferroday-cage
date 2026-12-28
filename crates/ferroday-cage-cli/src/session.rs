@@ -118,8 +118,10 @@ mod socket;
 mod wire;
 
 pub(crate) use connection::{BATCH, Client, Door, Heard, LAST_WORDS};
-pub(crate) use protocol::{Disposition, ExecParams, TerminalParams, line};
-pub(crate) use socket::{Place, open_directory, open_until_closed, place, socket_in};
+pub(crate) use protocol::{
+    Disposition, ExecParams, Message, Refusal, Request, Response, TerminalParams, line, result,
+};
+pub(crate) use socket::{Place, Socket, open_directory, open_until_closed, place, socket_in};
 pub(crate) use wire::{Framed, Reader, send_message};
 
 use std::fs::File;
@@ -139,7 +141,7 @@ use serde_json::{Value, json};
 use crate::events::{self, EndReason, Event, Fault};
 use crate::output::Reporter;
 use outbox::ExecReports;
-use protocol::{Asked, Refusal, Request, SignalParams, exec_event, result};
+use protocol::{Asked, SignalParams, exec_event};
 
 /// The most connections the session serves at once, and so the most commands
 /// it runs at once, counting a connection whose client has gone until the exec
@@ -589,12 +591,9 @@ impl<'a> Session<'a> {
             }
         };
         let answer = match request.method.as_str() {
-            "hello" => request.no_params().map(|()| {
-                result(
-                    &request.id,
-                    json!({"protocol": events::PROTOCOL, "fcage": env!("CARGO_PKG_VERSION")}),
-                )
-            }),
+            "hello" => request
+                .no_params()
+                .map(|()| result(&request.id, events::release())),
             "exec" => match self.exec(index, &request, fds) {
                 // Answered once it ends.
                 Ok(()) => return,

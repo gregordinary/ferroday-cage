@@ -157,6 +157,10 @@ standard error, saying why, and `--netstack-log` reports every one. With it,
 HTTP host. `--netstack-learn FILE` writes the allow rules that admit what a run reached, as a
 profile's `[netstack]` table to review.
 
+`--netstack-ask SOCKET` has the stack ask before it refuses a destination that no rule
+matches. A program outside the sandbox connects to `SOCKET`, and allows the destination or
+refuses it for the rest of the run. At its end the run prints the rules that were allowed.
+
 Instead of a stack, `--forward-loopback PORT TARGET` gives the command one way out. The
 command connects to `PORT` on its loopback, and `fcage` carries each connection to a unix
 socket or an address on the host. `--share-net` gives the command the host's network.

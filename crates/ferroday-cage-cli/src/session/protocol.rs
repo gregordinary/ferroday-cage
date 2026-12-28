@@ -7,6 +7,10 @@
 //! or the terminal it runs on in their place; a `signal`'s name the exec and
 //! the signal. A response carries the request's `id`, as each of its exec's
 //! events does.
+//!
+//! The socket `--netstack-ask` serves on speaks the same messages, and asks its
+//! clients something too, so a client there sends a [`Response`] as well: a
+//! [`Message`] is either.
 
 use std::ffi::OsStr;
 use std::os::fd::{AsFd, OwnedFd};
@@ -36,13 +40,114 @@ const _: () = assert!(MAX_ID == 256);
 /// refuses, which can be as long as the server reads.
 const MAX_TEXT: usize = 8 << 10;
 
+/// The members of a message, the line `message` read as a JSON object, or why
+/// not. The refusal is sent under a null id, since none could be read.
+fn members(message: &[u8]) -> Result<serde_json::Map<String, Value>, (Value, Refusal)> {
+    let value: Value = serde_json::from_slice(message).map_err(|error| {
+        (
+            Value::Null,
+            Refusal::new("parse", format!("the message is not JSON: {error}")),
+        )
+    })?;
+    match value {
+        Value::Object(members) => Ok(members),
+        _ => Err((
+            Value::Null,
+            Refusal::new("invalid-request", "a request is a JSON object".to_string()),
+        )),
+    }
+}
+
+/// Takes the id out of a message's `members`: a number, or a string no longer
+/// than [`MAX_ID`].
+fn take_id(members: &mut serde_json::Map<String, Value>) -> Result<Value, (Value, Refusal)> {
+    let refused = |text: String| (Value::Null, Refusal::new("invalid-request", text));
+    match members.remove("id") {
+        Some(Value::String(id)) if id.len() > MAX_ID => Err(refused(format!(
+            "a request's id is at most {MAX_ID} bytes long"
+        ))),
+        Some(id @ (Value::Number(_) | Value::String(_))) => Ok(id),
+        _ => Err(refused(
+            "a request has an id, a number or a string".to_string(),
+        )),
+    }
+}
+
+/// What a client sends a server that asks its clients something as well as
+/// serving their requests.
+pub(crate) enum Message {
+    /// A request of the client's.
+    Request(Request),
+    /// Its response to a request of the server's.
+    Response(Response),
+}
+
+impl Message {
+    /// Reads `message` as a response, where it names no method and has a
+    /// `result` or an `error`, and as a request otherwise. A refusal comes with
+    /// the id it is sent under, as [`Request::parse`]'s does.
+    pub(crate) fn parse(message: &[u8]) -> Result<Message, (Value, Refusal)> {
+        let members = members(message)?;
+        let responds = members.contains_key("result") || members.contains_key("error");
+        match responds && !members.contains_key("method") {
+            true => Response::of(members).map(Message::Response),
+            false => Request::of(members).map(Message::Request),
+        }
+    }
+}
+
+/// A client's response to a request of the server's.
+pub(crate) struct Response {
+    /// The id of the request it responds to.
+    pub(crate) id: Value,
+    /// Its result, or `None` where it carries an error instead.
+    result: Option<Value>,
+}
+
+impl Response {
+    /// The response `members` hold, read strictly: an id, and either a result
+    /// or an error.
+    fn of(mut members: serde_json::Map<String, Value>) -> Result<Response, (Value, Refusal)> {
+        let id = take_id(&mut members)?;
+        let result = members.remove("result");
+        // An error stands in a result's place, never beside one.
+        if result.is_none() {
+            members.remove("error");
+        }
+        if let Some(member) = members.keys().next() {
+            let text = format!(
+                "a response has no member {member:?}; its members are id, and result or error"
+            );
+            return Err((id, Refusal::new("invalid-request", text)));
+        }
+        Ok(Response { id, result })
+    }
+
+    /// The result, read as `T`. `expected` says what one is, for the refusal of
+    /// another and of an error.
+    pub(crate) fn result_as<T: for<'de> Deserialize<'de>>(
+        &self,
+        expected: &str,
+    ) -> Result<T, Refusal> {
+        let refused = |why: String| {
+            Refusal::new("invalid-result", format!("{why}; the result is {expected}"))
+        };
+        match &self.result {
+            Some(result) => {
+                T::deserialize(result).map_err(|error| refused(format!("the result: {error}")))
+            }
+            None => Err(refused("an error answers nothing".to_string())),
+        }
+    }
+}
+
 /// A request, its shape checked.
-pub(super) struct Request {
+pub(crate) struct Request {
     /// Its id, a number or a string no longer than [`MAX_ID`], which its
     /// response and its exec's events carry back.
-    pub(super) id: Value,
+    pub(crate) id: Value,
     /// The method it names.
-    pub(super) method: String,
+    pub(crate) method: String,
     /// Its parameters, where it has any.
     params: Option<serde_json::Map<String, Value>>,
 }
@@ -51,39 +156,12 @@ impl Request {
     /// Reads `message` as a request, or answers why not, with the id the
     /// response carries: the request's own where it could be read.
     pub(super) fn parse(message: &[u8]) -> Result<Request, (Value, Refusal)> {
-        let value: Value = serde_json::from_slice(message).map_err(|error| {
-            (
-                Value::Null,
-                Refusal::new("parse", format!("the message is not JSON: {error}")),
-            )
-        })?;
-        let Value::Object(mut object) = value else {
-            return Err((
-                Value::Null,
-                Refusal::new("invalid-request", "a request is a JSON object".to_string()),
-            ));
-        };
-        let id = match object.remove("id") {
-            Some(Value::String(id)) if id.len() > MAX_ID => {
-                return Err((
-                    Value::Null,
-                    Refusal::new(
-                        "invalid-request",
-                        format!("a request's id is at most {MAX_ID} bytes long"),
-                    ),
-                ));
-            }
-            Some(id @ (Value::Number(_) | Value::String(_))) => id,
-            _ => {
-                return Err((
-                    Value::Null,
-                    Refusal::new(
-                        "invalid-request",
-                        "a request has an id, a number or a string".to_string(),
-                    ),
-                ));
-            }
-        };
+        Request::of(members(message)?)
+    }
+
+    /// The request `members` hold, read strictly.
+    fn of(mut object: serde_json::Map<String, Value>) -> Result<Request, (Value, Refusal)> {
+        let id = take_id(&mut object)?;
         let invalid = |text: String| (id.clone(), Refusal::new("invalid-request", text));
         let method = match object.remove("method") {
             Some(Value::String(method)) => method,
@@ -115,7 +193,7 @@ impl Request {
     }
 
     /// Refuses parameters for a method that takes none.
-    pub(super) fn no_params(&self) -> Result<(), Refusal> {
+    pub(crate) fn no_params(&self) -> Result<(), Refusal> {
         match &self.params {
             Some(params) if !params.is_empty() => Err(Refusal::new(
                 "invalid-params",
@@ -339,14 +417,14 @@ fn judge_passed(fd: &OwnedFd, stream: &'static str) -> Result<(), Refusal> {
 }
 
 /// Why a request is refused: the error a response carries.
-pub(super) struct Refusal {
+pub(crate) struct Refusal {
     /// The error's members: `code`, `text`, and those the code names.
     members: serde_json::Map<String, Value>,
 }
 
 impl Refusal {
     /// A refusal with `code`, saying `text`, cut short past [`MAX_TEXT`].
-    pub(super) fn new(code: &str, mut text: String) -> Refusal {
+    pub(crate) fn new(code: &str, mut text: String) -> Refusal {
         if text.len() > MAX_TEXT {
             text.truncate(text.floor_char_boundary(MAX_TEXT));
             text.push_str("...");
@@ -377,13 +455,13 @@ impl Refusal {
     }
 
     /// The response refusing the request `id` names.
-    pub(super) fn response(self, id: &Value) -> Vec<u8> {
+    pub(crate) fn response(self, id: &Value) -> Vec<u8> {
         line(&json!({"id": id, "error": Value::Object(self.members)}))
     }
 }
 
 /// The response answering the request `id` names with `value`.
-pub(super) fn result(id: &Value, value: Value) -> Vec<u8> {
+pub(crate) fn result(id: &Value, value: Value) -> Vec<u8> {
     line(&json!({"id": id, "result": value}))
 }
 
@@ -408,6 +486,60 @@ pub fn line(value: &Value) -> Vec<u8> {
 mod tests {
     use super::*;
     use crate::session::fixture::descriptor;
+
+    #[test]
+    fn a_message_is_a_response_where_it_names_no_method_and_has_an_outcome() {
+        let read = |message: &str| match Message::parse(message.as_bytes()) {
+            Ok(Message::Request(request)) => Ok(("request", request.id)),
+            Ok(Message::Response(response)) => {
+                let read = response.result_as::<bool>("true or false");
+                let kind = match read {
+                    Ok(true) => "true",
+                    Ok(false) => "false",
+                    Err(refusal) => {
+                        assert_eq!(refusal.members["code"], "invalid-result");
+                        "no answer"
+                    }
+                };
+                Ok((kind, response.id))
+            }
+            Err((id, refusal)) => Err((id, refusal.members["code"].clone())),
+        };
+        let invalid = |id: Value| Err((id, json!("invalid-request")));
+        assert_eq!(
+            read(r#"{"id": "a", "method": "watch"}"#),
+            Ok(("request", json!("a")))
+        );
+        assert_eq!(read(r#"{"id": 1, "result": true}"#), Ok(("true", json!(1))));
+        assert_eq!(
+            read(r#"{"id": 1, "result": false}"#),
+            Ok(("false", json!(1)))
+        );
+        assert_eq!(
+            read(r#"{"id": 1, "result": {}}"#),
+            Ok(("no answer", json!(1)))
+        );
+        assert_eq!(
+            read(r#"{"id": 1, "error": {"code": "x"}}"#),
+            Ok(("no answer", json!(1)))
+        );
+        // Neither one nor the other, both at once, and more than either.
+        assert_eq!(read(r#"{"id": 1}"#), invalid(json!(1)));
+        assert_eq!(
+            read(r#"{"id": 1, "method": "watch", "result": true}"#),
+            invalid(json!(1))
+        );
+        assert_eq!(
+            read(r#"{"id": 1, "result": true, "error": {}}"#),
+            invalid(json!(1))
+        );
+        assert_eq!(
+            read(r#"{"id": 1, "result": true, "rule": "*"}"#),
+            invalid(json!(1))
+        );
+        assert_eq!(read(r#"{"result": true}"#), invalid(Value::Null));
+        assert_eq!(read("[]"), invalid(Value::Null));
+    }
 
     #[test]
     fn a_request_is_read_strictly() {

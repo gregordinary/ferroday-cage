@@ -44,6 +44,7 @@ pub(super) fn run_restricted(mut options: Options) -> ExitCode {
         builder,
         beside: Wanted::default(),
         stack_settings: None,
+        ask: None,
         streams,
         terminal: options.terminal,
         timeout: options.timeout,
