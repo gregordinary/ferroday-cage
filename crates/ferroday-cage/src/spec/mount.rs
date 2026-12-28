@@ -337,6 +337,12 @@ impl Symlink {
 /// namespace it runs in. In a tree the command can write, the launch keeps it in
 /// that namespace, unless [`CageBuilder::mount_filter`] says otherwise.
 ///
+/// A process on the host can. What is hidden is the entry the launch found, not
+/// its name, so one that replaces the entry while the sandbox runs, by renaming
+/// a new file over it or by removing it and making it again, leaves the new one
+/// in the command's view. Many editors save a file that way. Hiding the
+/// directory that holds the entry covers whatever is put in it later.
+///
 /// [`CageBuilder::hide`]: crate::spec::CageBuilder::hide
 /// [`CageBuilder::mount_filter`]: crate::spec::CageBuilder::mount_filter
 #[derive(Debug, Clone)]
@@ -390,7 +396,8 @@ impl Hide {
 /// An entry made after the build is not hidden, so a file the command creates,
 /// or one that appears in the tree while it runs, is in its view whatever its
 /// name. Neither is the same content under a name that does not match, such as
-/// a hard link or a copy an editor left. Inside a directory bound into the
+/// a hard link or a copy an editor left, nor a new file the host puts at a
+/// hidden name while the sandbox runs, as [`Hide`] says. Inside a directory bound into the
 /// sandbox, an entry the build hid that is gone when a launch looks for it fails
 /// that launch, as [`Hide`] says.
 ///
@@ -499,6 +506,12 @@ impl HideMatching {
 /// What is held is where the link leads: the link itself is an entry the
 /// command can replace, so a name reached through one holds only as long as the
 /// link does.
+///
+/// All of this binds the command, and not a process on the host. One that
+/// replaces the entry while the sandbox runs, by renaming a new file over it or by
+/// removing it and making it again, leaves the command a writable one. Many
+/// editors save a file that way. Making the directory that holds the entry
+/// read-only covers whatever is put in it later.
 ///
 /// [`CageBuilder::bind_ro`]: crate::spec::CageBuilder::bind_ro
 /// [`CageBuilder::mount_filter`]: crate::spec::CageBuilder::mount_filter

@@ -697,6 +697,10 @@ If the path is in a directory that you bound, and it existed at the build, it
 also has to exist at the launch. Otherwise the launch fails, because the file
 was probably renamed and would be visible under its new name.
 
+A host program that replaces the file while the sandbox runs uncovers it. [When
+the host replaces a protected file](#when-the-host-replaces-a-protected-file)
+explains why, and how to avoid it.
+
 ### Making a path read-only
 
 [`read_only`](https://docs.rs/ferroday-cage/latest/ferroday_cage/struct.CageBuilder.html#method.read_only)
@@ -706,6 +710,9 @@ for a path inside a writable bind, such as a project's `.git`.
 The path has to exist, because the command could create a missing one itself.
 Before Linux 5.12, only the top mount becomes read-only, as with a [read-only
 bind](#making-the-mounts).
+
+As with a hidden file, this ends if [the host replaces the
+file](#when-the-host-replaces-a-protected-file).
 
 ### An overlay at a path
 
@@ -822,6 +829,8 @@ The build looks for the files, and hides each one. `Cage::resolved_inputs` and
   session's sandbox is only built once, so this applies to all of its commands.
 - **The same content under another name**, such as a backup, a hard link, or a
   copy in a repository's history.
+- **A file that the host replaces** while the sandbox runs, as [many editors
+  do](#when-the-host-replaces-a-protected-file).
 
 A hidden file looks empty to every program. If Git tracks one, it shows up as
 modified, and `git commit -a` commits it empty. `.env*` also matches
@@ -864,6 +873,29 @@ This has some side effects:
   fails with `EXDEV`. `mv` copies the file instead.
 - **There are more mounts.** Each of these directories adds one, and another for
   each mount below it.
+
+#### When the host replaces a protected file
+
+The command can't move a protected file, but a program on the host can. The
+sandbox's mount covers the file that was there at the launch, not its name. If
+the host puts a different file at that name, the kernel removes the mount, or it
+moves away with the old file. Either way, the running command can then read the new
+file, or write to it.
+
+This is easy to do by accident. Many editors save by writing a new file and
+renaming it over the old one, and `git checkout` replaces each file it changes.
+Deleting a file and creating it again has the same effect, and so does moving it
+aside. Writing to the existing file in place doesn't.
+
+It applies to a path that you hide or make read-only inside a bound directory.
+It also applies to a single file bound over another one there. To avoid it:
+
+- **Protect the directory that holds the file** instead of the file, where you
+  can. The host can then replace files in it, and the new ones are protected too.
+- **Keep secrets out of the directory you bind**, so there's nothing to uncover.
+- **Don't change protected files while a sandbox is running.** This matters most
+  for a [session](driving-fcage-from-a-program.md#a-session), which can run for a
+  long time. A new launch protects whatever is there when it starts.
 
 ### The root is `nosuid`
 

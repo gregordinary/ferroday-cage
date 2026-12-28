@@ -404,6 +404,12 @@ The same is true of a profile. `fcage` refuses it with a usage error if it has
 `pid-namespace = false`, a `command` or `args`, or a standard stream other than
 `inherit`.
 
+A session can run for a long time while you work on the same files. If the host
+[replaces a file that you hid or made
+read-only](how-the-sandbox-is-built.md#when-the-host-replaces-a-protected-file),
+the session no longer protects it. Many editors do this when they save. Protect
+the directory that holds it if you can, or start a new session.
+
 ### The server's events
 
 The server writes everything about the sandbox as a whole to its own stream, or

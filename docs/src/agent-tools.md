@@ -96,7 +96,9 @@ A hidden file looks empty and can't be written. If there isn't one, nothing
 happens. If your tree has secrets in other files, use `--hide` for each one. The
 library and `fcage` can also [hide files by
 name](how-the-sandbox-is-built.md#hiding-files-by-name), wherever they are in
-the tree.
+the tree. Don't save changes to a hidden file while a command runs, because
+[that can uncover
+it](how-the-sandbox-is-built.md#when-the-host-replaces-a-protected-file).
 
 Three flags change what the command sees:
 
