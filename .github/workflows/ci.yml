@@ -140,7 +140,10 @@ jobs:
           cargo test --locked --workspace --all-features --test cgroup
           # A session's pause needs a cgroup too. These tests of `fcage`'s suite
           # start it in a scope themselves, and skip in the step above, which
-          # runs before the manager is up.
+          # runs before the manager is up. A name the filter takes and no test
+          # has would pass having run nothing, so the tests are counted first.
+          listed=$(cargo test --locked -p ferroday-cage-cli --all-features --test fcage -- --list pause | grep -c ': test$')
+          [ "$listed" -eq 3 ] || { echo "::error::$listed tests are named by pause, not 3"; exit 1; }
           cargo test --locked -p ferroday-cage-cli --all-features --test fcage -- pause
         env:
           CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER: systemd-run --user --scope --quiet -p Delegate=yes --
@@ -404,7 +407,7 @@ jobs:
           cargo rustdoc --locked --manifest-path "$RUNNER_TEMP/baseline/Cargo.toml" \
             -p ferroday-cage --all-features --lib --target-dir "$RUNNER_TEMP/baseline-target" \
             -- -Z unstable-options --output-format json
-          cargo rustdoc --locked -p ferroday-cage --all-features --lib \
+          cargo rustdoc -p ferroday-cage --all-features --lib \
             -- -Z unstable-options --output-format json
       - name: Check the tree against the last release
         # Fails on a breaking change the version number does not declare. The
