@@ -1,24 +1,33 @@
 # Embedding in a runtime
 
-The library is synchronous: a launch blocks the thread that made it, and
-captured output is pumped inside that blocking call, on that thread. Waiting
-starts no thread. The library starts threads in four places, each outside that
-path. An attached [native network stack](userspace-networking.md) runs its
-pump on a thread of its own for as long as it is attached. A launch whose
-seccomp refusals are reported starts a thread that answers them for as long as
-its command runs. A held `Interrupt` reads `SIGINT` on a thread of its own.
-`HttpFetch::fetch_all`, which a provisioner's downloads reach, runs a batch on
-scoped workers and joins every one before it returns. A service that wants to
-launch sandboxes from a thread pool or an async runtime therefore launches from
-a blocking context. It waits there, or hands the wait to its event loop through
-the handle's [readiness descriptor](#waiting-without-a-thread). This chapter is
-that connection.
+The library is synchronous. Launching a sandbox blocks the thread that does it,
+and so does waiting for one. Captured output is also read on the thread that
+waits, so waiting never starts another thread.
 
-## One cage, many launches
+If your service uses a thread pool or an async runtime, launch from a thread
+that's allowed to block. From there, you can wait on that thread, or give the
+wait to your event loop with the handle's [readiness
+descriptor](#waiting-without-a-thread). This chapter shows both.
 
-A [`Cage`] is a frozen plan holding no live resources. It is `Clone`, it is
-`Send + Sync`, and every launch method takes `&self`, so one cage behind an
-`Arc` serves an entire pool:
+A few features do start threads of their own:
+
+- **The [native network stack](userspace-networking.md)** runs on its own thread
+  for as long as it's attached.
+- **[Reports of seccomp refusals](hardening.md#reporting-the-filters-refusals)**
+  use one thread per launch, which handles the refused calls while the command
+  runs.
+- **An `Interrupt`** reads `SIGINT` on its own thread while your program holds
+  it.
+- **`HttpFetch::fetch_all`**, which the provisioners use for downloads, runs a
+  batch on several threads. They have all ended when it returns.
+
+## One configuration, many launches
+
+A [`Cage`] is a finished configuration. It's `Clone`, `Send` and `Sync`, and it
+doesn't hold any processes. The only open files it can hold are ones that you
+gave it with `Stdio::from_fd`, and all of its launches share those. Every launch
+method takes `&self`, so you can put one `Cage` in an `Arc` and launch it from
+every worker in a pool:
 
 ```rust,no_run
 use std::sync::Arc;
@@ -47,20 +56,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 ```
 
-Nothing is shared between those launches but the plan itself: each gets its own
-namespaces, its own supervisor, and its own channels.
+Otherwise, the launches share nothing except the configuration. Each one gets
+its own namespaces, supervisor and pipes.
 
-Setup cost is small enough that per-command overhead is rarely the thing worth
-optimizing. On an ordinary developer machine against a small Alpine root, 20
-sequential launches of a trivial command took 22.3 ms — about **1.1 ms per
-launch** — and 8 concurrent launches from 8 threads against one shared
-`Arc<Cage>` completed in 3.2 ms in total. Treat those as an order of magnitude
-rather than a promise: they move with the mount profile, the rootfs, and the
-host. The point is the order of magnitude.
+Launching is cheap. On an ordinary developer machine with a small Alpine root,
+20 launches of a trivial command, one after another, took 22.3 ms. That's about
+**1.1 ms per launch**. Eight launches at once, from 8 threads sharing one
+`Arc<Cage>`, took 3.2 ms in total. Your numbers depend on the mounts, the root
+filesystem and the host.
 
 ## Launching from an async runtime
 
-A launch blocks, so it belongs on a blocking thread. In tokio that is
+A launch blocks, so run it on a blocking thread. In tokio, that means
 `spawn_blocking`:
 
 ```rust,ignore
@@ -68,61 +75,81 @@ let cage = Arc::clone(&cage);
 let status = tokio::task::spawn_blocking(move || cage.run()).await??;
 ```
 
-That much is unremarkable. The part that is not obvious is cancellation.
+Canceling takes more care, as [Canceling from async](#canceling-from-async)
+explains.
 
 ## Waiting without a thread
 
-A wait blocks its thread for the sandbox's whole life, so a service running
-many sandboxes this way parks a thread on each. The handle offers the wait in
-a form an event loop drives instead. [`Running`] implements `AsFd`: its
-descriptor is readable whenever the handle has work, such as output to
-deliver, the outcome to read, or the teardown to observe.
-[`Running::try_wait`] does that work without blocking, and returns the outcome
-once it is known.
+A blocking wait uses a thread for as long as the sandbox runs. If your service
+runs many sandboxes, that's one waiting thread for each of them.
 
-In tokio, the descriptor goes to an `AsyncFd`, and the task calls `try_wait`
-each time the descriptor is readable:
+An event loop can do the waiting instead. [`Running`] implements `AsFd`, and its
+descriptor becomes readable when the handle has something to do. That could be
+output to deliver, an exit status to read, or cleanup to finish.
+[`Running::try_wait`] does that work without blocking, and returns the exit
+status once it's known.
+
+In tokio, wrap the descriptor in an `AsyncFd`, and call `try_wait` each time
+it's readable:
 
 ```rust,ignore
 use std::os::fd::AsFd;
 
 use ferroday_cage::{Cage, ExitStatus};
+use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use tokio::io::unix::AsyncFd;
 
 async fn run(cage: &Cage) -> Result<ExitStatus, Box<dyn std::error::Error>> {
     // Blocks only until the command is executing.
     let mut running = cage.spawn()?;
-    let ready = AsyncFd::new(running.as_fd().try_clone_to_owned()?)?;
+    let fd = running.as_fd().try_clone_to_owned()?;
+    // SAFETY: an `OwnedFd` stays open, as the same descriptor, until it is
+    // dropped, and the `AsyncFd` owns this one.
+    let ready = unsafe { AsyncFd::register(fd)? };
     loop {
-        ready.readable().await?.clear_ready();
+        let mut guard = ready.readable().await?;
         if let Some(status) = running.try_wait()? {
             return Ok(status);
+        }
+        // An `AsyncFd` reports a change once. Its readiness is cleared only
+        // when nothing is left to read, or the rest would wait for new output.
+        let mut fds = [PollFd::new(&ready, PollFlags::IN)];
+        if poll(&mut fds, Some(&Timespec::default()))? == 0 {
+            guard.clear_ready();
+        } else {
+            tokio::task::yield_now().await;
         }
     }
 }
 ```
 
-The launch itself still blocks, for as long as the sandbox's setup takes. A
-handle is not `Send`, for the reason the next section gives, so a future that
-holds one runs on a `LocalSet` or on a current-thread runtime. An observer
-given to `spawn_with` is called inside `try_wait`, on that thread. One call
-reads at most one chunk of each captured stream, so a command that writes
-without pause cannot hold the task, and the descriptor stays readable while
-more is waiting.
+A few things to know about this approach:
 
-## Cancelling from async
+- The launch itself still blocks while the sandbox is set up.
+- A handle isn't `Send`, so a future that holds one has to run on a `LocalSet`
+  or a current-thread runtime. The next section explains why.
+- If you pass an observer to `spawn_with`, `try_wait` calls it on the thread
+  that called `try_wait`.
+- Each call reads at most one chunk from each captured stream, so a command that
+  writes nonstop can't block the task. The descriptor stays readable while
+  there's more to read.
+- An `AsyncFd` only reports changes. If you clear its readiness while there's
+  more to read, the rest of the output waits until the command writes again. The
+  example checks for that first.
+- `AsyncFd::register` is new in tokio 1.53.3 and 1.51.6. In other versions, use
+  `AsyncFd::new`, which doesn't need `unsafe`.
 
-[`Running`] and [`Pending`] are deliberately neither `Send` nor `Sync`: they
-borrow an observer that carries no thread bounds, and the library delivers
-output on the thread that waits. A future holding one is therefore not `Send`
-either. It runs on a `LocalSet` or a current-thread runtime, as the previous
-section says, and a handle created inside a blocking task stays there. The
-handle is exactly what holds the kill.
+## Canceling from async
 
-[`KillHandle`] is the piece that does cross threads — it is `Send + Sync` — but
-it is obtained from the `Running` that is now inside the blocking task. The
-pattern that works is to ship the kill handle out of the task over a channel as
-soon as the sandbox is up, and keep it on the async side:
+[`Running`] and [`Pending`] are neither `Send` nor `Sync`. They borrow an
+observer that isn't required to be thread-safe, and the library calls it on the
+thread that waits. So a handle created inside a blocking task has to stay there.
+
+To cancel from somewhere else, use a [`KillHandle`], which is `Send + Sync`. You
+get it from the `Running`, which is now inside the blocking task. As soon as the
+sandbox has started, wrap the kill handle in a guard that kills the sandbox when
+it's dropped. Have the task send the guard back over a channel, and keep it on
+the async side:
 
 ```rust,ignore
 use std::sync::Arc;
@@ -141,21 +168,20 @@ impl Drop for KillOnDrop {
     }
 }
 
-async fn run_bounded(cage: Arc<Cage>) -> Result<(), Box<dyn std::error::Error>> {
-    let (tx, rx) = tokio::sync::oneshot::channel::<KillHandle>();
+async fn run_bounded(cage: Arc<Cage>) -> Result<(), Box<dyn std::error::Error>>
+{
+    let (tx, rx) = tokio::sync::oneshot::channel::<KillOnDrop>();
 
     let task = tokio::task::spawn_blocking(move || {
         let mut running = cage.spawn()?;
-        // Hand the killer to the runtime before blocking on the wait. A send
-        // fails only when the receiver is gone, and then nothing could ever
-        // cancel this sandbox, so it ends here rather than being waited on.
-        if let Err(killer) = tx.send(running.kill_handle()?) {
-            killer.kill()?;
-        }
+        // Hand the guard to the runtime before blocking on the wait. If the
+        // receiver is gone, nothing could ever cancel this sandbox, and
+        // dropping the guard that comes back kills it.
+        let _ = tx.send(KillOnDrop(running.kill_handle()?));
         running.wait()
     });
 
-    let killer = KillOnDrop(rx.await?);
+    let killer = rx.await?;
     tokio::time::sleep(Duration::from_millis(300)).await;
     killer.0.kill()?; // cancel from the async context
 
@@ -165,44 +191,55 @@ async fn run_bounded(cage: Arc<Cage>) -> Result<(), Box<dyn std::error::Error>> 
 }
 ```
 
-The ordering matters: the kill handle is sent *before* the wait begins, so the
-async side holds it for the whole life of the sandbox. `kill_handle` can be
-called again later from the blocking side if a second one is wanted; each owns
-its own duplicated channel ends.
+The task sends the guard before it starts waiting, so the async side has it for
+nearly the whole life of the sandbox. If you need a second kill handle, call
+`kill_handle` again from the blocking side. Each kill handle works independently
+of the others.
 
-Cancellation can come at either end of that hand-off, and each has an owner.
-A future dropped before the handle arrives drops the receiver, so the blocking
-task's send fails and the task kills the sandbox itself. A future dropped after
-the handle arrives drops the guard, which kills it. Either way the blocking
-task's wait then returns, and the thread is not held by a sandbox nobody
-can reach.
+The future can be dropped at any time, and that always kills the sandbox:
 
-A sandbox's [cgroup](hardening.md#limits-on-the-whole-tree), where it has one,
-is shared by the `Running` and its kill handles, and the last of them to drop
-removes it. After a kill, that drop first waits for the killed processes to
-exit. That takes about a millisecond, a fraction of a second for one releasing
-gigabytes of memory, and five seconds at most, where one is in an
-uninterruptible sleep. A kill handle the async side drops while the blocking
-task still holds the `Running` leaves that wait to the blocking task.
+- **Before the task sends the guard,** the send fails and the task drops the
+  guard.
+- **After it's sent but before it's received,** the guard is dropped along with
+  the channel.
+- **After it's received,** the guard is dropped along with the future.
 
-For a graceful stop, `KillHandle::terminate` sends SIGTERM instead, and the
-escalation recipe in [the process model](process-model.md) applies unchanged —
-either driven from the blocking side with `wait_deadline`, or from the async
-side with a `tokio::time::timeout` around the handle's `terminate` and `kill`.
+This is why the task sends the guard and not a bare [`KillHandle`]. Dropping a
+bare one doesn't kill anything, so in the second case the sandbox would keep
+running. Once the sandbox is killed, the wait in the blocking task returns, and
+its thread is free again.
 
-Two alternatives are worth knowing:
+If the sandbox has a [cgroup](hardening.md#limits-on-the-whole-tree), its
+`Running` and its kill handles share it. A wait that returns the exit status
+removes the cgroup if it's empty. Otherwise, the last of them to be dropped
+removes it. If processes are still running and nothing killed them, the cgroup
+stays.
 
-- **A deadline inside the task.** If the bound is purely a timeout, there is no
-  need to involve the runtime at all: `wait_deadline` inside the blocking task
-  is simpler and needs no channel.
-- **[`stop_with_caller`].** Tying the sandbox's lifetime to the calling process
-  covers the case where the *service* exits rather than the individual task; it
-  is not a per-task cancellation mechanism.
+After a kill, that last drop first waits for the killed processes to exit. It
+usually takes about a millisecond, or a fraction of a second if a process has
+gigabytes of memory to release. It gives up after five seconds, in case a
+process is stuck in an uninterruptible sleep. If the blocking task still has the
+`Running`, dropping a kill handle on the async side doesn't wait.
+
+For a graceful stop, `KillHandle::terminate` sends `SIGTERM` instead. You can
+then follow the steps in [Stopping within a time
+limit](process-model.md#stopping-within-a-time-limit). Run them on the blocking
+side with `wait_deadline`, or on the async side with `tokio::time::timeout`,
+calling the kill handle's `terminate` and then `kill`.
+
+Two other options might be simpler:
+
+- **A deadline inside the task.** If all you need is a time limit, call
+  `wait_deadline` in the blocking task. The runtime isn't involved, and there's
+  no channel.
+- **[`stop_with_caller`].** This ties the sandbox to your process, so it ends
+  when your service exits. It doesn't cancel individual tasks.
 
 ## Getting output back
 
-An observer runs on the thread that waits, which is inside the blocking task,
-so an observer that forwards to the async side is the natural shape:
+An observer runs on the thread that waits, which here is inside the blocking
+task. To get the output to the async side, have the observer send it over a
+channel:
 
 ```rust,ignore
 use ferroday_cage::Observer;
@@ -218,44 +255,47 @@ impl Observer for Forward {
 }
 ```
 
-`blocking_send` rather than `send`: the task is on a blocking thread, not
-inside the reactor. A bounded channel then gives back-pressure for free — when
-the consumer falls behind, the observer blocks, the pump stops draining, and
-the command blocks writing, which is the ordinary pipe discipline rather than
-unbounded memory growth. For the whole-output case, [`output`] inside the
-blocking task is simpler, with the caution about unbounded capture from
-[Streaming output](streaming.md).
+Use `blocking_send` here, not `send`, because the task runs on a blocking thread
+and can't await.
+
+A bounded channel also slows the command down when it needs to. If your program
+falls behind, the channel fills up and the observer blocks. The library then
+stops reading the pipe, and the command waits when it tries to write more.
+Memory use stays limited, just as in a shell pipeline.
+
+If you only need all the output at the end, call [`output`] inside the blocking
+task. It keeps everything in memory, so read the warning in [Streaming
+output](streaming.md) first.
 
 ## What crosses a thread boundary
 
-The rule the library follows is that a seam it *stores* carries thread bounds
-and a seam it merely *borrows* for one call does not:
+Types that own their contents can move between threads. Types that borrow
+something from you for one call can't:
 
 | Type | `Send` | `Sync` | Why |
 | --- | --- | --- | --- |
-| `Cage`, `CageBuilder` | yes | yes | Frozen configuration, no live resources |
-| `KillHandle` | yes | yes | Owns duplicated channel ends; exists to cross threads |
-| `Error`, `ConfigError` | yes | yes | A worker returns one to a coordinator |
-| `Running`, `Pending` | no | no | Borrow a `&mut dyn Observer`, called on the waiting thread |
-| `Provision`, `ProvisionRequest` | no | no | Borrow a `&mut dyn ProvisionObserver`, likewise |
+| `Cage`, `CageBuilder` | yes | yes | Only configuration, plus any descriptor from `Stdio::from_fd` |
+| `KillHandle` | yes | yes | Has its own descriptors, and is meant for use from other threads |
+| `Error`, `ConfigError` | yes | yes | A worker thread can return one to the thread that started it |
+| `Running`, `Pending` | no | no | Borrow a `&mut dyn Observer`, which is called on the waiting thread |
+| `Provision`, `ProvisionRequest` | no | no | Borrow a `&mut dyn ProvisionObserver`, in the same way |
 
-A consumer that needs one of the borrowed handles on the far side of a thread
-boundary moves the *inputs* across and constructs it there — which is what the
-`Arc<Cage>` fan-out above does.
+If you need one of the last two rows on another thread, move what it's made from
+to that thread and create it there. The `Arc<Cage>` example above does this.
 
 ## Recording what a build ran under
 
-What a command produces depends on the filesystem it sees and the environment it
-carries. It also depends on the identity and privileges it holds, whether it can
-reach a network, and which syscalls succeed. A runtime that publishes artifacts
-usually needs to state those in the artifact's provenance, and the library
-version alone does not: the mount profile and the base environment are both
-[outside the compatibility promise](stability.md#what-is-not-covered) and may
-change in a patch release.
+A command's output depends on more than its input files. The environment, the
+user it runs as, its privileges, its network access and the system calls it can
+make all matter. If you publish what a build produces, you usually want to
+record those too.
 
-[`resolved_inputs`] reports them as data. It is a projection of the frozen
-launch plan, computed on demand, so calling it costs nothing until asked and
-adds nothing to a launch:
+The library's version number isn't enough for that. The mount profile and the
+base environment are [outside the compatibility
+promise](stability.md#what-is-not-covered), and can change in a patch release.
+
+[`resolved_inputs`] returns the real values as data. It works them out from the
+built configuration when you call it, so launches don't get any slower:
 
 ```rust
 use std::path::Path;
@@ -293,119 +333,121 @@ fn provenance(rootfs: &Path, sources: &Path) -> Result<String, Box<dyn std::erro
 # }
 ```
 
-`fcage --print-resolved` prints the same record as TOML for the sandbox its
-other flags and a profile describe, and starts nothing. With `--json` it prints
-the same document as JSON, on one line. An `[fcage]` table
-after it records what `fcage` adds around the sandbox: the terminal, the
-timeout and its grace before the kill, the standard streams it relays through
-a pipe of its own, each `--forward-loopback`, and the network stack's settings
-in a profile's `[netstack]` format, its rules and publications among them.
+`fcage --print-resolved` prints the same record as TOML and doesn't start
+anything. It describes the sandbox that the other flags and any profile add up
+to. With `--json`, it prints JSON on one line.
 
-Without the managed mounts, a profile declares its own procfs. Every container
-enters a nested user namespace, which is what locks its mount flags, and that
-namespace's identity map is written through a procfs. A build that declares
-none is refused with `NestedUsernsNeedsProcfs`. [Identity
-maps](identity-maps.md) sets out the one configuration that needs none.
+An `[fcage]` table at the end records what `fcage` adds around the sandbox:
 
-The two are complements. The opt-outs keep the inputs from drifting under a
-library upgrade. The record states what they were, which catches the case where
-a declaration and the sandbox disagree. It also holds what no other accessor
-reports. With the managed profile in force, it lists the six `/dev` device nodes
-and the five `/dev` symlinks one by one, where `get_mount_dev()` answers only
-whether `/dev` is assembled.
+- The terminal
+- The timeout, and the time allowed between asking the command to stop and
+  killing it
+- The standard streams that `fcage` relays through a pipe of its own
+- Each `--forward-loopback`
+- The network stack's settings, in the format of a profile's `[netstack]` table,
+  with its rules and published ports
 
-### What the record carries
+The example turns the managed mounts off, so it mounts `/proc` itself. Every
+sandbox puts its command in a nested user namespace, and setting that
+namespace's identity map needs a procfs. If there isn't one, the build is
+refused with `NestedUsernsNeedsProcfs`. [Identity maps](identity-maps.md)
+describes the one configuration that doesn't need it.
 
-`root` is what the command's filesystem *is*, and it is a field of its own
-rather than an entry in `mounts`: a mount is something laid over the root, and
-the root is what it is laid over. A plain rootfs records its canonicalized path;
-an overlay records its whole lower stack, its upper, and its work directory,
-because that stack is what the root was made of. Recording only the mounts would
-leave two builds — one on a rootfs, one on an overlay over the same base —
-looking identical.
+The example uses two methods that work well together. Turning off the library's
+own mounts and variables means that a library upgrade can't change them. The
+record then shows what the sandbox really used, in case that differs from what
+you intended.
 
-The rest of the keys are the posture the launch puts the command under. Each
-changes what a build produces:
+It also has details you can't get any other way. For example, `get_mount_dev()`
+only tells you whether `/dev` is set up. The record lists the six device nodes
+and five symlinks that the managed profile puts there.
 
-- **`identity`** — the identity map: which ids exist inside the sandbox. A
-  file's recorded ownership follows from it.
-- **`run-as`** — the run-as identity, where one is configured, in the keys a
-  profile's `[run-as]` table takes. Where the key is absent the command runs as
-  uid 0, or as the identity `present-as` names. A Debian build's
-  `Rules-Requires-Root` handling turns on exactly this. A non-root id also
-  leaves the command no capabilities, unless the hardening keep set carries
-  some across.
-- **`present-as`** — the uid and gid the single-identity map presents the
-  caller to the command as, where one is configured. `own` is recorded as the
-  ids it resolved to. The command holds no capabilities, unless the hardening
-  keep set carries some across. On the host it is still the caller.
-- **`no-new-privileges`** — whether a set-user-ID binary or a file capability
-  grants anything across `execve`. A run-as identity sets it, so does a
-  presented identity, and so does any hardening control. A command also
-  inherits it from a caller already under it, which the record reads from the
-  calling thread when it is made.
-- **`network`** — the namespace the sandbox creates. A stack attached to a
-  pending launch is not visible here, being established after the cage is built.
-- **`network-filter`** — the syscalls [the network
-  filter](how-the-sandbox-is-built.md#the-network-filter) refuses unless vsock is
-  allowed, and under a Landlock network grant, each by name, with
-  the values its first, second and third arguments hold where they decide it, and
-  the errno it answers. A configure test that probes vsock, io_uring or Multipath
-  TCP reads the refusal as an absent feature. The key is absent where vsock is
-  allowed without a network grant, which installs no filter.
-- **`process-filter`** — the syscalls [the process
-  filter](how-the-sandbox-is-built.md#the-process-filter) refuses where the
-  signal scope holds a command sharing the host's PID namespace, each by name,
-  with the argument naming the process and the value naming one process where a
-  first argument decides it, and the errno it answers. The key is absent behind
-  a PID namespace of the sandbox's own, and without the signal scope.
-- **`mount-filter`** — the syscalls [the mount
-  filter](how-the-sandbox-is-built.md#the-mount-filter) refuses where the
-  sandbox's mounts rest on a name in a tree the command can write, each by name,
-  with the errno it answers and the flags it runs with where it runs with some. A
-  build that makes a sandbox of its own fails under it. The key is absent where no
-  mount rests on a name, and where `mount_filter(false)` leaves the filter out. It is
-  present wherever `memfd-filter` is.
-- **`memfd-filter`** — the syscall [the memfd
-  filter](how-the-sandbox-is-built.md#the-memfd-filter) refuses where [no writable
-  mount runs a program](how-the-sandbox-is-built.md#writable-mounts-that-run-nothing),
-  by name, with the flag it runs with, the argument that holds it, and the errno it
-  answers. A build that compiles a program and runs it fails under the setting. The
-  key is absent without it.
-- **`pid-namespace`** — whether the command runs under the sandbox's own init.
-  Without one it sees the caller's processes, and its descendants can outlive
-  it.
-- **`hostname`** — the name the command sees. Where none is configured it is the
-  host's, read when the record is made, so two hosts write two records.
-- **`streams`** — where the command's three standard streams are wired:
-  inherited, `/dev/null`, or a descriptor the caller supplied. Whether a stream
-  is a terminal steers debconf's frontend, a compiler's color, and every
-  progress display.
-- **`rlimits`** — a build that adapts its parallelism to `RLIMIT_NOFILE`, or
-  fails a link under `RLIMIT_AS`, produces different output.
-- **`cgroup`** — the delegated directory each launch's cgroup is created
-  beneath and the limits it holds the sandbox's whole process tree to, or the
-  limits a launch runs without where they are not required. A build held to
-  `memory.max` or `pids.max` can fail where an unlimited one finishes. The key
-  is absent where the configuration names neither a parent nor a limit.
-- **`hardening`** — the subtlest, and the one most worth recording: a seccomp
-  policy changes which syscalls succeed, and a configure test that probes a
-  syscall reads the refusal as an absent feature. The Landlock grants are
-  recorded in full, by path and by port; the seccomp filter is recorded as its
-  instruction count, since the program itself is thousands of instructions and
-  means nothing to a reader. A posture that asks for Landlock also records the
-  kernel's Landlock ABI, which the requested rights are narrowed to at launch.
+### What the record contains
 
-`hardening` is present whether or not the `hardening` feature is compiled in,
-reporting `unavailable` when it is not. A record that simply left the key out
-could not be told apart from one written before the key existed, and a
-provenance record has to be readable without knowing which build wrote it.
-`unavailable` and an applied posture with no controls are different facts: the
-second is a build that could have hardened and did not.
+`root` describes the command's root filesystem. It has a key of its own because
+it isn't one of the `mounts`: those are placed on top of it. For a plain root
+filesystem, it has the canonical path. For an overlay, it lists every lower
+layer, the upper layer and the work directory. That's how you can tell a build
+on a root filesystem from one on an overlay over the same base.
 
-The value's *shape* is stable API, and so are the keys it serializes to. Its
-*contents* follow the defaults and may change, which is precisely why recording
-it is worth doing.
+`env` has the full environment, and `mounts` has every mount in order. The
+command, its arguments and its working directory aren't in the record.
+
+The other keys are the conditions the command runs under. Each one can change
+what a build produces:
+
+- **`identity`** is the identity map, which says which IDs exist inside the
+  sandbox. It decides the ownership recorded on files.
+- **`run-as`** is the identity the command switches to, in the format of a
+  profile's `[run-as]` table. If the key is missing, the command runs as UID 0,
+  or as the identity in `present-as`. Debian's `Rules-Requires-Root` handling
+  depends on it, for example. A command with a non-root ID also has no
+  capabilities, unless the hardening settings keep some.
+- **`present-as`** is the UID and GID that your own user appears as inside, if
+  you set one with the single-identity map. `own` is recorded as the actual IDs.
+  The command has no capabilities, unless the hardening settings keep some. On
+  the host, it still runs as you.
+- **`no-new-privileges`** says whether set-user-ID programs and file
+  capabilities have no effect. A run-as identity turns it on, and so do a
+  presented identity and any hardening setting. The command also inherits it
+  from your program. The record checks for that on the thread that creates it.
+- **`network`** is the kind of network namespace the sandbox gets. It can't show
+  a network stack, because you attach one after the build.
+- **`network-filter`** lists the system calls that [the network
+  filter](how-the-sandbox-is-built.md#the-network-filter) refuses. For each one
+  it gives the name, any argument values that matter, and the error the command
+  gets. A configure script that checks for vsock, io_uring or Multipath TCP
+  finds them missing. The key is absent if you allow vsock and don't have a
+  Landlock network grant, because then there's no filter.
+- **`process-filter`** lists what [the process
+  filter](how-the-sandbox-is-built.md#the-process-filter) refuses, by name, with
+  the arguments that matter and the error. It's only there if the command shares
+  the host's PID namespace and has the Landlock signal scope.
+- **`mount-filter`** lists what [the mount
+  filter](how-the-sandbox-is-built.md#the-mount-filter) refuses, by name, with
+  the error, and the flags that are still allowed if there are any. A build that
+  creates its own sandbox fails under this filter. The key is absent if none of
+  the mounts depend on a name that the command could change. It's also absent if
+  you turned the filter off with `mount_filter(false)`. It's always there if
+  `memfd-filter` is.
+- **`memfd-filter`** describes the system call that [the memfd
+  filter](how-the-sandbox-is-built.md#the-memfd-filter) refuses, the flag that
+  makes it allowed, the argument that has the flag, and the error. It's there if
+  [writable mounts can't run
+  programs](how-the-sandbox-is-built.md#writable-mounts-that-run-nothing). A
+  build that compiles a program and then runs it fails with that setting.
+- **`pid-namespace`** says whether the command runs under the sandbox's own
+  init. Without one, the command can see the host's processes, and the processes
+  it starts can outlive it.
+- **`hostname`** is the name the command sees. If you didn't set one, it's the
+  host's name when the record is made, so two hosts give two different records.
+- **`streams`** says where the three standard streams go: inherited,
+  `/dev/null`, or a descriptor you supplied. Programs check whether a stream is
+  a terminal, which affects debconf's prompts, compiler colors and progress
+  bars.
+- **`rlimits`** are the limits on each process. A build might choose how much to
+  run in parallel from `RLIMIT_NOFILE`, or fail to link because of `RLIMIT_AS`.
+- **`cgroup`** has the directory that each launch creates its cgroup in, and the
+  limits on the whole process tree. If the limits aren't required and there's no
+  directory, it has the limits that the launch runs without. A build can fail
+  under `memory.max` or `pids.max` when it would finish without them. The key is
+  absent if you set neither a parent nor a limit.
+- **`hardening`** has the capability, Landlock and seccomp settings. A seccomp
+  policy matters most here, because a configure script can take a refused system
+  call to mean that a feature is missing. The Landlock grants are listed in
+  full, by path and by port. The seccomp filter is only recorded as its number
+  of instructions, because it can have thousands of them. If you asked for
+  Landlock, the record also has the kernel's Landlock ABI, which decides which
+  of the rights you asked for apply.
+
+`hardening` is always there. If the library was built without the `hardening`
+feature, its `kind` is `unavailable`. That's different from a record with no
+hardening settings, which comes from a build that could have used them and
+didn't.
+
+The record's structure is part of the stable API, and so are the names of its
+keys. The values follow the library's defaults and can change between versions,
+which is the reason to record them.
 
 [`Cage`]: https://docs.rs/ferroday-cage/latest/ferroday_cage/struct.Cage.html
 [`Running`]: https://docs.rs/ferroday-cage/latest/ferroday_cage/struct.Running.html
