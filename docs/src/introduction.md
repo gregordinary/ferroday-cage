@@ -1,98 +1,115 @@
 # Introduction
 
-ferroday-cage is a pure-Rust library for running a command inside an
-unprivileged Linux sandbox. It creates a set of Linux namespaces, presents a
-root filesystem the caller provides, and executes the command in a clean,
-reproducible environment — established directly against the kernel by an
-ordinary unprivileged user. A default build is self-contained: pure Rust
-throughout, resting on the kernel alone.
+ferroday-cage is a Rust library for running a command in a Linux sandbox. The
+command gets its own root filesystem, its own namespaces and a clean
+environment. It doesn't need root or a daemon. A default build is pure Rust and
+runs no other programs on the host.
 
-The library is the product. A program links it, configures a sandbox with a
-typed builder, launches a command, and consumes a typed result. A companion
-command-line tool, `fcage`, is a thin consumer of the same public API and
-offers the same sandbox at a shell prompt: it is built with every feature
-enabled, so any profile the library accepts loads there and every capability of
-the launch builder has a flag. Two seams stay in the library alone, being the
-ones no argument could carry — handing the command an open descriptor as its
-standard input, and supplying an identity-map delegate as code. The
-[feature guide](features.md#in-the-command-line-tool) states what the tool
-covers of the other builders. A program in another language drives the tool in
-place of the library, as [Driving fcage from a
-program](driving-fcage-from-a-program.md) sets out.
+You describe the sandbox with a builder, start the command, and get its output
+and exit status back. The [quick start](quick-start.md) builds a first sandbox
+in a few minutes.
 
-A bare dependency gives the sandbox itself. Provisioning, hardening, profiles,
-and the network stack are opt-in, each named by the chapter that covers it and
-listed together in [Cargo features](features.md).
+The `fcage` command-line tool provides the same sandbox from a shell. It's built
+with every feature turned on, so it can load any profile the library accepts.
+Nearly every setting of the launch builder has a flag. The exceptions are the
+settings that a command line can't express, such as an open descriptor for the
+command's standard input. The [features
+chapter](features.md#in-the-command-line-tool) lists what the tool covers. If
+your program isn't written in Rust, it can run `fcage` instead of linking the
+library, as [Driving fcage from a program](driving-fcage-from-a-program.md)
+explains.
+
+The basic sandbox needs no Cargo features. Provisioning, hardening, profiles and
+the network stack are optional. The chapter on each one says which feature it
+needs, and [Cargo features](features.md) lists them all.
 
 ## Isolation model
 
-The sandbox is built from unprivileged user namespaces: the calling user is
-mapped to root inside the sandbox, and the isolation is established directly
-against the kernel. The command sees the provided root filesystem at `/`
-with a standard mount profile — a fresh `/proc`, a minimal `/dev`, a tmpfs
-`/tmp`, and the caller's bind mounts — assembled over it, and runs as PID 2
-under a minimal reaping init in isolated PID, mount, UTS, IPC, cgroup, and
-(by default) network namespaces, with a clean, reproducible environment,
-scrubbed signal state, and a descriptor table holding only its standard
-streams. It runs one user namespace deeper than the rest of the sandbox: the
-command enters a nested one before it execs, which is what locks the flags of
-every mount the setup established, so a read-only bind is a boundary and the
-root is `nosuid`. The surface grows additively from there. [How the sandbox is
-built](how-the-sandbox-is-built.md) describes the mechanism and [The
-process model](process-model.md) the process tree, lifetimes, and signal
-behavior.
+The sandbox is built from unprivileged user namespaces, and your user becomes
+root inside it. By default, the command gets:
 
-Output is collected whole or streamed live to a caller-supplied observer, a
-running sandbox is driven through a handle — wait, deadline, terminate, kill —
-and, with the `serde` feature, the sandbox specification round-trips through
-profile files. See [Streaming output](streaming.md) and
-[Profiles](profiles.md); [Embedding in a runtime](embedding.md) covers driving
-launches from a thread pool or an async runtime, and [Building an
-orchestrator](building-an-orchestrator.md) works a profile-driven consumer end
-to end.
+- Your root filesystem at `/`, with a fresh `/proc`, a minimal `/dev`, a tmpfs
+  `/tmp` and your bind mounts on top.
+- PID, mount, UTS, IPC, cgroup and network namespaces of its own. It runs as PID
+  2, under a small init that collects orphaned processes.
+- A clean environment, default signal handling, and no open descriptors except
+  its standard streams.
 
-The isolated network is loopback-only by default. A caller gives it network
-access by attaching a userspace network stack at a seam, while the sandbox keeps
-its private namespace and the host network policy stays outside it. The library
-ships its own native stack, self-contained and unprivileged. It carries outbound
-IPv4 and IPv6, within destination rules by address or by name, and inbound
-connections to the ports a caller publishes. The seam also accepts an external
-stack such as `pasta` or `slirp4netns`. See [Userspace
-networking](userspace-networking.md).
+The command also runs in a second user namespace, nested inside the sandbox's
+own. That locks the flags of every mount the setup made, so the command can't
+make a read-only bind writable. Setuid files in the root have no effect. [How
+the sandbox is built](how-the-sandbox-is-built.md) describes the mechanism, and
+[The process model](process-model.md) covers processes, lifetimes and signals.
 
-The root filesystem is the caller's to supply, and the library can also produce
-one — provisioning from a tarball, or bootstrapping [a Debian](debian.md), [an
-Alpine or postmarketOS](alpine.md), or [a Gentoo](gentoo.md) userland from the
-distribution's own archive. See [Provisioning a rootfs](provisioning.md); [An
-ebuild development sandbox](ebuild-sandbox.md) provisions a Gentoo stage3 and
-builds a package in it, and [Building a Debian
-package](building-a-debian-package.md) bootstraps a Debian suite and builds a
-`.deb` from source. A bootstrapped root need not be for the host's own
-architecture: [A foreign-architecture test run](cross-architecture.md) builds
-and runs arm64 binaries on an x86_64 host through the `qemu-user` binfmt
-handler.
+### Output and control
 
-The default profile is a rootless convenience for code you trust: a controlled
-filesystem view, isolated namespaces, and a clean environment. Untrusted code
-calls for the hardening layer, which adds Landlock filesystem rules, seccomp
-syscall filters, and capability drops on request — the default profile alone is
-not a hardening boundary against hostile code. See [Hardening](hardening.md),
-and for hosts that cannot create user namespaces at all, [the restriction
-fallback](restriction-fallback.md). [Confining an agent's tool
-commands](agent-tools.md) puts the layer to work for a coding agent.
+You can collect the command's output whole, or receive it live through an
+observer. While the command runs, a handle lets you wait for it, set a deadline,
+ask it to stop, or kill it. With the `serde` feature, you can also save a
+sandbox's settings to a profile file and load them again. These chapters have
+the details:
+
+- [Streaming output](streaming.md)
+- [Profiles](profiles.md)
+- [Embedding in a runtime](embedding.md), for a thread pool or an async runtime
+- [Building an orchestrator](building-an-orchestrator.md), a complete example
+  that uses profiles
+
+### Network access
+
+By default, the sandbox has only a loopback interface. To give it network
+access, attach a userspace network stack. The sandbox keeps its private network
+namespace, and the host's network configuration doesn't change.
+
+The library includes a stack of its own, which needs no privileges and no other
+program. It supports outbound IPv4 and IPv6, with rules that limit the
+destinations by address or by name, and inbound connections to the ports you
+publish. An external stack such as `pasta` or `slirp4netns` can be attached the
+same way. See [Userspace networking](userspace-networking.md).
+
+### The root filesystem
+
+You provide the root filesystem, and any directory laid out like a Linux root
+works. The library can also [create one](provisioning.md) from a tar archive. Or
+it can download [Debian](debian.md), [Alpine or postmarketOS](alpine.md), or
+[Gentoo](gentoo.md) from the distribution's own archive. Three chapters work
+through a complete example:
+
+- [An ebuild development sandbox](ebuild-sandbox.md) sets up a Gentoo stage3 and
+  builds a package in it.
+- [Building a Debian package](building-a-debian-package.md) creates a Debian
+  root and builds a `.deb` from source.
+- [A foreign-architecture test run](cross-architecture.md) builds and runs arm64
+  binaries on an x86_64 host, through the `qemu-user` binfmt handler.
+
+### Running code you don't trust
+
+The default sandbox is meant for code you trust. It gives the command a
+controlled view of the filesystem, separate namespaces and a clean environment,
+but it is not a boundary against hostile code.
+
+For untrusted code, turn on the `hardening` feature and choose the restrictions
+to apply: Landlock filesystem rules, seccomp system call filters, and dropped
+capabilities. [Hardening](hardening.md) explains each one, and [Confining an
+agent's tool commands](agent-tools.md) applies them to a coding agent. If a host
+can't create user namespaces at all, [the restriction
+fallback](restriction-fallback.md) can still limit what a command does.
 
 ## Requirements
 
-- Rust 1.91 or later. See [Stability and versioning](stability.md#minimum-supported-rust-version)
-  for how that floor moves.
-- Linux 5.6 or later, with unprivileged user namespaces enabled, and able to
-  install a seccomp filter, which the default network posture does. See [Host
-  requirements](host-requirements.md). The [restriction
-  fallback](restriction-fallback.md) is the exception: it needs only
-  Landlock or seccomp.
+- Rust 1.91 or later. [Stability and
+  versioning](stability.md#minimum-supported-rust-version) explains when that
+  minimum can change.
+- Linux 5.6 or later, with unprivileged user namespaces turned on.
+- Permission to install a seccomp filter, which the default network setting
+  needs.
+
+[Host requirements](host-requirements.md) has the full list. The [restriction
+fallback](restriction-fallback.md) is the exception, because it needs only
+Landlock or seccomp.
 
 ## Status
 
-ferroday-cage is under active development. The API settles over the 0.x
-series; [Stability and versioning](stability.md) states what each interface
-promises, and this guide grows as the library does.
+ferroday-cage is under active development, and the API can still change during
+the 0.x releases. [Stability and versioning](stability.md) explains what you can
+rely on in each interface.

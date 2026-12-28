@@ -1,7 +1,7 @@
 # Quick start
 
-A sandbox needs a root filesystem. Any directory laid out like a Linux root
-works. The Alpine minirootfs is a convenient, small one:
+A sandbox needs a root filesystem, and any directory laid out like a Linux root
+works. The Alpine minirootfs is a small one that's easy to download:
 
 ```sh
 mkdir alpine-root
@@ -11,24 +11,23 @@ curl -fsSL https://dl-cdn.alpinelinux.org/alpine/v3.24/releases/x86_64/alpine-mi
 
 ## Using the library
 
-Add the dependency. The crate has no default features, so the bare line gives
-the sandbox alone — which is all this chapter needs:
+Add the library to a project. It has no default features, and this chapter needs
+only the basic sandbox:
 
 ```sh
 cargo add ferroday-cage
 ```
 
-Later chapters cover capabilities that are opt-in: provisioning a root
-filesystem, hardening, profiles, the network stack. Each names its feature, and
-[Cargo features](features.md) lists them in one place. A typical consumer wants
-a few:
+Later chapters use optional features, for creating a root filesystem, hardening,
+profiles or the network stack. Each chapter says which feature it needs, and
+[Cargo features](features.md) lists them all. A typical program turns on a few:
 
 ```sh
 cargo add ferroday-cage --features serde,tarball,hardening
 ```
 
-Configure a sandbox with the builder, validate it with `build`, and launch it
-with `run`:
+Describe the sandbox with the builder, check it with `build`, and start it with
+`run`:
 
 ```rust,no_run
 use ferroday_cage::Cage;
@@ -45,26 +44,29 @@ fn main() -> ferroday_cage::Result<()> {
 }
 ```
 
-`build` performs all validation: a missing root filesystem or a malformed
-command is a typed configuration error before anything is launched. `run` blocks
-until the command terminates and returns its `ExitStatus` whether or not the
-exit code was zero. A failing command is data, not an error. `Err` is reserved
-for the library itself failing, and a failure during sandbox setup names the
-exact step and OS error.
+`build` does all the validation. If the root filesystem is missing or the
+command is malformed, it returns a typed configuration error before anything
+starts. `run` waits until the command ends and returns its `ExitStatus`, even if
+the exit code isn't zero. You only get an `Err` if the library itself fails. If
+that happens while the sandbox is being set up, the error says which step failed
+and includes the operating system's error.
 
-The command runs with inherited standard streams and `/` as its working
-directory. Its environment is clean: `PATH` and `HOME=/root`, plus whatever the
-builder's `env` calls add. A command running as another identity than root gets
-no `HOME` from the library. The command path is interpreted inside the sandbox
-and must be absolute. It is not searched for on `PATH` unless `path_lookup` is
-enabled. That resolves a command with no slash against the sandbox's `PATH`,
-like a shell.
+The command uses your program's standard streams and starts in `/`. Its
+environment has only `PATH`, `HOME=/root` and the variables you add with `env`.
+If the command runs as an identity other than root, the library doesn't set
+`HOME`.
 
-By default the sandbox mounts a fresh `/proc`, a minimal `/dev`, and a tmpfs
-`/tmp` over the root filesystem. It runs the command as PID 2 in its own PID
-namespace under a minimal init, and isolates the network to a loopback
-interface. [How the sandbox is built](how-the-sandbox-is-built.md) has the full
-profile and the builder methods that adjust it:
+The command's path is a path inside the sandbox, and it must be absolute. To use
+a bare name such as `make`, turn on `path_lookup`. The name is then looked up on
+the sandbox's `PATH`, as a shell does.
+
+### Adding mounts and other settings
+
+By default, the sandbox mounts a fresh `/proc`, a minimal `/dev` and a tmpfs
+`/tmp` over the root filesystem. The command runs as PID 2 in its own PID
+namespace, under a minimal init, and its network has only a loopback interface.
+The builder has methods to change all of this, and [How the sandbox is
+built](how-the-sandbox-is-built.md) describes them. For example:
 
 ```rust,no_run
 use ferroday_cage::{Cage, Network};
@@ -87,18 +89,22 @@ fn main() -> ferroday_cage::Result<()> {
 }
 ```
 
-`bind_ro` is a boundary and not merely a view: the command cannot remount it
-read-write, cannot unmount it, and a write to it answers `EROFS`. Nothing else
-has to be configured for that to hold — see [A read-only bind is a
-boundary](how-the-sandbox-is-built.md#a-read-only-bind-is-a-boundary) for the
-mechanism.
+A `bind_ro` is a real boundary, without any other setting. The command can't
+remount it read-write or unmount it, and a write to it fails with `EROFS`. [A
+read-only bind is a
+boundary](how-the-sandbox-is-built.md#a-read-only-bind-is-a-boundary) explains
+how it works.
 
-A read-write bind hands the command everything beneath it, and a project holds
-files the host runs later. A repository's `.git` directory is the sharpest case.
-Git on the host runs the hooks a repository holds, and most `git` commands start
-the program its `core.fsmonitor` setting names. A command that can write `.git`
-can therefore run code on the host the next time anyone uses the repository.
-Binding `.git` read-only over the project keeps that directory out of reach:
+### Protecting a repository
+
+A read-write bind gives the command everything beneath it, and a project can
+contain files that the host runs later. The most serious case is a repository's
+`.git` directory. Git on the host runs the hooks in it, and most `git` commands
+start the program that its `core.fsmonitor` setting gives. A command that can
+write to `.git` can therefore run code on the host the next time anyone uses the
+repository.
+
+To prevent that, bind `.git` read-only over the project:
 
 ```rust,no_run
 use ferroday_cage::Cage;
@@ -116,23 +122,28 @@ let cage = Cage::builder()
 # }
 ```
 
-Mounts apply in the order they are configured, so the read-only bind covers that
-one path of the writable one. The command is also kept in the sandbox's mount
-namespace, outside of which the kernel lets it put another `.git` in that one's
-place, so it cannot build a sandbox of its own. [The mount
-filter](how-the-sandbox-is-built.md#the-mount-filter) describes that, and how to
-leave it out. The bind does not make the rest of the tree safe to run.
-A build can still edit a `Makefile` or a script, or create a subdirectory
-holding a repository of its own, with hooks. Review what a run changed before
-running anything from the tree on the host. `fcage` spells the same pair as
-`--bind` followed by `--ro-bind`.
+Mounts are applied in the order you configure them, so the read-only bind covers
+that one path of the writable one. With `fcage`, use `--bind` followed by
+`--ro-bind`.
 
-A sandbox can also run the host's own programs over the host's own files,
-read-only, with the working tree the one place it writes. The host's `/home`,
-`/root`, `/run`, `/var/run` and `/var/tmp` are hidden, so the project is bound
-back in.
-[`read_only`](https://docs.rs/ferroday-cage/latest/ferroday_cage/struct.CageBuilder.html#method.read_only)
-protects a path inside it where it stands:
+With a mount like this one, the sandbox also stops the command from creating
+another mount namespace. In a new one, the kernel would let the command put
+another `.git` in place of this one. The side effect is that the command can't
+run a tool that needs its own mount namespace, such as `bwrap`. [The mount
+filter](how-the-sandbox-is-built.md#the-mount-filter) explains this, and how to
+turn it off.
+
+The rest of the tree still isn't safe to run. A build can edit a `Makefile` or a
+script, or create a subdirectory that is a repository with hooks of its own.
+Review what a run changed before you run anything from the tree on the host.
+
+### Using the host's own programs
+
+A sandbox can also run the host's own programs on the host's own files. The
+whole host is read-only, except for the project you bind. The host's `/home`,
+`/root`, `/run`, `/var/run` and `/var/tmp` are hidden, which is why the project
+has to be bound back in. To protect a path inside the project, use
+[`read_only`](https://docs.rs/ferroday-cage/latest/ferroday_cage/struct.CageBuilder.html#method.read_only):
 
 ```rust,no_run
 use ferroday_cage::Cage;
@@ -151,22 +162,22 @@ let cage = Cage::builder()
 # }
 ```
 
-[The host's own root](how-the-sandbox-is-built.md#the-hosts-own-root) sets out
-what stays in view. `fcage` spells it `--host-rootfs`, with `--hide` and
-`--read-only`.
+[The host's own root](how-the-sandbox-is-built.md#the-hosts-own-root) lists what
+the command can still see. With `fcage`, the flags are `--host-rootfs`, `--hide`
+and `--read-only`.
 
 ## Using the command line
 
-The `fcage` binary offers the same sandbox at a shell prompt:
+The `fcage` tool provides the same sandbox from a shell:
 
 ```sh
 cargo install ferroday-cage-cli
 ```
 
-Ubuntu 23.10 and later restrict user namespaces to programs an AppArmor
-profile exempts, and an `fcage` installed this way is not one. [An AppArmor
-profile for fcage](apparmor-profile.md) installs it where its profile applies.
-
+Ubuntu 23.10 and later restrict user namespaces to programs that an AppArmor
+profile exempts, and an `fcage` installed this way isn't one of them. [An
+AppArmor profile for fcage](apparmor-profile.md) shows how to install it where
+its profile applies.
 
 ```sh
 $ fcage --rootfs alpine-root -- /bin/sh -c 'echo hello && /bin/busybox uname -m'
@@ -180,51 +191,68 @@ $ fcage --rootfs alpine-root --ro-bind ~/project /project --chdir /project \
     --share-net -- /bin/sh -c 'ls && cat /etc/resolv.conf'
 ```
 
-The command is root inside. One `65534(nobody)` stands for each supplementary
-group the calling user holds, so the count above depends on who ran it.
+The command is root inside the sandbox. Under the default [single-identity
+map](identity-maps.md), only one id exists there: root inside, which is your own
+user outside. Every other id shows up as the overflow id, `65534(nobody)`.
 
-Under the default [single-identity map](identity-maps.md), the only ids that
-exist are root inside and the calling user outside. Every other id the process
-carries presents as the overflow id. The list is inherited rather than cleared.
-`setgroups` is denied under that map, so the sandbox bounds what the groups name
-rather than dropping them.
+The output of `id` has one `65534(nobody)` for each supplementary group you
+belong to, so your count can differ from the one above. The kernel doesn't allow
+`setgroups` under this map, so the command keeps those groups. The sandbox
+limits what they give access to instead of dropping them.
 
-`fcage` exits with the command's own exit code. A signal that terminates the
-command gives 128 plus the signal number, and an expired `--timeout` gives 124.
-The first two come from `ExitStatus::shell_code`, so a consumer that re-exports
-a sandboxed command's outcome reports the same codes without restating the
-convention. `Error::shell_code` is its counterpart for a launch that failed. It
-gives 127 for a command that does not exist, 126 for one that cannot be
-executed, and 125 otherwise.
+### Exit codes
 
-A sandbox can also be described in a TOML file and loaded with `--profile`,
-which [Profiles](profiles.md) covers. `fcage --help` prints the full
-interface.
+`fcage` normally exits with the command's own exit code. It uses these codes for
+everything else:
+
+| Exit code | Meaning |
+| --- | --- |
+| 128 plus the signal number | A signal ended the command |
+| 124 | The time set with `--timeout` ran out |
+| 127 | The command doesn't exist |
+| 126 | The command can't be executed |
+| 125 | `fcage` failed for another reason: it couldn't start the sandbox, or couldn't pass on the command's input or output |
+| 141 | The program reading `fcage`'s output went away |
+| 2 | `fcage` didn't understand its command line |
+
+Your own program can use the same codes. `ExitStatus::shell_code` returns the
+code for a command that ran, and `Error::shell_code` returns 125, 126 or 127 for
+a launch that failed.
+
+You can also describe a sandbox in a TOML file and load it with `--profile`, as
+[Profiles](profiles.md) explains. Run `fcage --help` to see every flag.
 
 ## Going further
 
-- Compose the root from the host's own files, with no root directory at all:
-  [An empty root](how-the-sandbox-is-built.md#an-empty-root).
-- Run over the host's own tree, read-only, with credentials and sockets hidden:
-  [The host's own root](how-the-sandbox-is-built.md#the-hosts-own-root).
-- Confine the commands a coding agent runs, with one service and the package
-  registries as their way out: [Confining an agent's tool
-  commands](agent-tools.md).
-- Run a local MCP server with the files it works on and nothing else of the
-  user's: [Confining an MCP server](mcp-servers.md).
-- Install a project's dependencies without giving their code the network or the
-  user's credentials: [Installing dependencies](installing-dependencies.md).
-- Decide about each new destination while a command runs: [Asking before a
-  refusal](asking-before-a-refusal.md).
-- Run a fixed set of programs over input you do not trust: [Running only the
-  root's programs](hardening.md#running-only-the-roots-programs).
-- Run a virtual machine monitor with `/dev/kvm` and little else of the host:
-  [Confining a virtual machine monitor](virtual-machine-monitor.md).
-- Stream the command's output to your own code: [Streaming
-  output](streaming.md).
-- Wait with deadlines, stop gracefully, kill outright, and tie the
-  sandbox's lifetime to your process: [The process
-  model](process-model.md).
-- Launch sandboxes from a thread pool or an async runtime, and cancel them
-  from one: [Embedding in a runtime](embedding.md).
-- Pick the cargo features your consumer needs: [Cargo features](features.md).
+Choosing what the command can see:
+
+- [An empty root](how-the-sandbox-is-built.md#an-empty-root): build the root
+  from the host's own files, without a root directory.
+- [The host's own root](how-the-sandbox-is-built.md#the-hosts-own-root): run on
+  the host's own tree, read-only, with credentials and sockets hidden.
+
+Confining a particular kind of program:
+
+- [Confining an agent's tool commands](agent-tools.md): run the commands of a
+  coding agent, with access to only one service and the package registries.
+- [Confining an MCP server](mcp-servers.md): run a local MCP server that can see
+  the files it works on and none of your others.
+- [Installing dependencies](installing-dependencies.md): install a project's
+  dependencies without giving their code the network or your credentials.
+- [Asking before a refusal](asking-before-a-refusal.md): decide about each new
+  destination while a command runs.
+- [Running only the root's
+  programs](hardening.md#running-only-the-roots-programs): run a fixed set of
+  programs on input you don't trust.
+- [Confining a virtual machine monitor](virtual-machine-monitor.md): run one
+  with `/dev/kvm` and little else from the host.
+
+Using the library in your program:
+
+- [Streaming output](streaming.md): receive the command's output in your own
+  code.
+- [The process model](process-model.md): wait with a deadline, stop the command
+  gracefully or kill it, and end the sandbox when your process ends.
+- [Embedding in a runtime](embedding.md): start and cancel sandboxes from a
+  thread pool or an async runtime.
+- [Cargo features](features.md): choose the features your program needs.

@@ -1,12 +1,11 @@
 # Cargo features
 
-The crate has **no default features**. A bare dependency gives the sandbox
-itself: namespaces, mounts, the root swap, identity maps, the process model,
-output streaming, and resource limits. It is self-contained, pure Rust
-throughout and resting on the kernel alone.
+The crate has **no default features**. Without any, you get the basic sandbox:
+namespaces, mounts, the root filesystem, identity maps, process control, output
+streaming and resource limits. It's pure Rust and needs nothing from the host
+except the kernel.
 
-Everything beyond that is opt-in, so a consumer that wants a sandbox and
-nothing else pays for a sandbox and nothing else.
+Everything else is optional, so you only compile what you use:
 
 ```sh
 # The sandbox alone.
@@ -18,78 +17,77 @@ cargo add ferroday-cage --features serde,tarball,hardening
 
 ## The features
 
-| Feature | What it adds | What it pulls in |
+| Feature | What it adds | Dependencies it adds |
 | --- | --- | --- |
-| [`serde`](profiles.md) | The profile format: `CageBuilder` serializes and deserializes as the sandbox specification, and `RestrictedProfile` loads one from an untrusted source | `serde` |
-| [`tarball`](provisioning.md#the-tarball-provisioner) | The `Tarball` provisioner (gzip, xz, and zstd, detected by content) and `export_tar`, its ownership-preserving counterpart | `miniz_oxide`, `lzma-rust2`, `ruzstd`, `ferrotape` |
-| [`debian`](debian.md) | The Debian provisioner: bootstrap a suite and architecture from the archive, with signature verification and dependency resolution. Implies `tarball` | `irongall`, `sha2`, and `tarball`'s |
-| [`alpine`](alpine.md) | The Alpine provisioner: resolve and install a package set from an apk repository, with signature verification and apk's dependency resolution. Serves postmarketOS's repositories too. Implies `tarball` | `ferrata`, `irongall`, `sha2`, and `tarball`'s |
-| [`gentoo`](gentoo.md) | The Gentoo provisioner: resolve a stage3 variant to the build the archive currently publishes and extract it, then install prebuilt packages into it from the archive's binary-package host, all verified against a vendored keyring. Implies `tarball` | `irongall`, `sha2`, `md-5`, and `tarball`'s |
-| [`hardening`](hardening.md) | Landlock filesystem and network rules, seccomp syscall filters, capability drops, and the [restriction fallback](restriction-fallback.md) for hosts without user namespaces | `seccompiler` |
-| [`netstack`](userspace-networking.md) | A native userspace TCP/IP stack giving the isolated network IPv4 and IPv6, outbound and through published ports, terminated in-process | `smoltcp` |
-| [`subid`](identity-maps.md) | The subordinate-id delegate: uid/gid range maps established through the shadow suite's `newuidmap`/`newgidmap` | nothing (see below) |
+| [`serde`](profiles.md) | Saving and loading sandbox settings as profile files. `CageBuilder` can be serialized and deserialized, and `RestrictedProfile` loads a profile from an untrusted source | `serde` |
+| [`tarball`](provisioning.md#the-tarball-provisioner) | The `Tarball` provisioner, which creates a root filesystem from a tar archive and detects gzip, xz and zstd by content. Also adds `export_tar`, which writes one with its ownership | `miniz_oxide`, `lzma-rust2`, `ruzstd`, `ferrotape` |
+| [`debian`](debian.md) | The Debian provisioner, which builds a root filesystem for a suite and architecture from the archive. It checks signatures and resolves dependencies. Includes `tarball` | `irongall`, `sha2`, and those of `tarball` |
+| [`alpine`](alpine.md) | The Alpine provisioner, which installs a set of packages from an apk repository. It checks signatures and resolves dependencies the way apk does. It also works with postmarketOS's repositories. Includes `tarball` | `ferrata`, `irongall`, `sha2`, and those of `tarball` |
+| [`gentoo`](gentoo.md) | The Gentoo provisioner, which finds the current build of a stage3 variant and extracts it. It can then install prebuilt packages from the archive's binary package host. It checks everything against a keyring included in the crate. Includes `tarball` | `irongall`, `sha2`, `md-5`, and those of `tarball` |
+| [`hardening`](hardening.md) | Landlock filesystem and network rules, seccomp system call filters, dropped capabilities, and the [restriction fallback](restriction-fallback.md) for hosts without user namespaces | `seccompiler` |
+| [`netstack`](userspace-networking.md) | A userspace TCP/IP stack that runs in your process and gives an isolated sandbox IPv4 and IPv6, both outbound and through published ports | `smoltcp`, `aes`, `aes-gcm`, `hkdf`, `sha2` |
+| [`subid`](identity-maps.md) | Ranges of user and group ids inside the sandbox, set up with the shadow suite's `newuidmap` and `newgidmap` | None |
 
-Every dependency above is pure Rust, with any C backend it offers left off, so
-no combination needs a C compiler. Two reach the `libc` crate's bindings to the
-C library the target already has. `seccompiler`, under `hardening`, does on
-every target. `cpufeatures` does on aarch64, where it asks the C library which
-processor extensions the hashes can use. The SHA-2 crate brings it under
-`tarball` and every userland. Both run in the calling process, and neither
-is reached from the sandbox stages after the fork.
+All of these dependencies are pure Rust. Where one offers a C backend, it's
+turned off, so you never need a C compiler.
 
-`subid` is the one feature that changes that property in a different way: it
-adds no dependency, but it is the only feature under which the library executes
-an external binary. A build without it invokes none. The
-[`DirectMapper`](identity-maps.md) delegate, which needs no helper, is in the
-featureless build and is tried first regardless.
+Two of them use the `libc` crate, which is a set of bindings to the C library
+your target already has. `seccompiler`, which `hardening` adds, uses it on every
+target. `cpufeatures` uses it on aarch64, to ask which processor extensions the
+hashes and ciphers can use. It comes with `tarball`, all three distribution
+features and `netstack`. Both run in your own process, and the sandbox doesn't
+call either of them after the fork.
+
+`subid` adds no dependency, but it's the only feature that makes the library run
+other programs on the host. The [`DirectMapper`](identity-maps.md#delegates)
+delegate doesn't need them. It's in every build, and the library tries it first
+unless you supply a delegate of your own.
 
 ## Choosing a set
 
-- **Running a command in a prepared root.** No features. Provision the root
-  however you like — the library only needs a directory.
-- **Running untrusted code.** `hardening`, for the Landlock, seccomp, and
-  capability controls, and the restriction fallback if the target hosts might
-  disable user namespaces.
-- **Loading sandbox configuration from files.** `serde`.
-- **Producing the root filesystem too.** `tarball` for an archive, `debian` for
-  a bootstrapped Debian userland, `alpine` for an Alpine or postmarketOS one,
-  `gentoo` for one bootstrapped from a signed stage3. Each adds little to what
-  `tarball` compiles: `irongall`, for `alpine` `ferrata` too, neither of which
-  has dependencies of its own, and for `gentoo` `md-5`.
-- **Giving the sandbox network access.** `netstack` for the bundled stack.
-  Without it, the [seam](userspace-networking.md) an external stack attaches to
-  is still there — it is part of the featureless build.
-- **Running a userland that needs more than one identity.** `subid`, plus the
-  shadow helpers and a subordinate allocation on the host.
+- **Running a command in a root filesystem you already have:** no features. The
+  library only needs a directory, however you created it.
+- **Running untrusted code:** `hardening`, for its Landlock, seccomp and
+  capability settings. It also has the restriction fallback, in case user
+  namespaces are turned off on some of your hosts.
+- **Loading sandbox settings from files:** `serde`.
+- **Creating the root filesystem too:** `tarball` for an archive, `debian` for
+  Debian, `alpine` for Alpine or postmarketOS, or `gentoo` for a signed Gentoo
+  stage3. The distribution features add little to what `tarball` compiles. All
+  three add `irongall`, `alpine` adds `ferrata`, and `gentoo` adds `md-5`.
+  `irongall` and `ferrata` have no dependencies of their own.
+- **Giving the sandbox network access:** `netstack`, for the library's own
+  stack. You can [attach an external stack](userspace-networking.md) without any
+  feature.
+- **Using more than one user or group id in the sandbox:** `subid`. The host
+  also needs the shadow helpers and a subordinate id allocation.
 
 ## In the command-line tool
 
-`fcage` is built with every feature enabled, so any profile the library accepts
-loads there. It is the quickest way to try a configuration before committing to
-a feature set in a consumer's `Cargo.toml`.
+`fcage` is built with every feature turned on, so it can load any profile the
+library accepts. It's the quickest way to try some settings before you choose
+features for your own `Cargo.toml`.
 
-What it spells, surface by surface:
+It covers most of the library:
 
-| Surface | In `fcage` |
+| Part of the library | In `fcage` |
 | --- | --- |
-| The launch builder, and the restriction fallback behind `--restrict` | Every setting, but the two no argument can carry: a command's standard input as an open descriptor, and an identity-map delegate supplied as code. The output pair has no flag either, a shell already spelling both of its dispositions. |
-| The native network stack | Every setting, as `--netstack-*`. |
-| The provisioners' bootstrap surface | Every setting, plan and pin documents included, so a reproducible install is expressible at a prompt. A custom transport is code and has none. |
-| Layered provisioning | Nothing. A provisioner given a base layer produces an increment in a disposable overlay upper rather than a published rootfs, and `fcage` publishes rootfs directories. |
-| Exporting a rootfs | The identity map and the modification-time clamp, as `--identity-map` and `--clamp-mtime`, writing where `--export-to` names. The two settings that take code have none: an identity-map delegate, and the entry filter that says what the archive holds. |
-| Read-only archive inspection | Gentoo's, which prints stage3 variants, binhost packages, an installed set, and the vendored keyring's horizon, and Debian's, which prints a keyring's horizon. Alpine has no equivalent mode. |
+| The launch builder, and the restriction fallback through `--restrict` | Every setting, except the two that a command line can't express: an open descriptor as the command's standard input, and an identity-map delegate, which is code. Standard output and standard error have no flags, because the shell can already redirect them. |
+| The network stack | Every setting, as `--netstack-*`. |
+| Creating a root filesystem with a provisioner | Nearly every setting, including plan and pin documents, so a reproducible install works from the command line. A custom transport and an identity-map delegate are code, so they aren't available. For a Gentoo stage3 that you have already resolved, use `--gentoo-build-id`. |
+| Layered provisioning | Not available. A provisioner with a base layer writes its increment to a disposable overlay upper, and `fcage` only creates complete root filesystem directories. |
+| Exporting a root filesystem | The identity map and the limit on modification times, as `--identity-map` and `--clamp-mtime`. `--export-to` says where to write. The two settings that take code aren't available: an identity-map delegate, and the filter that chooses what the archive contains. |
+| Looking at an archive without installing | For Gentoo: stage3 variants, binary packages, an installed set, and when each certificate in the included keyring stops being valid. For Debian: the same for the certificates in a keyring. Not available for Alpine. |
 
-The record behind the table is `tools/parity.toml`. It names every setting of
-every public builder against the flag that reaches it, or the reason no flag
-does, and a check in CI holds it to both surfaces. The check finds the builders
-in the API rather than reading a list, so a new one cannot go unrecorded.
-Read-only archive inspection is the one row built from something other than a
-builder.
+The full record is `tools/parity.toml` in the repository. For every setting of
+every public builder, it gives the matching flag or the reason there isn't one.
+A CI check compares the record with the library and with the tool. The check
+finds the builders in the API itself, so a new one can't be missed. The last row
+of the table isn't part of that record, because it doesn't come from a builder.
 
 ## Documentation
 
-docs.rs builds with all features, so the published API documentation shows the
-whole surface. Items only some builds provide are gated in the source, which
-means a local `cargo doc` reflects exactly the features you enabled — including
-a no-feature build, where the feature-gated sections and their links are absent
-rather than dangling.
+docs.rs builds the crate with all features, so the published API documentation
+covers everything. If you run `cargo doc` yourself, you only see the items for
+the features you turned on. Sections about the other features are left out along
+with their links, so there are no broken links.
