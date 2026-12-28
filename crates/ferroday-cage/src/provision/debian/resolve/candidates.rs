@@ -25,6 +25,12 @@ pub(super) struct Candidates<'a> {
     /// The versions an entry written `name/release` switched to: its own, and
     /// those of the versioned dependencies it switched to the same release.
     pub(super) targeted: HashMap<String, Package>,
+    /// The packages one of whose own dependencies had no answer, which answer
+    /// a group only where nothing else does ([`resolve_group`]) and upgrade
+    /// nothing.
+    ///
+    /// [`resolve_group`]: crate::provision::debian::resolve::group::resolve_group
+    pub(super) passed_over: HashSet<String>,
 }
 
 impl<'a> Candidates<'a> {
@@ -51,11 +57,14 @@ impl<'a> Candidates<'a> {
     /// [`of`](Self::of) offers, as apt upgrades an installed package an
     /// upgrade breaks.
     ///
-    /// `None` for a package the caller excluded, and for one whose installed
-    /// version the status database does not state, which is no version to
-    /// upgrade from.
+    /// `None` for a package the caller excluded, for one passed over, and for
+    /// one whose installed version the status database does not state, which is
+    /// no version to upgrade from.
     pub(super) fn upgrade(&self, name: &str, excluded: &HashSet<&str>) -> Option<&Package> {
-        if excluded.contains(name) || self.installed.installed(name).is_none() {
+        if excluded.contains(name)
+            || self.passed_over.contains(name)
+            || self.installed.installed(name).is_none()
+        {
             return None;
         }
         self.of(name)
@@ -157,9 +166,10 @@ impl<'a> Candidates<'a> {
 
     /// Whether every dependency group of `package` has an answer as things
     /// stand: the base, a candidate at a version the group accepts, or a
-    /// provider. One level deep, as the question apt asks before it leaves a
-    /// candidate alone is (its `DepCandMin`).
-    fn installable(&self, package: &Package, excluded: &HashSet<&str>) -> bool {
+    /// provider, neither one passed over. One level deep, as the question apt
+    /// asks before it leaves a candidate alone is (its `DepCandMin`), and the
+    /// one it asks before it marks a candidate.
+    pub(super) fn installable(&self, package: &Package, excluded: &HashSet<&str>) -> bool {
         package
             .pre_depends
             .iter()
@@ -168,6 +178,7 @@ impl<'a> Candidates<'a> {
                 group.iter().any(|atom| {
                     self.base_supplies(atom)
                         || (!excluded.contains(atom.name.as_str())
+                            && !self.passed_over.contains(&atom.name)
                             && self
                                 .of(&atom.name)
                                 .is_some_and(|candidate| answers_by_name(atom, candidate)))
@@ -185,16 +196,17 @@ impl<'a> Candidates<'a> {
     }
 }
 
-/// The first provider of `atom`'s virtual name that is not excluded and whose
-/// version supplies it at a version the constraint accepts, or `None` when no
-/// provider qualifies: the first [`available_providers`] ranks.
+/// The first provider of `atom`'s virtual name that is neither excluded nor
+/// passed over and whose version supplies it at a version the constraint
+/// accepts, or `None` when no provider qualifies: the first
+/// [`available_providers`] ranks.
 pub(super) fn first_available_provider(
     candidates: &Candidates<'_>,
     atom: &DepAtom,
     excluded: &HashSet<&str>,
 ) -> Option<String> {
     available_providers(candidates, atom, excluded)
-        .next()
+        .find(|provider| !candidates.passed_over.contains(provider.as_str()))
         .cloned()
 }
 

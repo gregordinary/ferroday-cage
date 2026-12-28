@@ -1,8 +1,8 @@
 //! Dependency resolution: the install closure over a package index.
 //!
 //! From a seed set the resolver closes over `Depends` and `Pre-Depends`,
-//! following `debootstrap`'s discipline: the first satisfiable alternative of
-//! an `a | b` group, virtual packages satisfied by preferring an
+//! following `debootstrap`'s discipline: the first alternative of an `a | b`
+//! group that can be installed, virtual packages satisfied by preferring an
 //! already-selected provider and otherwise the one apt ranks first
 //! ([`available_providers`]). The result is the set of real packages to
 //! download and install, none of which `Conflicts` with or `Breaks` another.
@@ -41,6 +41,31 @@
 //! dependency the base answered until the upgrade replaced what answered it.
 //! [`resolve_seeded`] therefore holds the merged root to every hard dependency
 //! it carries before it reports a selection.
+//!
+//! # An alternative that cannot be installed
+//!
+//! An alternative can answer a group and turn out not to be installable, since
+//! a dependency of its own has no answer. apt then drops it and takes the next
+//! one, and so does the resolution. The package that needed it is dropped the
+//! same way where no alternative is left, and so on up to the seeds, which
+//! nothing drops. Where `pp` depends on `aa | bb`, and `aa` on something no
+//! archive offers, `pp` is installed with `bb`.
+//!
+//! A package dropped so answers nothing for the rest of the resolution, as apt
+//! takes away its candidate. So each is dropped once, and the work stays
+//! bounded however the alternatives nest, where a search of every combination
+//! would not be. What it had selected before it was dropped stays while the
+//! walk runs, as apt leaves it marked, and [`Closure::sweep`] takes away what
+//! nothing else needs.
+//!
+//! The first [`attempt`] drops nothing, and is all that a set needs which can be
+//! installed as it stands. Only one that refuses something is followed by
+//! another that drops. Where that one refuses something too, a last attempt
+//! takes what it dropped only where nothing else answers, and drops nothing. So
+//! the refusals it reports are those no choice avoids, each naming the
+//! dependency that has no answer rather than the alternatives it left none of.
+//!
+//! # Refusing the whole
 //!
 //! Every such refusal is collected and reported, and the resolution fails once
 //! with all of them named. A caller correcting an install list wants the whole
@@ -82,7 +107,8 @@
 //! its providers in turn, then the next alternative. A clash in either
 //! direction passes a candidate over, whichever of the two states it. Only
 //! where every alternative clashes is the first that answers the group taken,
-//! and the clash it brings refused.
+//! and the clash it brings refused, or, in an attempt that drops, the package
+//! that needed the group is dropped.
 //!
 //! A package selected later can clash with one chosen earlier, before the
 //! later one was there to avoid. Where the later one states the clash, and the
@@ -119,8 +145,8 @@ use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use super::base::InstalledSet;
 use super::index::{DepAtom, Dependency, Index, Package, Qualifier};
 use candidates::{Candidates, first_available_provider};
-use clash::{Member, clashes, fits, root_conflicts, stated};
-use group::{describe_merged, merged_satisfies, render_group, replacements, resolve_group};
+use clash::{Member, clashes, fits, fits_once, root_conflicts, stated};
+use group::{describe_merged, held, render_group, replacements, resolve_group};
 use refusal::THE_INSTALL_LIST;
 use satisfy::group_answers;
 
@@ -196,8 +222,9 @@ pub(crate) fn resolve(
 ///
 /// # Refusals
 ///
-/// The walk continues past a refusal rather than returning at it, so the
-/// returned [`Refusals`] holds every one the resolution met. A group nothing
+/// Nothing is refused that [another alternative] avoids. The walk continues past
+/// a refusal rather than returning at it, so the returned [`Refusals`] holds
+/// every one the resolution met. A group nothing
 /// satisfies contributes nothing to the selection, which is what makes
 /// continuing possible: the closure below it was never reachable anyway, and
 /// the rest of the walk is unaffected. The caller reports each refusal and then
@@ -217,6 +244,8 @@ pub(crate) fn resolve(
 /// than during it, but a caller correcting an install list of twenty names
 /// wants all four mistakes, not the first, and that is the same reason the walk
 /// collects.
+///
+/// [another alternative]: self#an-alternative-that-cannot-be-installed
 pub(crate) fn resolve_seeded(
     index: &Index,
     base: &[String],
@@ -224,11 +253,59 @@ pub(crate) fn resolve_seeded(
     excludes: &[String],
     assume_installed: &InstalledSet,
 ) -> (Vec<Package>, Refusals) {
+    let attempt = |unmet, passed_over| {
+        attempt(
+            index,
+            base,
+            includes,
+            excludes,
+            assume_installed,
+            unmet,
+            passed_over,
+        )
+    };
+    let (selected, refusals, _) = attempt(Unmet::Refused, HashSet::new());
+    if refusals.is_empty() {
+        return (selected, refusals);
+    }
+    let (other, unavoidable, passed_over) = attempt(Unmet::PassedOver, HashSet::new());
+    if unavoidable.is_empty() {
+        return (other, unavoidable);
+    }
+    if passed_over.is_empty() {
+        return (selected, refusals);
+    }
+    let (selected, refusals, _) = attempt(Unmet::Refused, passed_over);
+    (selected, refusals)
+}
+
+/// What an [`attempt`] does with a dependency nothing answers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Unmet {
+    /// Refuses it, and keeps the package that declares it.
+    Refused,
+    /// Passes over the package that declares it, where another dependency
+    /// selected that package, and answers that other dependency again.
+    PassedOver,
+}
+
+/// One attempt at [`resolve_seeded`], which returns what it selected, what it
+/// refused, and what it passed over, `passed_over` included.
+fn attempt(
+    index: &Index,
+    base: &[String],
+    includes: &[String],
+    excludes: &[String],
+    assume_installed: &InstalledSet,
+    unmet: Unmet,
+    passed_over: HashSet<String>,
+) -> (Vec<Package>, Refusals, HashSet<String>) {
     let excluded: HashSet<&str> = excludes.iter().map(String::as_str).collect();
     let mut candidates = Candidates {
         index,
         installed: assume_installed,
         targeted: HashMap::new(),
+        passed_over: HashSet::new(),
     };
     let mut refusals = Refusals::default();
     // The install list's entries the base answers rather than the increment,
@@ -288,10 +365,14 @@ pub(crate) fn resolve_seeded(
         asked.push(Some(name));
     }
 
+    candidates.passed_over = passed_over;
+
     let mut closure = Closure {
         candidates,
         excluded,
+        unmet,
         selected: BTreeMap::new(),
+        walking: Vec::new(),
         queue: VecDeque::new(),
         refusals,
         refused: HashSet::new(),
@@ -354,7 +435,11 @@ pub(crate) fn resolve_seeded(
         }
     }
     closure.sweep();
-    (closure.selected.into_values().collect(), closure.refusals)
+    (
+        closure.selected.into_values().collect(),
+        closure.refusals,
+        closure.candidates.passed_over,
+    )
 }
 
 /// The dependency an install list entry naming `name` states: the name, at any
@@ -372,7 +457,11 @@ fn unversioned(name: &str) -> DepAtom {
 struct Closure<'a> {
     candidates: Candidates<'a>,
     excluded: HashSet<&'a str>,
+    unmet: Unmet,
     selected: BTreeMap<String, Package>,
+    /// The packages the walk is in the middle of, each selected for a group of
+    /// the one before it.
+    walking: Vec<Walking>,
     /// The selected packages whose groups the walk has still to resolve, in
     /// the order it takes them up: the seeds, and what the merged set's check
     /// upgrades. A package a group selects is walked as it is selected rather
@@ -396,65 +485,180 @@ struct Closure<'a> {
     unselected: HashSet<String>,
 }
 
+/// A package the walk is in the middle of.
+struct Walking {
+    name: String,
+    /// The groups it has still to resolve, each with its place among them.
+    groups: VecDeque<(usize, Dependency)>,
+    /// The group whose answer is being walked.
+    asked: Option<(usize, Dependency)>,
+    /// Whether the next group is that one again, the answer it had having been
+    /// passed over.
+    again: bool,
+}
+
+impl Walking {
+    fn of(package: &Package) -> Walking {
+        Walking {
+            name: package.name.clone(),
+            groups: relations(package).into_iter().enumerate().collect(),
+            asked: None,
+            again: false,
+        }
+    }
+}
+
+/// How [`Closure::resolve`] left a group.
+enum Resolved {
+    /// Answered by what the root already held.
+    Held,
+    /// Answered by the package named, which it selected.
+    Selected(String),
+    /// Refused, or refused already.
+    Refused,
+    /// Without an answer, and the package that declares it passed over.
+    PassedOver,
+}
+
 impl Closure<'_> {
     /// Resolves every group of every package selected since the walk last
     /// ran, and of every package those select in turn, depth first, as the
     /// module's [order of the walk](self#the-order-of-the-walk) describes.
     fn walk(&mut self) {
         while let Some(name) = self.queue.pop_front() {
-            // Each entry is a package and the groups it has still to resolve.
-            let mut stack: Vec<(String, VecDeque<(usize, Dependency)>)> = Vec::new();
-            let groups = relations(&self.selected[&name]).into_iter().enumerate();
-            stack.push((name, groups.collect()));
-            while let Some((name, groups)) = stack.last_mut() {
+            self.walking.push(Walking::of(&self.selected[&name]));
+            while let Some(walking) = self.walking.last_mut() {
                 // A package a later selection unselected has nothing left to
                 // need.
-                let Some((at, group)) = groups
+                let Some((at, group)) = walking
+                    .groups
                     .pop_front()
-                    .filter(|_| self.selected.contains_key(name.as_str()))
+                    .filter(|_| self.selected.contains_key(walking.name.as_str()))
                 else {
-                    stack.pop();
+                    self.walking.pop();
                     continue;
                 };
-                let name = name.clone();
-                if let Some(chosen) = self.resolve(&name, at, &group) {
-                    // Walked here rather than when the queue reaches it.
-                    self.queue.retain(|queued| *queued != chosen);
-                    let groups = relations(&self.selected[&chosen]).into_iter().enumerate();
-                    stack.push((chosen, groups.collect()));
+                let name = walking.name.clone();
+                // What a package passed over had selected is no answer in its
+                // place, unless it is the next one in turn, as in apt.
+                let again = std::mem::take(&mut walking.again);
+                let resolved = if again {
+                    self.choose(&name, at, &group)
+                } else {
+                    self.resolve(&name, at, &group)
+                };
+                match resolved {
+                    Resolved::Held | Resolved::Refused => {}
+                    Resolved::Selected(chosen) => {
+                        // Walked here rather than when the queue reaches it.
+                        self.queue.retain(|queued| *queued != chosen);
+                        let chosen = Walking::of(&self.selected[&chosen]);
+                        if let Some(walking) = self.walking.last_mut() {
+                            walking.asked = Some((at, group));
+                        }
+                        self.walking.push(chosen);
+                    }
+                    Resolved::PassedOver => {
+                        self.walking.pop();
+                        // The group it was selected for is answered again.
+                        if let Some(walking) = self.walking.last_mut()
+                            && let Some(asked) = walking.asked.take()
+                        {
+                            walking.groups.push_front(asked);
+                            walking.again = true;
+                        }
+                    }
                 }
             }
         }
     }
 
-    /// Resolves `group`, the `at`th of the groups `required_by` declares,
-    /// and records its refusal, where it is refused, once.
+    /// Resolves `group`, the `at`th of the groups `required_by` declares:
+    /// nothing where the root as it stands satisfies it, and otherwise as
+    /// [`choose`](Self::choose) does.
+    fn resolve(&mut self, required_by: &str, at: usize, group: &Dependency) -> Resolved {
+        if held(&self.candidates, &self.selected, group) {
+            return Resolved::Held;
+        }
+        self.choose(required_by, at, group)
+    }
+
+    /// Selects an answer to `group`, the `at`th of the groups `required_by`
+    /// declares, and records its refusal, where it is refused, once.
     ///
-    /// Returns the package the group selected, where it selected one, which
-    /// [`add`] has queued.
-    fn resolve(&mut self, required_by: &str, at: usize, group: &Dependency) -> Option<String> {
+    /// A package the group selected is one [`add`] has queued. Where nothing
+    /// answers the group and [`Unmet::PassedOver`] applies, `required_by`
+    /// leaves the selection and nothing is refused. What `required_by`
+    /// selected before then stays until [`sweep`](Self::sweep), as apt leaves
+    /// it marked.
+    fn choose(&mut self, required_by: &str, at: usize, group: &Dependency) -> Resolved {
         let key = (required_by.to_string(), at);
         if self.refused.contains(&key) {
-            return None;
+            return Resolved::Refused;
         }
-        let waiting = self.queue.len();
-        if let Some(refusal) = resolve_group(
-            &self.candidates,
-            group,
-            &self.excluded,
-            required_by,
-            &mut self.selected,
-            &mut self.queue,
-        ) {
-            self.refused.insert(key);
-            self.refusals.push(refusal);
+        loop {
+            let candidates = &self.candidates;
+            let last_resort = |selected: &BTreeMap<String, Package>, package: &Package| {
+                // Any answer serves to report a refusal. Otherwise one does
+                // that leaves no clash once what it names is unselected, which
+                // `unselect_named` does to nothing the walk is in the middle of.
+                self.unmet == Unmet::Refused
+                    || (!candidates.passed_over.contains(&package.name)
+                        && !self.unselected.contains(&package.name)
+                        && fits_once(candidates, &self.excluded, selected, package, |name| {
+                            !self.seeds.contains(name)
+                                && !self.unselected.contains(name)
+                                && !self.walking.iter().any(|walking| walking.name == name)
+                        }))
+            };
+            let waiting = self.queue.len();
+            if let Some(refusal) = resolve_group(
+                &self.candidates,
+                group,
+                &self.excluded,
+                required_by,
+                &mut self.selected,
+                &mut self.queue,
+                last_resort,
+            ) {
+                if self.unmet == Unmet::PassedOver
+                    && self.selected.contains_key(required_by)
+                    && !self.seeds.contains(required_by)
+                {
+                    self.pass_over(required_by);
+                    return Resolved::PassedOver;
+                }
+                self.refused.insert(key);
+                self.refusals.push(refusal);
+                return Resolved::Refused;
+            }
+            // A group selects one package at most, which `add` queued last.
+            let chosen = (self.queue.len() > waiting)
+                .then(|| self.queue.back().cloned())
+                .flatten();
+            let Some(chosen) = chosen else {
+                return Resolved::Held;
+            };
+            // One with a dependency nothing offers is passed over before
+            // anything is selected for its other dependencies.
+            if self.unmet == Unmet::PassedOver
+                && !self
+                    .candidates
+                    .installable(&self.selected[&chosen], &self.excluded)
+            {
+                self.pass_over(&chosen);
+                continue;
+            }
+            self.unselect_named(&chosen);
+            return Resolved::Selected(chosen);
         }
-        // A group selects one package at most, which `add` queued last.
-        let chosen = (self.queue.len() > waiting)
-            .then(|| self.queue.back().cloned())
-            .flatten()?;
-        self.unselect_named(&chosen);
-        Some(chosen)
+    }
+
+    /// Takes `name` out of the selection, and answers no group with it again.
+    fn pass_over(&mut self, name: &str) {
+        self.selected.remove(name);
+        self.queue.retain(|queued| queued != name);
+        self.candidates.passed_over.insert(name.to_string());
     }
 
     /// Unselects each package `chosen` states a clash against that a
@@ -493,9 +697,9 @@ impl Closure<'_> {
         }
     }
 
-    /// Drops what only an unselected package needed, as apt drops what it
-    /// marked for a package it later unmarked, and what was refused on its
-    /// account: the refusals of groups no package the root holds declares any
+    /// Drops what only a package unselected or passed over needed, as apt drops
+    /// what it marked for a package it later unmarked, and what was refused on
+    /// its account: the refusals of groups no package the root holds declares any
     /// more, and the clashes of packages it no longer holds.
     ///
     /// A package stays where the seeds reach it: through any group of a
@@ -503,10 +707,10 @@ impl Closure<'_> {
     /// with, by name or by `Provides`. A base package the increment replaces is
     /// reached as a seed is, whatever version the base states for it, and so is
     /// what answers an install list entry the base answered. Nothing is dropped
-    /// unless something was unselected: every other selection was made for a
-    /// group of a package already reached.
+    /// unless something was unselected or passed over: every other selection was
+    /// made for a group of a package already reached.
     fn sweep(&mut self) {
-        if self.unselected.is_empty() {
+        if self.unselected.is_empty() && self.candidates.passed_over.is_empty() {
             return;
         }
         let installed = self.candidates.installed;
@@ -545,10 +749,10 @@ impl Closure<'_> {
 
     /// One pass of the merged set's check, as [`resolve_seeded`] describes it.
     ///
-    /// Returns whether the pass selected anything, which leaves the walk to
-    /// close over it and the check to run again. A pass that selected nothing
-    /// is the last, and refuses what the base keeps that is still broken, and
-    /// every clash the root holds. Only that pass refuses them, since an
+    /// Returns whether the pass selected anything, or passed a package over,
+    /// which leaves the walk to close over it and the check to run again. A
+    /// pass that did neither is the last, and refuses what the base keeps that is
+    /// still broken, and every clash the root holds. Only that pass refuses them, since an
     /// earlier pass's selection can answer a group of the base's that a later
     /// one leaves broken, and upgrade a base package out of a clash. The groups
     /// of selected packages are refused as they are met, as the walk refuses
@@ -559,6 +763,7 @@ impl Closure<'_> {
     /// as apt upgrades a package a candidate's `Breaks` or `Conflicts` names
     /// before it would remove it.
     fn settle(&mut self) -> bool {
+        let passed_over = self.candidates.passed_over.len();
         for (at, name) in self.answered.clone().iter().enumerate() {
             self.resolve(THE_INSTALL_LIST, at, &vec![unversioned(name)]);
         }
@@ -577,7 +782,7 @@ impl Closure<'_> {
                 self.resolve(name, at, group);
             }
         }
-        if !self.queue.is_empty() {
+        if !self.queue.is_empty() || self.candidates.passed_over.len() > passed_over {
             return true;
         }
 
@@ -588,10 +793,7 @@ impl Closure<'_> {
                 continue;
             }
             for group in &package.relations {
-                if group
-                    .iter()
-                    .any(|atom| merged_satisfies(&self.candidates, &self.selected, atom))
-                {
+                if held(&self.candidates, &self.selected, group) {
                     continue;
                 }
                 if let Some(upgrade) = self.candidates.upgrade(name, &self.excluded) {

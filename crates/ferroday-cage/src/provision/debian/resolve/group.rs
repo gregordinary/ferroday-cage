@@ -5,7 +5,7 @@
 use std::collections::{BTreeMap, HashSet, VecDeque};
 
 use super::super::base::InstalledSet;
-use super::super::index::{DepAtom, Dependency, Package};
+use super::super::index::{Dependency, Package};
 use super::super::pin::UnheldPin;
 use super::add;
 use super::candidates::{Candidates, available_providers};
@@ -15,8 +15,8 @@ use super::satisfy::{answers_by_name, base_satisfies, kept, selected_satisfies, 
 
 /// Satisfies one dependency group (a set of alternatives) of `required_by`.
 ///
-/// If any alternative is already satisfied the group is done. Otherwise the
-/// first alternative that resolves to a non-excluded package — a real package,
+/// Called for a group nothing the root holds satisfies ([`held`]). The first
+/// alternative that resolves to a non-excluded package — a real package,
 /// or a virtual with a provider — is selected. Excluding a real package that is
 /// also a provided virtual name therefore falls through to a provider rather
 /// than failing the group. An alternative whose candidate exists at a version
@@ -51,9 +51,12 @@ use super::satisfy::{answers_by_name, base_satisfies, kept, selected_satisfies, 
 /// An answer that clashes with the root as it stands is passed over for the
 /// next one that does not ([`fits`]): the real package an alternative names,
 /// then each of its providers, then the next alternative, as apt 2.8 passes
-/// one over. Where every answer clashes, the first is taken all the same, and
-/// the merged set's check refuses the clash it brings, naming both packages
-/// and the entry, which says more than refusing the group would.
+/// one over. So is an answer whose own dependencies had none
+/// ([`Candidates::passed_over`]). Where every answer is passed over, the first
+/// that `last_resort` accepts is taken all the same. A resolution that reports
+/// its refusals accepts any: the merged set's check then refuses the clash the
+/// answer brings, naming both packages and the entry, or its own dependency is
+/// refused, and either says more than refusing the group would.
 pub(super) fn resolve_group(
     candidates: &Candidates<'_>,
     group: &Dependency,
@@ -61,28 +64,22 @@ pub(super) fn resolve_group(
     required_by: &str,
     selected: &mut BTreeMap<String, Package>,
     queue: &mut VecDeque<String>,
+    last_resort: impl Fn(&BTreeMap<String, Package>, &Package) -> bool,
 ) -> Option<Refusal> {
     let index = candidates.index;
-    // An excluded package is never added to `selected`, so a satisfied check
-    // over `selected` already ignores exclusions. The base's map carries both
-    // its real names and the virtuals those packages provide, so one lookup
-    // covers a group the base satisfies either way — and carries the versions,
-    // so a constrained group is answered by the version actually there rather
-    // than by the name being present.
-    if group
-        .iter()
-        .any(|atom| merged_satisfies(candidates, selected, atom))
-    {
-        return None;
-    }
+    let stands = |selected: &BTreeMap<String, Package>, package: &Package| {
+        !candidates.passed_over.contains(&package.name)
+            && fits(candidates, excluded, selected, package)
+    };
     // Try each alternative in order, preferring the real package named then a
     // provider — the resolver's existing discipline. Remember an excluded name
     // that would otherwise have satisfied the group, so a group left
     // unsatisfied solely by exclusion can be reported against it.
     let mut blocked: Option<String> = None;
     let mut pinned: Option<UnheldPin> = None;
-    // The first answer, where every answer clashes.
-    let mut clashing: Option<&Package> = None;
+    // The first answer the last resort accepts, where every answer is passed
+    // over.
+    let mut fallback: Option<&Package> = None;
     for atom in group {
         if excluded.contains(atom.name.as_str()) {
             // The real package is excluded. One name can be both a real
@@ -99,11 +96,13 @@ pub(super) fn resolve_group(
             // continues — a provider may still supply the name at a version
             // that is, and a later alternative may too.
             if answers_by_name(atom, package) {
-                if fits(candidates, excluded, selected, package) {
+                if stands(selected, package) {
                     add(selected, queue, package);
                     return None;
                 }
-                clashing.get_or_insert(package);
+                if fallback.is_none() && last_resort(selected, package) {
+                    fallback = Some(package);
+                }
             }
         }
         if pinned.is_none() && !excluded.contains(atom.name.as_str()) {
@@ -118,11 +117,13 @@ pub(super) fn resolve_group(
             let package = candidates
                 .of(provider)
                 .expect("a provider is a real package");
-            if fits(candidates, excluded, selected, package) {
+            if stands(selected, package) {
                 add(selected, queue, package);
                 return None;
             }
-            clashing.get_or_insert(package);
+            if fallback.is_none() && last_resort(selected, package) {
+                fallback = Some(package);
+            }
         }
         // A virtual whose every provider is excluded: record the first, so an
         // all-excluded alternative group is reported rather than silently
@@ -135,7 +136,7 @@ pub(super) fn resolve_group(
             blocked.get_or_insert_with(|| provider.clone());
         }
     }
-    if let Some(package) = clashing {
+    if let Some(package) = fallback {
         add(selected, queue, package);
         return None;
     }
@@ -174,15 +175,25 @@ pub(super) fn resolve_group(
     }
 }
 
-/// Whether the root a resolution produces satisfies `atom`: a package it
-/// selected, or one of the base's supplies its selection leaves standing.
-pub(super) fn merged_satisfies(
+/// Whether an alternative of `group` is already satisfied by the root as it
+/// stands, a package selected or one of the base's supplies the selection
+/// leaves standing, so the group selects nothing.
+///
+/// An excluded package is never added to `selected`, so asking `selected`
+/// already ignores exclusions. The base's map carries both its real names and
+/// the virtuals those packages provide, so one lookup covers a group the base
+/// satisfies either way — and carries the versions, so a constrained group is
+/// answered by the version actually there rather than by the name being
+/// present.
+pub(super) fn held(
     candidates: &Candidates<'_>,
     selected: &BTreeMap<String, Package>,
-    atom: &DepAtom,
+    group: &Dependency,
 ) -> bool {
-    base_satisfies(candidates.installed, selected, atom)
-        || selected_satisfies(candidates.index, selected, atom)
+    group.iter().any(|atom| {
+        base_satisfies(candidates.installed, selected, atom)
+            || selected_satisfies(candidates.index, selected, atom)
+    })
 }
 
 /// The base packages `selected` replaces that supplied one of `group`'s names

@@ -354,8 +354,17 @@ For each group of alternatives, it takes the first one that doesn't conflict
 with anything selected so far. It tries the package that the alternative names,
 then each of its providers, and then the next alternative. If `postfix` is
 selected, `default-mta | mail-transport-agent` therefore never adds a second
-mail transport agent. If every alternative conflicts, the first one is taken and
-the conflict is refused.
+mail transport agent.
+
+An alternative can turn out not to be installable. Something it depends on might
+be excluded, or missing from the archive, or conflict with a package that's
+already selected. The resolution then takes the next alternative. If there's none
+left, the package that needed them can't be installed either, and it's passed
+over in the same way. A package that was passed over isn't tried again.
+
+This is how apt does it too. The resolution only fails once a package that you
+listed in `include`, or one of the base system, can't be installed. The error
+then names the dependency or the conflict that's in the way.
 
 A package that's selected later can conflict with an earlier one. The earlier
 one is dropped if both of these are true:
@@ -366,8 +375,8 @@ one is dropped if both of these are true:
 
 The packages that only the dropped one needed are dropped too, and any
 dependencies it satisfied are resolved again. That's what apt does when it
-unmarks a package. In every other case, the resolution refuses and doesn't try
-another choice, like apt.
+unmarks a package. In every other case, the later package can't be installed.
+Like apt, the resolution doesn't go back and choose again for the earlier one.
 
 Each conflict is reported as a `DebianEvent::Conflict`, which gives the entry,
 the package that states it, and the package it matches. The final error lists

@@ -227,8 +227,26 @@ pub(super) fn fits(
     selected: &BTreeMap<String, Package>,
     package: &Package,
 ) -> bool {
+    fits_once(candidates, excluded, selected, package, |_| false)
+}
+
+/// Whether `package` [`fits`] once each selected package that it states a clash
+/// against, and that `unselects` accepts, is unselected.
+pub(super) fn fits_once(
+    candidates: &Candidates<'_>,
+    excluded: &HashSet<&str>,
+    selected: &BTreeMap<String, Package>,
+    package: &Package,
+    unselects: impl Fn(&str) -> bool,
+) -> bool {
     let member = Member::selected(package);
     clashes(candidates, selected, member).iter().all(|clash| {
+        if !clash.against.in_base
+            && clash.stated_by.name == member.name
+            && unselects(clash.against.name)
+        {
+            return true;
+        }
         let base = if clash.stated_by.in_base {
             clash.stated_by
         } else {

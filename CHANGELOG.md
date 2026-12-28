@@ -239,6 +239,10 @@ consumer upgrading can skip it.
 - `Pty::resize` leaves a dimension of zero as it is, as `Terminal::size` does, since
   a terminal reports zero for a size it does not know. It set the sandbox's terminal
   to no rows or no columns.
+- The Debian resolver takes the next alternative of a dependency, or the next
+  provider, where the one before it can't be installed, because something it needs
+  is excluded, missing or in conflict. `apt` does the same. The resolution failed
+  there, though another choice would have served.
 
 ### Internal
 
