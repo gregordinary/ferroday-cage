@@ -1,3 +1,4 @@
+mod asking;
 mod endings;
 mod held;
 mod ingest;
@@ -39,8 +40,8 @@ use super::super::frames::{
 };
 use super::super::plan::Publication;
 use super::super::policy::Hold;
+use super::super::sniff::classify;
 use super::super::{PumpExit, listen};
-use super::sniff::classify;
 use crate::reports::Reports;
 use ferroday_cage_testkit::dns;
 
@@ -128,7 +129,7 @@ fn reporting_engine(
     listeners: Vec<Listener>,
 ) -> (Engine, Reports<NetStackReport>) {
     let (reporter, reports) = Reporter::new();
-    match Engine::new(tap, plan, listeners, None, reporter) {
+    match Engine::new(tap, plan, listeners, None, reporter, None) {
         Ok(engine) => (engine, reports),
         Err(_) => panic!("the engine could not gather entropy"),
     }
@@ -148,12 +149,26 @@ struct Driven {
 
 impl Driven {
     fn start(plan: Plan, listeners: Vec<Listener>) -> Driven {
+        Driven::start_asking(plan, listeners, None)
+    }
+
+    /// As [`start`](Self::start), the pump making its requests through
+    /// `requests`.
+    fn start_asking(plan: Plan, listeners: Vec<Listener>, requests: Option<Requests>) -> Driven {
         let (tap, guest) = tap_pair();
         let (stop, polled) = Stop::new().expect("an eventfd");
         let (tid_send, tid_receive) = std::sync::mpsc::channel();
         let pump = std::thread::spawn(move || {
             let _ = tid_send.send(rustix::thread::gettid().as_raw_nonzero().get());
-            run(tap, polled, plan, listeners, None, Reporter::new().0)
+            run(
+                tap,
+                polled,
+                plan,
+                listeners,
+                None,
+                Reporter::new().0,
+                requests,
+            )
         });
         let tid = tid_receive.recv().expect("the pump thread reports its id");
         Driven {
@@ -221,6 +236,13 @@ fn mapping(port: u16) -> Plan {
         .build()
         .expect("a valid configuration")
         .plan
+}
+
+impl Engine {
+    /// Whether ingestion hands the interface the frame `sniff` was read from.
+    fn passes(&mut self, sniff: Sniff) -> bool {
+        self.consider(sniff) == Fate::Passed
+    }
 }
 
 /// Hands `frame` to the engine's interface as ingestion would once
@@ -384,7 +406,7 @@ fn resolve_gateway() -> Vec<u8> {
 /// connection attempt gets its flow, then delivered.
 fn guest_sends(engine: &mut Engine, frame: &[u8]) {
     assert!(
-        engine.consider(classify(frame)),
+        engine.passes(classify(frame)),
         "the stack withheld the guest's frame"
     );
     deliver(engine, frame);
@@ -439,7 +461,7 @@ const UNMAPPED: u16 = 9;
 /// queued, without the interface poll that follows a batch.
 fn queue(engine: &mut Engine, frame: &[u8]) {
     assert!(
-        engine.consider(classify(frame)),
+        engine.passes(classify(frame)),
         "the stack withheld the guest's frame"
     );
     let mut queued = engine.device.take_buffer();
@@ -467,7 +489,7 @@ fn naming_engine(
     upstream: StdSocketAddr,
 ) -> (Engine, Reports<NetStackReport>) {
     let (reporter, reports) = Reporter::new();
-    match Engine::new(tap, plan, Vec::new(), Some(upstream), reporter) {
+    match Engine::new(tap, plan, Vec::new(), Some(upstream), reporter, None) {
         Ok(engine) => (engine, reports),
         Err(_) => panic!("the engine could not gather entropy"),
     }
@@ -512,7 +534,7 @@ fn resolve_by(
 ) {
     let query = dns::query(0x4242, name, 1);
     let frame = query_frame(5353, &query);
-    assert!(engine.consider(classify(&frame)));
+    assert!(engine.passes(classify(&frame)));
     deliver(engine, &frame);
     let mut asked = [0u8; 512];
     upstream

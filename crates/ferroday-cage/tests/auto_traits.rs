@@ -349,6 +349,9 @@ mod netstack {
     const _: () = assert_send_sync::<netstack::Reports<netstack::NetStackReport>>();
     const _: () = assert_send_sync::<netstack::FlowAdmission>();
     const _: () = assert_send_sync::<netstack::FlowRefusal>();
+    const _: () = assert_send_sync::<netstack::NetStackRequest>();
+    const _: () = assert_send_sync::<netstack::NetStackRequests>();
+    const _: () = assert_send_sync::<netstack::RequestedDestination>();
 }
 
 // ---------------------------------------------------------------------------

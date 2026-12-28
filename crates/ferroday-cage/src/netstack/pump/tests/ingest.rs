@@ -39,21 +39,21 @@ fn tcp_and_udp_from_another_source_are_withheld() {
         udp_v4(STRANGER, GATEWAY, port, b"spoofed"),
     ] {
         assert!(
-            !engine.consider(classify(&frame)),
+            !engine.passes(classify(&frame)),
             "a stranger's frame passed"
         );
     }
     assert!(engine.flows.is_empty(), "a stranger's SYN opened a flow");
     // Every segment is held to the rule, not only the one that opens a
     // connection.
-    assert!(!engine.consider(Sniff::TcpSegment {
+    assert!(!engine.passes(Sniff::TcpSegment {
         src: STRANGER.into()
     }));
 
     // The guest's own address is carried as before.
-    assert!(engine.consider(classify(&syn_v4(GUEST, GATEWAY, port))));
+    assert!(engine.passes(classify(&syn_v4(GUEST, GATEWAY, port))));
     assert_eq!(engine.flows.len(), 1, "the guest's SYN opened a flow");
-    assert!(engine.consider(Sniff::TcpSegment { src: GUEST.into() }));
+    assert!(engine.passes(Sniff::TcpSegment { src: GUEST.into() }));
 }
 
 #[test]
@@ -74,7 +74,7 @@ fn a_datagram_from_another_source_opens_no_flow_whatever_carries_it() {
 
     // The guest's own datagram binds the port's socket and opens a flow.
     let own = udp_v6(guest, gateway, port, b"from the guest", false);
-    assert!(engine.consider(classify(&own)));
+    assert!(engine.passes(classify(&own)));
     deliver(&mut engine, &own);
     let mut buffer = [0u8; 64];
     let (len, _) = recv_retrying(&socket, &mut buffer).expect("the guest's datagram arrives");
@@ -84,7 +84,7 @@ fn a_datagram_from_another_source_opens_no_flow_whatever_carries_it() {
     // it is: the classifier reads past that header as the interface does.
     let spoofed = udp_v6(stranger, gateway, port, b"from a stranger", true);
     assert!(
-        !engine.consider(classify(&spoofed)),
+        !engine.passes(classify(&spoofed)),
         "a stranger's datagram behind a hop-by-hop header passed",
     );
 

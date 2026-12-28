@@ -40,7 +40,7 @@ pub(super) const HEADER: usize = 12;
 
 /// The record types the nameserver reads or writes (RFC 1035, section 3.2.2;
 /// RFC 3596; RFC 6891; RFC 9460).
-const TYPE_A: u16 = 1;
+pub(super) const TYPE_A: u16 = 1;
 const TYPE_CNAME: u16 = 5;
 const TYPE_AAAA: u16 = 28;
 const TYPE_OPT: u16 = 41;

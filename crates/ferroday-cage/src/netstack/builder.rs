@@ -3,10 +3,11 @@
 //! plan.
 
 use std::net::SocketAddr;
+use std::time::Duration;
 
 use super::error::NetStackError;
 use super::plan::{HostLoopback, Plan, PlanV4, PlanV6, Publication};
-use super::policy::DestinationRule;
+use super::policy::{Answers, DestinationRule};
 use super::subnet::{GuestSubnetV4, GuestSubnetV6};
 use super::{NetStack, policy};
 
@@ -30,7 +31,8 @@ const MAX_MTU: u16 = 65_521;
 /// stack specification, for embedding in a consumer's own configuration.
 /// Keys are kebab-case; unknown keys are rejected; each subnet reads and
 /// writes as its `ADDRESS/LENGTH` text, and each destination rule as its text.
-/// In TOML:
+/// [`ask`](Self::ask) is left out: whether anyone is there to answer is the
+/// launch's to say, so a document that states it is refused. In TOML:
 ///
 /// ```toml
 /// ipv4-cidr = "10.0.2.0/24"
@@ -67,6 +69,11 @@ pub struct NetStackBuilder {
     allow: Vec<DestinationRule>,
     deny: Vec<DestinationRule>,
     report_servers: bool,
+    /// Left out of the serialized form, so a profile that states it is refused
+    /// for an unknown key: a profile is written by one person and run by another,
+    /// and only the one who launches the sandbox can say who answers it.
+    #[cfg_attr(feature = "serde", serde(skip))]
+    ask: Option<Duration>,
 }
 
 impl Default for NetStackBuilder {
@@ -86,6 +93,7 @@ impl Default for NetStackBuilder {
             allow: Vec::new(),
             deny: Vec::new(),
             report_servers: false,
+            ask: None,
         }
     }
 }
@@ -412,6 +420,80 @@ impl NetStackBuilder {
         self
     }
 
+    /// Has the stack ask its caller before it refuses a destination no rule
+    /// matches, and wait `window` for each answer. Off by default.
+    ///
+    /// The stack asks through [`NetStackHandle::take_requests`], and holds what
+    /// the guest attempted meanwhile. The attempt goes on once the caller allows
+    /// it. It is refused once the caller refuses it, or `window` passes without
+    /// an answer. An answer stands for as long as the stack is attached; see
+    /// [`NetStackRequest`].
+    ///
+    /// Once asking is on, no destination is admitted by default. One an
+    /// [`allow`](Self::allow) rule admits is carried, one a [`deny`](Self::deny)
+    /// rule matches is refused, and the stack asks about the rest, with no allow
+    /// rule given too. It asks about:
+    ///
+    /// - A question for a name's addresses, or for its HTTPS or SVCB records.
+    ///   Nothing about the name leaves the host before the answer.
+    /// - A TCP connection attempt, or a UDP flow's first datagram, to an address
+    ///   no rule admits.
+    ///
+    /// It refuses the rest as it does where it does not ask: a destination it
+    /// refuses under any configuration, a question of another type for a name not
+    /// yet allowed, a server a flow asks for that no rule admits, and a
+    /// destination no rule can spell.
+    ///
+    /// An allowed name admits what an allow name rule does, so a UDP flow, or one
+    /// to a local address, is asked about by its address.
+    ///
+    /// The guest decides how much is asked, so what waits is bounded: 32 requests
+    /// at once, 64 questions, and the first frames of 64 flows. A destination past
+    /// that is refused as [`FlowRefusal::TooManyAsked`]. A window of zero refuses
+    /// each attempt at once, and the answer then counts for the next.
+    ///
+    /// A program may give up before the answer comes, a resolver often within ten
+    /// seconds. The answer then counts for its next attempt.
+    ///
+    /// ```no_run
+    /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
+    /// # let cage = ferroday_cage::Cage::builder().rootfs("/r").command("/bin/x").build()?;
+    /// use std::time::Duration;
+    ///
+    /// use ferroday_cage::NetStack;
+    ///
+    /// let stack = NetStack::builder()
+    ///     .allow("example.com".parse()?)
+    ///     .ask(Duration::from_secs(120))
+    ///     .build()?;
+    /// let pending = cage.spawn_pending()?;
+    /// let mut handle = stack.attach(&pending)?;
+    /// let requests = handle.take_requests().expect("the stack asks");
+    /// let answers = std::thread::spawn(move || {
+    ///     while let Ok(request) = requests.recv() {
+    ///         match request.suggested().to_string().as_str() {
+    ///             "static.example.net" => request.allow(),
+    ///             _ => request.refuse(),
+    ///         }
+    ///     }
+    /// });
+    /// let mut running = pending.proceed()?;
+    /// let status = running.wait()?;
+    /// handle.stop()?;
+    /// answers.join().expect("the requests end with the stack");
+    /// # let _ = status;
+    /// # Ok(())
+    /// # }
+    /// ```
+    ///
+    /// [`NetStackHandle::take_requests`]: crate::netstack::NetStackHandle::take_requests
+    /// [`NetStackRequest`]: crate::netstack::NetStackRequest
+    /// [`FlowRefusal::TooManyAsked`]: crate::netstack::FlowRefusal::TooManyAsked
+    pub fn ask(mut self, window: Duration) -> Self {
+        self.ask = Some(window);
+        self
+    }
+
     /// Whether IPv4 is enabled; see [`ipv4`](Self::ipv4).
     pub fn get_ipv4(&self) -> bool {
         self.ipv4
@@ -497,6 +579,12 @@ impl NetStackBuilder {
         self.report_servers
     }
 
+    /// How long the stack waits for its caller's answer about a destination no
+    /// rule matches, or `None` where it does not ask; see [`ask`](Self::ask).
+    pub fn get_ask(&self) -> Option<Duration> {
+        self.ask
+    }
+
     /// Validates the configuration and freezes it into a [`NetStack`].
     pub fn build(self) -> Result<NetStack, NetStackError> {
         if !self.ipv4 && !self.ipv6 {
@@ -532,9 +620,10 @@ impl NetStackBuilder {
                     allow: self.allow,
                     deny: self.deny,
                     own: Vec::new(),
-                    answers: None,
+                    answers: self.ask.map(|_| Answers::default()),
                 },
                 report_servers: self.report_servers,
+                ask: self.ask,
             },
         })
     }
@@ -610,7 +699,12 @@ fn validate_upstream(upstream: SocketAddr, nameserver: bool) -> Result<(), NetSt
 /// wildcard's shape rather than its zone
 /// ([`DestinationRule::is_broad_wildcard`]). A wildcard over a public suffix
 /// of more than one label builds.
-fn validate_rules(allow: &[DestinationRule], nameserver: bool) -> Result<(), NetStackError> {
+///
+/// A rule the caller allows when the stack asks is held to the same.
+pub(super) fn validate_rules(
+    allow: &[DestinationRule],
+    nameserver: bool,
+) -> Result<(), NetStackError> {
     for rule in allow {
         if rule.is_broad_wildcard() {
             return Err(NetStackError::RuleInvalid {
@@ -998,6 +1092,18 @@ mod tests {
             .expect_err("unknown keys are refused");
         assert!(err.to_string().contains("gateway"), "{err}");
 
+        // Whether the stack asks is the launch's to say, so a document can
+        // neither carry it nor turn it on.
+        let asking = NetStack::builder().ask(Duration::from_secs(120));
+        let serialized = toml::to_string(&asking).expect("the builder serializes");
+        let reparsed: NetStackBuilder = toml::from_str(&serialized).expect("and round-trips");
+        assert_eq!(reparsed.get_ask(), None);
+        for stated in ["ask = 120", "ask = true", "[ask]\nsecs = 120\nnanos = 0"] {
+            let err = toml::from_str::<NetStackBuilder>(stated)
+                .expect_err("a document that has the stack ask is refused");
+            assert!(err.to_string().contains("unknown field `ask`"), "{err}");
+        }
+
         // The nameserver's two keys: a switch, and the resolver as a string.
         let builder: NetStackBuilder =
             toml::from_str("nameserver = true\nupstream = \"[::1]:5353\"\n")
@@ -1053,7 +1159,8 @@ mod tests {
             .publish("127.0.0.1:8080".parse().unwrap(), 80)
             .upstream("127.0.0.53:53".parse().unwrap())
             .allow("192.0.2.0/24".parse().unwrap())
-            .deny("192.0.2.7".parse().unwrap());
+            .deny("192.0.2.7".parse().unwrap())
+            .ask(Duration::from_secs(120));
         let rendered = toml::to_string(&builder).expect("the builder serializes");
         assert_eq!(
             crate::spec::fixture::profile_keys(&rendered),
@@ -1094,6 +1201,7 @@ mod tests {
         assert_eq!(defaults.get_upstream(), None);
         assert!(defaults.get_allow().is_empty() && defaults.get_deny().is_empty());
         assert!(!defaults.get_report_servers());
+        assert_eq!(defaults.get_ask(), None);
 
         let allow: DestinationRule = "example.com:443".parse().unwrap();
         let deny: DestinationRule = "192.0.2.7".parse().unwrap();
@@ -1113,7 +1221,9 @@ mod tests {
             .upstream("127.0.0.53:53".parse().unwrap())
             .allow(allow.clone())
             .deny(deny.clone())
-            .report_servers(true);
+            .report_servers(true)
+            .ask(Duration::from_secs(30));
+        assert_eq!(set.get_ask(), Some(Duration::from_secs(30)));
         assert!(!set.get_ipv4() && !set.get_ipv6());
         assert_eq!(set.get_ipv4_cidr().to_string(), "192.168.7.0/24");
         assert_eq!(set.get_ipv6_cidr().to_string(), "fd00:7::/64");

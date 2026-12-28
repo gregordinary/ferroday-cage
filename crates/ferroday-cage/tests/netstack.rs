@@ -19,7 +19,7 @@ use std::time::{Duration, Instant};
 
 use ferroday_cage::{
     Cage, CageBuilder, FlowAdmission, FlowRefusal, NetStack, NetStackBuilder, NetStackError,
-    NetStackReport, Network, RawMount, Stdio, Transport,
+    NetStackReport, NetStackRequest, Network, RawMount, Stdio, Transport,
 };
 
 #[test]
@@ -2135,6 +2135,16 @@ fn run_naming(
     stack: &NetStack,
     script: &str,
 ) -> (String, Vec<NetStackReport>, Duration) {
+    run_answering(cage, stack, script, drop)
+}
+
+/// As [`run_naming`], each request the stack makes answered by `answer`.
+fn run_answering(
+    cage: CageBuilder,
+    stack: &NetStack,
+    script: &str,
+    mut answer: impl FnMut(NetStackRequest) + Send,
+) -> (String, Vec<NetStackReport>, Duration) {
     let mut observer = Collect::default();
     let pending = cage
         .nameservers(stack.nameservers())
@@ -2148,12 +2158,22 @@ fn run_naming(
     let reports = handle
         .take_reports()
         .expect("a fresh handle holds its reports");
-    let started = Instant::now();
-    let mut running = pending.proceed().expect("the command is released");
-    common::outcome_within(&mut running, Duration::from_secs(30));
-    let took = started.elapsed();
-    drop(running);
-    handle.stop().expect("the stack stops cleanly");
+    let requests = handle.take_requests();
+    let took = std::thread::scope(|scope| {
+        scope.spawn(|| {
+            // They end with the stack.
+            while let Some(request) = requests.as_ref().and_then(|from| from.recv().ok()) {
+                answer(request);
+            }
+        });
+        let started = Instant::now();
+        let mut running = pending.proceed().expect("the command is released");
+        common::outcome_within(&mut running, Duration::from_secs(30));
+        let took = started.elapsed();
+        drop(running);
+        handle.stop().expect("the stack stops cleanly");
+        took
+    });
     (
         String::from_utf8_lossy(&observer.stdout).into_owned(),
         std::iter::from_fn(|| reports.recv().ok()).collect(),
@@ -2273,6 +2293,80 @@ fn a_name_the_rules_refuse_does_not_resolve_and_fails_at_once() {
             assert!(took < Duration::from_secs(3), "{under}: {took:?}");
         }
     }
+}
+
+/// A command waits on the caller's answer as it would on a slow network, and
+/// goes on or fails as the caller says.
+#[test]
+fn a_command_waits_for_the_caller_to_answer_about_a_destination() {
+    let Some(rootfs) = common::fixture_rootfs() else {
+        return;
+    };
+    if !common::require::tun() {
+        return;
+    }
+    let Some(host) = routable() else {
+        return;
+    };
+    let resolver = naming_resolver();
+    let (port, received) = banner_listener_on(host, b"banner\n");
+    let (refused_port, never) = banner_listener_on(host, b"never\n");
+    let stack = NetStack::builder()
+        .upstream(resolver.address())
+        .ask(Duration::from_secs(20))
+        .build()
+        .expect("a stack that asks");
+    let allowed = ["admitted.example".to_string(), format!("tcp:{host}:{port}")];
+    let mut asked = Vec::new();
+    let (printed, reports, took) = run_answering(
+        Cage::builder().rootfs(rootfs),
+        &stack,
+        // Each asked about twice, the second time by an answer that stands.
+        &format!(
+            "getent hosts admitted.example; getent hosts admitted.example; \
+             getent hosts refused.example; getent hosts refused.example; echo refused=$?; \
+             echo hello | /usr/bin/nc -w 5 {host} {port}; \
+             /usr/bin/nc -w 5 {host} {refused_port} < /dev/null; echo reset=$?"
+        ),
+        |request| {
+            let rule = request.suggested().to_string();
+            if rule == "admitted.example" {
+                std::thread::sleep(Duration::from_secs(1));
+            }
+            assert_eq!(resolver.asked_for(&rule), 0, "{rule} was asked upstream");
+            match allowed.contains(&rule) {
+                true => request.allow(),
+                false => request.refuse(),
+            }
+            asked.push(rule);
+        },
+    );
+    assert_eq!(
+        asked,
+        [
+            "admitted.example".to_string(),
+            "refused.example".to_string(),
+            format!("tcp:{host}:{port}"),
+            format!("tcp:{host}:{refused_port}"),
+        ],
+        "each is asked about once"
+    );
+    assert_eq!(printed.matches("198.51.100.7").count(), 2, "{printed}");
+    assert!(printed.contains("refused=2"), "{printed}");
+    assert!(printed.contains("banner"), "{printed}");
+    assert!(printed.contains("reset=1"), "{printed}");
+    assert!(!printed.contains("never"), "{printed}");
+    assert!(took >= Duration::from_secs(1), "{took:?}");
+    assert_eq!(
+        received.recv_timeout(Duration::from_secs(5)).as_deref(),
+        Ok(&b"hello\n"[..])
+    );
+    assert!(never_reached(&never), "the refused connection arrived");
+    assert_eq!(resolver.asked_for("refused.example"), 0);
+    let requests = reports
+        .iter()
+        .filter(|report| matches!(report, NetStackReport::DestinationAsked { .. }));
+    assert_eq!(requests.count(), asked.len());
 }
 
 #[test]

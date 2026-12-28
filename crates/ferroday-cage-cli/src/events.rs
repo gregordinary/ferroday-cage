@@ -39,8 +39,8 @@ use std::time::Duration;
 
 use ferroday_cage::provision::Stream;
 use ferroday_cage::{
-    Error, ExitStatus, FlowAdmission, FlowRefusal, NetStackReport, ResourceUsage, SeccompReport,
-    SetupStep, Transport,
+    Error, ExitStatus, FlowAdmission, FlowRefusal, NetStackReport, RequestedDestination,
+    ResourceUsage, SeccompReport, SetupStep, Transport,
 };
 use serde::de::{self, Deserializer, MapAccess, Visitor};
 use serde::ser::{SerializeMap as _, Serializer};
@@ -874,6 +874,13 @@ pub fn network(report: &NetStackReport) -> Event {
             event.server_name = Some(server.clone());
             event.server_resolved = Some(*resolved);
         }
+        NetStackReport::DestinationAsked {
+            destination, rule, ..
+        } => {
+            event.report = "destination-asked";
+            event.requested(destination);
+            event.rule = Some(rule.to_string());
+        }
         _ => {}
     }
     Event::Network(Box::new(event))
@@ -888,14 +895,33 @@ impl Network {
         destination: SocketAddr,
         name: Option<&str>,
     ) {
+        self.guest = Some(guest.to_string());
+        self.toward(transport, destination, name);
+    }
+
+    /// Fills in where a flow goes.
+    fn toward(&mut self, transport: Transport, destination: SocketAddr, name: Option<&str>) {
         self.transport = Some(match transport {
             Transport::Tcp => "tcp",
             Transport::Udp => "udp",
             _ => "other",
         });
-        self.guest = Some(guest.to_string());
         self.destination = Some(destination.to_string());
         self.name = name.map(str::to_owned);
+    }
+
+    /// Fills in what the stack asks about.
+    fn requested(&mut self, destination: &RequestedDestination) {
+        match destination {
+            RequestedDestination::Name { name, .. } => self.name = Some(name.clone()),
+            RequestedDestination::Flow {
+                transport,
+                destination,
+                name,
+                ..
+            } => self.toward(*transport, *destination, name.as_deref()),
+            _ => {}
+        }
     }
 
     /// Fills in a question's members.
@@ -978,6 +1004,8 @@ impl Network {
                 self.rule = Some(rule.to_string());
                 "server-name-declined"
             }
+            FlowRefusal::Unanswered => "unanswered",
+            FlowRefusal::TooManyAsked => "too-many-asked",
             _ => "other",
         });
     }
@@ -1414,7 +1442,7 @@ mod tests {
         for (path, function) in [
             ("ferroday_cage::Error", "error_kind"),
             ("ferroday_cage::NetStackReport", "network"),
-            ("ferroday_cage::Transport", "flow"),
+            ("ferroday_cage::Transport", "toward"),
             ("ferroday_cage::FlowAdmission", "admitted"),
             ("ferroday_cage::FlowRefusal", "refused"),
             ("ferroday_cage::SeccompReport", "seccomp"),

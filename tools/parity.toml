@@ -457,6 +457,11 @@ flags = ["--netstack-deny"]
 name = "report_servers"
 flags = ["--netstack-report-servers", "--netstack-no-report-servers"]
 
+[[builder.setting]]
+name = "ask"
+kind = "library"
+why = "The stack's requests are answered while the sandbox runs, and `fcage` has no channel to put one on and take its answer from. It would need a socket for them that no command in a sandbox can reach."
+
 # The Debian bootstrap.
 [[builder]]
 name = "DebianBuilder"

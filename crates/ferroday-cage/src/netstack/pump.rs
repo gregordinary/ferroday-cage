@@ -9,7 +9,7 @@
 //! busy connection cannot starve the loop.
 //!
 //! Ingestion classifies every frame before queueing it for the interface
-//! ([`sniff`]): a TCP connection attempt admitted by [`host_target`]
+//! ([`sniff`](super::sniff)): a TCP connection attempt admitted by [`host_target`]
 //! creates its listening socket and starts its host connect first, so the
 //! interface's processing of that same segment finds the listener already
 //! in place. A refused or unadmitted attempt creates nothing, and the
@@ -25,6 +25,11 @@
 //! a deadline takes it. A server the rules admit is reported there too, and
 //! where the plan asks for it ([`Plan::report_servers`]) so is each server a
 //! flow asks for that no rule holds.
+//!
+//! Where the stack asks its caller before it refuses a destination, a flow's
+//! first frame, or a question, waits for the answer
+//! ([`requests`](super::requests)) and the pump goes on serving the rest. The
+//! answers wake it as its sockets do.
 //!
 //! The interface owns the gateway addresses, answers ARP, neighbor
 //! discovery, and ICMP echo for them itself, and accepts any destination
@@ -66,17 +71,19 @@ use smoltcp::time::Instant;
 use smoltcp::wire::{EthernetAddress, HardwareAddress, IpAddress, IpCidr, IpEndpoint};
 
 use super::device::TapDevice;
-use super::nameserver::{self, Nameserver};
+use super::nameserver::{self, Deciding, Nameserver};
 use super::pins::Pins;
 use super::plan::{GATEWAY_MAC, Plan};
 use super::policy::{Refused, Transport, host_target};
 use super::report::{FlowRefusal, NetStackReport, Reporter};
-use super::sniff::{self, Sniff};
+use super::requests::Requests;
+use super::sniff::Sniff;
 use super::tap::Tap;
 use super::tcp::{self, TcpFlow};
 use super::udp::UdpTables;
 use super::{Listener, PumpExit};
 use crate::mechanism::frame::retry_on_intr;
+use asking::{Fate, GuestFlow, HeldFrame};
 use published::PublishedPorts;
 
 /// The most frames ingested from the tap per loop iteration, so servicing
@@ -97,8 +104,9 @@ const ACCEPT_BATCH: usize = 32;
 /// it closes when this returns, as [`Tap`] closes, and so do the published ports' listeners.
 ///
 /// `upstream` is the resolver the stack's nameserver asks, `None` where the
-/// configuration turns the nameserver off, and `reports` where the pump offers
-/// each decision it takes.
+/// configuration turns the nameserver off, `reports` where the pump offers
+/// each decision it takes, and `requests` where it asks its caller before it
+/// refuses, `None` where it does not ask.
 pub(super) fn run(
     tap: Tap,
     stop: OwnedFd,
@@ -106,8 +114,9 @@ pub(super) fn run(
     listeners: Vec<Listener>,
     upstream: Option<SocketAddr>,
     reports: Reporter,
+    requests: Option<Requests>,
 ) -> PumpExit {
-    match Engine::new(tap, plan, listeners, upstream, reports) {
+    match Engine::new(tap, plan, listeners, upstream, reports, requests) {
         Ok(mut engine) => engine.run(&stop),
         Err(exit) => exit,
     }
@@ -125,6 +134,8 @@ enum SlotOwner {
     Stop,
     /// The tap descriptor.
     Tap,
+    /// What the caller's answers wake.
+    Answers,
     /// A TCP flow's host socket, by index.
     Tcp(usize),
     /// A UDP flow's host socket, by index.
@@ -150,6 +161,11 @@ struct Engine {
     published: PublishedPorts,
     /// Where each decision about a flow of the guest's is reported.
     reports: Reporter,
+    /// The requests made of the caller, where the stack asks before it refuses.
+    requests: Option<Requests>,
+    /// The flows that wait on one of them, at most [`asking::MAX_HELD`], each by
+    /// its first frame.
+    held_frames: Vec<HeldFrame>,
     plan: Plan,
     /// The monotonic epoch the interface's clock counts from; wall-clock
     /// jumps must not disturb the stack's timers.
@@ -180,6 +196,7 @@ impl Engine {
         listeners: Vec<Listener>,
         upstream: Option<SocketAddr>,
         reports: Reporter,
+        requests: Option<Requests>,
     ) -> Result<Engine, PumpExit> {
         // The guest is untrusted, so the TCP initial sequence numbers need
         // real entropy.
@@ -228,6 +245,8 @@ impl Engine {
             nameserver: upstream.map(|upstream| Nameserver::new(upstream, plan.mtu)),
             published,
             reports,
+            requests,
+            held_frames: Vec::new(),
             plan,
             epoch: std::time::Instant::now(),
             read_buf: vec![0; frame],
@@ -262,6 +281,10 @@ impl Engine {
             fds.push(PollFd::new(stop, PollFlags::IN));
             self.owners.push(SlotOwner::Tap);
             fds.push(PollFd::new(self.device.tap(), PollFlags::IN));
+            if let Some(requests) = &self.requests {
+                self.owners.push(SlotOwner::Answers);
+                fds.push(PollFd::new(requests.woken(), PollFlags::IN));
+            }
             for (index, flow) in self.flows.iter().enumerate() {
                 let socket = self.sockets.get::<tcp_socket::Socket>(flow.handle);
                 let interest = flow.interest(socket);
@@ -329,6 +352,13 @@ impl Engine {
                 match owner {
                     SlotOwner::Stop => stop_requested = !revents.is_empty(),
                     SlotOwner::Tap => tap_readable = !revents.is_empty(),
+                    SlotOwner::Answers if !revents.is_empty() => {
+                        // Before the answers are taken; see `Woken::clear`.
+                        if let Some(requests) = &self.requests {
+                            requests.woken().clear();
+                        }
+                    }
+                    SlotOwner::Answers => {}
                     SlotOwner::Tcp(index) => self.flows[*index].events = revents,
                     SlotOwner::Udp(index) => self.udp.note_polled(*index, !revents.is_empty()),
                     SlotOwner::Nameserver(index) => {
@@ -346,6 +376,8 @@ impl Engine {
                 return PumpExit::Clean;
             }
 
+            // Ahead of the frames that have come since, which the answers decide.
+            self.settle_requests(std::time::Instant::now());
             if tap_readable && let Err(exit) = self.ingest_tap() {
                 return exit;
             }
@@ -401,11 +433,13 @@ impl Engine {
     }
 
     /// The most slots the next poll set can hold, which it is sized to up
-    /// front: the stop and the tap, then one for each TCP flow, each UDP flow,
-    /// each published port, and each of the nameserver's upstream sockets,
-    /// whether or not it wants attention this time.
+    /// front: the stop, the tap, and the caller's answers where the stack asks,
+    /// then one for each TCP flow, each UDP flow, each published port, and each of
+    /// the nameserver's upstream sockets, whether or not it wants attention this
+    /// time.
     fn poll_slots(&self) -> usize {
-        2 + self.flows.len()
+        2 + usize::from(self.requests.is_some())
+            + self.flows.len()
             + self.udp.flow_count()
             + self.published.count()
             + self.nameserver.as_ref().map_or(0, Nameserver::socket_count)
@@ -413,8 +447,8 @@ impl Engine {
 
     /// How long the next poll may sleep: bounded by the interface's own
     /// timers, the nearest TCP establish deadline, the nearest UDP idle expiry,
-    /// the nameserver's nearest deadline, and the nearest end of a published
-    /// port's backoff. It does not sleep at all while a
+    /// the nameserver's nearest deadline, the nearest end of a published port's
+    /// backoff, and the nearest end of a request's time. It does not sleep at all while a
     /// nameserver answer waits for a port socket that has room for it.
     ///
     /// The interface's `poll_delay` already accounts for the TCP sockets'
@@ -466,6 +500,11 @@ impl Engine {
         if let Some(remaining) = self.published.next_deadline(now_std) {
             tighten(remaining);
         }
+        if let Some(requests) = &self.requests
+            && let Some(remaining) = requests.next_deadline(now_std)
+        {
+            tighten(remaining);
+        }
         limit.map(crate::poll::timeout)
     }
 
@@ -474,30 +513,25 @@ impl Engine {
     /// from under the attachment — ends the pump; the sandbox itself is
     /// not affected.
     fn ingest_tap(&mut self) -> Result<(), PumpExit> {
+        // Ingesting a frame takes the whole engine, so the buffer is lent out for
+        // the batch and put back with its allocation.
+        let mut buffer = std::mem::take(&mut self.read_buf);
+        let read = self.ingest_batch(&mut buffer);
+        self.read_buf = buffer;
+        read
+    }
+
+    /// Reads a batch of frames off the tap through `buffer`, which holds one.
+    fn ingest_batch(&mut self, buffer: &mut [u8]) -> Result<(), PumpExit> {
         for _ in 0..READ_BATCH {
-            match retry_on_intr!(self.device.read_frame(&mut self.read_buf)) {
+            match retry_on_intr!(self.device.read_frame(buffer)) {
                 Ok(0) => {
                     return Err(PumpExit::Failed {
                         op: "reading the tap device",
                         source: None,
                     });
                 }
-                Ok(read) => {
-                    // Classified from the read buffer, before a queue buffer is
-                    // taken: a frame the interface must not answer is withheld
-                    // rather than queued and then regretted.
-                    if !self.consider(sniff::classify(&self.read_buf[..read])) {
-                        continue;
-                    }
-                    // The queued frame is its own buffer, since the interface
-                    // consumes it after this batch rather than during it. It
-                    // comes from the device's free list, so a steady stream of
-                    // traffic circulates a handful of buffers instead of
-                    // allocating one per frame.
-                    let mut frame = self.device.take_buffer();
-                    frame.extend_from_slice(&self.read_buf[..read]);
-                    self.device.enqueue(frame);
-                }
+                Ok(read) => self.ingest(&buffer[..read]),
                 Err(Errno::AGAIN) => break,
                 Err(errno) => {
                     return Err(PumpExit::Failed {
@@ -510,29 +544,33 @@ impl Engine {
         Ok(())
     }
 
-    /// Acts on one classified frame before the interface sees it, and reports
-    /// whether the interface may have it.
+    /// Acts on one classified frame before the interface sees it, and answers
+    /// what is to become of the frame.
     ///
     /// TCP and UDP from any source but the guest's own address are withheld,
     /// for the reason [`Plan::is_guest`] gives. A TCP connection attempt or a
     /// UDP datagram to an admitted destination gets the receive socket the
     /// interface will deliver to. A request the interface would answer on
     /// behalf of an address it does not hold is withheld — the one thing
-    /// `any_ip` would otherwise widen beyond receiving. Everything else passes
-    /// through untouched.
-    fn consider(&mut self, sniff: Sniff) -> bool {
-        match sniff {
+    /// `any_ip` would otherwise widen beyond receiving. A flow's first frame is
+    /// held where the caller is asked about its destination. Everything else
+    /// passes through untouched.
+    fn consider(&mut self, sniff: Sniff) -> Fate {
+        let passes = match sniff {
             Sniff::TcpSyn { src, .. } | Sniff::Udp { src, .. } if !self.plan.is_guest(src.addr) => {
-                return false;
+                false
             }
-            Sniff::TcpSegment { src } => return self.plan.is_guest(src),
-            Sniff::TcpSyn { src, dst } => self.admit_tcp(src, dst),
-            Sniff::Udp { src, dst } => self.admit_udp(src, dst),
-            Sniff::Resolve { target } => return self.holds(target),
-            Sniff::Echo { dst } => return self.holds(dst),
-            Sniff::Other => {}
+            Sniff::TcpSegment { src } => self.plan.is_guest(src),
+            Sniff::TcpSyn { src, dst } => return self.admit_tcp(src, dst),
+            Sniff::Udp { src, dst } => return self.admit_udp(src, dst),
+            Sniff::Resolve { target } => self.holds(target),
+            Sniff::Echo { dst } => self.holds(dst),
+            Sniff::Other => true,
+        };
+        match passes {
+            true => Fate::Passed,
+            false => Fate::Withheld,
         }
-        true
     }
 
     /// Whether `addr` is an address this interface holds.
@@ -553,7 +591,8 @@ impl Engine {
     /// processing of the same segment lands on the listener. The attempt is
     /// reported, carried or refused, once: a retransmission finds its flow, and
     /// a refused attempt is answered with a reset, which the guest does not
-    /// retry.
+    /// retry. One the caller is asked about is held until the answer, and
+    /// reported then.
     ///
     /// A listening socket takes a SYN from any source port, so a flow's, or a
     /// nameserver session's, is made only once the frames queued ahead of
@@ -573,7 +612,7 @@ impl Engine {
     ///
     /// [`MAX_FLOWS`]: tcp::MAX_FLOWS
     /// [`settle_before_listening`]: Self::settle_before_listening
-    fn admit_tcp(&mut self, src: IpEndpoint, dst: IpEndpoint) {
+    fn admit_tcp(&mut self, src: IpEndpoint, dst: IpEndpoint) -> Fate {
         // A retransmitted attempt already has its flow; the interface
         // routes it to the existing socket. A flow that ended earlier in this
         // batch is no longer one, and is here until the batch's end reaps it.
@@ -582,7 +621,7 @@ impl Engine {
             .iter()
             .any(|flow| !flow.dead && flow.guest == src && flow.destination == dst)
         {
-            return;
+            return Fate::Passed;
         }
         // A connection to the nameserver is served here rather than forwarded,
         // against a budget of its own.
@@ -597,7 +636,7 @@ impl Engine {
             if let Some(nameserver) = &mut self.nameserver {
                 nameserver.open_session(&mut self.sockets, src, dst, std::time::Instant::now());
             }
-            return;
+            return Fate::Passed;
         }
         // The destination is decided before the budget, so a refused one is
         // reported for its own reason whatever the stack holds.
@@ -614,17 +653,18 @@ impl Engine {
         let carried = match decided {
             Ok(carried) => carried,
             Err(refused) => {
-                self.reports.offer(|| {
-                    let name = refused.name.as_deref();
-                    NetStackReport::refused(Transport::Tcp, src, dst, name, refused.refusal)
-                });
-                return;
+                let flow = GuestFlow {
+                    transport: Transport::Tcp,
+                    guest: src,
+                    destination: dst,
+                };
+                return self.ask_or_refuse(flow, refused);
             }
         };
         self.settle_before_listening();
         let mut socket = tcp::guest_facing_socket();
         if socket.listen(dst).is_err() {
-            return;
+            return Fate::Passed;
         }
         let handle = self.sockets.add(socket);
         match TcpFlow::connect(handle, src, dst, carried.target, std::time::Instant::now()) {
@@ -651,6 +691,7 @@ impl Engine {
                 self.sockets.remove(handle);
             }
         }
+        Fate::Passed
     }
 
     /// Accepts the connections waiting on one published port, each becoming a
@@ -726,29 +767,34 @@ impl Engine {
     /// port, if policy allows the destination at all, or if it is addressed to
     /// the nameserver. The flow itself is created lazily when the datagram is
     /// drained, and reported then. A refused datagram is reported here, where
-    /// it is decided, as the first of its flow's.
+    /// it is decided, as the first of its flow's. One the caller is asked about
+    /// is held until the answer.
     ///
     /// A datagram of a flow the stack already carries is not decided again.
     /// The flow was decided when it opened and keeps that decision while it
     /// lasts, as a TCP flow keeps the one taken at its connection attempt, so
     /// a name pinned at its address later, or a pin evicted, changes nothing
     /// for it; its port socket is held while it lasts.
-    fn admit_udp(&mut self, src: IpEndpoint, dst: IpEndpoint) {
+    fn admit_udp(&mut self, src: IpEndpoint, dst: IpEndpoint) -> Fate {
         if self.plan.serves(dst) {
             if self.nameserver.is_some() {
                 self.udp.keep_port(dst.port, &mut self.sockets);
             }
-            return;
+            return Fate::Passed;
         }
         if self.udp.carries(src, dst) {
-            return;
+            return Fate::Passed;
         }
         if let Err(refused) = host_target(Transport::Udp, dst, &self.plan, self.pins()) {
-            let now = std::time::Instant::now();
-            self.udp.refuse(src, dst, refused, now, &mut self.reports);
-            return;
+            let flow = GuestFlow {
+                transport: Transport::Udp,
+                guest: src,
+                destination: dst,
+            };
+            return self.ask_or_refuse(flow, refused);
         }
         self.udp.ensure_port(dst.port, &mut self.sockets);
+        Fate::Passed
     }
 
     /// The names the stack's nameserver resolved, by address, where it serves
@@ -768,16 +814,20 @@ impl Engine {
             progress |= flow.service(socket, &self.plan.policy, now);
             report_read(&mut self.reports, flow, pins);
         }
+        let mut deciding = Deciding {
+            policy: &self.plan.policy,
+            requests: self.requests.as_mut(),
+            reports: &mut self.reports,
+            now,
+        };
         progress |= self.udp.service(
             &mut self.sockets,
             &self.plan,
             self.nameserver.as_mut(),
-            &mut self.reports,
-            now,
+            &mut deciding,
         );
         if let Some(nameserver) = &mut self.nameserver {
-            progress |=
-                nameserver.service(&mut self.sockets, &self.plan.policy, &mut self.reports, now);
+            progress |= nameserver.service(&mut self.sockets, &mut deciding);
             // The answers go out through the port socket their queries came in
             // on, which the first query to the nameserver kept.
             if nameserver.has_datagrams()
@@ -862,6 +912,7 @@ fn random_seed() -> Result<u64, Errno> {
     Ok(u64::from_ne_bytes(bytes))
 }
 
+mod asking;
 mod published;
 
 #[cfg(test)]

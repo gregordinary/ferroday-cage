@@ -11,11 +11,6 @@
 //! broader grant, whichever came first, and neither answer changes what the
 //! configuration's own rules decide.
 
-#![cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the pump does not ask its caller yet")
-)]
-
 use std::net::IpAddr;
 use std::sync::Arc;
 
@@ -179,7 +174,9 @@ fn lifted_by_a_rule(refusal: &FlowRefusal) -> bool {
         | FlowRefusal::ServerNameDeclined { .. }
         | FlowRefusal::ServerNameUnfinished
         | FlowRefusal::ServerNameUnreadable { .. }
-        | FlowRefusal::ServerNameEnded => false,
+        | FlowRefusal::ServerNameEnded
+        | FlowRefusal::Unanswered
+        | FlowRefusal::TooManyAsked => false,
     }
 }
 

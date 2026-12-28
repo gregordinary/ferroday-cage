@@ -188,7 +188,8 @@ pub enum NetStackError {
     /// when [`NetStack::with_own_networks`](crate::NetStack::with_own_networks)
     /// asked for them, and a destination rule decides by them: an allow name
     /// rule, which admits no address on them, or an `@local` rule, which matches
-    /// them.
+    /// them. Under [`NetStackBuilder::ask`](crate::NetStackBuilder::ask) either
+    /// can be allowed later, so they are read whatever the rules.
     ///
     /// They are asked of the kernel over rtnetlink, in the network namespace
     /// of the thread that asks. A rule would admit an address on a network left

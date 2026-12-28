@@ -49,6 +49,12 @@
 //! would hold them beside others: one for every type, or for a zone. Each
 //! question is reported, as it is relayed, refused or answered with no records.
 //!
+//! Where the stack asks its caller before it refuses
+//! ([`requests`](super::requests)), a question whose name nothing decides yet is
+//! held instead of answered, at most [`MAX_HELD`] of them, and nothing about it
+//! goes upstream. Once its request ends it is decided again, and relayed or
+//! refused as any other.
+//!
 //! That spares a client a refusal rather than standing in for it: on a flow the
 //! stack reads, a ClientHello encrypted with the keys is refused however the
 //! client came by them ([`server_name`](super::server_name)). An answer to any
@@ -91,7 +97,8 @@ use smoltcp::wire::IpEndpoint;
 use super::dns::{self, Query, Rcode, Refusal};
 use super::pins::Pins;
 use super::policy::Policy;
-use super::report::{NetStackReport, Reporter};
+use super::report::{FlowRefusal, NetStackReport, Reporter};
+use super::requests::{Ended, RequestId, RequestedDestination, Requests, Unasked};
 use super::udp::deliverable;
 use crate::mechanism::frame::retry_on_intr;
 use crate::mechanism::netns::socket_for;
@@ -103,6 +110,14 @@ pub(super) const PORT: u16 = 53;
 /// The most queries the nameserver relays at once, over both transports. A
 /// query past it is dropped.
 pub(super) const MAX_EXCHANGES: usize = 64;
+
+/// The most questions held at once for the caller's answer, each of at most
+/// [`dns::MAX_QUERY`] bytes. One past it is refused.
+pub(super) const MAX_HELD: usize = 64;
+
+/// Written out as 64 in `NetStackBuilder::ask`'s and
+/// `FlowRefusal::TooManyAsked`'s documentation.
+const _: () = assert!(MAX_HELD == 64);
 
 /// How long a relayed query waits for its answer before it is given up: a
 /// datagram dropped, and a query on a TCP connection answered with SERVFAIL.
@@ -203,8 +218,18 @@ pub(super) fn first_nameserver(contents: &[u8]) -> Option<IpAddr> {
     })
 }
 
+/// What a question is decided by, and where what becomes of it is told.
+pub(super) struct Deciding<'a> {
+    /// The destination rules, and the caller's answers.
+    pub(super) policy: &'a Policy,
+    /// The requests made of the caller, where the stack asks.
+    pub(super) requests: Option<&'a mut Requests>,
+    pub(super) reports: &'a mut Reporter,
+    pub(super) now: Instant,
+}
+
 /// Where a relayed query came from, and so where its answer goes.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Origin {
     /// A datagram from `guest` to the nameserver at `server`, which the answer
     /// goes back from.
@@ -247,6 +272,17 @@ struct Exchange {
     ready: bool,
     /// The exchange is over, answered or failed; it is reaped.
     done: bool,
+}
+
+/// One query held for the caller's answer about its name.
+struct HeldQuestion {
+    /// The request it waits on.
+    request: RequestId,
+    origin: Origin,
+    /// The guest's end of the query, which a report names.
+    guest: IpEndpoint,
+    /// The query as the guest sent it.
+    query: Vec<u8>,
 }
 
 /// The upstream side of a query relayed over TCP.
@@ -297,6 +333,9 @@ pub(super) struct Nameserver {
     /// [`deliverable`].
     mtu: usize,
     exchanges: Vec<Exchange>,
+    /// The questions that wait for the caller's answer, at most [`MAX_HELD`] of
+    /// them.
+    held: Vec<HeldQuestion>,
     sessions: Vec<Session>,
     /// The next connection's [`Session::id`].
     next_session: u64,
@@ -314,6 +353,7 @@ impl Nameserver {
             upstream,
             mtu: usize::from(mtu),
             exchanges: Vec::new(),
+            held: Vec::new(),
             sessions: Vec::new(),
             next_session: 0,
             outbox: VecDeque::new(),
@@ -328,21 +368,19 @@ impl Nameserver {
     }
 
     /// Takes a datagram the guest at `guest` sent to the nameserver at
-    /// `server`: decides a query by `policy` and relays it or answers it,
-    /// reporting it to `reports`; answers a message that is not a query it
-    /// relays; and drops anything else.
+    /// `server`: decides a query as `deciding` has it, and relays, answers or
+    /// holds it; answers a message that is not a query it relays; and drops
+    /// anything else.
     pub(super) fn query_datagram(
         &mut self,
         guest: IpEndpoint,
         server: IpEndpoint,
         message: &[u8],
-        policy: &Policy,
-        reports: &mut Reporter,
-        now: Instant,
+        deciding: &mut Deciding<'_>,
     ) {
         let origin = Origin::Datagram { guest, server };
         match dns::read_query(message) {
-            Ok(query) => self.take(origin, guest, query, policy, reports, now),
+            Ok(query) => self.take(origin, guest, query, deciding),
             Err(Refusal::Unanswerable) => {}
             Err(Refusal::Answer(rcode)) => {
                 if let Some(reply) = dns::refusal(message, rcode) {
@@ -352,35 +390,146 @@ impl Nameserver {
         }
     }
 
-    /// Decides `query`, from the guest at `guest` by way of `origin`, by
-    /// `policy`: answers it NXDOMAIN where the rules refuse its name, with no
-    /// records where name rules withhold the records it asks for, and relays it
-    /// otherwise. Reports what became of it to `reports`.
+    /// Decides `query`, from the guest at `guest` by way of `origin`, as
+    /// `deciding` has it: answers it NXDOMAIN where the rules refuse its name,
+    /// with no records where name rules withhold the records it asks for, and
+    /// relays it otherwise. Where the stack asks its caller about the name
+    /// first, holds it until the request ends. Reports what became of it.
     fn take(
         &mut self,
         origin: Origin,
         guest: IpEndpoint,
         query: Query<'_>,
-        policy: &Policy,
-        reports: &mut Reporter,
-        now: Instant,
+        deciding: &mut Deciding<'_>,
     ) {
         let name: Arc<str> = query.name().into();
         let record_type = query.record_type();
+        let policy = deciding.policy;
         match policy.decide_question(&name) {
             Err(refusal) => {
-                self.deliver(origin, dns::blocked(&query, &refusal.to_string()));
-                reports
-                    .offer(|| NetStackReport::question_refused(guest, &name, record_type, refusal));
+                let refusal = match self.hold(origin, guest, &query, &refusal, deciding) {
+                    Some(Ok(())) => return,
+                    Some(Err(unasked)) => unasked.refusal(refusal),
+                    None => refusal,
+                };
+                self.refuse(origin, guest, &query, refusal, deciding.reports);
             }
             Ok(_) if policy.has_names() && dns::asks_for_service_bindings(record_type) => {
                 self.deliver(origin, dns::no_records(&query));
-                reports.offer(|| NetStackReport::withheld(guest, &name, record_type));
+                deciding
+                    .reports
+                    .offer(|| NetStackReport::withheld(guest, &name, record_type));
             }
             Ok(admission) => {
-                if self.relay(origin, guest, query, Arc::clone(&name), now) {
-                    reports.offer(|| NetStackReport::relayed(guest, &name, record_type, admission));
+                if self.relay(origin, guest, query, Arc::clone(&name), deciding.now) {
+                    deciding
+                        .reports
+                        .offer(|| NetStackReport::relayed(guest, &name, record_type, admission));
                 }
+            }
+        }
+    }
+
+    /// Answers `query` NXDOMAIN, with `refusal` as the reason, and reports it
+    /// refused.
+    fn refuse(
+        &mut self,
+        origin: Origin,
+        guest: IpEndpoint,
+        query: &Query<'_>,
+        refusal: FlowRefusal,
+        reports: &mut Reporter,
+    ) {
+        self.deliver(origin, dns::blocked(query, &refusal.to_string()));
+        reports.offer(|| {
+            NetStackReport::question_refused(guest, &query.name(), query.record_type(), refusal)
+        });
+    }
+
+    /// Holds `query`, which the rules refuse with `refusal`, for the caller's
+    /// answer about its name. `None` where the stack does not ask about it, and
+    /// an error where it would and cannot.
+    ///
+    /// A resolver sends its datagram again while it waits, and one copy is held:
+    /// one answer is all that the resolver takes. A TCP connection's queries are
+    /// each held, since each is answered.
+    fn hold(
+        &mut self,
+        origin: Origin,
+        guest: IpEndpoint,
+        query: &Query<'_>,
+        refusal: &FlowRefusal,
+        deciding: &mut Deciding<'_>,
+    ) -> Option<Result<(), Unasked>> {
+        let requests = deciding.requests.as_deref_mut()?;
+        let name = query.name();
+        let rule = deciding
+            .policy
+            .suggest_question(&name, query.record_type(), refusal)?;
+        let repeated = matches!(origin, Origin::Datagram { .. })
+            && self
+                .held
+                .iter()
+                .any(|held| held.origin == origin && held.query == query.message());
+        if repeated {
+            return Some(Ok(()));
+        }
+        if self.held.len() >= MAX_HELD {
+            return Some(Err(Unasked::TooMany));
+        }
+        let destination = || RequestedDestination::Name { name };
+        let asked = requests.ask(rule, destination, deciding.reports, deciding.now);
+        Some(asked.map(|request| {
+            self.held.push(HeldQuestion {
+                request,
+                origin,
+                guest,
+                query: query.message().to_vec(),
+            });
+        }))
+    }
+
+    /// Decides the held questions again as `deciding` has it, once requests have
+    /// `ended`: each goes on as the rules and the answers now say, and one the
+    /// stack would still ask about waits on while its request is open, and is
+    /// refused where that has ended.
+    pub(super) fn settle(&mut self, ended: &Ended, deciding: &mut Deciding<'_>) {
+        for held in std::mem::take(&mut self.held) {
+            // Read as a query when it was held.
+            let Ok(query) = dns::read_query(&held.query) else {
+                continue;
+            };
+            let policy = deciding.policy;
+            let undecided = policy
+                .decide_question(&query.name())
+                .err()
+                .filter(|refusal| {
+                    let asked =
+                        policy.suggest_question(&query.name(), query.record_type(), refusal);
+                    asked.is_some()
+                });
+            let refused = match &undecided {
+                Some(refusal) => match ended.refusal(held.request, refusal) {
+                    None => {
+                        self.held.push(held);
+                        continue;
+                    }
+                    refused => refused,
+                },
+                None => None,
+            };
+            if let Origin::Session(id) = held.origin
+                && let Some(session) = self.sessions.iter_mut().find(|session| session.id == id)
+            {
+                // It did not idle while it waited, and has the whole of its
+                // time from here.
+                session.last_active = deciding.now;
+            }
+            match refused {
+                Some(refusal) => {
+                    self.refuse(held.origin, held.guest, &query, refusal, deciding.reports);
+                }
+                None => self.take(held.origin, held.guest, query, deciding),
             }
         }
     }
@@ -545,14 +694,24 @@ impl Nameserver {
         true
     }
 
-    /// How many of the TCP connection `id`'s queries are in flight upstream.
-    fn in_flight(&self, id: u64) -> usize {
-        self.exchanges
+    /// How many of the TCP connection `id`'s queries are yet to be answered:
+    /// those in flight upstream, and those held for the caller's answer.
+    fn unanswered(&self, id: u64) -> usize {
+        let of = Origin::Session(id);
+        let in_flight = self
+            .exchanges
             .iter()
-            .filter(|exchange| {
-                !exchange.done && matches!(exchange.origin, Origin::Session(of) if of == id)
-            })
-            .count()
+            .filter(|exchange| !exchange.done && exchange.origin == of);
+        let held = self.held.iter().filter(|held| held.origin == of);
+        in_flight.count() + held.count()
+    }
+
+    /// When `session` is closed for idleness, or `None` while a question of its
+    /// waits for the caller's answer.
+    fn idle_at(&self, session: &Session) -> Option<Instant> {
+        let of = Origin::Session(session.id);
+        let held = self.held.iter().any(|held| held.origin == of);
+        (!held).then(|| session.last_active + SESSION_IDLE)
     }
 
     /// Sends `message` toward `origin`: into the outbox for a datagram, which
@@ -627,22 +786,20 @@ impl Nameserver {
         self.exchanges.len()
     }
 
-    /// Moves everything: the guest TCP connections' queries in, decided by
-    /// `policy` and reported to `reports`, and their answers out, and every
-    /// exchange's query up and answer back, the answer decided and reported the
-    /// same way. Returns whether anything moved.
+    /// Moves everything: the guest TCP connections' queries in, decided and
+    /// reported as `deciding` has it, and their answers out, and every exchange's
+    /// query up and answer back, the answer decided and reported the same way.
+    /// Returns whether anything moved.
     pub(super) fn service(
         &mut self,
         sockets: &mut SocketSet<'static>,
-        policy: &Policy,
-        reports: &mut Reporter,
-        now: Instant,
+        deciding: &mut Deciding<'_>,
     ) -> bool {
-        let mut progress = self.serve_sessions(sockets, policy, reports, now);
-        progress |= self.serve_exchanges(policy, reports);
+        let mut progress = self.serve_sessions(sockets, deciding);
+        progress |= self.serve_exchanges(deciding.policy, deciding.reports);
         // The answers just delivered to sessions go out on this pass rather
         // than waiting on the next.
-        progress |= self.flush_sessions(sockets, now);
+        progress |= self.flush_sessions(sockets, deciding.now);
         progress
     }
 
@@ -651,9 +808,7 @@ impl Nameserver {
     fn serve_sessions(
         &mut self,
         sockets: &mut SocketSet<'static>,
-        policy: &Policy,
-        reports: &mut Reporter,
-        now: Instant,
+        deciding: &mut Deciding<'_>,
     ) -> bool {
         let mut progress = false;
         let mut index = 0;
@@ -661,10 +816,10 @@ impl Nameserver {
             let (id, guest) = (self.sessions[index].id, self.sessions[index].guest);
             while let Some(query) = self.next_query(index, sockets) {
                 progress = true;
-                self.sessions[index].last_active = now;
+                self.sessions[index].last_active = deciding.now;
                 let origin = Origin::Session(id);
                 match dns::read_query(&query) {
-                    Ok(read) => self.take(origin, guest, read, policy, reports, now),
+                    Ok(read) => self.take(origin, guest, read, deciding),
                     // A response, or a fragment of a header, has nothing to
                     // repeat and is passed over, as a datagram's is.
                     Err(Refusal::Unanswerable) => {}
@@ -686,11 +841,11 @@ impl Nameserver {
     /// A length prefix of zero, or past [`dns::MAX_QUERY`], names no query the
     /// nameserver takes, and the connection is reset.
     fn next_query(&mut self, index: usize, sockets: &mut SocketSet<'static>) -> Option<Vec<u8>> {
-        let in_flight = self.in_flight(self.sessions[index].id);
+        let unanswered = self.unanswered(self.sessions[index].id);
         let session = &mut self.sessions[index];
         if session.dead
             || session.closing
-            || !has_room_for_a_query(session.backlog.len(), in_flight)
+            || !has_room_for_a_query(session.backlog.len(), unanswered)
         {
             return None;
         }
@@ -717,7 +872,7 @@ impl Nameserver {
     fn flush_sessions(&mut self, sockets: &mut SocketSet<'static>, now: Instant) -> bool {
         let mut progress = false;
         for index in 0..self.sessions.len() {
-            let in_flight = self.in_flight(self.sessions[index].id);
+            let unanswered = self.unanswered(self.sessions[index].id);
             let session = &mut self.sessions[index];
             if session.dead {
                 continue;
@@ -739,7 +894,7 @@ impl Nameserver {
             // handshake completes either.
             let whole = announced(socket).is_some_and(|length| socket.recv_queue() >= 2 + length);
             let finished = socket.state() == tcp::State::CloseWait && !whole;
-            if finished && !session.closing && in_flight == 0 && session.backlog.is_empty() {
+            if finished && !session.closing && unanswered == 0 && session.backlog.is_empty() {
                 socket.close();
                 session.closing = true;
                 progress = true;
@@ -898,7 +1053,8 @@ impl Nameserver {
             .sessions
             .iter()
             .filter(|session| !session.dead)
-            .map(|session| (session.last_active + SESSION_IDLE).saturating_duration_since(now));
+            .filter_map(|session| self.idle_at(session))
+            .map(|idle_at| idle_at.saturating_duration_since(now));
         exchanges.chain(sessions).min()
     }
 
@@ -931,7 +1087,9 @@ impl Nameserver {
             // Nothing else would wake the pump to write the replies out.
             unsent |= self.flush_sessions(sockets, now);
         }
-        for session in &mut self.sessions {
+        for index in 0..self.sessions.len() {
+            let idle_at = self.idle_at(&self.sessions[index]);
+            let session = &mut self.sessions[index];
             if session.dead {
                 continue;
             }
@@ -946,7 +1104,7 @@ impl Nameserver {
                     socket.abort();
                     session.dead = true;
                 }
-                _ if now >= session.last_active + SESSION_IDLE => {
+                _ if idle_at.is_some_and(|idle_at| now >= idle_at) => {
                     socket.abort();
                     session.dead = true;
                     unsent = true;
@@ -958,8 +1116,8 @@ impl Nameserver {
     }
 
     /// Removes the finished exchanges, and the ended sessions with their
-    /// sockets and the exchanges whose answers were theirs, which have
-    /// nowhere left to go.
+    /// sockets and the exchanges and held questions whose answers were theirs,
+    /// which have nowhere left to go.
     pub(super) fn reap(&mut self, sockets: &mut SocketSet<'static>) {
         self.sessions.retain(|session| {
             if session.dead {
@@ -968,25 +1126,26 @@ impl Nameserver {
             !session.dead
         });
         let sessions = &self.sessions;
-        self.exchanges.retain(|exchange| {
-            !exchange.done
-                && match exchange.origin {
-                    Origin::Session(id) => sessions.iter().any(|session| session.id == id),
-                    Origin::Datagram { .. } => true,
-                }
-        });
+        let wanted = |origin| match origin {
+            Origin::Session(id) => sessions.iter().any(|session| session.id == id),
+            Origin::Datagram { .. } => true,
+        };
+        self.exchanges
+            .retain(|exchange| !exchange.done && wanted(exchange.origin));
+        self.held.retain(|held| wanted(held.origin));
     }
 }
 
 /// Whether a guest TCP connection holding `backlog` answer bytes, with
-/// `in_flight` queries upstream, has room for the answer to one more query.
+/// `unanswered` queries upstream or held, has room for the answer to one more
+/// query.
 ///
-/// Each query in flight is counted at the longest answer it can bring, so what
+/// Each of those is counted at the longest answer it can bring, so what
 /// the connection holds stays within [`SESSION_HELD`] whatever the answers turn
 /// out to be. Every query read is answered once, by the upstream or by the
 /// nameserver itself, and that answer takes the room its query was read into.
-fn has_room_for_a_query(backlog: usize, in_flight: usize) -> bool {
-    backlog + (in_flight + 1) * FRAMED_ANSWER <= SESSION_HELD
+fn has_room_for_a_query(backlog: usize, unanswered: usize) -> bool {
+    backlog + (unanswered + 1) * FRAMED_ANSWER <= SESSION_HELD
 }
 
 /// The length of the query that a guest TCP connection's receive buffer begins
@@ -1519,9 +1678,12 @@ mod tests {
             guest(40000),
             server(),
             &query,
-            &Policy::default(),
-            &mut reports,
-            Instant::now(),
+            &mut Deciding {
+                policy: &Policy::default(),
+                requests: None,
+                reports: &mut reports,
+                now: Instant::now(),
+            },
         );
         let deadline = Instant::now() + Duration::from_secs(5);
         let arrives = |socket: std::os::fd::BorrowedFd<'_>| {
@@ -1692,6 +1854,8 @@ mod tests {
             ready: true,
             done: false,
         });
+        assert_eq!(nameserver.unanswered(0), 1);
+        assert_eq!(nameserver.unanswered(1), 0, "it is another connection's");
         nameserver.enforce_deadlines(&mut sockets, now);
         let backlog = &nameserver.sessions[0].backlog;
         let length = usize::from(u16::from_be_bytes([backlog[0], backlog[1]]));
@@ -1699,7 +1863,7 @@ mod tests {
         assert_eq!(backlog[2..4], query[..2], "under the query's id");
         assert_eq!(backlog[5] & 0x0f, Rcode::ServerFailure as u8);
         assert_eq!(
-            nameserver.in_flight(0),
+            nameserver.unanswered(0),
             0,
             "the query is no longer in flight"
         );
@@ -1806,7 +1970,7 @@ mod tests {
             "the slot is reused"
         );
         assert_ne!(second, first);
-        assert_eq!(nameserver.in_flight(second), 0);
+        assert_eq!(nameserver.unanswered(second), 0);
         nameserver.deliver(Origin::Session(first), vec![0; 12]);
         assert!(
             nameserver.sessions[0].backlog.is_empty(),
@@ -2067,7 +2231,13 @@ mod tests {
         query[end - 4..end - 2].copy_from_slice(&record_type.to_be_bytes());
         let read = dns::read_query(&query).expect("a query");
         let (mut reporter, reports) = Reporter::new();
-        nameserver.take(origin, guest(40000), read, policy, &mut reporter, now);
+        let mut deciding = Deciding {
+            policy,
+            requests: None,
+            reports: &mut reporter,
+            now,
+        };
+        nameserver.take(origin, guest(40000), read, &mut deciding);
         let reply = match stream {
             true => Some(nameserver.sessions[0].backlog.split_off(0))
                 .filter(|backlog| !backlog.is_empty())

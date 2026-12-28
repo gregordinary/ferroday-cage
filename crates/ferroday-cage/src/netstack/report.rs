@@ -14,6 +14,7 @@ use smoltcp::wire::IpEndpoint;
 use super::dns;
 use super::pins::Pins;
 use super::policy::{DestinationRule, Transport};
+use super::requests::RequestedDestination;
 use super::server_name::Host;
 
 /// A decision the network stack took, or a server it read a flow to ask for, as
@@ -53,6 +54,11 @@ use super::server_name::Host;
 /// is slow to come, and each time is a question of its own. A question whose
 /// answer passes through an alias a deny rule refuses is reported a second
 /// time, refused, after the report that relayed it.
+///
+/// Where the stack [asks](super::NetStackBuilder::ask) its caller before it
+/// refuses a destination, it [reports](Self::DestinationAsked) that it asks,
+/// once for each request it makes. The flow or the question that waits on the
+/// answer is reported as any other once it is decided.
 ///
 /// The stack's own grants are not reported: the connections a published port
 /// accepts, and a connection or datagram to the nameserver, whose questions are
@@ -199,6 +205,19 @@ pub enum NetStackReport {
         /// proxy does.
         resolved: bool,
     },
+    /// The stack asks its caller about a destination no rule admits, before it
+    /// refuses it, and holds what the guest attempted until the answer comes;
+    /// see [`NetStackBuilder::ask`](super::NetStackBuilder::ask).
+    ///
+    /// Attempts that the same rule would admit wait on one request, and make one
+    /// such report.
+    #[non_exhaustive]
+    DestinationAsked {
+        /// What the stack asks about.
+        destination: RequestedDestination,
+        /// The rule it suggests, which would admit the destination.
+        rule: DestinationRule,
+    },
 }
 
 impl NetStackReport {
@@ -308,6 +327,18 @@ impl NetStackReport {
         }
     }
 
+    /// A report that the stack asks its caller about `destination`, which
+    /// `rule` would admit.
+    pub(super) fn destination_asked(
+        destination: &RequestedDestination,
+        rule: &DestinationRule,
+    ) -> NetStackReport {
+        NetStackReport::DestinationAsked {
+            destination: destination.clone(),
+            rule: rule.clone(),
+        }
+    }
+
     /// Whether the report is of something the stack refused.
     ///
     /// A caller that shows refusals alone, so the command's user learns why a
@@ -318,7 +349,8 @@ impl NetStackReport {
             NetStackReport::FlowAdmitted { .. }
             | NetStackReport::QuestionRelayed { .. }
             | NetStackReport::QuestionWithheld { .. }
-            | NetStackReport::ServerAsked { .. } => false,
+            | NetStackReport::ServerAsked { .. }
+            | NetStackReport::DestinationAsked { .. } => false,
             NetStackReport::FlowRefused { .. } | NetStackReport::QuestionRefused { .. } => true,
         }
     }
@@ -423,6 +455,11 @@ impl fmt::Display for NetStackReport {
                     false => f.write_str(", which the stack did not resolve to the address"),
                 }
             }
+            NetStackReport::DestinationAsked { destination, rule } => write!(
+                f,
+                "asked about {destination}, which waits for an answer: the rule {rule} would \
+                 admit it"
+            ),
         }
     }
 }
@@ -515,8 +552,9 @@ impl fmt::Display for FlowAdmission {
 ///
 /// A question the stack's nameserver refuses is refused by the same rules,
 /// read for its name, and [`NetStackReport::QuestionRefused`] carries why:
-/// [`NotAllowed`](Self::NotAllowed), [`Denied`](Self::Denied) or
-/// [`Declined`](Self::Declined).
+/// [`NotAllowed`](Self::NotAllowed), [`Denied`](Self::Denied),
+/// [`Declined`](Self::Declined), [`Unanswered`](Self::Unanswered) or
+/// [`TooManyAsked`](Self::TooManyAsked).
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum FlowRefusal {
@@ -678,6 +716,15 @@ pub enum FlowRefusal {
         /// The first rule, in the order they were refused, that matches it.
         rule: DestinationRule,
     },
+    /// No rule admits the destination, and the stack's caller did not answer
+    /// within the time [`NetStackBuilder::ask`](super::NetStackBuilder::ask)
+    /// gives. The stack asks again at the next attempt.
+    Unanswered,
+    /// No rule admits the destination, and the stack could not ask about it: it
+    /// holds as much as it does at once of what waits for an answer. That is 32
+    /// requests, open or not yet taken by the caller, 64 questions, and the
+    /// first frames of 64 flows.
+    TooManyAsked,
 }
 
 impl fmt::Display for FlowRefusal {
@@ -750,6 +797,12 @@ impl fmt::Display for FlowRefusal {
                 "it asks for {name}, and the rule {rule} that would admit it was refused during \
                  the run"
             ),
+            FlowRefusal::Unanswered => {
+                f.write_str("no rule admits it, and no answer about it came in time")
+            }
+            FlowRefusal::TooManyAsked => {
+                f.write_str("no rule admits it, and too many others wait for an answer")
+            }
         }
     }
 }

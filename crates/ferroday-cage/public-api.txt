@@ -2345,7 +2345,9 @@ pub ferroday_cage::FlowRefusal::ServerNameNotAllowed::name: alloc::string::Strin
 pub ferroday_cage::FlowRefusal::ServerNameUnfinished
 #[non_exhaustive] pub ferroday_cage::FlowRefusal::ServerNameUnreadable
 pub ferroday_cage::FlowRefusal::ServerNameUnreadable::reason: &'static str
+pub ferroday_cage::FlowRefusal::TooManyAsked
 pub ferroday_cage::FlowRefusal::TooManyFlows
+pub ferroday_cage::FlowRefusal::Unanswered
 pub ferroday_cage::FlowRefusal::Unspecified
 impl core::fmt::Display for ferroday_cage::FlowRefusal
 pub fn ferroday_cage::FlowRefusal::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
@@ -2509,6 +2511,9 @@ impl core::marker::UnsafeUnpin for ferroday_cage::NetStackError
 impl !core::panic::unwind_safe::RefUnwindSafe for ferroday_cage::NetStackError
 impl !core::panic::unwind_safe::UnwindSafe for ferroday_cage::NetStackError
 #[non_exhaustive] pub enum ferroday_cage::NetStackReport
+#[non_exhaustive] pub ferroday_cage::NetStackReport::DestinationAsked
+pub ferroday_cage::NetStackReport::DestinationAsked::destination: ferroday_cage::RequestedDestination
+pub ferroday_cage::NetStackReport::DestinationAsked::rule: ferroday_cage::DestinationRule
 #[non_exhaustive] pub ferroday_cage::NetStackReport::FlowAdmitted
 pub ferroday_cage::NetStackReport::FlowAdmitted::admission: ferroday_cage::FlowAdmission
 pub ferroday_cage::NetStackReport::FlowAdmitted::destination: core::net::socket_addr::SocketAddr
@@ -2611,6 +2616,23 @@ impl core::marker::Unpin for ferroday_cage::Progress
 impl core::marker::UnsafeUnpin for ferroday_cage::Progress
 impl core::panic::unwind_safe::RefUnwindSafe for ferroday_cage::Progress
 impl core::panic::unwind_safe::UnwindSafe for ferroday_cage::Progress
+#[non_exhaustive] pub enum ferroday_cage::RequestedDestination
+#[non_exhaustive] pub ferroday_cage::RequestedDestination::Flow
+pub ferroday_cage::RequestedDestination::Flow::destination: core::net::socket_addr::SocketAddr
+pub ferroday_cage::RequestedDestination::Flow::local: bool
+pub ferroday_cage::RequestedDestination::Flow::name: core::option::Option<alloc::string::String>
+pub ferroday_cage::RequestedDestination::Flow::transport: ferroday_cage::Transport
+#[non_exhaustive] pub ferroday_cage::RequestedDestination::Name
+pub ferroday_cage::RequestedDestination::Name::name: alloc::string::String
+impl core::fmt::Display for ferroday_cage::RequestedDestination
+pub fn ferroday_cage::RequestedDestination::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Freeze for ferroday_cage::RequestedDestination
+impl core::marker::Send for ferroday_cage::RequestedDestination
+impl core::marker::Sync for ferroday_cage::RequestedDestination
+impl core::marker::Unpin for ferroday_cage::RequestedDestination
+impl core::marker::UnsafeUnpin for ferroday_cage::RequestedDestination
+impl core::panic::unwind_safe::RefUnwindSafe for ferroday_cage::RequestedDestination
+impl core::panic::unwind_safe::UnwindSafe for ferroday_cage::RequestedDestination
 #[non_exhaustive] pub enum ferroday_cage::ResolvedCgroup
 #[non_exhaustive] pub ferroday_cage::ResolvedCgroup::Applied
 pub ferroday_cage::ResolvedCgroup::Applied::limits: alloc::vec::Vec<ferroday_cage::CgroupLimit>
@@ -3461,9 +3483,11 @@ impl core::panic::unwind_safe::UnwindSafe for ferroday_cage::NetStack
 pub struct ferroday_cage::NetStackBuilder
 impl ferroday_cage::NetStackBuilder
 pub fn ferroday_cage::NetStackBuilder::allow(self, ferroday_cage::DestinationRule) -> Self
+pub fn ferroday_cage::NetStackBuilder::ask(self, core::time::Duration) -> Self
 pub fn ferroday_cage::NetStackBuilder::build(self) -> core::result::Result<ferroday_cage::NetStack, ferroday_cage::NetStackError>
 pub fn ferroday_cage::NetStackBuilder::deny(self, ferroday_cage::DestinationRule) -> Self
 pub fn ferroday_cage::NetStackBuilder::get_allow(&self) -> &[ferroday_cage::DestinationRule]
+pub fn ferroday_cage::NetStackBuilder::get_ask(&self) -> core::option::Option<core::time::Duration>
 pub fn ferroday_cage::NetStackBuilder::get_deny(&self) -> &[ferroday_cage::DestinationRule]
 pub fn ferroday_cage::NetStackBuilder::get_host_loopback(&self) -> bool
 pub fn ferroday_cage::NetStackBuilder::get_host_loopback_ports(&self) -> &[u16]
@@ -3504,6 +3528,7 @@ pub fn ferroday_cage::NetStackHandle::is_running(&self) -> bool
 pub fn ferroday_cage::NetStackHandle::published(&self) -> &[core::net::socket_addr::SocketAddr]
 pub fn ferroday_cage::NetStackHandle::stop(self) -> core::result::Result<(), ferroday_cage::NetStackError>
 pub fn ferroday_cage::NetStackHandle::take_reports(&mut self) -> core::option::Option<ferroday_cage::Reports<ferroday_cage::NetStackReport>>
+pub fn ferroday_cage::NetStackHandle::take_requests(&mut self) -> core::option::Option<ferroday_cage::NetStackRequests>
 impl core::ops::drop::Drop for ferroday_cage::NetStackHandle
 pub fn ferroday_cage::NetStackHandle::drop(&mut self)
 impl !core::marker::Freeze for ferroday_cage::NetStackHandle
@@ -3513,6 +3538,37 @@ impl core::marker::Unpin for ferroday_cage::NetStackHandle
 impl core::marker::UnsafeUnpin for ferroday_cage::NetStackHandle
 impl !core::panic::unwind_safe::RefUnwindSafe for ferroday_cage::NetStackHandle
 impl !core::panic::unwind_safe::UnwindSafe for ferroday_cage::NetStackHandle
+pub struct ferroday_cage::NetStackRequest
+impl ferroday_cage::NetStackRequest
+pub fn ferroday_cage::NetStackRequest::allow(self)
+pub fn ferroday_cage::NetStackRequest::allow_rule(&mut self, ferroday_cage::DestinationRule) -> core::result::Result<(), ferroday_cage::NetStackError>
+pub fn ferroday_cage::NetStackRequest::destination(&self) -> &ferroday_cage::RequestedDestination
+pub fn ferroday_cage::NetStackRequest::refuse(self)
+pub fn ferroday_cage::NetStackRequest::suggested(&self) -> &ferroday_cage::DestinationRule
+pub fn ferroday_cage::NetStackRequest::time_left(&self) -> core::time::Duration
+impl core::ops::drop::Drop for ferroday_cage::NetStackRequest
+pub fn ferroday_cage::NetStackRequest::drop(&mut self)
+impl core::marker::Freeze for ferroday_cage::NetStackRequest
+impl core::marker::Send for ferroday_cage::NetStackRequest
+impl core::marker::Sync for ferroday_cage::NetStackRequest
+impl core::marker::Unpin for ferroday_cage::NetStackRequest
+impl core::marker::UnsafeUnpin for ferroday_cage::NetStackRequest
+impl core::panic::unwind_safe::RefUnwindSafe for ferroday_cage::NetStackRequest
+impl core::panic::unwind_safe::UnwindSafe for ferroday_cage::NetStackRequest
+pub struct ferroday_cage::NetStackRequests
+impl ferroday_cage::NetStackRequests
+pub fn ferroday_cage::NetStackRequests::recv(&self) -> core::result::Result<ferroday_cage::NetStackRequest, std::sync::mpsc::RecvError>
+pub fn ferroday_cage::NetStackRequests::recv_timeout(&self, core::time::Duration) -> core::result::Result<ferroday_cage::NetStackRequest, std::sync::mpsc::RecvTimeoutError>
+pub fn ferroday_cage::NetStackRequests::try_recv(&self) -> core::result::Result<ferroday_cage::NetStackRequest, std::sync::mpsc::TryRecvError>
+impl core::fmt::Debug for ferroday_cage::NetStackRequests
+pub fn ferroday_cage::NetStackRequests::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl !core::marker::Freeze for ferroday_cage::NetStackRequests
+impl core::marker::Send for ferroday_cage::NetStackRequests
+impl core::marker::Sync for ferroday_cage::NetStackRequests
+impl core::marker::Unpin for ferroday_cage::NetStackRequests
+impl core::marker::UnsafeUnpin for ferroday_cage::NetStackRequests
+impl core::panic::unwind_safe::RefUnwindSafe for ferroday_cage::NetStackRequests
+impl core::panic::unwind_safe::UnwindSafe for ferroday_cage::NetStackRequests
 #[non_exhaustive] pub struct ferroday_cage::Output
 pub ferroday_cage::Output::status: ferroday_cage::ExitStatus
 pub ferroday_cage::Output::stderr: alloc::vec::Vec<u8>

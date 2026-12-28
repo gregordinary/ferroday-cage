@@ -25,7 +25,7 @@ fn connects_and_sends(
     bytes: &[u8],
 ) {
     let syn = syn_from(guest_port, destination);
-    assert!(engine.consider(classify(&syn)), "the attempt is taken");
+    assert!(engine.passes(classify(&syn)), "the attempt is taken");
     guest_sends(engine, &syn);
     let sent = sent_to_guest(guest);
     let stack_next = sent

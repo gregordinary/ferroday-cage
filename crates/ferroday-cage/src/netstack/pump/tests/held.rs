@@ -995,8 +995,8 @@ fn a_flow_admitted_by_a_name_is_held_and_one_by_an_address_is_not() {
     resolve(&mut engine, &upstream, "named.example", PINNED);
     let other = Ipv4Addr::new(198, 51, 100, 8);
     resolve(&mut engine, &upstream, "named.example", other);
-    engine.consider(classify(&syn_from(GUEST_PORT, to(PINNED, 443))));
-    engine.consider(classify(&syn_from(GUEST_PORT, to(other, 443))));
+    engine.passes(classify(&syn_from(GUEST_PORT, to(PINNED, 443))));
+    engine.passes(classify(&syn_from(GUEST_PORT, to(other, 443))));
     assert_eq!(engine.flows.len(), 2);
     assert!(engine.flows[0].is_held(), "admitted by its name");
     assert!(!engine.flows[1].is_held(), "admitted by its address");

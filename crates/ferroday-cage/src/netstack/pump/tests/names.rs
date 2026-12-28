@@ -13,8 +13,8 @@ fn a_flow_is_named_by_the_answer_that_resolved_its_address() {
 
     let pinned = Ipv4Addr::new(198, 51, 100, 7);
     resolve(&mut engine, &upstream, "named.example", pinned);
-    engine.consider(classify(&syn_from(GUEST_PORT, to(pinned, 443))));
-    engine.consider(classify(&syn_from(
+    engine.passes(classify(&syn_from(GUEST_PORT, to(pinned, 443))));
+    engine.passes(classify(&syn_from(
         GUEST_PORT,
         to(Ipv4Addr::new(198, 51, 100, 8), 443),
     )));
@@ -68,7 +68,7 @@ fn a_udp_flow_keeps_the_decision_it_opened_with() {
     // again, while another port's flow is decided with the pin.
     let sends = |engine: &mut Engine, guest_port| {
         let frame = datagram_from(guest_port, destination);
-        assert!(engine.consider(classify(&frame)));
+        assert!(engine.passes(classify(&frame)));
         deliver(engine, &frame);
     };
     sends(&mut engine, 40_000);
@@ -133,7 +133,7 @@ fn a_name_rule_admits_what_its_name_resolved_to_and_answers_the_rest() {
     // A name no rule admits is answered at once, and never asked upstream.
     let refused = dns::query(0x0101, "other.example", 1);
     let frame = query_frame(5354, &refused);
-    assert!(engine.consider(classify(&frame)));
+    assert!(engine.passes(classify(&frame)));
     deliver(&mut engine, &frame);
     engine.poll_interface();
     let answers = datagrams_to_guest(&guest);
@@ -163,9 +163,9 @@ fn a_name_rule_admits_what_its_name_resolved_to_and_answers_the_rest() {
     let pinned = Ipv4Addr::new(198, 51, 100, 7);
     resolve(&mut engine, &upstream, "named.example", pinned);
     let literal = Ipv4Addr::new(198, 51, 100, 8);
-    engine.consider(classify(&syn_from(GUEST_PORT, to(pinned, 443))));
-    engine.consider(classify(&syn_from(GUEST_PORT, to(literal, 443))));
-    engine.consider(classify(&datagram_from(40_000, to(pinned, 443))));
+    engine.passes(classify(&syn_from(GUEST_PORT, to(pinned, 443))));
+    engine.passes(classify(&syn_from(GUEST_PORT, to(literal, 443))));
+    engine.passes(classify(&datagram_from(40_000, to(pinned, 443))));
     assert_eq!(
         reported(&reports),
         [
@@ -210,7 +210,7 @@ fn a_name_rule_admits_what_its_name_resolved_to_and_answers_the_rest() {
 /// Opens a connection from the guest's port 30,000 to the nameserver and
 /// completes the guest's side of it. Returns the sequence number the stack's
 /// next byte to the guest carries.
-fn guest_connects_to_the_nameserver(engine: &mut Engine, guest: &OwnedFd) -> u32 {
+pub(super) fn guest_connects_to_the_nameserver(engine: &mut Engine, guest: &OwnedFd) -> u32 {
     guest_sends(engine, &resolve_gateway());
     guest_sends(engine, &syn_from(30_000, to(NAMESERVER, nameserver::PORT)));
     let sent = sent_to_guest(guest);
@@ -224,7 +224,7 @@ fn guest_connects_to_the_nameserver(engine: &mut Engine, guest: &OwnedFd) -> u32
 }
 
 /// A segment of the guest's on its connection to the nameserver.
-fn guest_tells_the_nameserver(
+pub(super) fn guest_tells_the_nameserver(
     engine: &mut Engine,
     control: TcpControl,
     seq: u32,
@@ -243,7 +243,7 @@ fn guest_tells_the_nameserver(
 }
 
 /// The stack's sessions with the nameserver: each one's guest end.
-fn sessions(engine: &Engine) -> Vec<IpEndpoint> {
+pub(super) fn sessions(engine: &Engine) -> Vec<IpEndpoint> {
     let nameserver = engine.nameserver.as_ref().expect("a nameserver");
     let ends = nameserver.session_ends(&engine.sockets);
     ends.into_iter().map(|(guest, _)| guest).collect()
@@ -278,7 +278,7 @@ fn a_guest_that_ends_its_connection_within_a_query_is_closed_at_once() {
 
 /// `query` as a connection carries it, behind the two bytes that state its
 /// length.
-fn framed(query: &[u8]) -> Vec<u8> {
+pub(super) fn framed(query: &[u8]) -> Vec<u8> {
     let length = u16::try_from(query.len()).expect("a query a prefix can state");
     [&length.to_be_bytes()[..], query].concat()
 }
@@ -571,9 +571,9 @@ fn a_flow_is_held_to_the_aliases_its_name_resolved_through() {
         pinned,
     );
     for port in [443, 80, 22] {
-        engine.consider(classify(&syn_from(GUEST_PORT, to(pinned, port))));
+        engine.passes(classify(&syn_from(GUEST_PORT, to(pinned, port))));
     }
-    engine.consider(classify(&datagram_from(40_000, to(pinned, 443))));
+    engine.passes(classify(&datagram_from(40_000, to(pinned, 443))));
     let allowed: crate::netstack::DestinationRule = allow[0].parse().unwrap();
     let denied = || FlowRefusal::Denied {
         rule: "edge.example:443".parse().unwrap(),
@@ -674,7 +674,7 @@ fn an_answer_under_the_guests_own_id_pins_nothing() {
         .into_iter()
         .find_map(|guest_id| {
             let frame = query_frame(5353, &dns::query(guest_id, "registry.example", 1));
-            assert!(engine.consider(classify(&frame)));
+            assert!(engine.passes(classify(&frame)));
             deliver(&mut engine, &frame);
             let (_, from) = upstream
                 .recv_from(&mut asked)
@@ -723,7 +723,7 @@ fn an_answer_under_the_guests_own_id_pins_nothing() {
             .collect::<Vec<_>>(),
         ["registry.example"]
     );
-    engine.consider(classify(&syn_from(GUEST_PORT, to(planted, 443))));
+    engine.passes(classify(&syn_from(GUEST_PORT, to(planted, 443))));
     assert!(
         reported(&reports).contains(&NetStackReport::refused(
             Transport::Tcp,

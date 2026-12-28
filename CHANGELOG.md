@@ -82,6 +82,18 @@ consumer upgrading can skip it.
   and `--shm-size`. `build` refuses a size the kernel would not hold the mount
   to, with `ConfigError::TmpfsSizeInvalid`, and one for a mount the profile
   declines, with `ConfigError::TmpfsSizeContradiction`.
+- `NetStackBuilder::ask` has the network stack ask its caller before it refuses a
+  destination no rule matches, and hold the attempt until the answer comes or the
+  time given for it passes. `NetStackHandle::take_requests` hands over the
+  requests, each a `NetStackRequest` that names what the guest attempted and
+  suggests the narrowest rule that admits it. The caller allows that rule or
+  another, or refuses, for as long as the stack is attached. A deny rule still
+  refuses without asking, and a refusal stands against a broader rule allowed
+  later. A profile cannot turn asking on: the builder leaves it out of its
+  serialized form and refuses a document that states it.
+  `NetStackReport::DestinationAsked` reports a request,
+  `FlowAdmission::Granted` what an answer admitted, and `FlowRefusal::Declined`,
+  `ServerNameDeclined`, `Unanswered` and `TooManyAsked` what was refused.
 
 ### Changed
 

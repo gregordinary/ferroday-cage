@@ -103,6 +103,7 @@ mod prefix;
 mod pump;
 mod quic;
 mod report;
+mod requests;
 mod server_name;
 mod sniff;
 mod subnet;
@@ -114,6 +115,7 @@ pub use builder::NetStackBuilder;
 pub use error::NetStackError;
 pub use policy::{DestinationRule, ParseDestinationRuleError, Transport};
 pub use report::{FlowAdmission, FlowRefusal, NetStackReport};
+pub use requests::{NetStackRequest, NetStackRequests, RequestedDestination};
 pub use subnet::{GuestSubnetV4, GuestSubnetV6, ParseGuestSubnetError};
 
 use std::io;
@@ -182,6 +184,10 @@ impl NetStack {
     /// flow asks for: the server names a deny name rule holds a flow's
     /// ClientHellos and requests to.
     ///
+    /// Under [`ask`](NetStackBuilder::ask) it answers `false` for a destination
+    /// an attachment would ask its caller about, since none is carried before an
+    /// answer.
+    ///
     /// A caller composing the guest's configuration asks this rather than
     /// restating the rules: one that turns the stack's nameserver off, say, and
     /// gives the guest a resolver of its own to reach through the stack.
@@ -220,8 +226,8 @@ impl NetStack {
     ///
     /// They are read as [`attach`](Self::attach) reads them, in the calling
     /// thread's network namespace, and only where a destination rule decides by
-    /// them. They are a snapshot. An attachment of the stack reads them again,
-    /// as they stand then.
+    /// them or the stack [asks](NetStackBuilder::ask). They are a snapshot. An
+    /// attachment of the stack reads them again, as they stand then.
     ///
     /// A stack that allows `@local` alone tells the addresses an allow name rule
     /// admits none of:
@@ -252,7 +258,7 @@ impl NetStack {
     }
 
     /// The host's own networks as they stand now, where a destination rule
-    /// decides by them, and none where no rule does.
+    /// decides by them or one allowed later could, and none otherwise.
     fn own_networks(&self) -> Result<Vec<(IpAddr, u8)>, NetStackError> {
         match self.plan.policy.reads_own_networks() {
             true => own::networks(),
@@ -331,7 +337,8 @@ impl NetStack {
     /// would reach a TCP service past it.
     ///
     /// Where a destination rule decides by the host's own networks, an allow
-    /// name rule or an `@local` rule, attaching reads them from the kernel over
+    /// name rule or an `@local` rule, and where the stack
+    /// [asks](NetStackBuilder::ask), attaching reads them from the kernel over
     /// rtnetlink, in the calling thread's network namespace, and fails with
     /// [`NetStackError::OwnNetworks`] where it cannot read them all.
     ///
@@ -396,11 +403,18 @@ impl NetStack {
             .nameserver
             .then(|| self.plan.upstream.unwrap_or_else(nameserver::host_upstream));
         let (reporter, reports) = report::Reporter::new();
+        let (asking, requests) = self
+            .plan
+            .ask
+            .map(|window| requests::Requests::new(window, self.plan.nameserver))
+            .transpose()
+            .map_err(|source| NetStackError::Spawn { source })?
+            .unzip();
         let pump = std::thread::Builder::new()
             .name("fcage-netstack".to_string())
             .spawn(move || {
                 run_caught(
-                    || pump::run(tap, polled, plan, listeners, upstream, reporter),
+                    || pump::run(tap, polled, plan, listeners, upstream, reporter, asking),
                     &running_pump,
                 )
             })
@@ -412,6 +426,7 @@ impl NetStack {
             running,
             published,
             reports: Some(reports),
+            requests,
         })
     }
 }
@@ -520,6 +535,9 @@ pub struct NetStackHandle {
     published: Vec<SocketAddr>,
     /// The receiving end of the pump's reports, until the caller takes it.
     reports: Option<Reports<NetStackReport>>,
+    /// The receiving end of the pump's requests, where the stack asks, until the
+    /// caller takes it.
+    requests: Option<NetStackRequests>,
 }
 
 impl NetStackHandle {
@@ -572,6 +590,17 @@ impl NetStackHandle {
     /// ```
     pub fn take_reports(&mut self) -> Option<Reports<NetStackReport>> {
         self.reports.take()
+    }
+
+    /// Takes the receiving end of the stack's requests: each destination the
+    /// stack asks about before it refuses it. `None` where
+    /// [`ask`](NetStackBuilder::ask) is not set, and once it has been taken.
+    ///
+    /// The stack asks whether or not the caller takes the requests. What waits
+    /// on one nobody answers is refused once its time is up, so a caller takes
+    /// them before the command starts. [`ask`](NetStackBuilder::ask) shows it.
+    pub fn take_requests(&mut self) -> Option<NetStackRequests> {
+        self.requests.take()
     }
 
     /// Stops the stack and reports how the pump fared.
@@ -685,6 +714,7 @@ mod tests {
             running,
             published: Vec::new(),
             reports: None,
+            requests: None,
         };
         let reported = handle.stop().expect_err("a panicked pump is reported");
         assert!(

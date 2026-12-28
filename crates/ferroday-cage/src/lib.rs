@@ -551,8 +551,9 @@ pub use mechanism::SockFilter;
 #[cfg(feature = "netstack")]
 pub use netstack::{
     DestinationRule, FlowAdmission, FlowRefusal, GuestSubnetV4, GuestSubnetV6, NetStack,
-    NetStackBuilder, NetStackError, NetStackHandle, NetStackReport, ParseDestinationRuleError,
-    ParseGuestSubnetError, Transport,
+    NetStackBuilder, NetStackError, NetStackHandle, NetStackReport, NetStackRequest,
+    NetStackRequests, ParseDestinationRuleError, ParseGuestSubnetError, RequestedDestination,
+    Transport,
 };
 pub use observer::{Capped, Excerpt, Observer, Output, Progress};
 #[cfg(any(feature = "netstack", feature = "hardening"))]

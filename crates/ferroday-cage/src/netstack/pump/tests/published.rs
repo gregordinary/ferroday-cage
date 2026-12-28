@@ -67,7 +67,7 @@ fn published_connections_have_a_budget_of_their_own() {
     // And the guest's own connections are not crowded out by them.
     let target = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("a listener binds");
     let target = target.local_addr().expect("an address").port();
-    assert!(engine.consider(classify(&syn_v4(GUEST, GATEWAY, target))));
+    assert!(engine.passes(classify(&syn_v4(GUEST, GATEWAY, target))));
     assert_eq!(
         engine.flows.len(),
         tcp::MAX_PUBLISHED_FLOWS + 1,

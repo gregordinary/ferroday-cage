@@ -14,12 +14,12 @@ fn each_connection_attempt_is_reported_once_carried_or_refused() {
     // The mapped port is carried, and reported once however often the
     // guest repeats its opening segment.
     let syn = syn_from(GUEST_PORT, to(GATEWAY, port));
-    assert!(engine.consider(classify(&syn)));
-    assert!(engine.consider(classify(&syn)));
+    assert!(engine.passes(classify(&syn)));
+    assert!(engine.passes(classify(&syn)));
     // Another port of the gateway, and the metadata service, are refused.
     let metadata = to(Ipv4Addr::new(169, 254, 169, 254), 80);
-    engine.consider(classify(&syn_from(GUEST_PORT, to(GATEWAY, UNMAPPED))));
-    engine.consider(classify(&syn_from(GUEST_PORT, metadata)));
+    engine.passes(classify(&syn_from(GUEST_PORT, to(GATEWAY, UNMAPPED))));
+    engine.passes(classify(&syn_from(GUEST_PORT, metadata)));
 
     assert_eq!(
         reported(&reports),
@@ -258,7 +258,7 @@ fn a_connection_past_the_budget_is_reported_refused_for_it() {
 
     let first_port = 20_000;
     for guest_port in (first_port..).take(tcp::MAX_FLOWS) {
-        engine.consider(classify(&syn_from(guest_port, to(GATEWAY, port))));
+        engine.passes(classify(&syn_from(guest_port, to(GATEWAY, port))));
     }
     assert_eq!(engine.flows.len(), tcp::MAX_FLOWS);
     let carried = reported(&reports);
@@ -276,8 +276,8 @@ fn a_connection_past_the_budget_is_reported_refused_for_it() {
 
     // One past the budget is refused for it, and a destination refused for
     // a reason of its own is refused for that reason, budget or none.
-    engine.consider(classify(&syn_from(30_000, to(GATEWAY, port))));
-    engine.consider(classify(&syn_from(30_001, to(GATEWAY, UNMAPPED))));
+    engine.passes(classify(&syn_from(30_000, to(GATEWAY, port))));
+    engine.passes(classify(&syn_from(30_001, to(GATEWAY, UNMAPPED))));
     assert_eq!(
         reported(&reports),
         [
@@ -307,9 +307,9 @@ fn a_refused_udp_flow_is_reported_at_its_first_datagram() {
     // A guest repeats a datagram nothing answered, and the flow is
     // reported once; another port of the guest's is another flow.
     for _ in 0..3 {
-        engine.consider(classify(&datagram_from(40_000, to(GATEWAY, UNMAPPED))));
+        engine.passes(classify(&datagram_from(40_000, to(GATEWAY, UNMAPPED))));
     }
-    engine.consider(classify(&datagram_from(40_001, to(GATEWAY, UNMAPPED))));
+    engine.passes(classify(&datagram_from(40_001, to(GATEWAY, UNMAPPED))));
     assert_eq!(
         reported(&reports),
         [40_000, 40_001].map(|guest_port| NetStackReport::refused(
@@ -331,7 +331,7 @@ fn a_carried_udp_flow_is_reported_when_it_opens() {
 
     for _ in 0..2 {
         let frame = datagram_from(40_000, to(GATEWAY, port));
-        assert!(engine.consider(classify(&frame)));
+        assert!(engine.passes(classify(&frame)));
         deliver(&mut engine, &frame);
     }
     assert_eq!(

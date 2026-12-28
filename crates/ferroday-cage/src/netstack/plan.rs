@@ -4,6 +4,7 @@
 
 use std::collections::BTreeSet;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::time::Duration;
 
 use smoltcp::wire::{IpAddress, IpEndpoint};
 
@@ -58,6 +59,9 @@ pub(super) struct Plan {
     /// Whether the flows the rules do not hold are read for the servers they
     /// ask for, to report them.
     pub(super) report_servers: bool,
+    /// How long the stack waits for its caller's answer about a destination no
+    /// rule matches, or `None` where it does not ask.
+    pub(super) ask: Option<Duration>,
 }
 
 impl Plan {

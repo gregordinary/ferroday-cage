@@ -71,7 +71,7 @@ use smoltcp::socket::udp;
 use smoltcp::wire::{IpAddress, IpEndpoint, IpListenEndpoint};
 
 use super::asked::Asked;
-use super::nameserver::Nameserver;
+use super::nameserver::{Deciding, Nameserver};
 use super::pins::Pins;
 use super::plan::Plan;
 use super::policy::{Carried, Hold, Refused, Transport, host_target};
@@ -382,23 +382,31 @@ impl UdpTables {
         note_refusal(&mut self.refused, guest, destination, refused, now, reports);
     }
 
+    /// Forgets that the flow from `guest` to `destination` was refused, so a
+    /// refusal of it is reported again: the stack asks its caller about it once
+    /// more, and what comes of that is news.
+    pub(super) fn forget_refusal(&mut self, guest: IpEndpoint, destination: IpEndpoint) {
+        self.refused
+            .retain(|flow| flow.guest != guest || flow.destination != destination);
+    }
+
     /// Moves both directions of every flow: the guest's datagrams out to
     /// the host, and the host's replies back to the guest. A datagram to the
     /// stack's nameserver goes to `nameserver` instead, which decides its
-    /// question by the plan's rules, and a flow is decided by them and by the
-    /// names `nameserver` resolved. A flow that opens, or that the stack
-    /// refuses, is reported to `reports`, as a question is. Returns whether
-    /// anything moved.
+    /// question as `deciding` has it, and a flow is decided by the plan's rules
+    /// and by the names `nameserver` resolved. A flow that opens, or that the
+    /// stack refuses, is reported, as a question is. Returns whether anything
+    /// moved.
     pub(super) fn service(
         &mut self,
         sockets: &mut SocketSet<'static>,
         plan: &Plan,
         nameserver: Option<&mut Nameserver>,
-        reports: &mut Reporter,
-        now: Instant,
+        deciding: &mut Deciding<'_>,
     ) -> bool {
+        let now = deciding.now;
         let mut progress = false;
-        progress |= self.guest_to_host(sockets, plan, nameserver, reports, now);
+        progress |= self.guest_to_host(sockets, plan, nameserver, deciding);
         progress |= self.host_to_guest(sockets, now);
         progress
     }
@@ -411,9 +419,9 @@ impl UdpTables {
         sockets: &mut SocketSet<'static>,
         plan: &Plan,
         mut nameserver: Option<&mut Nameserver>,
-        reports: &mut Reporter,
-        now: Instant,
+        deciding: &mut Deciding<'_>,
     ) -> bool {
+        let now = deciding.now;
         let mut progress = false;
         // The fields touched below — the port table, the flow tables, and the
         // scratch buffer — are borrowed separately, which is why `forward_out`
@@ -478,17 +486,11 @@ impl UdpTables {
                 if plan.serves(destination) {
                     if let Some(nameserver) = nameserver.as_deref_mut() {
                         let message = &scratch[..len];
-                        nameserver.query_datagram(
-                            guest,
-                            destination,
-                            message,
-                            &plan.policy,
-                            reports,
-                            now,
-                        );
+                        nameserver.query_datagram(guest, destination, message, deciding);
                     }
                     continue;
                 }
+                let reports = &mut *deciding.reports;
                 let pins = nameserver.as_deref().map(Nameserver::pins);
                 let found = match forward_out(
                     flows,
