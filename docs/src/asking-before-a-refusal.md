@@ -193,6 +193,13 @@ So a refusal still holds if you allow a broader rule later. If you refuse
 
 You can't take an answer back while the sandbox runs. You also can't allow only
 one connection. A single download can use several, and the stack can't tell when
+**A refused name can still get a connection if an allowed name has the same
+address.** Many sites share one, and a connection only goes to an address. The
+stack sees which site the command means when it uses TLS, HTTP or QUIC, and
+refuses it there. With any other protocol, such as SSH, it can't tell. To keep a
+command away from an address for certain, start with a deny rule for that
+address.
+
 one use ends and the next begins.
 
 ## In the library
