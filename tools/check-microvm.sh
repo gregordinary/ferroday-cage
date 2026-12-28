@@ -40,7 +40,7 @@ mount -t proc -o nosuid,nodev,noexec proc /proc
 mount -t sysfs sysfs /sys
 mount -t devtmpfs dev /dev 2> /dev/null
 # The image was made by a user, whose ids and umask its files have.
-chown -R 0:0 /bin /etc /lib /root /sbin /tmp /usr
+chown -R 0:0 /bin /etc /lib /root /sbin /srv /tmp /usr
 chmod 1777 /tmp
 adduser -D -u 1000 user
 touch /etc/resolv.conf
@@ -108,9 +108,10 @@ for user in root user; do
 done
 
 echo "== An overlay root, whose changes stay in its upper layer"
-mkdir -p /srv/upper && chown user /srv/upper
-expect 0 "" user "fcage --overlay-lower /srv/rootfs --overlay-upper /srv/upper -- /bin/touch /made"
-[ -e /srv/upper/made ] || fail "the upper layer does not hold the change"
+# The launch makes the overlay's work directory beside the upper.
+mkdir /srv/overlay && chown user /srv/overlay
+expect 0 "" user "fcage --overlay-lower /srv/rootfs --overlay-upper /srv/overlay/upper -- /bin/touch /made"
+[ -e /srv/overlay/upper/made ] || fail "the upper layer does not hold the change"
 [ ! -e /srv/rootfs/made ] || fail "the lower layer holds the change"
 
 echo "== A cgroup limit"
