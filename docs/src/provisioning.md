@@ -1303,6 +1303,11 @@ If staging fails, the target stays as it was. If a move fails, the apply stops
 there, and `ProvisionError::ApplyIncomplete` lists what was applied. Don't apply
 to a tree that a sandbox currently has mounted as a lower.
 
+If an apply is killed, it leaves its staging directory at the target's top, named
+`.apply.<digits>.partial`. A later apply doesn't remove it, because it can't tell
+if another apply is still using it. When no apply is running on the target,
+delete it yourself.
+
 Wait until every command that writes to the upper has ended before you read,
 review and apply the changes. If an entry is written after the read, its change
 time shows it, and it's refused with `ProvisionError::SourceChanged`. But a

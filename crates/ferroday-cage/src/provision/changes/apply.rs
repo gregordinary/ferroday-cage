@@ -187,9 +187,12 @@ fn leads_out(path: &Path, target: &[u8]) -> bool {
 /// # How it is written
 ///
 /// Every file and link is first written in full in a staging directory the
-/// apply creates at the target's top, under a hidden name ending `.partial`.
+/// apply creates at the target's top, under a hidden name, `.apply.`, sixteen
+/// hexadecimal digits and `.partial`.
 /// A failure while writing removes the staging directory and leaves the
-/// target as it was. Then, deepest first, what the changes remove is removed;
+/// target as it was. An apply that is killed leaves the directory behind, and no
+/// later one removes it, since nothing says for certain that the apply it
+/// belongs to has ended: remove it once no apply to the target is running. Then, deepest first, what the changes remove is removed;
 /// then, in path order, each directory is created and each staged entry is
 /// renamed to its name; then each directory's mode and attributes are set,
 /// deepest first. Each name is checked again just before it is given, as the
