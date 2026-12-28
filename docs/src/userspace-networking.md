@@ -829,13 +829,19 @@ refused:
 Two kinds of request can turn a connection into something else. The stack waits
 for the server's answer before it passes on what comes next:
 
-- **`CONNECT`, for an HTTP proxy.** The rules are applied to the host in the
-  request, but with the *proxy's* port. With a proxy on port 3128, `deny
+- **`CONNECT`, for an HTTP proxy.** The rules with a name are applied to the host
+  in the request, but with the *proxy's* port. With a proxy on port 3128, `deny
   example.com:443` doesn't refuse a tunnel to `example.com:443`, and `allow
   example.com:443` doesn't allow one. After a `2xx` answer, the tunnel's content
   is passed on, unless it starts with an HTTP request. Those are still checked.
 - **`Upgrade: websocket`, on a `GET`.** After a `101` answer, everything is
   passed on.
+
+**A rule with an address doesn't apply to what a proxy connects to.** It only
+decides where the sandbox's own connections go. If you deny `192.0.2.7` but let
+the command use a proxy, it can ask the proxy for `192.0.2.7`. The same goes for
+a plain request through the proxy, and for `@local`. Set such limits on the
+proxy, or don't let the command reach one.
 
 With any other answer, the connection stays HTTP, so a client can repeat a
 `CONNECT` with credentials. These requests are only accepted as the first ones
