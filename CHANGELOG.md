@@ -246,6 +246,9 @@ consumer upgrading can skip it.
 - `Debian::stage_layer` and `resolve_layer` install a package listed in `include`
   where the base only has another that provides its name, as `apt` does. The entry
   was taken as met, and nothing was installed.
+- A Gentoo layer merges a package again whose entry in the base the upper hides, as
+  portage leaves it after it removed the package in the sandbox. The merge failed
+  as it registered the package.
 
 ### Internal
 

@@ -279,10 +279,21 @@ pub(super) fn merge(
             counter.to_string().as_bytes(),
         )
         .map_err(GentooError::at("writing a package database entry", root))?;
-    rooted.rename(&merging, &entry).map_err(GentooError::at(
-        "registering a package database entry",
-        root,
-    ))?;
+    let registering = || GentooError::at("registering a package database entry", root);
+    if let Some(lower) = &lower {
+        // The base can hold an entry of the same name that the upper hides,
+        // since the package was removed in the sandbox. What hides it, a
+        // whiteout, gives way to the new entry, which then has to hide the
+        // base's files itself. It is marked first, so a merge that stops
+        // between the two steps leaves the old entry hidden.
+        if lower.stat(&entry).map_err(registering())?.is_some() {
+            rooted.mark_opaque(&merging).map_err(registering())?;
+        }
+        rooted
+            .remove_if(&entry, |held| !held.is_directory())
+            .map_err(registering())?;
+    }
+    rooted.rename(&merging, &entry).map_err(registering())?;
     // And the root's own counter advances with it, so the next merge -- this
     // layer's or portage's own, inside the finished sandbox -- takes the next
     // ordinal rather than reissuing this one.
@@ -802,6 +813,47 @@ mod tests {
                     "{what}"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn a_package_removed_from_the_upper_is_merged_again() {
+        // Portage in the sandbox leaves a whiteout where it removed a package
+        // the base holds, at the entry, or at the category once that is empty.
+        // The base's build recorded a file that the new one does not.
+        for removed in ["var/db/pkg/dev-libs/wave1-1", "var/db/pkg/dev-libs"] {
+            let dir = Scratch::for_test("gentoo-vdb", "removed-entry");
+            let (base, root) = (dir.join("base"), dir.join("root"));
+            let below = base.join("var/db/pkg/dev-libs/wave1-1");
+            std::fs::create_dir_all(&below).unwrap();
+            for (name, holds) in [("SLOT", "7\n"), ("RDEPEND", "dev-libs/gone\n")] {
+                std::fs::write(below.join(name), holds).unwrap();
+            }
+            let hidden = root.join(removed);
+            std::fs::create_dir_all(hidden.parent().unwrap()).unwrap();
+            if !ferroday_cage_testkit::overlay::whiteout(&hidden) {
+                return;
+            }
+
+            let mut image = ferroday_cage_testkit::tar::Tar::new();
+            image.file("image/usr/file", 0o644, b"laid\n");
+            wave(
+                &dir,
+                &root,
+                Some(&base),
+                &[(1, image.finish())],
+                &mut || false,
+            )
+            .unwrap_or_else(|err| panic!("{removed}: {}", crate::ErrorChain::new(&err)));
+
+            let entry = "var/db/pkg/dev-libs/wave1-1";
+            assert!(root.join(entry).join("CONTENTS").is_file(), "{removed}");
+            // What the whiteout hid stays hidden beneath what replaced it.
+            let upper = Rooted::open(&root).expect("the root opens");
+            assert!(
+                upper.is_opaque(removed).expect("the marker is read"),
+                "{removed}: the base's files show through",
+            );
         }
     }
 

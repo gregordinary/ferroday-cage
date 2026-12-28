@@ -766,6 +766,17 @@ impl Rooted {
         })
     }
 
+    /// Marks the directory at `relative` with that marker.
+    #[cfg(feature = "tarball")]
+    pub(crate) fn mark_opaque(&self, relative: impl AsRef<Path>) -> io::Result<()> {
+        let within = relative.as_ref().join("marker");
+        self.within(&[&within], |_| {
+            let components = components(relative.as_ref())?;
+            let dir = self.open_read_dir(&components)?;
+            Ok(overlay::mark_opaque(dir.as_fd())?)
+        })
+    }
+
     /// Creates an overlay whiteout at `relative`: a character device numbered
     /// 0:0, which hides the name from every layer below the one holding it.
     ///

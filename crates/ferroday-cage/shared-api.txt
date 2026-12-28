@@ -141,6 +141,7 @@ fn provision::rooted::Rooted::directories(&self, relative: impl core::convert::A
 fn provision::rooted::Rooted::exists(&self, relative: impl core::convert::AsRef<std::path::Path>) -> core::io::error::Result<bool>
 fn provision::rooted::Rooted::held(fd: std::os::fd::owned::OwnedFd, root: &std::path::Path) -> provision::rooted::Rooted
 fn provision::rooted::Rooted::link_target(&self, relative: impl core::convert::AsRef<std::path::Path>) -> core::io::error::Result<core::option::Option<alloc::vec::Vec<u8>>>
+fn provision::rooted::Rooted::mark_opaque(&self, relative: impl core::convert::AsRef<std::path::Path>) -> core::io::error::Result<()>
 fn provision::rooted::Rooted::names(&self, relative: impl core::convert::AsRef<std::path::Path>, admit: &mut dyn core::ops::function::FnMut(&[u8]) -> bool) -> core::io::error::Result<core::option::Option<alloc::vec::Vec<alloc::vec::Vec<u8>>>>
 fn provision::rooted::Rooted::open(root: &std::path::Path) -> core::io::error::Result<provision::rooted::Rooted>
 fn provision::rooted::Rooted::over(self, lower: core::option::Option<&provision::rooted::Rooted>) -> core::io::error::Result<provision::rooted::Rooted>
