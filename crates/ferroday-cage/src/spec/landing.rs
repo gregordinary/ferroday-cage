@@ -13,19 +13,23 @@
 //! profile is made from: the root's, each bind's source, each overlay's layers,
 //! and what the profile itself makes. It is the one answer for what the build
 //! decides from where a path leads: whether a hide must find something at
-//! launch, whether a mount stands in a tree the command can write, what a host
+//! launch, whether a mount stands in a tree the command can write, which entries a
+//! hide by pattern hides, what a host
 //! root must already hold, which targets the launch creates in a tree of the
 //! caller's, and whether the profile shows a directory twice, writable and
 //! executable. The reading is of the trees as they stand at the build, and a tree
 //! changed before the launch outdates it as it outdates every other.
 
 mod alias;
+mod matching;
 
 use std::cell::OnceCell;
 use std::collections::VecDeque;
 use std::ffi::{CStr, CString, OsStr};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
+
+pub(super) use matching::{Unmatched, Wanted};
 
 use super::target::{beneath, covers, join_target};
 use crate::mechanism::{Arrival, MountAction, MountOp, OverlayPlan, RootPlan, latest_cover};
@@ -151,15 +155,26 @@ pub(crate) struct Landings {
 impl Landings {
     /// Reads where each of `ops` comes to rest over `root`.
     pub(crate) fn read(ops: &[MountOp], root: &RootPlan) -> Landings {
-        let mut landings = Landings {
-            root: Tree::of_root(root),
-            placed: Vec::with_capacity(ops.len()),
-        };
+        let mut landings = Landings::over(root);
         for (at, op) in ops.iter().enumerate() {
-            let placed = landings.place(&ops[..at], op);
-            landings.placed.push(placed);
+            landings.add(&ops[..at], op);
         }
         landings
+    }
+
+    /// Those of no op yet over `root`, for a caller that decides the ops as it
+    /// goes and [adds](Self::add) each.
+    pub(super) fn over(root: &RootPlan) -> Landings {
+        Landings {
+            root: Tree::of_root(root),
+            placed: Vec::new(),
+        }
+    }
+
+    /// Places `op` after those already placed, which are `earlier`.
+    pub(super) fn add(&mut self, earlier: &[MountOp], op: &MountOp) {
+        let placed = self.place(earlier, op);
+        self.placed.push(placed);
     }
 
     /// Where `op` comes to rest over the ops already placed, which are
@@ -392,11 +407,10 @@ impl Landings {
         })
     }
 
-    /// What stands at `path`, whose directories hold no link, with the first
-    /// `before` ops in place.
-    fn entry(&self, before: usize, path: &CStr) -> Entry {
-        let top = self.top(before, path);
-        let (tree, rest) = match top {
+    /// The tree in view at `path`, which holds no link, with the first `before`
+    /// ops in place, and where in it the path is.
+    fn holder<'p>(&self, before: usize, path: &'p CStr) -> (&Tree, &'p CStr) {
+        match self.top(before, path) {
             Some(at) => {
                 let placed = &self.placed[at];
                 let rest = placed
@@ -407,11 +421,18 @@ impl Landings {
                 (&placed.tree, rest)
             }
             None => (&self.root, path),
-        };
+        }
+    }
+
+    /// What stands at `path`, whose directories hold no link, with the first
+    /// `before` ops in place.
+    fn entry(&self, before: usize, path: &CStr) -> Entry {
+        let (tree, rest) = self.holder(before, path);
         match tree.entry(rest) {
             // What the launch has made there since the tree came into view: a
             // link of the profile's, or a directory on the way to a mount.
             missing @ Entry::Missing { .. } => {
+                let top = self.top(before, path);
                 let since = self
                     .placed
                     .iter()
@@ -559,22 +580,33 @@ impl Tree {
         }
     }
 
-    /// What the tree holds at `path`, relative to its top, whose directories
-    /// hold no link.
-    fn entry(&self, path: &CStr) -> Entry {
-        let nothing = Entry::Missing { whiteout: false };
-        let (layers, merged, opened) = match &self.shows {
-            Shows::File if path.is_empty() => return Entry::Other,
-            _ if path.is_empty() => return Entry::Directory,
-            Shows::Own | Shows::File => return nothing,
-            Shows::Unseen => return Entry::Unknown,
+    /// The layers of the tree, opened, or `None` where directories of the host's
+    /// are not what it shows.
+    fn opened(&self) -> Option<&Opened> {
+        match &self.shows {
             Shows::Layers {
                 layers,
                 merged,
                 opened,
-            } => (layers, *merged, opened),
+            } => Some(opened.get_or_init(|| Opened::of(layers, *merged))),
+            Shows::Own | Shows::File | Shows::Unseen => None,
+        }
+    }
+
+    /// What the tree holds at `path`, relative to its top, whose directories
+    /// hold no link.
+    fn entry(&self, path: &CStr) -> Entry {
+        let nothing = Entry::Missing { whiteout: false };
+        let merged = match &self.shows {
+            Shows::File if path.is_empty() => return Entry::Other,
+            _ if path.is_empty() => return Entry::Directory,
+            Shows::Own | Shows::File => return nothing,
+            Shows::Unseen => return Entry::Unknown,
+            Shows::Layers { merged, .. } => *merged,
         };
-        let opened = opened.get_or_init(|| Opened::of(layers, merged));
+        let Some(opened) = self.opened() else {
+            return Entry::Unknown;
+        };
         let relative = Path::new(OsStr::from_bytes(path.to_bytes()));
         let holder = if merged {
             let layers: Vec<&Rooted> = opened.layers.iter().collect();

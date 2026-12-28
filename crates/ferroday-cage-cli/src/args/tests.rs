@@ -1354,6 +1354,22 @@ fn the_host_root_hides_and_protects_through_the_mount_flags_and_stands_alone() {
     assert_eq!(hide.get_target(), Path::new("/srv/work/.env"));
     assert_eq!(read_only.get_target(), Path::new("/srv/work/.git/hooks"));
 
+    // A hide by pattern names one pattern, and takes its place too.
+    let options = run_options(&[
+        "--host-rootfs",
+        "--hide-matching",
+        "/srv/work",
+        ".env*",
+        "--hide",
+        "/srv/work/key",
+        "/bin/true",
+    ]);
+    let [Mount::HideMatching(matching), Mount::Hide(_)] = &options.mounts[..] else {
+        panic!("a hide by pattern, then a hide: {:?}", options.mounts);
+    };
+    assert_eq!(matching.get_target(), Path::new("/srv/work"));
+    assert_eq!(matching.get_names(), [".env*"]);
+
     // An overlaid tree is mounted at its own path, absolute however it was
     // named, and takes its place in the sequence too.
     let options = run_options(&[

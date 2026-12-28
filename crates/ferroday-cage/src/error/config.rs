@@ -962,6 +962,37 @@ rendered as text.
     /// every process of it at once, and
     /// [`cgroup_parent`](crate::CageBuilder::cgroup_parent) gives it one.
     PauseWithoutCgroup,
+    /// The names a [`HideMatching`](crate::HideMatching) gives are none, or hold
+    /// one that is no pattern of an entry's name.
+    #[non_exhaustive]
+    HideMatchingInvalid {
+        /// The directory inside the sandbox it hides entries beneath.
+        directory: PathBuf,
+        /// What is wrong with the names.
+        reason: String,
+    },
+    /// A directory a [`HideMatching`](crate::HideMatching) looks for names in
+    /// could not be read, so an entry that matches could be left in view.
+    ///
+    /// Hide the directory itself, ahead of the pattern, and it is not looked
+    /// into.
+    #[non_exhaustive]
+    HideMatchingUnread {
+        /// The directory, inside the sandbox.
+        directory: PathBuf,
+        /// What kept the build from reading it.
+        reason: &'static str,
+    },
+    /// More entries match what a [`HideMatching`](crate::HideMatching) hides than
+    /// the sandbox has room for among its mounts.
+    #[non_exhaustive]
+    HideMatchingTooMany {
+        /// The directory inside the sandbox it hides entries beneath.
+        directory: PathBuf,
+        /// The most mounts, hides, paths made read-only and links a sandbox
+        /// takes.
+        max: usize,
+    },
 }
 
 /// Names the overlay mounted at `target` in the sandbox, or an overlay root.
@@ -1460,6 +1491,21 @@ impl fmt::Display for ConfigError {
             ConfigError::ResolverWaitWithoutNameservers => f.write_str(
                 "resolver_wait sets how long the sandbox's resolver waits for the servers \
                  nameservers names, but it names none; name them, or drop the wait",
+            ),
+            ConfigError::HideMatchingInvalid { directory, reason } => write!(
+                f,
+                "cannot hide entries beneath {directory:?} by name: {reason}",
+            ),
+            ConfigError::HideMatchingUnread { directory, reason } => write!(
+                f,
+                "cannot tell which entries of {directory:?} to hide by name: {reason}; hide the \
+                 whole of it first, or leave it out of the sandbox",
+            ),
+            ConfigError::HideMatchingTooMany { directory, max } => write!(
+                f,
+                "the names to hide beneath {directory:?} match more entries than fit among the \
+                 {max} mounts, hides, read-only paths and links a sandbox takes; name fewer, or \
+                 hide the directories that hold them",
             ),
             ConfigError::TmpfsSizeContradiction { setting, toggle } => write!(
                 f,

@@ -640,6 +640,24 @@ impl Rooted {
         self.listed(relative.as_ref(), admit, |_, _| true)
     }
 
+    /// The names the directory `relative` holds that `wanted` takes, sorted, or
+    /// the tree's top for an empty path. `wanted` is given each name with the
+    /// kind its directory entry records, [`FileType::Unknown`] where the
+    /// filesystem keeps none there.
+    ///
+    /// For a walk over a tree of the caller's own, which bounds what it holds by
+    /// what it takes.
+    pub(crate) fn names_where(
+        &self,
+        relative: impl AsRef<Path>,
+        wanted: impl Fn(&[u8], FileType) -> bool,
+    ) -> io::Result<Vec<Vec<u8>>> {
+        let names = self.listed(relative.as_ref(), &mut |_| true, |_, entry| {
+            wanted(entry.file_name().to_bytes(), entry.file_type())
+        })?;
+        Ok(names.unwrap_or_default())
+    }
+
     /// The names of the entries of `relative` that `wanted` takes, sorted, each
     /// asked of `admit` first, and none where no directory is there.
     fn listed(
@@ -648,7 +666,10 @@ impl Rooted {
         admit: &mut dyn FnMut(&[u8]) -> bool,
         wanted: impl Fn(&OwnedFd, &rustix::fs::DirEntry) -> bool,
     ) -> io::Result<Option<Vec<Vec<u8>>>> {
-        let components = components(relative)?;
+        let components = match relative.as_os_str().is_empty() {
+            true => Vec::new(),
+            false => components(relative)?,
+        };
         let dir = match self.open_read_dir(&components) {
             Ok(dir) => dir,
             Err(Errno::NOENT | Errno::NOTDIR) => return Ok(Some(Vec::new())),

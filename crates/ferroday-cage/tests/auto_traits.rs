@@ -36,6 +36,7 @@ const _: () = assert_send_sync::<ferroday_cage::Mount>();
 const _: () = assert_send_sync::<ferroday_cage::RawMount>();
 const _: () = assert_send_sync::<ferroday_cage::Symlink>();
 const _: () = assert_send_sync::<ferroday_cage::Hide>();
+const _: () = assert_send_sync::<ferroday_cage::HideMatching>();
 const _: () = assert_send_sync::<ferroday_cage::ReadOnly>();
 const _: () = assert_send_sync::<ferroday_cage::ResolvedInputs>();
 const _: () = assert_send_sync::<ferroday_cage::ResolvedRoot>();

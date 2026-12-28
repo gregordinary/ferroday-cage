@@ -457,6 +457,18 @@ operation = "publication"
 why = "The publication lock `ensure` takes, which the Debian pool takes too, and the Debian layer's lock on the release dates its cache records."
 
 [[reach]]
+item = "glob::NamePattern"
+code = 1
+cost = "copy"
+why = "A pattern of one name, as `fnmatch` reads it: each component of a trigger's or a protected path's. A hide by pattern reads its names with it too."
+
+[[reach]]
+item = "glob::NamePattern::first"
+code = 2
+cost = "copy"
+why = "As above."
+
+[[reach]]
 item = "number::digits"
 code = 27
 cost = "copy"

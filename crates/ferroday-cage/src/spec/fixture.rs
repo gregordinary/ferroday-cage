@@ -310,12 +310,17 @@ target = "/home/user/.ssh"
 [[mount]]
 kind = "read-only"
 target = "/work/.git/hooks"
+
+[[mount]]
+kind = "hide-matching"
+target = "/work"
+names = [".env*", "*.pem"]
 "#,
 ];
 
 /// The keys the profiles above render between them, in sorted order.
 #[cfg(all(feature = "serde", feature = "hardening"))]
-pub(super) const EXPECTED_PROFILE_KEYS: [&str; 119] = [
+pub(super) const EXPECTED_PROFILE_KEYS: [&str; 120] = [
     "args",
     "base-env",
     "cgroup",
@@ -389,6 +394,7 @@ pub(super) const EXPECTED_PROFILE_KEYS: [&str; 119] = [
     "mount[].fstype",
     "mount[].kind",
     "mount[].lower",
+    "mount[].names",
     "mount[].noexec",
     "mount[].path",
     "mount[].read-only",

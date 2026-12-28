@@ -860,6 +860,64 @@ fn a_hide_inside_a_bind_that_finds_nothing_the_build_found_fails_the_launch() {
 }
 
 #[test]
+fn a_hide_by_pattern_empties_what_matches_and_leaves_the_rest() {
+    let Some(rootfs) = common::fixture_rootfs() else {
+        return;
+    };
+    let tree = common::scratch_dir("hide-matching");
+    std::fs::create_dir_all(tree.join("app/.env.d")).unwrap();
+    for file in [".env", "app/.env.local", "app/.env.d/one", "app/main"] {
+        std::fs::write(tree.join(file), file).unwrap();
+    }
+    let run = |script: &str| {
+        let cage = Cage::builder()
+            .rootfs(rootfs)
+            .bind(&tree, "/work")
+            .hide_matching("/work", [".env*"])
+            .current_dir("/work")
+            .command("/bin/sh")
+            .args(["-c", script])
+            .build()
+            .expect("a valid sandbox configuration");
+        let hides = cage.resolved_inputs().mounts.into_iter();
+        let hidden: Vec<String> = hides
+            .filter_map(|mount| match mount {
+                ResolvedMount::Hide { target, .. } => Some(target.display().to_string()),
+                _ => None,
+            })
+            .collect();
+        let output = cage.output().expect("the sandbox launches");
+        assert!(output.stderr.is_empty(), "{output:?}");
+        (hidden, String::from_utf8(output.stdout).unwrap())
+    };
+
+    // A file made while the command runs is in its view: the build found none.
+    // A directory moved takes what is hidden in it along, hidden.
+    let (hidden, seen) = run("cat .env app/.env.local app/main; ls -A app/.env.d; \
+         (echo x > app/.env.local) 2>/dev/null || echo ' refused'; \
+         echo late > .env.late; cat .env.late; mv app moved; cat moved/.env.local");
+    assert_eq!(
+        hidden,
+        ["/work/.env", "/work/app/.env.d", "/work/app/.env.local"],
+    );
+    assert_eq!(seen, "app/main refused\nlate\n");
+
+    // The next build finds each where it is by then.
+    let (hidden, seen) = run("cat .env .env.late moved/.env.local moved/main");
+    assert_eq!(
+        hidden,
+        [
+            "/work/.env",
+            "/work/.env.late",
+            "/work/moved/.env.d",
+            "/work/moved/.env.local",
+        ],
+    );
+    assert_eq!(seen, "app/main");
+    assert_eq!(std::fs::read(tree.join(".env")).unwrap(), b".env");
+}
+
+#[test]
 fn a_target_a_link_leads_into_a_procfs_fails_the_launch() {
     // A procfs's `self` leads the sandbox's init, which lays the mounts out,
     // to its own entry, and the command to another. A link the build reads is

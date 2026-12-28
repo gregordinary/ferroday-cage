@@ -131,6 +131,13 @@ consumer upgrading can skip it.
   pause with `ConfigError::PauseWithoutCgroup`. `Error::Pause` and `Error::Resume`
   are the failures of the pause itself. A session takes them as the requests
   `pause` and `resume`.
+- `CageBuilder::hide_matching` hides each entry beneath a directory whose name
+  matches a pattern, such as `.env*` or `*.pem`, at any depth, with the mount kind
+  `hide-matching` in a profile and `fcage`'s `--hide-matching`. The build finds the
+  entries, so one made later is not hidden. `Mount::HideMatching` carries a
+  `HideMatching`, and a `RestrictedProfile` refuses one. New refusals are
+  `ConfigError::HideMatchingInvalid`, `ConfigError::HideMatchingUnread` for a
+  directory the build cannot read, and `ConfigError::HideMatchingTooMany`.
 
 ### Changed
 

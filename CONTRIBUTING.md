@@ -131,8 +131,8 @@ CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER='systemd-run --user --scope --quiet
     cargo test --workspace --all-features --test cgroup
 ```
 
-The tests of a session's pause, in `fcage`'s suite, start `fcage` in a scope of
-its own themselves, and skip where no user service manager gives them one.
+In `fcage`'s suite, the tests of a session's pause start `fcage` in such a scope
+themselves. They skip where no user service manager gives them one.
 
 `tests/apparmor.rs` runs a launch under an AppArmor profile that refuses a mount
 the launch makes, which `FERRODAY_CAGE_APPARMOR_PROFILE` names. The repository's
@@ -861,6 +861,7 @@ subjects, so search all of them before concluding that a question is not asked.
 | Is this path at or under a mount target the launch froze, and where beneath it? | `spec::covers`, and `spec::beneath` for the part of the path beneath the target |
 | Which earlier mount op does a path lie in, as the launch resolves it? | `mechanism::latest_cover`, the latest op whose mount covers the path of those a caller admits, before the fork and after |
 | What does the command reach at a path of the mount profile, with every link on it followed, and which mount is that in? | `spec::landing::Landings` at the build, over the root's tree, each bind's source, each overlay's merged view and what the profile itself makes, and `mechanism::postfork::child::reach`, `Profile::reach`, in the launch, which starts from the mount the path lies in and follows a link that leaves it. `provision::containment::real_path` names a directory that exists in one tree, and places nothing |
+| Which entries beneath a directory of the sandbox does a hide by pattern hide? | `spec::landing::Landings::matching`, over the ops before it, which `spec::lowering::Lowering::settle_matching` makes a hide of each for |
 | Could the command write a host directory through one mount and run a program from it through another? | `spec::landing::Landings::executable_alias` |
 | Freeze a sandbox path as a mount target, or name a frozen target as the sandbox path it is | `spec::target::sandbox_target`, and `spec::sandbox_path` back |
 | Is the managed `resolv.conf` wanted, or has a mount of the caller's claimed it, or the file its link leads to? | `CageBuilder::get_resolv_conf`, over `spec::lowering::claims_resolv_conf` and `lowering::claims_target` |
@@ -994,6 +995,7 @@ report name a package and its version bare.
 | Does this candidate satisfy this dependency's version constraint? | `provision::gentoo::atom::Atom::matches`, `ferrata::dependency::Dependency::admits` (read with `alpine::DIALECT.dependency`) and, for an Alpine package by its own name or a name it provides, `ferrata::record::Record::answers`, `debian::version::Constraint::satisfied_by` |
 | What version does a `Provides`-style entry supply a name at? | `ferrata::record::Provide::version`, `provision::debian::version::Constraint::exact_version` |
 | Which packages does an Alpine request install, and in what order does apk install them? | `provision::alpine::resolve::resolve`, over ferrata's `Resolver`, and `ferrata::resolve::order` for a set no resolution ordered |
+| Does one name match a pattern of `fnmatch`'s? | `glob::NamePattern`, which a hide by pattern gives and each component of apk's path patterns is |
 | Does a path match a pattern apk reads: a trigger's, or a protected path's? | `provision::alpine::glob::Glob`, by `Glob::parse` for a trigger's, which is matched whole, and `Glob::by_component` for a protected path's, which is matched a directory at a time |
 | Does apk keep what a root holds at a path, and write a package's file beside it? | `provision::alpine::protected::ProtectedPaths`, over the `RuleFiles` of the root |
 | Which package of an Alpine root holds a path, and what may another do with it? | `provision::alpine::installed::Database::claim`, over the install's own records and a layered build's base's, whose file lines `alpine::installed::CarriedRecord` reads |

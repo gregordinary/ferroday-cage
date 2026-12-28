@@ -11,7 +11,6 @@ use rustix::fs::{Mode, OFlags};
 use rustix::thread::UnshareFlags;
 
 use super::host_root::{HOST_ROOT_HIDDEN, HOST_ROOT_REPLACED, settle_host_root_targets};
-use super::landing::Landings;
 use super::lowering::{
     Lowering, claims_resolv_conf, ensure_tmpfs_size, refuse_own_entry_targets, require_found_hides,
     rests_on_a_name,
@@ -134,9 +133,11 @@ impl CageBuilder {
         let (root_overlay, created) =
             self.create_overlays(canonical.as_deref(), &lowering.overlays)?;
         let root = self.plan_root(canonical.as_deref(), root_overlay)?;
-        // Where each of the profile's paths leads, read once the whole profile
-        // is known and for everything that follows from it: a target that runs
-        // through a procfs's `self` is refused; a hide inside a
+        // Each hide by pattern becomes the hides it stands for, now that every
+        // tree it looks into is known. That leaves where each of the profile's
+        // paths leads, read once the whole profile is known and for everything
+        // that follows from it: a target that runs through a procfs's `self` is
+        // refused; a hide inside a
         // bound directory that leads to an entry now must find one at launch;
         // every mount target the launch has to create in a layer of the
         // caller's is taken away once the sandbox is gone, since a file the
@@ -145,7 +146,8 @@ impl CageBuilder {
         // through another is refused where no writable mount is to run one; and
         // a mount that rests on a name the command can change keeps the command
         // in its mount namespace.
-        let landings = Landings::read(&lowering.ops, &root);
+        let as_caller = matches!(identity, IdentityPlan::Single);
+        let landings = lowering.settle_matching(&root, self.mounts.len(), as_caller)?;
         refuse_own_entry_targets(&lowering.ops, &landings)?;
         require_found_hides(&mut lowering.ops, &landings);
         let managed_placeholders = created_file_targets(&lowering.ops, &landings);
@@ -437,6 +439,7 @@ impl CageBuilder {
                 Mount::Hide(hide) => lowering.push_hide(hide)?,
                 Mount::ReadOnly(read_only) => lowering.push_read_only(read_only)?,
                 Mount::Overlay(overlay) => lowering.push_overlay(overlay)?,
+                Mount::HideMatching(matching) => lowering.push_hide_matching(matching)?,
             }
         }
         // The managed `resolv.conf`, which `resolv_conf` above already

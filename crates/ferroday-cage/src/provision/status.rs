@@ -21,7 +21,7 @@ impl Status {
     }
 
     /// The kernel's own description, for a reader of more than this answers.
-    pub(super) fn stat(&self) -> &Stat {
+    pub(crate) fn stat(&self) -> &Stat {
         &self.0
     }
 

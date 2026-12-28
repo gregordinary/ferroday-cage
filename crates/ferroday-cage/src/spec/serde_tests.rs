@@ -116,7 +116,7 @@ fn the_profile_format_keys_are_what_they_are() {
 #[test]
 fn the_fixture_renders_every_declared_key() {
     use super::fixture::declared_keys;
-    use super::mount::{Bind, Hide, OverlayMount, RawMount, ReadOnly, Symlink};
+    use super::mount::{Bind, Hide, HideMatching, OverlayMount, RawMount, ReadOnly, Symlink};
     use crate::cgroup::{CgroupSettings, CpuMax};
 
     let rendered = rendered_profile_keys();
@@ -134,6 +134,7 @@ fn the_fixture_renders_every_declared_key() {
         ("mount[]", declared_keys::<RawMount>()),
         ("mount[]", declared_keys::<Symlink>()),
         ("mount[]", declared_keys::<Hide>()),
+        ("mount[]", declared_keys::<HideMatching>()),
         ("mount[]", declared_keys::<ReadOnly>()),
         ("mount[]", declared_keys::<OverlayMount>()),
     ]

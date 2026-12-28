@@ -1441,6 +1441,201 @@ fn a_hide_beneath_two_binds_is_looked_up_in_the_later() {
     );
 }
 
+/// A tree with what a pattern can meet in it: `.env` at its top and deeper, a
+/// directory, links and a name of another shape.
+fn tree_of_names(name: &str) -> Scratch {
+    let tree = Scratch::new(name);
+    std::fs::create_dir_all(tree.join("app/deep/.env.d")).unwrap();
+    std::fs::create_dir(tree.join("config")).unwrap();
+    for file in [
+        ".env",
+        ".environment",
+        "env",
+        "app/.env.local",
+        "app/deep/key.pem",
+        "app/deep/.env.d/one",
+        "config/values",
+    ] {
+        std::fs::write(tree.join(file), b"").unwrap();
+    }
+    std::os::unix::fs::symlink("../config/values", tree.join("app/.env")).unwrap();
+    std::os::unix::fs::symlink("nowhere", tree.join("config/.env")).unwrap();
+    std::os::unix::fs::symlink("../config", tree.join("app/config")).unwrap();
+    tree
+}
+
+/// The hides a build of `builder` settles on, by target.
+fn hides_of(builder: CageBuilder) -> Vec<String> {
+    let cage = builder.build().unwrap();
+    assert_eq!(cage.plan.ops.len(), cage.plan.op_labels.len());
+    let hides = required_hides(&cage.plan.ops).into_iter();
+    hides.map(|(target, _)| target).collect()
+}
+
+/// The refusal of `builder`'s configuration.
+fn refused(builder: CageBuilder) -> ConfigError {
+    match builder.build().unwrap_err() {
+        Error::Config(err) => err,
+        other => panic!("expected a refused configuration, got {other:?}"),
+    }
+}
+
+#[test]
+fn a_hide_by_pattern_hides_every_entry_of_the_name_at_any_depth() {
+    let tree = tree_of_names("matching-names");
+    let cage = sh_in("/tmp")
+        .bind(tree.path(), "/work")
+        .hide_matching("/work", [".env", ".env.*", "*.pem"])
+        .build()
+        .unwrap();
+    assert_eq!(
+        required_hides(&cage.plan.ops),
+        [
+            // Each was found, so a launch that does not find it fails.
+            // `.environment`, `env` and the link to nothing are not hidden, a
+            // link is where it leads somewhere, and the directory is hidden
+            // whole.
+            ("work/.env".to_string(), true),
+            ("work/app/.env".to_string(), true),
+            ("work/app/.env.local".to_string(), true),
+            ("work/app/deep/.env.d".to_string(), true),
+            ("work/app/deep/key.pem".to_string(), true),
+        ],
+    );
+}
+
+#[test]
+fn a_hide_by_pattern_sees_the_mounts_before_it_and_not_those_after() {
+    let tree = tree_of_names("matching-order");
+    let over = Scratch::new("matching-order-over");
+    std::fs::write(over.join("other.pem"), b"").unwrap();
+    let builder = || sh_in("/tmp").bind(tree.path(), "/work");
+    // What a mount covers is not in the sandbox, and what it brings is. The
+    // file a bind has the launch create is there too.
+    assert_eq!(
+        hides_of(
+            builder()
+                .bind(over.path(), "/work/app/deep")
+                .bind(over.join("other.pem"), "/work/config/late.pem")
+                .hide_matching("/work", ["*.pem"])
+        ),
+        ["work/app/deep/other.pem", "work/config/late.pem"],
+    );
+    assert_eq!(
+        hides_of(
+            builder()
+                .hide_matching("/work", ["*.pem"])
+                .bind(over.path(), "/work/app/deep")
+        ),
+        ["work/app/deep/key.pem"],
+    );
+    // A directory hidden first is not looked into, and an entry already hidden,
+    // by its path or another pattern, is not hidden again.
+    assert_eq!(
+        hides_of(
+            builder()
+                .hide("/work/app")
+                .hide("/work/.env")
+                .hide_matching("/work", [".env*"])
+                .hide_matching("/work", [".env"])
+        ),
+        ["work/app", "work/.env", "work/.environment"],
+    );
+}
+
+#[test]
+fn a_hide_by_pattern_of_a_directory_that_is_missing_hides_nothing() {
+    let tree = tree_of_names("matching-missing");
+    let builder = || sh_in("/tmp").bind(tree.path(), "/work");
+    let none: [&str; 0] = [];
+    assert_eq!(
+        hides_of(builder().hide_matching("/work/absent", ["*"])),
+        none
+    );
+    // A tmpfs of the sandbox's own holds nothing yet.
+    assert_eq!(hides_of(builder().hide_matching("/tmp", ["*"])), none);
+    // Through a link, the entries are where it leads.
+    assert_eq!(
+        hides_of(builder().hide_matching("/work/app/config", ["val*"])),
+        ["work/config/values"],
+    );
+    let err = refused(builder().hide_matching("/work/env", ["*"]));
+    assert!(
+        matches!(&err, ConfigError::HideMatchingUnread { directory, .. }
+            if directory == Path::new("/work/env")),
+        "{err:?}"
+    );
+}
+
+#[test]
+fn a_pattern_that_names_no_entry_is_refused() {
+    let builder = || sh_in("/tmp");
+    for (names, says) in [
+        (&[][..], "no name is given"),
+        (&[".env", ""], "\"\" is no pattern"),
+        (&["config/.env"], "\"config/.env\" is no pattern"),
+        (&[".."], "\"..\" is no pattern"),
+        (&["a\0"], "\"a\\0\" is no pattern"),
+    ] {
+        let err = refused(builder().hide_matching("/work", names.iter().copied()));
+        assert!(
+            matches!(err, ConfigError::HideMatchingInvalid { .. }),
+            "{err:?}"
+        );
+        assert!(err.to_string().contains(says), "{err}");
+    }
+}
+
+/// A directory the build cannot read may hold a name to hide, so it is refused,
+/// and hiding it first leaves it out.
+#[test]
+fn a_directory_the_build_cannot_read_is_refused_by_a_hide_by_pattern() {
+    use std::os::unix::fs::PermissionsExt;
+
+    if rustix::process::geteuid().is_root() {
+        eprintln!("skipping: a mode keeps nothing from root");
+        return;
+    }
+    let tree = tree_of_names("matching-unread");
+    let closed = tree.join("config");
+    let builder = || sh_in("/tmp").bind(tree.path(), "/work");
+    // The caller owns it, so the command could give itself the mode. One that
+    // can be searched and not listed holds names that can be guessed.
+    for mode in [0o000, 0o300, 0o600] {
+        std::fs::set_permissions(&closed, std::fs::Permissions::from_mode(mode)).unwrap();
+        let read = refused(builder().hide_matching("/work", ["values"]));
+        let hidden = builder()
+            .hide("/work/config")
+            .hide_matching("/work", ["values"])
+            .build();
+        std::fs::set_permissions(&closed, std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(
+            matches!(&read, ConfigError::HideMatchingUnread { directory, .. }
+                if directory == Path::new("/work/config")),
+            "{mode:o}: {read:?}"
+        );
+        hidden.expect("a hidden directory is not looked into");
+    }
+}
+
+/// The matches count among the mounts a sandbox takes.
+#[test]
+fn a_hide_by_pattern_takes_at_most_the_bound_of_mounts() {
+    let tree = Scratch::new("matching-bound");
+    for at in 0..MAX_MOUNTS {
+        std::fs::write(tree.join(at.to_string()), b"").unwrap();
+    }
+    let err = refused(
+        sh_in("/tmp")
+            .bind(tree.path(), "/work")
+            .hide_matching("/work", ["*"]),
+    );
+    assert!(
+        matches!(err, ConfigError::HideMatchingTooMany { max, .. } if max == MAX_MOUNTS),
+        "{err:?}"
+    );
+}
+
 /// Each hide among `ops`, its target and whether the launch requires it found.
 fn required_hides(ops: &[mechanism::MountOp]) -> Vec<(String, bool)> {
     ops.iter()

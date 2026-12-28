@@ -85,7 +85,9 @@ The working tree is bound read-write at its own path, so a path in the command's
 output names the same file on the host. It is the one place the command writes,
 besides the sandbox's own `/tmp`. Its `.env` is hidden, since it conventionally
 holds the project's secrets. A hidden file reads empty and refuses a write, and
-a tree without one hides nothing. Its git repository is the next section's.
+a tree without one hides nothing. A tree with secrets in more files than that can
+have them [hidden by name](how-the-sandbox-is-built.md#hiding-files-by-name),
+wherever in it they are. Its git repository is the next section's.
 
 A path that [`read_only`] protects must exist, since a path left missing is one
 the command can create. `--hide` and `--read-only` add paths of the caller's,

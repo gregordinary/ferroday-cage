@@ -11,8 +11,9 @@ use std::path::PathBuf;
 use rustix::fs::RawMode;
 use rustix::mount::{MountAttrFlags, MountFlags};
 
-use super::landing::Landings;
-use super::mount::{Bind, Hide, Mount, OverlayMount, RawMount, ReadOnly, Symlink};
+use super::build::MAX_MOUNTS;
+use super::landing::{Landings, Unmatched, Wanted};
+use super::mount::{Bind, Hide, HideMatching, Mount, OverlayMount, RawMount, ReadOnly, Symlink};
 use super::nested::brings_procfs_root;
 use super::overlay::{Place, ResolvedOverlay, resolve_overlay};
 use super::target::{
@@ -20,6 +21,7 @@ use super::target::{
 };
 use crate::command::{cstring, embedded_nul};
 use crate::error::{ConfigError, Error};
+use crate::glob::NamePattern;
 use crate::mechanism::{
     self, Arrival, FreshFs, FsParam, MountAction, MountDir, MountOp, RootPlan, TmpfsLimits,
     latest_cover,
@@ -103,7 +105,8 @@ fn claims_target(mount: &Mount, file: &CStr) -> bool {
         // A link at the target or above it decides what the path names, as a
         // tree mounted there would.
         Mount::Bind(_) | Mount::Symlink(_) => Some(Arrival::Tree),
-        Mount::ReadOnly(_) => None,
+        // Neither brings a mount to the path it names.
+        Mount::ReadOnly(_) | Mount::HideMatching(_) => None,
         // The lowers' trees, merged.
         Mount::Overlay(_) => Some(Arrival::Overlay),
         // A hidden directory is a tmpfs of the sandbox's own, as a fresh
@@ -276,6 +279,19 @@ pub(super) struct Lowering {
     /// cannot be is refused; see
     /// [`CageBuilder::noexec_writable`](crate::CageBuilder::noexec_writable).
     noexec_writable: bool,
+    /// The hides by pattern, in order, which become hides once the root is
+    /// known; see [`settle_matching`](Self::settle_matching).
+    matching: Vec<Matching>,
+}
+
+/// A hide by pattern, in its place among the ops.
+struct Matching {
+    /// How many of the ops come before it.
+    before: usize,
+    /// The directory it names, as the launch would freeze it.
+    directory: CString,
+    /// The patterns, each checked.
+    names: Vec<String>,
 }
 
 impl Lowering {
@@ -314,6 +330,9 @@ impl Lowering {
             .map_or(self.ops.len(), |at| begin + at);
         self.ops.insert(at, op);
         self.labels.insert(at, label);
+        for matching in &mut self.matching {
+            matching.before += usize::from(matching.before > at);
+        }
     }
 
     /// A fresh procfs instance, presenting the sandbox's own PID namespace.
@@ -591,6 +610,96 @@ impl Lowering {
             format!("hiding {:?}", hide.target),
         );
         Ok(())
+    }
+
+    /// A hide by pattern, held to what it says of itself. What it hides is
+    /// settled over the root, by [`settle_matching`](Self::settle_matching).
+    pub(super) fn push_hide_matching(&mut self, matching: &HideMatching) -> Result<(), Error> {
+        let directory = sandbox_target(&matching.target)?;
+        let refused = |reason| {
+            Error::from(ConfigError::HideMatchingInvalid {
+                directory: matching.target.clone(),
+                reason,
+            })
+        };
+        if matching.names.is_empty() {
+            return Err(refused("no name is given".to_string()));
+        }
+        // A pattern is held to what a name is: no entry is named by an empty
+        // one, a `.` or `..`, or one with a slash or a NUL in it.
+        let ordinary = |name: &&String| path::is_ordinary_component(name.as_bytes());
+        if let Some(name) = matching.names.iter().find(|name| !ordinary(name)) {
+            return Err(refused(format!(
+                "{name:?} is no pattern of an entry's name, which is one name with no slash, \
+                 matched at any depth"
+            )));
+        }
+        self.matching.push(Matching {
+            before: self.ops.len(),
+            directory,
+            names: matching.names.clone(),
+        });
+        Ok(())
+    }
+
+    /// Puts a hide in place of each hide by pattern for every entry it matches,
+    /// as the ops before it leave the sandbox over `root`, and returns where the
+    /// ops then come to rest.
+    ///
+    /// `named` is how many mounts the caller named, which what is found adds to,
+    /// and `as_caller` whether the command has the caller's identity alone; see
+    /// [`Wanted::as_caller`].
+    pub(super) fn settle_matching(
+        &mut self,
+        root: &RootPlan,
+        named: usize,
+        as_caller: bool,
+    ) -> Result<Landings, Error> {
+        let mut landings = Landings::over(root);
+        let count = self.ops.len();
+        let lowered = std::mem::take(&mut self.ops).into_iter();
+        let mut lowered = lowered.zip(std::mem::take(&mut self.labels));
+        let mut matching = std::mem::take(&mut self.matching).into_iter().peekable();
+        let mut room = MAX_MOUNTS.saturating_sub(named);
+        for at in 0..=count {
+            while let Some(found) = matching.next_if(|matching| matching.before == at) {
+                let names: Vec<NamePattern<'_>> = found
+                    .names
+                    .iter()
+                    .map(|name| NamePattern::first(name.as_bytes()).0)
+                    .collect();
+                let wanted = Wanted {
+                    names: &names,
+                    most: room,
+                    as_caller,
+                };
+                let hidden = landings
+                    .matching(&self.ops, &found.directory, &wanted)
+                    .map_err(|unmatched| match unmatched {
+                        Unmatched::Unread { directory, reason } => {
+                            ConfigError::HideMatchingUnread {
+                                directory: sandbox_path(&directory),
+                                reason,
+                            }
+                        }
+                        Unmatched::TooMany => ConfigError::HideMatchingTooMany {
+                            directory: sandbox_path(&found.directory),
+                            max: MAX_MOUNTS,
+                        },
+                    })?;
+                room -= hidden.len();
+                for target in hidden {
+                    self.push_hide(&Hide::new(sandbox_path(&target)))?;
+                    let (op, earlier) = self.ops.split_last().expect("one was just pushed");
+                    landings.add(earlier, op);
+                }
+            }
+            if let Some((op, label)) = lowered.next() {
+                landings.add(&self.ops, &op);
+                self.push(op, label);
+            }
+        }
+        Ok(landings)
     }
 
     /// A path made read-only where it stands, its name held from the directory

@@ -172,7 +172,8 @@ socket or an address on the host. `--share-net` gives the command the host's net
 A sandbox can also run over the host's own tree. `--host-rootfs` roots it on the host's
 filesystem, read-only, with `/home`, `/root`, `/run`, `/var/run` and `/var/tmp` hidden. A
 working tree bound back in is where the command writes, `--hide` empties a path, and
-`--read-only` protects one inside the working tree:
+`--read-only` protects one inside the working tree. `--hide-matching DIR PATTERN` empties
+every entry beneath `DIR` of a name such as `'.env*'`, as the launch finds them:
 
 ```sh
 fcage --host-rootfs --bind ~/project ~/project --read-only ~/project/.git \

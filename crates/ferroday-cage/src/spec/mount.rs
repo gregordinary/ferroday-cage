@@ -368,6 +368,98 @@ impl Hide {
     }
 }
 
+/// Entries beneath a directory inside the sandbox left empty by name: each whose
+/// name matches a pattern is hidden as [`Hide`] hides a path.
+///
+/// Added with [`CageBuilder::hide_matching`], or as a `[[mount]]` table with
+/// `kind = "hide-matching"` in a profile. It is for the files a tree keeps its
+/// credentials in by convention, wherever in the tree they are: `.env*`,
+/// `.npmrc`, `.pypirc`, `.netrc`, `*.pem`.
+///
+/// # Which entries
+///
+/// [`CageBuilder::build`] reads the directory and every directory beneath it, as
+/// the mounts before this one in the sequence leave them, and puts a [`Hide`] in
+/// the sequence for each entry that matches. [`Cage::resolved_inputs`] lists them. An
+/// entry matches by its own name, at any depth, and whatever its kind:
+///
+/// - A directory that matches is hidden whole, and not read further.
+/// - A symbolic link that matches has what it leads to hidden, where that is in
+///   the sandbox. No other link is followed.
+///
+/// An entry made after the build is not hidden, so a file the command creates,
+/// or one that appears in the tree while it runs, is in its view whatever its
+/// name. Neither is the same content under a name that does not match, such as
+/// a hard link or a copy an editor left. Inside a directory bound into the
+/// sandbox, an entry the build hid that is gone when a launch looks for it fails
+/// that launch, as [`Hide`] says.
+///
+/// # Patterns
+///
+/// A pattern is matched against a whole name, one byte at a time, as `fnmatch(3)`
+/// does in the C locale: `*` is any run of bytes, `?` any one, `[a-z]` a set, and
+/// a `\` takes the next byte as itself. A `*` takes a leading dot. Case counts. A
+/// pattern that is empty, that holds a `/`, or that is `.` or `..` names no
+/// entry, and is refused with
+/// [`ConfigError::HideMatchingInvalid`](crate::ConfigError::HideMatchingInvalid),
+/// as an empty list of them is.
+///
+/// # What the build cannot read
+///
+/// A directory missing from the sandbox hides nothing. One the build cannot list
+/// or search, as this process, may hold a name that matches, so it is refused
+/// with [`ConfigError::HideMatchingUnread`](crate::ConfigError::HideMatchingUnread).
+/// The exception is one the command cannot search either: another user's, closed
+/// to this one, in a sandbox that maps only the caller's identity. A directory
+/// that is refused is left out by hiding it, ahead of this in the sequence.
+///
+/// The hides count among the mounts a sandbox takes, and more matches than it
+/// has room for are refused with
+/// [`ConfigError::HideMatchingTooMany`](crate::ConfigError::HideMatchingTooMany).
+///
+/// [`Cage::resolved_inputs`]: crate::spec::Cage::resolved_inputs
+/// [`CageBuilder::build`]: crate::spec::CageBuilder::build
+/// [`CageBuilder::hide_matching`]: crate::spec::CageBuilder::hide_matching
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(rename_all = "kebab-case", deny_unknown_fields)
+)]
+pub struct HideMatching {
+    pub(super) target: PathBuf,
+    pub(super) names: Vec<String>,
+}
+
+impl HideMatching {
+    /// Hides what is beneath `target`, an absolute path inside the sandbox, by
+    /// a name that matches any of `names`.
+    ///
+    /// [`CageBuilder::hide_matching`] is the ordinary way to add one.
+    ///
+    /// [`CageBuilder::hide_matching`]: crate::spec::CageBuilder::hide_matching
+    pub fn new(
+        target: impl AsRef<Path>,
+        names: impl IntoIterator<Item = impl Into<String>>,
+    ) -> HideMatching {
+        HideMatching {
+            target: target.as_ref().to_path_buf(),
+            names: names.into_iter().map(Into::into).collect(),
+        }
+    }
+
+    /// The directory inside the sandbox it hides entries beneath.
+    pub fn get_target(&self) -> &Path {
+        &self.target
+    }
+
+    /// The patterns of the names it hides.
+    pub fn get_names(&self) -> &[String] {
+        &self.names
+    }
+}
+
 /// A path inside the sandbox made read-only where it stands: the tree at the
 /// path is bound onto itself, read-only, with every mount beneath it, and its
 /// name is held. On a kernel that predates `mount_setattr` (before Linux 5.12)
@@ -485,13 +577,17 @@ pub enum Mount {
     ReadOnly(ReadOnly),
     /// An overlay mounted at a path.
     Overlay(OverlayMount),
+    /// The entries beneath a directory the command finds empty, by name.
+    HideMatching(HideMatching),
 }
 
 impl Mount {
     /// The path inside the sandbox the mount is established at.
     ///
     /// For a [`Symlink`](Self::Symlink) this is the link itself, not the path
-    /// it points at, as [`ResolvedMount::get_target`] reports it.
+    /// it points at, as [`ResolvedMount::get_target`] reports it. For a
+    /// [`HideMatching`](Self::HideMatching) it is the directory whose entries are
+    /// hidden, at which nothing is mounted.
     ///
     /// [`ResolvedMount::get_target`]: crate::ResolvedMount::get_target
     pub fn get_target(&self) -> &Path {
@@ -502,6 +598,7 @@ impl Mount {
             Mount::Hide(hide) => hide.get_target(),
             Mount::ReadOnly(read_only) => read_only.get_target(),
             Mount::Overlay(overlay) => overlay.get_target(),
+            Mount::HideMatching(matching) => matching.get_target(),
         }
     }
 }

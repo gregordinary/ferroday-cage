@@ -20,7 +20,9 @@ mod target;
 
 pub(crate) use host_root::{HOST_ROOT_HIDDEN, HOST_ROOT_REPLACED};
 pub(crate) use landing::Landings;
-pub use mount::{Bind, Hide, Mount, Overlay, OverlayMount, RawMount, ReadOnly, Symlink};
+pub use mount::{
+    Bind, Hide, HideMatching, Mount, Overlay, OverlayMount, RawMount, ReadOnly, Symlink,
+};
 pub use network::Network;
 #[cfg(feature = "serde")]
 pub use restricted::RestrictedProfile;

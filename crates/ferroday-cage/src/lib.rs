@@ -260,6 +260,7 @@ mod error;
 mod exec;
 mod failure;
 mod file_capability;
+mod glob;
 // The guide's Rust blocks, compiled as doctests of this crate. Every feature is
 // named because the guide documents the whole library, and the module is a
 // test-time one either way: `doctest` collects the blocks, `test` runs the
@@ -571,8 +572,8 @@ pub use running::{KillHandle, Pending, Running};
 #[cfg(feature = "serde")]
 pub use spec::RestrictedProfile;
 pub use spec::{
-    Bind, Cage, CageBuilder, Hide, Mount, Network, Overlay, OverlayMount, RawMount, ReadOnly,
-    Stdio, Symlink,
+    Bind, Cage, CageBuilder, Hide, HideMatching, Mount, Network, Overlay, OverlayMount, RawMount,
+    ReadOnly, Stdio, Symlink,
 };
 pub use status::{ExitStatus, ResourceUsage};
 pub use terminal::{Pty, Terminal};

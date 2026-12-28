@@ -655,6 +655,7 @@ file in.
 
 A sandbox takes at most 4,096 of the caller's mounts, hides, paths made
 read-only and links. The build refuses more with `ConfigError::TooManyMounts`.
+Each entry [hidden by name](#hiding-files-by-name) is one of them.
 The build and the launch place each against those before it, so their cost
 grows with the square of the count.
 
@@ -751,6 +752,70 @@ link of the caller's at the target. A bind or a link of the caller's at a
 directory above the target, such as `/etc`, counts too. That directory is the
 caller's own, or where the link sends it, and the target would otherwise be
 created there. A tmpfs there is the sandbox's own, and the file lands in it.
+
+### Hiding files by name
+
+[`hide_matching`](https://docs.rs/ferroday-cage/latest/ferroday_cage/struct.CageBuilder.html#method.hide_matching)
+hides every entry beneath a directory whose name matches a pattern. It is for a
+tree whose credentials are in files of a known name, wherever in it they are:
+
+```rust,no_run
+# fn main() -> ferroday_cage::Result<()> {
+let tree = "/home/user/project";
+let cage = ferroday_cage::Cage::builder()
+    .host_rootfs()
+    .bind(tree, tree)
+    .hide_matching(tree, [".env*", ".npmrc", ".pypirc", ".netrc", "*.pem"])
+    .current_dir(tree)
+    .command("/usr/bin/make")
+    .build()?;
+# let _ = cage;
+# Ok(())
+# }
+```
+
+On the command line it is `--hide-matching DIR PATTERN`, once for each pattern.
+Quote the pattern, or the shell expands it:
+
+```sh
+fcage --host-rootfs --bind "$PWD" "$PWD" --chdir "$PWD" \
+    --hide-matching "$PWD" '.env*' --hide-matching "$PWD" '*.pem' -- make
+```
+
+In a profile it is a mount of its own kind:
+
+```toml
+[[mount]]
+kind = "hide-matching"
+target = "/home/user/project"
+names = [".env*", ".npmrc", ".pypirc", ".netrc", "*.pem"]
+```
+
+A pattern is matched against one name, at any depth, as `fnmatch(3)` matches it.
+`*` is any run of characters, a leading dot included. `?` is any one byte, and
+`[a-z]` is a set. Case counts. An entry of any kind matches. A directory is
+hidden whole, and a symbolic link has what it leads to hidden.
+
+The build finds the entries, and each becomes a hide of its own.
+`Cage::resolved_inputs` lists them, as `fcage --print-resolved` does. What the
+patterns do not cover stays in view:
+
+- **A file made after the build.** One the command creates, or that appears in
+  the tree while it runs, is not hidden. A session's sandbox is built once, so
+  this holds for every command in it.
+- **The same content under another name.** A backup, a hard link, or a copy in a
+  repository's history does not match.
+
+A hidden file reads empty to every program. Git in the sandbox therefore reports
+one it tracks as modified, such as the `.env.example` that `.env*` matches, and
+`git commit -a` commits it empty. Name such a pattern more narrowly.
+
+A mount later in the sequence is not looked into, so the hides go after the
+binds. Where the build cannot list and search a directory, it cannot tell what
+is there to hide. It refuses with `ConfigError::HideMatchingUnread`, which names
+the directory. Hide that directory first, and it is not looked into. A directory another user has closed
+to the caller is passed over instead, since a command with the caller's identity
+alone cannot search it either.
 
 ### A read-only bind is a boundary
 

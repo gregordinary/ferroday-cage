@@ -2050,6 +2050,15 @@ pub ferroday_cage::ConfigError::EmbeddedNul::value: std::ffi::os_str::OsString
 #[non_exhaustive] pub ferroday_cage::ConfigError::EnvNameInvalid
 pub ferroday_cage::ConfigError::EnvNameInvalid::name: std::ffi::os_str::OsString
 pub ferroday_cage::ConfigError::ExecIntoRestriction
+#[non_exhaustive] pub ferroday_cage::ConfigError::HideMatchingInvalid
+pub ferroday_cage::ConfigError::HideMatchingInvalid::directory: std::path::PathBuf
+pub ferroday_cage::ConfigError::HideMatchingInvalid::reason: alloc::string::String
+#[non_exhaustive] pub ferroday_cage::ConfigError::HideMatchingTooMany
+pub ferroday_cage::ConfigError::HideMatchingTooMany::directory: std::path::PathBuf
+pub ferroday_cage::ConfigError::HideMatchingTooMany::max: usize
+#[non_exhaustive] pub ferroday_cage::ConfigError::HideMatchingUnread
+pub ferroday_cage::ConfigError::HideMatchingUnread::directory: std::path::PathBuf
+pub ferroday_cage::ConfigError::HideMatchingUnread::reason: &'static str
 #[non_exhaustive] pub ferroday_cage::ConfigError::HostNetworkLandlockUnenforceable
 pub ferroday_cage::ConfigError::HostNetworkLandlockUnenforceable::abi: core::option::Option<i32>
 #[non_exhaustive] pub ferroday_cage::ConfigError::HostnameInvalid
@@ -2442,6 +2451,7 @@ impl core::panic::unwind_safe::UnwindSafe for ferroday_cage::ListenRefusal
 #[non_exhaustive] pub enum ferroday_cage::Mount
 pub ferroday_cage::Mount::Bind(ferroday_cage::Bind)
 pub ferroday_cage::Mount::Hide(ferroday_cage::Hide)
+pub ferroday_cage::Mount::HideMatching(ferroday_cage::HideMatching)
 pub ferroday_cage::Mount::Overlay(ferroday_cage::OverlayMount)
 pub ferroday_cage::Mount::Raw(ferroday_cage::RawMount)
 pub ferroday_cage::Mount::ReadOnly(ferroday_cage::ReadOnly)
@@ -3089,6 +3099,7 @@ pub fn ferroday_cage::CageBuilder::get_stdout(&self) -> &ferroday_cage::Stdio
 pub fn ferroday_cage::CageBuilder::get_stop_with_caller(&self) -> core::option::Option<bool>
 pub fn ferroday_cage::CageBuilder::get_tmp_size(&self) -> core::option::Option<u64>
 pub fn ferroday_cage::CageBuilder::hide(self, impl core::convert::AsRef<std::path::Path>) -> Self
+pub fn ferroday_cage::CageBuilder::hide_matching(self, impl core::convert::AsRef<std::path::Path>, impl core::iter::traits::collect::IntoIterator<Item = impl core::convert::Into<alloc::string::String>>) -> Self
 pub fn ferroday_cage::CageBuilder::host_rootfs(self) -> Self
 pub fn ferroday_cage::CageBuilder::hostname(self, impl core::convert::AsRef<std::ffi::os_str::OsStr>) -> Self
 pub fn ferroday_cage::CageBuilder::id_mapper(self, impl ferroday_cage::IdMapper + 'static) -> Self
@@ -3373,6 +3384,18 @@ impl core::marker::Unpin for ferroday_cage::Hide
 impl core::marker::UnsafeUnpin for ferroday_cage::Hide
 impl core::panic::unwind_safe::RefUnwindSafe for ferroday_cage::Hide
 impl core::panic::unwind_safe::UnwindSafe for ferroday_cage::Hide
+#[non_exhaustive] pub struct ferroday_cage::HideMatching
+impl ferroday_cage::HideMatching
+pub fn ferroday_cage::HideMatching::get_names(&self) -> &[alloc::string::String]
+pub fn ferroday_cage::HideMatching::get_target(&self) -> &std::path::Path
+pub fn ferroday_cage::HideMatching::new(impl core::convert::AsRef<std::path::Path>, impl core::iter::traits::collect::IntoIterator<Item = impl core::convert::Into<alloc::string::String>>) -> ferroday_cage::HideMatching
+impl core::marker::Freeze for ferroday_cage::HideMatching
+impl core::marker::Send for ferroday_cage::HideMatching
+impl core::marker::Sync for ferroday_cage::HideMatching
+impl core::marker::Unpin for ferroday_cage::HideMatching
+impl core::marker::UnsafeUnpin for ferroday_cage::HideMatching
+impl core::panic::unwind_safe::RefUnwindSafe for ferroday_cage::HideMatching
+impl core::panic::unwind_safe::UnwindSafe for ferroday_cage::HideMatching
 pub struct ferroday_cage::IdRange
 pub ferroday_cage::IdRange::count: u32
 pub ferroday_cage::IdRange::inside: u32

@@ -196,6 +196,11 @@ profile. The `kind` selects which fields the entry carries:
   reads empty, and neither can be written. A `target` with nothing at it hides
   nothing, except inside a directory bound into the sandbox that held an entry
   there when the sandbox was built, where the launch fails instead.
+- `kind = "hide-matching"` hides each entry beneath `target` whose name matches
+  one of `names`, as `hide` hides a path. [Hiding files by
+  name](how-the-sandbox-is-built.md#hiding-files-by-name) sets out the patterns
+  and what they do not cover. A `RestrictedProfile` refuses it, since the build
+  reads the whole tree for it.
 - `kind = "read-only"` makes `target` read-only where it stands, mounts beneath
   it included from Linux 5.12, and holds its name: the directories above it, up
   to the nearest mount, cannot be renamed or removed. The `target` must exist.
@@ -569,7 +574,7 @@ with the result:
   directions for this purpose — `--share-net`/`--isolate-net`,
   `--share-pid`/`--pid-ns`, `--proc`/`--no-proc`, and so on.
 - `--bind`, `--ro-bind`, `--bind-noexec`, `--ro-bind-noexec`, `--raw-mount`,
-  `--symlink`, `--hide`, `--read-only`, `--reveal`, and `--setenv` extend the
+  `--symlink`, `--hide`, `--hide-matching`, `--read-only`, `--reveal`, and `--setenv` extend the
   profile's lists.
 - A command on the command line replaces the profile's `command` and
   `args` as a unit.

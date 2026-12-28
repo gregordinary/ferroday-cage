@@ -8,8 +8,8 @@ use std::path::PathBuf;
 
 use ferroday_cage::provision::Protected;
 use ferroday_cage::{
-    Bind, FsAccess, Hide, Mount, NetAccess, Network, Overlay, OverlayMount, PresentedIdentity,
-    ReadOnly, Resource, Symlink,
+    Bind, FsAccess, Hide, HideMatching, Mount, NetAccess, Network, Overlay, OverlayMount,
+    PresentedIdentity, ReadOnly, Resource, Symlink,
 };
 
 use super::seccomp::{parse_seccomp, parse_seccomp_errno, parse_seccomp_names, parse_seccomp_rule};
@@ -1650,6 +1650,29 @@ pub(super) const FLAGS: &[Flag] = &[
             options
                 .mounts
                 .push(Mount::Hide(Hide::new(PathBuf::from(value))));
+            Ok(())
+        }),
+        ..Flag::DEFAULTS
+    },
+    Flag {
+        long: "--hide-matching",
+        section: Section::Profiles,
+        placeholder: "DIR PATTERN",
+        help: &[
+            "Hide each entry beneath DIR inside the sandbox whose",
+            "name matches PATTERN, such as '.env*', as --hide",
+            "does. One made after the launch is not hidden",
+            "(repeatable)",
+        ],
+        needs: "a directory and a pattern",
+        take: Take::Two(|options, flag, directory, pattern| {
+            let pattern = pattern
+                .into_string()
+                .map_err(|pattern| format!("{flag}: {pattern:?} is not UTF-8"))?;
+            options.mounts.push(Mount::HideMatching(HideMatching::new(
+                PathBuf::from(directory),
+                [pattern],
+            )));
             Ok(())
         }),
         ..Flag::DEFAULTS

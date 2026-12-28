@@ -9,7 +9,9 @@ use std::time::Duration;
 
 use super::CageBuilder;
 use super::lowering::claims_resolv_conf;
-use super::mount::{Bind, Hide, Mount, Overlay, OverlayMount, RawMount, ReadOnly, Symlink};
+use super::mount::{
+    Bind, Hide, HideMatching, Mount, Overlay, OverlayMount, RawMount, ReadOnly, Symlink,
+};
 use super::network::Network;
 use super::stdio::Stdio;
 use crate::cgroup::CgroupLimit;
@@ -854,6 +856,38 @@ impl CageBuilder {
         self
     }
 
+    /// Hides every entry beneath `directory`, an absolute path inside the
+    /// sandbox, whose name matches one of `names`, each as [`hide`](Self::hide)
+    /// hides a path, in its place in the mount sequence.
+    ///
+    /// [`build`](Self::build) finds them, so an entry made later is not hidden.
+    /// See [`HideMatching`] for the patterns, and for what the build cannot read.
+    ///
+    /// ```no_run
+    /// # fn main() -> ferroday_cage::Result<()> {
+    /// let cage = ferroday_cage::Cage::builder()
+    ///     .host_rootfs()
+    ///     .bind("/home/user/project", "/home/user/project")
+    ///     .hide_matching(
+    ///         "/home/user/project",
+    ///         [".env*", ".npmrc", ".pypirc", ".netrc", "*.pem"],
+    ///     )
+    ///     .command("/bin/sh")
+    ///     .build()?;
+    /// # let _ = cage;
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub fn hide_matching(
+        mut self,
+        directory: impl AsRef<Path>,
+        names: impl IntoIterator<Item = impl Into<String>>,
+    ) -> Self {
+        self.mounts
+            .push(Mount::HideMatching(HideMatching::new(directory, names)));
+        self
+    }
+
     /// Makes `path`, an absolute path inside the sandbox, read-only where it
     /// stands, in its place in the mount sequence.
     ///
@@ -898,8 +932,9 @@ impl CageBuilder {
     /// names, and runs no program where [`Bind::noexec`] says so, a [`Mount::Raw`] is a [`raw_mount`](Self::raw_mount), a
     /// [`Mount::Symlink`] is a [`symlink`](Self::symlink), a [`Mount::Hide`] is
     /// a [`hide`](Self::hide), a [`Mount::ReadOnly`] is a
-    /// [`read_only`](Self::read_only), and a [`Mount::Overlay`] is an
-    /// [`overlay_at`](Self::overlay_at).
+    /// [`read_only`](Self::read_only), a [`Mount::Overlay`] is an
+    /// [`overlay_at`](Self::overlay_at), and a [`Mount::HideMatching`] is a
+    /// [`hide_matching`](Self::hide_matching).
     pub fn mount(mut self, mount: Mount) -> Self {
         self.mounts.push(mount);
         self
@@ -1503,7 +1538,8 @@ impl CageBuilder {
             | Mount::Symlink(_)
             | Mount::Hide(_)
             | Mount::ReadOnly(_)
-            | Mount::Overlay(_) => None,
+            | Mount::Overlay(_)
+            | Mount::HideMatching(_) => None,
         })
     }
 
@@ -1515,7 +1551,8 @@ impl CageBuilder {
             | Mount::Symlink(_)
             | Mount::Hide(_)
             | Mount::ReadOnly(_)
-            | Mount::Overlay(_) => None,
+            | Mount::Overlay(_)
+            | Mount::HideMatching(_) => None,
         })
     }
 

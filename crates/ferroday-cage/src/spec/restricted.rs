@@ -51,6 +51,9 @@ use crate::error::ConfigError;
 ///   confinement applies, and in a plain rootfs it stays on the host after the
 ///   sandbox exits: a link at `/etc/ld.so.preload`, pointing at a path a
 ///   confined command can write, reaches every later sandbox on that tree.
+/// - a hide by pattern (`kind = "hide-matching"`). It maps nothing in, but the
+///   build reads every directory of a tree of the consumer's for it, as many
+///   times as the profile asks. A hide of a path is admitted.
 /// - host networking (`network = "host"`).
 /// - an overlay root (`[overlay]`), and an overlay mounted at a path
 ///   (`kind = "overlay"`). Each upper, with a work directory beside it, is
@@ -477,6 +480,9 @@ fn restricted_mount_refusal(mount: &Mount) -> Option<&'static str> {
         // sandbox's own tree, restricted. Neither creates anything where a
         // path is missing.
         Mount::Hide(_) | Mount::ReadOnly(_) => None,
+        // It maps nothing in either, but has the build read a whole tree of the
+        // consumer's, as many times as the profile asks.
+        Mount::HideMatching(_) => Some("a hide by pattern"),
     }
 }
 
@@ -552,6 +558,10 @@ mod tests {
             "[[mount]]\nkind = \"symlink\"\ntarget = \"/var/tmp/x.so\"\n\
              path = \"/etc/ld.so.preload\"\n",
             "a symbolic link",
+        ),
+        (
+            "[[mount]]\nkind = \"hide-matching\"\ntarget = \"/usr\"\nnames = [\"*.pem\"]\n",
+            "a hide by pattern",
         ),
         ("network = \"host\"\n", "host networking"),
         (
