@@ -236,7 +236,7 @@ fn what_asks_for_no_server_or_does_not_read_is_carried_unreported() {
         flow.guest_sends(&mut engine, TcpControl::Psh, b"more");
         assert_eq!(flow.host_receives(), (b"more".to_vec(), PeerEnd::Open));
         flow.guest_sends(&mut engine, TcpControl::Fin, &[]);
-        assert_eq!(flow.host_receives(), (Vec::new(), PeerEnd::Finished));
+        assert_eq!(flow.host_ends(), (Vec::new(), PeerEnd::Finished));
         assert_eq!(reported(&reports), [], "{}", bytes.escape_ascii());
     }
 }

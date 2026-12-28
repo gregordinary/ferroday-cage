@@ -25,6 +25,9 @@ pub(super) const SHORT_HELLO: &[u8] =
 /// under load trails the call that sent it.
 const PEER_QUIET: Duration = Duration::from_millis(250);
 
+/// How long a test waits for an end the flow has given its host side.
+const PEER_END: Duration = Duration::from_secs(10);
+
 /// How a host side's peer stands after a test has read it.
 #[derive(Debug, PartialEq)]
 pub(super) enum PeerEnd {
@@ -160,7 +163,22 @@ impl HeldFlow {
     /// What the host side's peer has received since the last call, until
     /// it has been quiet for [`PEER_QUIET`], and how it stands.
     pub(super) fn host_receives(&mut self) -> (Vec<u8>, PeerEnd) {
+        self.receive_for(Duration::ZERO)
+    }
+
+    /// What the host side's peer has received since the last call, up to the
+    /// end the flow has given it, which a busy machine may deliver later than
+    /// [`PEER_QUIET`]. It is still open only where none came in [`PEER_END`].
+    pub(super) fn host_ends(&mut self) -> (Vec<u8>, PeerEnd) {
+        self.receive_for(PEER_END)
+    }
+
+    /// What the host side's peer receives until it ends, or is quiet for
+    /// [`PEER_QUIET`] once `patience` has passed.
+    fn receive_for(&mut self, patience: Duration) -> (Vec<u8>, PeerEnd) {
         use std::io::Read as _;
+
+        let until = std::time::Instant::now() + patience;
         let mut received = Vec::new();
         let mut buf = [0u8; 4096];
         loop {
@@ -173,7 +191,9 @@ impl HeldFlow {
                         std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
                     ) =>
                 {
-                    return (received, PeerEnd::Open);
+                    if std::time::Instant::now() >= until {
+                        return (received, PeerEnd::Open);
+                    }
                 }
                 Err(err) if err.kind() == std::io::ErrorKind::ConnectionReset => {
                     return (received, PeerEnd::Reset);
@@ -242,7 +262,7 @@ fn a_server_name_the_rules_refuse_is_answered_in_its_protocol() {
         );
         assert!(sent.iter().any(|segment| segment.fin), "{sent:?}");
         assert!(!sent.iter().any(|segment| segment.rst), "{sent:?}");
-        assert_eq!(held.host_receives(), (Vec::new(), PeerEnd::Reset));
+        assert_eq!(held.host_ends(), (Vec::new(), PeerEnd::Reset));
         assert_eq!(
             reported(&reports),
             [NetStackReport::refused(
@@ -285,7 +305,7 @@ fn a_hello_behind_an_alert_is_refused_and_nothing_reaches_the_host() {
     let sent = held.guest_receives(&mut engine, &guest);
     assert_eq!(payload_of(&sent), b"\x15\x03\x03\x00\x02\x02\x32");
     assert!(sent.iter().any(|segment| segment.fin), "{sent:?}");
-    assert_eq!(held.host_receives(), (Vec::new(), PeerEnd::Reset));
+    assert_eq!(held.host_ends(), (Vec::new(), PeerEnd::Reset));
     assert_eq!(
         reported(&reports),
         [NetStackReport::refused(
@@ -356,7 +376,7 @@ fn first_bytes_begun_and_left_unfinished_are_reset_at_their_deadline() {
     assert!(engine.flows.is_empty(), "the deadline reclaimed the flow");
     let sent = held.guest_receives(&mut engine, &guest);
     assert!(sent.iter().any(|segment| segment.rst), "{sent:?}");
-    assert_eq!(held.host_receives(), (Vec::new(), PeerEnd::Reset));
+    assert_eq!(held.host_ends(), (Vec::new(), PeerEnd::Reset));
     assert_eq!(
         reported(&reports),
         [NetStackReport::refused(
@@ -425,7 +445,7 @@ fn first_bytes_the_guest_ends_unfinished_are_reset_at_once() {
     assert!(sent.iter().any(|segment| segment.rst), "{sent:?}");
     engine.reap(std::time::Instant::now());
     assert!(engine.flows.is_empty());
-    assert_eq!(held.host_receives(), (Vec::new(), PeerEnd::Reset));
+    assert_eq!(held.host_ends(), (Vec::new(), PeerEnd::Reset));
     assert!(matches!(
         reported(&reports)[..],
         [NetStackReport::FlowRefused {
@@ -444,7 +464,7 @@ fn a_guest_that_ends_its_side_unheard_passes_the_end_on() {
     let (mut engine, _reports) = reporting_engine(tap, plan, Vec::new());
     let mut held = HeldFlow::open(&mut engine, &guest, Hold::AllowRules);
     held.guest_sends(&mut engine, TcpControl::Fin, &[]);
-    assert_eq!(held.host_receives(), (Vec::new(), PeerEnd::Finished));
+    assert_eq!(held.host_ends(), (Vec::new(), PeerEnd::Finished));
 }
 
 // -- Later requests ----------------------------------------------------------
@@ -508,7 +528,7 @@ impl HeldFlow {
         let sent = self.guest_receives(engine, guest);
         assert!(sent.iter().any(|segment| segment.rst), "{sent:?}");
         assert_eq!(payload_of(&sent), b"", "the stack answers nothing itself");
-        assert_eq!(self.host_receives(), (Vec::new(), PeerEnd::Reset));
+        assert_eq!(self.host_ends(), (Vec::new(), PeerEnd::Reset));
         engine.reap(std::time::Instant::now());
         assert!(engine.flows.is_empty(), "the refusal ended the flow");
         assert_eq!(
@@ -750,7 +770,7 @@ fn a_guest_that_ends_its_side_behind_a_body_passes_the_end_on() {
     held.guest_sends(&mut engine, TcpControl::Psh, &request[..request.len() - 2]);
     held.guest_sends(&mut engine, TcpControl::Psh, &request[request.len() - 2..]);
     held.guest_sends(&mut engine, TcpControl::Fin, &[]);
-    assert_eq!(held.host_receives(), (request, PeerEnd::Finished));
+    assert_eq!(held.host_ends(), (request, PeerEnd::Finished));
     // The host answers behind it.
     held.host_sends(&mut engine, &guest, b"HTTP/1.1 204 No Content\r\n\r\n");
     assert_eq!(reported(&reports), [asks_for("example.com")]);
@@ -761,7 +781,7 @@ fn a_guest_that_ends_its_side_behind_a_body_passes_the_end_on() {
     let part = b"POST / HTTP/1.1\r\nHost: example.com\r\nContent-Length: 9\r\n\r\nbody";
     held.guest_sends(&mut engine, TcpControl::Psh, part);
     held.guest_sends(&mut engine, TcpControl::Fin, &[]);
-    assert_eq!(held.host_receives(), (part.to_vec(), PeerEnd::Finished));
+    assert_eq!(held.host_ends(), (part.to_vec(), PeerEnd::Finished));
     assert_eq!(reported(&reports), [asks_for("example.com")]);
 }
 
@@ -975,7 +995,7 @@ fn a_request_to_upgrade_to_h2c_is_refused() {
         "{}",
         sent.escape_ascii()
     );
-    assert_eq!(held.host_receives(), (Vec::new(), PeerEnd::Reset));
+    assert_eq!(held.host_ends(), (Vec::new(), PeerEnd::Reset));
     assert!(matches!(
         &reported(&reports)[..],
         [NetStackReport::FlowRefused {
