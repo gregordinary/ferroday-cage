@@ -80,7 +80,7 @@ use super::requests::Requests;
 use super::sniff::Sniff;
 use super::tap::Tap;
 use super::tcp::{self, TcpFlow};
-use super::udp::UdpTables;
+use super::udp::{self, UdpTables};
 use super::{Listener, PumpExit};
 use crate::mechanism::frame::retry_on_intr;
 use asking::{Fate, GuestFlow, HeldFrame};
@@ -172,6 +172,11 @@ struct Engine {
     epoch: std::time::Instant,
     /// The reusable tap read buffer, one frame large.
     read_buf: Vec<u8>,
+    /// How many datagrams have been queued for the interface since the port
+    /// sockets were last drained. At most [`udp::PACKET_SLOTS`], which is what
+    /// one port socket holds: ingestion drains them before it queues another
+    /// ([`make_room`](Self::make_room)).
+    undrained: usize,
     /// Who each slot of the current iteration's poll set belongs to, in slot
     /// order.
     ///
@@ -250,6 +255,7 @@ impl Engine {
             plan,
             epoch: std::time::Instant::now(),
             read_buf: vec![0; frame],
+            undrained: 0,
             owners: Vec::new(),
             events: Vec::new(),
             accepting: Vec::new(),
@@ -429,6 +435,22 @@ impl Engine {
     fn settle_before_listening(&mut self) {
         if self.device.has_queued() {
             self.poll_interface();
+        }
+    }
+
+    /// Has the port sockets hold room for one more datagram, on any port:
+    /// where those queued since they were last drained could fill one, polls the
+    /// interface over them and drains it.
+    ///
+    /// A batch off the tap, or the frames an answer releases, can carry more
+    /// datagrams to one port than its socket holds, and the interface drops the
+    /// rest with nothing said. Draining within the batch keeps the sockets small,
+    /// where rings that held a whole batch would cost each port four times the
+    /// memory.
+    fn make_room(&mut self) {
+        if self.undrained >= udp::PACKET_SLOTS {
+            self.poll_interface();
+            self.service_datagrams(std::time::Instant::now());
         }
     }
 
@@ -814,18 +836,27 @@ impl Engine {
             progress |= flow.service(socket, &self.plan.policy, now);
             report_read(&mut self.reports, flow, pins);
         }
+        progress | self.service_datagrams(now)
+    }
+
+    /// Services every UDP flow once, and the nameserver, which takes every
+    /// datagram the port sockets hold. Returns whether anything moved.
+    fn service_datagrams(&mut self, now: std::time::Instant) -> bool {
         let mut deciding = Deciding {
             policy: &self.plan.policy,
             requests: self.requests.as_mut(),
             reports: &mut self.reports,
             now,
         };
-        progress |= self.udp.service(
+        let mut progress = self.udp.service(
             &mut self.sockets,
             &self.plan,
             self.nameserver.as_mut(),
             &mut deciding,
         );
+        if !self.device.has_queued() {
+            self.undrained = 0;
+        }
         if let Some(nameserver) = &mut self.nameserver {
             progress |= nameserver.service(&mut self.sockets, &mut deciding);
             // The answers go out through the port socket their queries came in

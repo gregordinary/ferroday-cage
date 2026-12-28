@@ -13,7 +13,7 @@ use super::super::nameserver::{Deciding, Nameserver};
 use super::super::policy::{Refused, Transport, host_target};
 use super::super::report::NetStackReport;
 use super::super::requests::{RequestId, RequestedDestination, Unasked};
-use super::super::sniff;
+use super::super::sniff::{self, Sniff};
 use super::super::{tcp, udp};
 use super::Engine;
 
@@ -200,8 +200,15 @@ impl Engine {
 
     /// Acts on one frame of the guest's, as [`consider`](Self::consider) has it.
     pub(super) fn ingest(&mut self, frame: &[u8]) {
-        match self.consider(sniff::classify(frame)) {
-            Fate::Passed => self.enqueue(frame),
+        let sniff = sniff::classify(frame);
+        if matches!(sniff, Sniff::Udp { .. }) {
+            self.make_room();
+        }
+        match self.consider(sniff) {
+            Fate::Passed => {
+                self.undrained += usize::from(matches!(sniff, Sniff::Udp { .. }));
+                self.enqueue(frame);
+            }
             Fate::Withheld => {}
             Fate::Held(request, flow) => self.hold_frame(request, flow, frame),
         }

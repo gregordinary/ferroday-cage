@@ -221,3 +221,50 @@ fn neighbor_discovery_answers_for_the_gateway_alone() {
         "the gateway did not answer for itself",
     );
 }
+
+/// Has the engine take one batch off the tap and act on it, as an iteration of
+/// the pump does.
+fn take_batch(engine: &mut Engine) {
+    engine
+        .ingest_tap()
+        .unwrap_or_else(|_| panic!("the tap failed"));
+    engine.poll_interface();
+    engine.service();
+}
+
+/// How many datagrams wait at `peer`, which have all arrived: what the engine
+/// sends over the loopback is queued there by the time the send returns.
+fn drain(peer: &UdpSocket) -> usize {
+    peer.set_nonblocking(true).expect("a non-blocking socket");
+    let mut buffer = [0u8; 512];
+    std::iter::from_fn(|| recv_retrying(peer, &mut buffer).ok()).count()
+}
+
+#[test]
+fn a_whole_batch_of_datagrams_to_one_port_is_carried() {
+    let (peer, port) = udp_peer();
+    let (tap, guest) = tap_pair();
+    let mut engine = engine(tap, mapping(port), Vec::new());
+    for _ in 0..READ_BATCH {
+        rustix::io::write(&guest, &datagram_from(40_000, to(GATEWAY, port)))
+            .expect("the pump's end takes the frame");
+    }
+    take_batch(&mut engine);
+    assert_eq!(drain(&peer), READ_BATCH);
+}
+
+#[test]
+fn a_whole_batch_of_queries_goes_upstream() {
+    let (upstream, port) = udp_peer();
+    let (tap, guest) = tap_pair();
+    let plan = NetStack::default().plan;
+    let (mut engine, _reports) = naming_engine(tap, plan, (Ipv4Addr::LOCALHOST, port).into());
+    for id in 0..READ_BATCH {
+        let id = u16::try_from(id).expect("a small count");
+        let query = dns::query(id, "example.com", 1);
+        rustix::io::write(&guest, &query_frame(5353 + id, &query))
+            .expect("the pump's end takes the frame");
+    }
+    take_batch(&mut engine);
+    assert_eq!(drain(&upstream), READ_BATCH);
+}

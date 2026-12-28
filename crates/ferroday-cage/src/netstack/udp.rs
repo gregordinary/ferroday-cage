@@ -98,9 +98,10 @@ const _: () = assert!(IDLE_TIMEOUT.as_millis() == 120_000);
 
 /// The metadata slots each port socket's receive and transmit rings hold:
 /// the datagrams that may be queued in one direction at once. The pump drains
-/// a ring fully on every service pass, so this need only absorb the burst that
-/// one poll cycle delivers, not a backlog.
-const PACKET_SLOTS: usize = 8;
+/// every ring on each service pass, and before it queues a datagram past this
+/// many for the interface (`Engine::make_room`), so a burst longer than a ring
+/// is not lost.
+pub(super) const PACKET_SLOTS: usize = 8;
 
 /// The largest single datagram the relay copies, which bounds the drain
 /// scratch buffer. A guest datagram never exceeds the interface MTU — IP

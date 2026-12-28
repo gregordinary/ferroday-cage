@@ -294,6 +294,9 @@ consumer upgrading can skip it.
   A `.git` that is no longer empty after a run is refused.
 - The `agent-tools` example no longer reports that it could not take in the
   command's `HEAD` from a repository that has no commit.
+- The network stack carries a burst of UDP datagrams to one port, and of DNS
+  queries, whole. It read up to 32 from the sandbox at a time and kept the first
+  eight for each port, so the rest of a burst was lost.
 
 ### Internal
 
