@@ -699,9 +699,12 @@ The pause belongs to the session. It stays when the client that asked for it
 leaves, and any client can end it. While the sandbox is paused:
 
 - A new `exec` is refused with `sandbox-paused`.
-- The `timeout` of a running exec continues to count. Its `SIGTERM` only takes
-  effect after the resume, but the kill, `kill-after` seconds later, doesn't
-  wait for it. The same happens when a connection ends.
+- The `timeout` of a running exec continues to count. When it runs out, the
+  `SIGTERM` reaches the paused command, and ends it if it doesn't handle the
+  signal. A command that does handle it can only react after the resume. The
+  kill, `kill-after` seconds later, doesn't wait for that. The same happens when
+  a connection ends, and a `signal` request reaches a paused command in the same
+  way.
 - Ending the session resumes the sandbox.
 - If the server is killed, the sandbox stays paused. Its init would normally end
   it, but that is paused too. Find the sandbox's `fcage-<unique>` cgroup below

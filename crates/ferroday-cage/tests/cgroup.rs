@@ -1030,6 +1030,43 @@ fn a_termination_waits_for_a_paused_sandbox_to_resume() {
     remove_once_empty(&own, Duration::from_secs(10));
 }
 
+/// A further command's supervisor is outside the sandbox's cgroup and runs on
+/// through a pause, so a signal reaches the command while it is paused.
+#[test]
+fn a_termination_ends_a_paused_further_command_at_once() {
+    if !common::require::userns() {
+        return;
+    }
+    let Some(parent) = delegated() else {
+        return;
+    };
+    let own = own_parent(parent, "pause-terminate-exec");
+    let mut sandbox = sh_in(&own, "exec sleep 60")
+        .stop_with_caller(true)
+        .build()
+        .expect("a valid sandbox configuration")
+        .spawn()
+        .expect("the sandbox launches");
+    let mut further = sandbox
+        .exec(
+            &Exec::new("/bin/sh")
+                .args(["-c", "exec sleep 60"])
+                .stop_with_caller(true),
+        )
+        .expect("the further command launches");
+    sandbox.pause().expect("the sandbox pauses");
+    further.terminate().expect("the request is sent");
+    let status = further
+        .wait_timeout(Duration::from_secs(10))
+        .expect("the wait completes")
+        .expect("the command ends without a resume");
+    assert_eq!(status.signal(), Some(15));
+    sandbox.kill().expect("the kill is delivered");
+    sandbox.wait().expect("the outcome is collected");
+    drop((further, sandbox));
+    remove_once_empty(&own, Duration::from_secs(10));
+}
+
 #[test]
 fn a_further_commands_handle_pauses_that_command_alone() {
     if !common::require::userns() {

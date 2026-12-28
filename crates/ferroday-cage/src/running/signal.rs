@@ -125,7 +125,10 @@ impl<'obs> Running<'obs> {
     /// goes through the supervisor waits for the resume:
     ///
     /// - A [`terminate`](Self::terminate) or a [`signal`](Self::signal) is
-    ///   delivered then.
+    ///   delivered then. A further command's supervisor runs outside the
+    ///   sandbox's cgroup, so one sent through that command's handle reaches it
+    ///   while it is paused: a signal the command does not handle, `SIGTERM` for
+    ///   one, ends it at once, and it acts on one it handles after the resume.
     /// - A caller that dies does not end a paused sandbox it asked to
     ///   [stop with it](crate::CageBuilder::stop_with_caller) until something
     ///   writes `0` to the cgroup's `cgroup.freeze`. The drop of the handles does

@@ -218,8 +218,12 @@ running.wait()?;
 
 The init is paused along with everything else, so some requests have to wait:
 
-- A [`terminate`] or a [`signal`] is delivered when the sandbox resumes. A
-  [`kill`] ends a paused sandbox at once.
+- A [`terminate`] or a [`signal`] for the sandbox's first command is delivered
+  when the sandbox resumes. A [`kill`] ends a paused sandbox at once.
+- A [further command](#further-commands) has a supervisor outside the sandbox,
+  which isn't paused. A signal reaches that command at once, and ends it if the
+  command doesn't handle the signal. If it does, the command reacts after the
+  resume.
 - Starting a further command fails with `Error::SandboxPaused`.
 
 Time still passes during a pause. Timeouts keep running, and a server can close
