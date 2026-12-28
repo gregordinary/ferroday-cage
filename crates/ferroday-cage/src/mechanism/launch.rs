@@ -590,13 +590,11 @@ fn unreleased(failure: Unreleased, report: &OwnedFd, labels: Labels<'_>) -> Erro
         // target, since nothing that creates one had been forked.
         Unreleased::EarlyRecord(_) | Unreleased::ChildLost => {
             match read_report(report, &mut Vec::new(), 0, None) {
-                Ok(Report::SetupFailed {
-                    step,
-                    errno,
-                    detail,
-                }) => setup_error(step, errno, detail, labels),
+                Ok(Report::SetupFailed(failure)) => failure.into_error(labels),
                 // Read without a deadline, the report never stalls.
-                Ok(Report::ExecSucceeded | Report::Held | Report::Stalled) => Error::SupervisorLost,
+                Ok(Report::ExecSucceeded | Report::Held | Report::Stalled(_)) => {
+                    Error::SupervisorLost
+                }
                 Err(err) => err,
             }
         }
@@ -750,14 +748,7 @@ pub(crate) fn spawn(
         // exited, and a supervisor above it exits as soon as it observes the
         // exit, so the launch stage is reapable and the supervisor's exit is
         // near.
-        (
-            Ok(Report::SetupFailed {
-                step,
-                errno,
-                detail,
-            }),
-            received,
-        ) => {
+        (Ok(Report::SetupFailed(failure)), received) => {
             match &received {
                 Ok(Publication::Received(pidfd, _)) => {
                     let _ = parent.stage.reap();
@@ -776,7 +767,7 @@ pub(crate) fn spawn(
                     let _ = parent.stage.reap();
                 }
             }
-            Err(setup_error(step, errno, detail, Labels::of(plan)))
+            Err(failure.into_error(Labels::of(plan)))
         }
         // The report pipe reached end-of-file, so every setup step succeeded,
         // but the supervisor is not in hand. Either the launch stage exited
@@ -791,10 +782,14 @@ pub(crate) fn spawn(
         }
         // A further command did not reach its exec within its bound: held up,
         // as a process of the sandbox that stops it does. The launch is torn
-        // down, the command with it where its pidfd is in hand.
-        (Ok(Report::Stalled), received) => {
+        // down, the command with it where its pidfd is in hand. Where a step
+        // had failed by then, that is why it did not.
+        (Ok(Report::Stalled(failure)), received) => {
             give_up(&parent.stage, &parent.host_sock, &received, plan, created);
-            Err(join_stalled())
+            Err(match failure {
+                Some(failure) => failure.into_error(Labels::of(plan)),
+                None => join_stalled(),
+            })
         }
         // An ungated launch holds no command at a gate, so a held record is a
         // broken protocol, as an unreadable report is. Unsupervisable; tear the
@@ -977,11 +972,7 @@ pub(crate) fn spawn_pending(
                 foreground.lent_to(publication.pid());
             }
             let failed = match read_report(&parent.report_read, created, plan.ops.len(), None) {
-                Ok(Report::SetupFailed {
-                    step,
-                    errno,
-                    detail,
-                }) => Some(setup_error(step, errno, detail, Labels::of(plan))),
+                Ok(Report::SetupFailed(failure)) => Some(failure.into_error(Labels::of(plan))),
                 _ => None,
             };
             match &received {
@@ -1016,19 +1007,15 @@ pub(crate) fn spawn_pending(
         Ok(Report::Held) => {}
         // With the proceed gate still shut no command has been released, so a
         // failure is a step before the gate, and the supervisor exits on it.
-        Ok(Report::SetupFailed {
-            step,
-            errno,
-            detail,
-        }) => {
+        Ok(Report::SetupFailed(failure)) => {
             let _ = parent.stage.reap();
             let _ = await_exit(pidfd.as_fd());
-            return Err(setup_error(step, errno, detail, Labels::of(plan)));
+            return Err(failure.into_error(Labels::of(plan)));
         }
         // Every process of the launch let go of the report without a word: the
         // command never reached its gate, and nothing says why. Read without a
         // deadline, the report never stalls.
-        Ok(Report::ExecSucceeded | Report::Stalled) => {
+        Ok(Report::ExecSucceeded | Report::Stalled(_)) => {
             abort_launch(&parent.stage, &pidfd);
             return Err(Error::SupervisorLost);
         }
@@ -1136,27 +1123,18 @@ impl PendingLaunch {
                     seccomp_reports: self.seccomp_reports,
                 })
             }
-            Ok(Report::SetupFailed {
-                step,
-                errno,
-                detail,
-            }) => {
+            Ok(Report::SetupFailed(failure)) => {
                 let _ = self.stage.reap();
                 let _ = await_exit(self.pidfd.as_fd());
-                Err(setup_error(
-                    step,
-                    errno,
-                    detail,
-                    Labels {
-                        // The cgroup is joined before the launch is held, so
-                        // no step after release names it.
-                        cgroup_parent: None,
-                        ..Labels::of(&self.plan)
-                    },
-                ))
+                Err(failure.into_error(Labels {
+                    // The cgroup is joined before the launch is held, so
+                    // no step after release names it.
+                    cgroup_parent: None,
+                    ..Labels::of(&self.plan)
+                }))
             }
             // Read without a deadline, the report never stalls.
-            Ok(Report::Held | Report::Stalled) => {
+            Ok(Report::Held | Report::Stalled(_)) => {
                 abort_launch(&self.stage, &self.pidfd);
                 Err(launch_channel_error(Errno::PROTO))
             }
@@ -1326,6 +1304,7 @@ mod tests {
     use rustix::pipe::{self, PipeFlags};
     use rustix::process::{Pid, PidfdFlags};
 
+    use super::super::protocol::SetupFailure;
     use super::*;
 
     /// A process of this test's own, as a launch holds its stage: `sleep 30`,
@@ -1521,7 +1500,24 @@ mod tests {
         let deadline = Instant::now().checked_add(Duration::from_millis(50));
         assert!(matches!(
             read_report(&read, &mut Vec::new(), 0, deadline),
-            Ok(Report::Stalled)
+            Ok(Report::Stalled(None))
+        ));
+    }
+
+    #[test]
+    fn a_failure_read_before_the_deadline_is_kept_where_the_report_does_not_end() {
+        // A process of the launch holds the pipe open past the failure's report.
+        let (read, held) = pipe::pipe_with(PipeFlags::CLOEXEC).expect("a pipe is made");
+        super::super::protocol::report(held.as_fd(), SetupStep::PlaceFile, Errno::IO, 1);
+        let deadline = Instant::now().checked_add(Duration::from_millis(50));
+        let failure = SetupFailure {
+            step: SetupStep::PlaceFile,
+            errno: Errno::IO.raw_os_error(),
+            detail: 1,
+        };
+        assert!(matches!(
+            read_report(&read, &mut Vec::new(), 0, deadline),
+            Ok(Report::Stalled(Some(read))) if read == failure
         ));
     }
 

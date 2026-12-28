@@ -9,6 +9,7 @@
 use rustix::io::Errno;
 
 use super::plan::LaunchPlan;
+use super::protocol::SetupFailure;
 use crate::error::{Error, SetupStep};
 use crate::host;
 
@@ -223,6 +224,14 @@ fn refused_only_by_a_security_module(step: SetupStep) -> bool {
             | SetupStep::PivotRoot
             | SetupStep::DetachOldRoot
     )
+}
+
+impl SetupFailure {
+    /// The error this failure of a launch is, `labels` naming what the step
+    /// was operating on; see [`setup_error`].
+    pub(super) fn into_error(self, labels: Labels<'_>) -> Error {
+        setup_error(self.step, self.errno, self.detail, labels)
+    }
 }
 
 pub(super) fn spawn_error(errno: Errno) -> Error {

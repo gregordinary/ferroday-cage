@@ -164,20 +164,25 @@ pub(super) enum Report {
     ExecSucceeded,
     /// A gated command is at its gate, with every setup step behind it.
     Held,
-    /// A stage reported a failed setup step and exited. `detail` is the
-    /// 1-based index of the step's subject within its own list, or zero; see
-    /// [`Labels`].
+    /// A stage reported a failed setup step and exited.
+    SetupFailed(SetupFailure),
+    /// The deadline the reader was given passed with the pipe not at its end: a
+    /// process of the launch holds a write end open without reporting or
+    /// exiting. A failure already read is carried, since it says why the launch
+    /// failed whatever holds the pipe.
+    Stalled(Option<SetupFailure>),
+}
+
+/// A failed setup step, as its record states it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct SetupFailure {
+    pub(super) step: SetupStep,
+    pub(super) errno: i32,
+    /// The 1-based index of the step's subject within its own list, or zero;
+    /// see [`Labels`].
     ///
     /// [`Labels`]: crate::mechanism::diagnose::Labels
-    SetupFailed {
-        step: SetupStep,
-        errno: i32,
-        detail: u32,
-    },
-    /// The deadline the reader was given passed with nothing settling the
-    /// report: a process of the launch holds a write end open without
-    /// reporting or exiting.
-    Stalled,
+    pub(super) detail: u32,
 }
 
 /// Reads the report pipe up to the next record that settles it, appending each
@@ -234,7 +239,7 @@ pub(super) fn read_report(
     loop {
         // Between records, end of input is the ending the protocol defines.
         if !ready()? {
-            return Ok(Report::Stalled);
+            return Ok(Report::Stalled(None));
         }
         let mut tag = [0u8; REPORT_TAG_LEN];
         match frame::read_full_or_short(fd, &mut tag).map_err(launch_channel_error)? {
@@ -261,18 +266,19 @@ pub(super) fn read_report(
                 let step = SetupStep::from_wire(wire).ok_or_else(broken)?;
                 let mut body = [0u8; REPORT_FAILURE_LEN - REPORT_TAG_LEN];
                 rest(&mut body)?;
+                let failure = SetupFailure {
+                    step,
+                    errno: word(&body[0..4]) as i32,
+                    detail: word(&body[4..8]),
+                };
                 if !ready()? {
-                    return Ok(Report::Stalled);
+                    return Ok(Report::Stalled(Some(failure)));
                 }
                 let mut beyond = [0u8; 1];
                 if frame::read_full_or_short(fd, &mut beyond).map_err(launch_channel_error)? != 0 {
                     return Err(broken());
                 }
-                return Ok(Report::SetupFailed {
-                    step,
-                    errno: word(&body[0..4]) as i32,
-                    detail: word(&body[4..8]),
-                });
+                return Ok(Report::SetupFailed(failure));
             }
         }
     }

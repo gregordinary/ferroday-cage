@@ -224,6 +224,9 @@ consumer upgrading can skip it.
   `nsswitch.conf` that is not UTF-8 no longer hides the caller's subordinate
   allocation. Such a file that cannot be read is reported as an allocation that is
   not known, `RangeMapBlocker::SubordinateAllocationUnknown`, rather than as none.
+- A further command whose setup fails while something in its sandbox holds the
+  launch open past its ten seconds is reported by the step that failed and its
+  error. It was reported as `ETIMEDOUT` at `SetupStep::JoinSandbox`.
 
 ### Internal
 
