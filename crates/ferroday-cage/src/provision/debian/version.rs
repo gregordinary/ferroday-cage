@@ -79,9 +79,13 @@ fn as_dpkg_reads(version: &str) -> &str {
 /// boundary is the last hyphen.
 fn split(version: &str) -> (u64, &str, &str) {
     // dpkg reads the field with `strtol`, which takes a sign, so `+2:1.0` is at
-    // epoch 2. It refuses a negative one, and one that is not a number.
+    // epoch 2 and `-0:1.0` at none. It refuses a negative one, and one that is
+    // not a number.
     let epoch = version.split_once(':').and_then(|(field, rest)| {
-        let digits = field.strip_prefix('+').unwrap_or(field);
+        let digits = field
+            .strip_prefix('+')
+            .or_else(|| field.strip_prefix('-').filter(|digits| is_zero(digits)))
+            .unwrap_or(field);
         crate::number::is_digits(digits).then_some((digits, rest))
     });
     let (epoch, rest) = match epoch {
@@ -96,6 +100,11 @@ fn split(version: &str) -> (u64, &str, &str) {
         Some(hyphen) => (epoch, &rest[..hyphen], &rest[hyphen + 1..]),
         None => (epoch, rest, ""),
     }
+}
+
+/// Whether `digits` spells zero, in however many of them.
+fn is_zero(digits: &str) -> bool {
+    !digits.is_empty() && digits.bytes().all(|digit| digit == b'0')
 }
 
 /// Compares one version field (upstream or revision) by dpkg's rule.
@@ -459,6 +468,7 @@ mod tests {
         // A signed one is the number it spells, as dpkg 1.22.6 ranks it.
         lt("1:9", "+2:1.0");
         eq("+2:1.0", "2:1.0");
+        eq("-0:1.0", "1.0");
     }
 
     #[test]

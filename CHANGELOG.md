@@ -259,6 +259,7 @@ consumer upgrading can skip it.
 - `RepositoryBuilder::name` refuses a name that begins with a `.`. `apt` ignores
   the hidden file it makes in `sources.list.d`, so the finished root had no updates
   from that repository.
+- A Debian version with the epoch `-0` compares as one with none, as `dpkg` has it.
 
 ### Internal
 
