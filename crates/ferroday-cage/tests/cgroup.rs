@@ -916,6 +916,86 @@ fn a_paused_sandbox_runs_nothing_until_it_is_resumed() {
     }
 }
 
+/// A process waiting on a filesystem that never answers cannot stop, so the
+/// pause gives up, and the sandbox it had half stopped runs on.
+#[test]
+fn a_pause_a_process_cannot_stop_for_is_undone() {
+    if !common::require::userns() {
+        return;
+    }
+    let Some(parent) = delegated() else {
+        return;
+    };
+    if let Err(err) = std::fs::File::options()
+        .read(true)
+        .write(true)
+        .open("/dev/fuse")
+    {
+        common::require::premise_unmet(format!("/dev/fuse does not open: {err}"));
+        return;
+    }
+    let own = own_parent(parent, "pause-timeout");
+    // A FUSE filesystem whose server is the process that looks it up, which
+    // therefore reads no request. Its wait for the answer ends only at a kill.
+    // The kernel takes the device from the user namespace that mounts alone,
+    // so it is opened in there.
+    let script = format!(
+        "unshare -rm sh -c 'exec 3<>/dev/fuse; \
+         mount -i -t fuse -o fd=3,rootmode=40000,user_id=0,group_id=0 none /tmp && exec stat /tmp' & \
+         {BUSY}"
+    );
+    let mut sandbox = sh_in(&own, &script)
+        .bind("/dev/fuse", "/dev/fuse")
+        .stop_with_caller(true)
+        .build()
+        .expect("a valid sandbox configuration")
+        .spawn()
+        .expect("the sandbox launches");
+    let mut waiting = None;
+    common::wait::until(
+        Duration::from_secs(10),
+        "no process waits on the filesystem",
+        || {
+            waiting = sole_sandbox_cgroup(&own)
+                .1
+                .into_iter()
+                .find(|&pid| common::process_state(pid) == Some('D'));
+            waiting.is_some()
+        },
+    );
+    let waiting = waiting.expect("the process that waits");
+    let (cgroup, _) = sole_sandbox_cgroup(&own);
+
+    let started = Instant::now();
+    match sandbox.pause() {
+        Err(Error::Pause { source, .. }) => {
+            assert_eq!(source.raw_os_error(), Some(libc::ETIMEDOUT));
+        }
+        other => panic!("the pause answered {other:?}"),
+    }
+    let took = started.elapsed();
+    assert!(took >= Duration::from_secs(5), "it gave up after {took:?}");
+    assert_running(&cgroup, true, "the pause was undone");
+    assert!(
+        exec_quietly(&sandbox, "exit 0").success(),
+        "the sandbox is not taken for a paused one"
+    );
+
+    // With that process gone, the same sandbox pauses.
+    rustix::process::kill_process(
+        rustix::process::Pid::from_raw(waiting.cast_signed()).expect("a process id"),
+        rustix::process::Signal::KILL,
+    )
+    .expect("the process is signaled");
+    assert_gone(&[waiting]);
+    sandbox.pause().expect("the sandbox pauses");
+    assert_running(&cgroup, false, "nothing holds the pause up");
+    sandbox.kill().expect("the kill is delivered");
+    sandbox.wait().expect("the outcome is collected");
+    drop(sandbox);
+    remove_once_empty(&own, Duration::from_secs(10));
+}
+
 #[test]
 fn a_termination_waits_for_a_paused_sandbox_to_resume() {
     if !common::require::userns() {
