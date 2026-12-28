@@ -583,7 +583,7 @@ jobs:
       - name: Generate the seccomp profiles
         # Podman's own default is the installed one, which its package keeps.
         run: |
-          curl -sSLf -o "$RUNNER_TEMP/default.json" "$MOBY_PROFILE"
+          curl -sSLf --retry 3 -o "$RUNNER_TEMP/default.json" "$MOBY_PROFILE"
           echo "${MOBY_PROFILE_SHA256}  $RUNNER_TEMP/default.json" | sha256sum --check --strict
           python3 tools/seccomp-profile.py "$RUNNER_TEMP/default.json" > "$RUNNER_TEMP/docker-seccomp.json"
           python3 tools/seccomp-profile.py /usr/share/containers/seccomp.json > "$RUNNER_TEMP/podman-seccomp.json"
@@ -646,8 +646,8 @@ jobs:
         run: cargo build --release --locked -p ferroday-cage-cli --target x86_64-unknown-linux-musl
       - name: Fetch Firecracker, its guest kernel and the guest's root
         run: |
-          curl -sSLf -o "$RUNNER_TEMP/firecracker.tgz" "$FIRECRACKER"
-          curl -sSLf -o "$RUNNER_TEMP/vmlinux" "$GUEST_KERNEL"
+          curl -sSLf --retry 3 -o "$RUNNER_TEMP/firecracker.tgz" "$FIRECRACKER"
+          curl -sSLf --retry 3 -o "$RUNNER_TEMP/vmlinux" "$GUEST_KERNEL"
           sha256sum --check --strict << EOF
           $FIRECRACKER_SHA256  $RUNNER_TEMP/firecracker.tgz
           $GUEST_KERNEL_SHA256  $RUNNER_TEMP/vmlinux
@@ -768,7 +768,7 @@ jobs:
         # replaced release asset fails the job rather than building the site.
         run: |
           archive="mdbook-v${MDBOOK_VERSION}-x86_64-unknown-linux-gnu.tar.gz"
-          curl -sSLf -o "$RUNNER_TEMP/$archive" \
+          curl -sSLf --retry 3 -o "$RUNNER_TEMP/$archive" \
             "https://github.com/rust-lang/mdBook/releases/download/v${MDBOOK_VERSION}/$archive"
           echo "${MDBOOK_SHA256}  $RUNNER_TEMP/$archive" | sha256sum --check --strict
           tar -xzf "$RUNNER_TEMP/$archive"

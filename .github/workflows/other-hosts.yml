@@ -43,7 +43,7 @@ jobs:
       - name: Install gVisor, under its defaults and under the guide's options
         run: |
           cd "$RUNNER_TEMP"
-          curl -sSLf --remote-name-all "$GVISOR/gvisor.tar.bz2" "$GVISOR/gvisor.tar.bz2.sha512"
+          curl -sSLf --retry 3 --remote-name-all "$GVISOR/gvisor.tar.bz2" "$GVISOR/gvisor.tar.bz2.sha512"
           sha512sum --check --strict gvisor.tar.bz2.sha512
           sudo mkdir /opt/gvisor
           sudo tar -xjf gvisor.tar.bz2 -C /opt/gvisor
@@ -53,7 +53,7 @@ jobs:
           sudo systemctl restart docker
       - name: Launch inside gVisor
         run: |
-          curl -sSLf -o "$RUNNER_TEMP/default.json" "$MOBY_PROFILE"
+          curl -sSLf --retry 3 -o "$RUNNER_TEMP/default.json" "$MOBY_PROFILE"
           echo "${MOBY_PROFILE_SHA256}  $RUNNER_TEMP/default.json" | sha256sum --check --strict
           python3 tools/seccomp-profile.py "$RUNNER_TEMP/default.json" > "$RUNNER_TEMP/seccomp.json"
           docker pull "$IMAGE"

@@ -80,7 +80,7 @@ runs:
         SHA256: b5b704018b63e0f151c17a057ac53b5111e1db545d1b9f72fee79f08a545931c
       run: |
         archive="cargo-fuzz-${VERSION}-x86_64-unknown-linux-musl.tar.gz"
-        curl -sSLf -o "$RUNNER_TEMP/$archive" \
+        curl -sSLf --retry 3 -o "$RUNNER_TEMP/$archive" \
           "https://github.com/rust-fuzz/cargo-fuzz/releases/download/${VERSION}/$archive"
         echo "${SHA256}  $RUNNER_TEMP/$archive" | sha256sum --check --strict
         mkdir -p "$RUNNER_TEMP/bin"
