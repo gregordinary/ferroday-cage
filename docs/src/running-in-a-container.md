@@ -12,6 +12,9 @@ fallback](restriction-fallback.md) needs none. `fcage --restrict` confines a
 command with Landlock and seccomp in a container started with no options at all.
 gVisor is the exception: it offers Landlock only [when told to](#gvisor).
 
+[Where it runs](host-requirements.md#where-it-runs) has a table of the places
+that sandboxes were tested in, and what each one needs.
+
 ## The seccomp profile
 
 A runtime's default seccomp profile allows creating namespaces and mounting only

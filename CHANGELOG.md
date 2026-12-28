@@ -179,12 +179,12 @@ consumer upgrading can skip it.
   machine's guest needs. CI checks Docker and Podman with
   `tools/check-container.sh` and a Firecracker microVM with
   `tools/check-microvm.sh`, and weekly gVisor, and Kubernetes with
-  `tools/check-kubernetes.py`.
+  `tools/check-kubernetes.py`. A table in "Host requirements" gives every place a
+  sandbox was tested in, with what works there and what has to be set.
 - **Breaking.** `host::seccomp_listener_blocker` replaces
   `host::seccomp_listener_available`, and answers why a process can hold no
   seccomp listener, as a `host::SeccompListenerBlocker`. The host report said that
   another filter held it on a kernel that offers none, as gVisor's is.
-
 - **Breaking.** Every sandbox and every restriction refuses vsock, where only a
   sandbox with a network namespace of its own did. Vsock reaches a virtual
   machine's host from any network, and under WSL2 a command in a restriction could

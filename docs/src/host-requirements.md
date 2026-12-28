@@ -69,6 +69,43 @@ common configurations disable it:
 | `kernel.apparmor_restrict_unprivileged_userns = 1` | Restricts user namespaces to programs an AppArmor profile exempts. Any other program still creates one, and is moved into a profile that refuses it every capability there, so the launch fails at its first step that uses one. The default on Ubuntu 23.10 and later. [An AppArmor profile for fcage](apparmor-profile.md) gives the profile `fcage` ships for it. |
 | Container seccomp profiles | Container runtimes commonly deny `unshare` with `EPERM` in their default seccomp profiles, so sandboxes nested inside such containers fail unless the profile permits it. [Running inside a container](running-in-a-container.md) gives the profile's additions. |
 
+## Where it runs
+
+Each row of this table was tested by launching sandboxes there. "Sandbox" is a
+full launch, with namespaces, seccomp and a cgroup namespace. "Network" is the
+[native network stack](userspace-networking.md#the-native-stack). "Restriction"
+is the [restriction fallback](restriction-fallback.md), which needs no
+namespaces.
+
+| Place | Sandbox | Network | Restriction | What you have to set | Last tested |
+| --- | --- | --- | --- | --- | --- |
+| Ubuntu 24.04, on x86_64 and aarch64 | Yes | Yes | Yes | [An AppArmor profile](apparmor-profile.md), or the sysctl it replaces | Every change |
+| [Docker](running-in-a-container.md#docker) | Yes | Yes | Yes | A seccomp profile, no AppArmor profile, and an unmasked procfs. The host's AppArmor sysctl at 0 | Every change |
+| [Podman, run by root](running-in-a-container.md#podman) | Yes | Yes | Yes | No AppArmor profile, and an unmasked procfs. The host's AppArmor sysctl at 0 | Every change |
+| [Podman, rootless](running-in-a-container.md#podman) | Yes | Yes | Yes | An unmasked procfs | Every change |
+| [A Firecracker microVM](#in-a-virtual-machine) | Yes | Yes | Yes | A kernel with the right options, and a root that isn't the initramfs | Every change |
+| [Kubernetes](running-in-a-container.md#kubernetes) | Yes | Yes | Yes | The pod settings in that section. The node's AppArmor sysctl at 0 | Every week |
+| [gVisor](running-in-a-container.md#gvisor) | Yes | No | Yes | Two options of its runtime, and a seccomp profile | Every week |
+| [Incus](running-in-a-container.md#incus) | Yes | Yes | Yes | `security.nesting=true` | Once, in December 2026, with Incus 6.0.0 |
+| [WSL2](#under-wsl2) | Yes | Yes | Yes | Nothing | Once, in December 2026, with WSL 3.0.5 |
+
+These points apply to the table:
+
+- **The AppArmor sysctl** is `kernel.apparmor_restrict_unprivileged_userns`. Only
+  Ubuntu 23.10 and later have it.
+- **In a container, the network stack also needs `/dev/net/tun`.** A container
+  doesn't have it by default, except under Incus. [The tun
+  device](running-in-a-container.md#the-tun-device) shows how to add it.
+- **The restriction needs none of these settings.** The one exception is gVisor,
+  which only offers Landlock with `--landlock=enabled`.
+- **You can keep the procfs masked** if the sandbox shares the PID namespace of
+  its container. [Sharing the PID
+  namespace](running-in-a-container.md#sharing-the-pid-namespace) says what that
+  costs you.
+
+If your host isn't in the table, run `fcage --host-report` on it. It checks what
+a launch needs, and gives a reason for each part that's missing.
+
 ## How a blocked host surfaces
 
 A launch on a host that denies user namespaces fails with
