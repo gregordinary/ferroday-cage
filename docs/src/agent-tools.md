@@ -1,24 +1,30 @@
 # Confining an agent's tool commands
 
-A coding agent works by running commands its model chooses: a test suite, a
-search, a build. An agent runtime runs each one in a sandbox. The command sees
-the host's programs and the project it works on, and writes only to the project.
-It reaches none of the user's credentials. Its network reaches one service the
-runtime chooses, and, where a build needs them, the package registries alone.
-The library ships such a sandbox as a worked example, `agent-tools`, and `fcage`
-loads the same sandbox from a profile.
+A coding agent works by running commands that its model chooses, such as a test
+suite, a search or a build. This chapter shows how an agent runtime can run each
+one in a sandbox, where:
+
+- The command sees the host's programs and the project it works on.
+- It can write only to the project.
+- It can't read the user's credentials.
+- Its network has only one service, which the runtime chooses. For builds, you
+  can add the package registries.
+
+The library comes with an example that does all this, `agent-tools`. `fcage` can
+run the same sandbox from a profile.
 
 ```sh
 agent-tools --worktree ~/project -- git status
 ```
 
-Each part of the sandbox is an ordinary builder call. This chapter takes them in
-turn, then the service, the registries, the limits, and the report the example
-prints at the end.
+The example uses ordinary builder calls. This chapter goes through them, and
+then through the service, the registries, the limits, and the report that the
+example prints at the end.
 
 ## The sandbox
 
-The example's builder calls, for a working tree at `/home/user/project`:
+These are the example's builder calls, for a working tree at
+`/home/user/project`:
 
 ```rust,no_run
 use ferroday_cage::{
@@ -56,230 +62,284 @@ let cage = Cage::builder()
 # }
 ```
 
-The limits come later in the chapter, since the example chooses where they
-apply at run time. A core-dump limit of 0 holds in every case, because a core
-dump lands in the working tree. The command's standard input is empty. If the example exits,
-the sandbox stops with it.
+The core-dump limit of 0 is there because a core dump would be written to the
+working tree. The other limits come [later](#the-limits). The command's standard
+input is empty. If the example exits, the sandbox stops too.
 
 ### The root
 
-[`host_rootfs`] roots the sandbox on the host's own tree, read-only, so the
-command finds every program and library the host has. The root hides `/home`,
-`/root`, `/run`, `/var/run` and `/var/tmp`, which hold the user's credentials and
-the host's live sockets. A home directory elsewhere stays in view, and
-`--empty-root` leaves it out. [The host's own
-root](how-the-sandbox-is-built.md#the-hosts-own-root) sets out what stays in
-view.
+[`host_rootfs`] uses the host's own files as the sandbox's root, read-only. The
+command can then find every program and library that the host has. `/home`,
+`/root`, `/run`, `/var/run` and `/var/tmp` are hidden, because they contain the
+user's credentials and the host's live sockets. A home directory anywhere else
+stays visible. [The host's own
+root](how-the-sandbox-is-built.md#the-hosts-own-root) lists what else does.
 
-`--empty-root` composes an [empty
-root](how-the-sandbox-is-built.md#an-empty-root) instead. It binds the host's
-`/usr` and `/etc` read-only. The top-level directories follow the host's: a
-directory is bound, and a link a merged `/usr` made is made again. The command
-then sees what the example names, and nothing else of the host. A program
-installed elsewhere, such as under `/opt`, is then missing, and `--expose` binds
-it back read-only.
+With `--empty-root`, the example starts from an [empty
+root](how-the-sandbox-is-built.md#an-empty-root) instead, and binds the host's
+`/usr` and `/etc` read-only. It also copies the host's top-level layout. If
+`/bin` or `/lib` is a link into `/usr` on the host, it's a link here too. If
+it's a real directory, it's bound read-only.
+
+The command sees nothing else of the host, so a home directory is left out
+wherever it is. Programs in other places, such as `/opt`, are missing too. Use
+`--expose` to add one back, read-only.
 
 ### The working tree
 
-The working tree is bound read-write at its own path, so a path in the command's
-output names the same file on the host. It is the one place the command writes,
-besides the sandbox's own `/tmp`. Its `.env` is hidden, since it conventionally
-holds the project's secrets. A hidden file reads empty and refuses a write, and
-a tree without one hides nothing. A tree with secrets in more files than that can
-have them [hidden by name](how-the-sandbox-is-built.md#hiding-files-by-name),
-wherever in it they are. Its git repository is the next section's.
+The working tree is bound read-write at its own path. A path in the command's
+output is therefore the same file on the host. Apart from the sandbox's own
+`/tmp` and `/dev/shm`, this is the only place the command can write.
 
-A path that [`read_only`] protects must exist, since a path left missing is one
-the command can create. `--hide` and `--read-only` add paths of the caller's,
-and a relative one is taken inside the working tree. `--expose` binds a host
-path read-only at its own path, such as a toolchain installed under the hidden
-home directory.
+The tree's `.env` is hidden, because projects usually keep their secrets there.
+A hidden file looks empty and can't be written. If there isn't one, nothing
+happens. If your tree has secrets in other files, use `--hide` for each one. The
+library and `fcage` can also [hide files by
+name](how-the-sandbox-is-built.md#hiding-files-by-name), wherever they are in
+the tree.
+
+Three flags change what the command sees:
+
+- `--hide` hides another path. A relative path is taken from the working tree.
+- `--read-only` protects another path from writes. A relative path is taken from
+  the working tree. The path must exist, because otherwise the command could
+  create it. This is also a rule of [`read_only`] itself.
+- `--expose` adds a host path read-only, at its own path. Use it for a toolchain
+  in the hidden home directory, for example.
 
 ### Git
 
-A working tree the command writes is input a host tool acts on later, and git
-acts on it unasked. Every git command reads the configuration of the
-repository it finds, and `git status` runs that configuration's
-`core.fsmonitor`. A command that wrote a gitdir the user's git reads could run
-code as the user the next time the user runs git.
+The files a command writes in your tree are later read by your own tools, and
+git is the riskiest one. Every git command reads the configuration of the
+repository it finds, and that configuration can run programs. For example,
+`git status` runs the program in `core.fsmonitor`. If a command could write to
+your `.git` directory, it could run code as you the next time you use git.
 
-Making the configuration and the hooks read-only does not close that. Git also
-reads a `commondir` file beside them, a submodule's `.git` file, and a rebase's
-list of commands to run. So in every mode the command writes no gitdir the
-user's git reads. `--git` chooses how git in the sandbox reaches the
-repository:
+Making the configuration and the hooks read-only isn't enough. Git also reads a
+`commondir` file next to them, the `.git` file of a submodule, and the list of
+commands in a rebase. So in every mode, the command can't write to any git
+directory that your own git reads. `--git` chooses how git in the sandbox gets
+to the repository:
 
-| Mode | What the command's git does | What reaches the repository |
+| Mode | What git can do in the sandbox | What comes back to your repository |
 | --- | --- | --- |
-| `private`, the default | Stages, commits, branches, stashes, rebases | Its commits, checked, and the checked-out branch where they fast-forward it |
-| `read-only` | Reads history and reports status, and fails to write | Nothing |
-| `isolated` | As `private`, in a checkout of `HEAD` in the session | Its commits, checked, and no branch moves |
+| `private`, the default | Stage, commit, branch, stash and rebase | Its commits, after a check. Your checked-out branch also moves, if they fast-forward it. |
+| `read-only` | Read the history and show the status. Writes fail. | Nothing |
+| `isolated` | The same as `private`, in a separate checkout of `HEAD` | Its commits, after a check. No branch moves. |
 
-**Private gitdirs.** Each gitdir the tree uses gets a private one in the
-session, bound at the gitdir's own path. That is the top level's, each
-submodule's, and a linked working tree's. A private gitdir starts from the
-repository's refs, `HEAD` and index. It borrows the repository's objects
-read-only through `objects/info/alternates`. The repository's own hooks are
-bound read-only in it, so the project's hooks run on the command's commits,
-inside the sandbox.
+#### Private git directories
 
-**Taking commits in.** After the command, an ordinary `git fetch` takes its
-branches, tags and `HEAD` into the repository, under `refs/agent/<session>/`.
-The side git fetches from, `git upload-pack`, runs in a sandbox of its own over
-the private gitdir. The fetch checks every object as it would from an untrusted
-server, so a commit whose tree holds a `.git` entry is refused.
+The example makes a private copy of each git directory that the tree uses, and
+mounts it at the original's path. The tree can have several: its own, and one
+for each submodule. If the tree is a linked working tree, its own is somewhere
+else on the host.
 
-That sandbox reads what the command wrote, and git quotes what it reads. So it
-has the command's own root, hidden paths and limits, and no network. Taking the
-commits in ends after 60 seconds whatever `--timeout` says, since a gitdir can
-hold a named pipe that git never finishes reading.
+A private one starts with your repository's refs, `HEAD` and index. It reads
+your repository's objects through `objects/info/alternates`, and can't write
+them. Your own hooks are mounted read-only in it, so they run when the command
+commits, inside the sandbox. Most of the configuration isn't copied. For
+example, the private one has no remotes, aliases or filters, so `git push` has
+nowhere to go.
 
-**The host's git.** The example runs git on the host as well, to read the
-repository and to move its branch. A repository's configuration names programs
-in more places than a list can keep up with, so that git reads none of it. It is
-given a configuration the example writes, holding how the repository keeps its
-objects and refs and who its reflog names. It runs no hook, no filter, no
-`core.fsmonitor` and no `core.alternateRefsCommand`, whoever set them.
+#### Taking commits in
 
-In private mode the branch the user has checked out then moves to the
-command's. It moves only as a fast-forward that adds no submodule and leaves
-`.gitmodules` as it was. Its index follows, and the working tree stays as the
-command left it. A branch the user moved on meanwhile is not a fast-forward, so
-the command's stays under `refs/agent/` for the user to merge. A ref the
-repository already has at the same commit leaves the namespace.
+After the command, the example runs an ordinary `git fetch`. It brings the
+command's branches, tags and `HEAD` into your repository, under
+`refs/agent/<session>/`. The fetch checks every object as if it came from a
+server you don't trust. It refuses a commit with a `.git` entry in its tree, for
+example.
 
-**Sessions.** A session holds the private gitdirs and an isolated checkout.
-Without `--session`, each run has a temporary one, removed once its commits are
-in. What the command staged and did not commit goes with it. `--session DIR`
-keeps one across commands, as a runtime does for one task's many commands. A
-session holds what commands wrote, so nobody runs git inside one. A temporary
-session whose commits could not be taken in is kept, and the example names it.
+`git upload-pack`, the part that git fetches from, has to read what the command
+wrote, and can repeat it in its messages. It therefore runs in a sandbox of its
+own, with the same root, hidden paths and limits as the command, and no network.
+Taking in all the commits is stopped after 60 seconds in total, whatever
+`--timeout` you set. A command could leave a named pipe in there, and git would
+wait on it forever.
 
-**Held paths.** The paths in the tree that git obeys are bound read-only:
+#### Git on the host
 
-- Each submodule's `.git` file, and the directory of each submodule not
-  checked out.
-- A linked working tree's `.git` file, and every other repository already in
-  the tree, a bare one under any name among them.
-- The files and the hooks directory the configuration names inside the tree.
-- Each file in the tree that the configuration names as a program for git to
-  run. Examples are `core.fsmonitor = tools/fsmonitor`, which `git status`
-  runs, and the script in a filter's `sh scripts/clean.sh`. One the tree lacks
-  is not held, and the command can make it there. Under `--overlay`, `--apply`
-  refuses it.
-- What a link among the hooks leads to there, such as a script a
-  `.git/hooks/pre-commit` link names.
-- The name `.git` at the top of a tree that is no repository's.
+The example also runs git on the host, to read your repository and to move your
+branch. That git ignores your repository's configuration, because there are too
+many places where it can set a program to run. The example writes a
+configuration of its own instead. That has only a few settings, such as how the
+repository stores its objects and refs, and whose name goes in the reflog. This
+git runs no hooks, no filters, no `core.fsmonitor` and no
+`core.alternateRefsCommand`, even ones you set yourself.
 
-A held path keeps its name: the directories above it in the tree are held in
-place, so the command can rename none of them, while it writes inside them as
-before. After the command, the example checks that each held path, and each
-directory above one, is still the entry it was. Where one is not, it takes
-nothing in and names the path.
+#### Moving your branch
 
-A tree that is no repository's gets none from the command. A `.git` the command
-made there would be one the user's git obeys, and one a later run would take for
-the user's own. The example holds the name with an empty directory, which it
-removes again, so `git init` at the top fails in the sandbox. Run it on the host
-first to give the command a repository. `--git isolated` refuses such a tree,
-which has no `HEAD` to check out, and every mode refuses a working tree that is
-a git directory itself.
+In private mode, the branch you have checked out moves to the command's branch
+of the same name, under these conditions:
 
-`--protected` prints them, with the gitdir mounts, and exits. A runtime's own
-editing tool runs outside the sandbox, so it refuses the same paths. A
-submodule that keeps its gitdir inside the tree, where a command could have
-written it, is refused until `git submodule absorbgitdirs` moves it out. So is
-a repository using an extension a private gitdir cannot stand in for, such as a
-partial clone's, which runs with `--git read-only` instead.
+- It's a fast-forward. If you moved the branch yourself in the meantime, it no
+  longer is.
+- It adds no submodule.
+- It doesn't change `.gitmodules`.
+- The index can follow. If you have staged a change that conflicts, it can't.
+- You didn't use `--overlay`.
 
-**Reported.** A repository the command creates beneath the top of the tree is
-past what a mount can hold, and git honors one. Added with `git add -A`, it
-becomes a submodule, and `git status` then runs its `core.fsmonitor`. It needs no
-`.git` either. Git takes any directory holding `HEAD`, `objects` and `refs` for a
-repository, and obeys the `config` beside them when run there.
+The working tree stays as the command left it. If a condition isn't met, your
+branch doesn't move. The command's branch stays under `refs/agent/`, for you to
+merge. The branches of submodules follow the same rules. A ref that your
+repository already has at the same commit is removed from there.
 
-The example reports each one after the command, whatever its name, unless
-`--no-repository-report` is given.
+#### Sessions
+
+A session is the directory for the private git directories and the isolated
+checkout. By default, each run gets a temporary one. It's removed once the
+commits are in your repository. **Everything that isn't on a branch, a tag or
+`HEAD` is lost with it.** That includes staged changes, stashes and, with
+`--git isolated`, every edited file. If the commits can't be taken in, the
+example keeps the session and tells you where it is.
+
+Use `--session DIR` to keep one session for several commands. A runtime does
+this for the commands of one task. The directory must be outside the working
+tree. A session belongs to one tree and one `--git` mode. Don't run git inside a
+session, because commands wrote its contents.
+
+#### Protected git paths
+
+Git also obeys some files in the tree itself. The example mounts these
+read-only:
+
+- The `.git` file of each submodule, and the directory of each submodule that
+  isn't checked out
+- The `.git` file of a linked working tree
+- Any other repository that is already in the tree, including a bare one under
+  any name
+- The files that the configuration includes and the hooks directory that it
+  sets, if they're in the tree. The example creates them if they're missing.
+- Each file in the tree that the configuration tells git to run, such as
+  `core.fsmonitor = tools/fsmonitor`, or the script in a filter's
+  `sh scripts/clean.sh`
+- The file in the tree that a hook links to, such as a script behind a
+  `.git/hooks/pre-commit` link
+- The name `.git` at the top of a tree that isn't a repository
+
+If the configuration tells git to run a file that doesn't exist, the example
+can't protect it, and the command can create it. With `--overlay`, `--apply`
+refuses that file.
+
+The command also can't rename any directory above a protected path, but it can
+still write in those directories. After the command, the example checks that
+each of these paths, and each directory above them, is still the same one. If
+one isn't, it takes nothing in and names the path.
+
+`--protected` prints this list and the mounts of the git directories, and exits.
+If your runtime has an editing tool, it runs outside the sandbox. Make it refuse
+the same paths.
+
+#### Trees that need something else
+
+- **The tree isn't a repository.** The command can't make it one. Your own git
+  would obey a `.git` made there, and a later run would treat it as yours. The
+  example puts an empty directory in its place and removes it afterwards, so
+  `git init` at the top fails in the sandbox. If the command needs a repository,
+  run `git init` on the host first and make a first commit. `--git isolated`
+  refuses such a tree, because it has no `HEAD` to check out.
+- **The tree is a git directory itself.** Every mode refuses it.
+- **The tree is a directory inside a repository.** Every mode refuses it. Use
+  the top of the repository. This can happen if you leave out `--worktree`,
+  because the default is the current directory.
+- **A submodule keeps its git directory in the tree.** A command could have
+  written that directory, so the example refuses the tree. Run
+  `git submodule absorbgitdirs` to move it out.
+- **The repository uses an extension that a private copy can't support**, such
+  as a partial clone. Use `--git read-only`.
+
+#### New repositories in the tree
+
+The command can still create a repository deeper in the tree, and no mount can
+prevent that. If you add one with `git add -A`, it becomes a submodule, and
+`git status` then runs its `core.fsmonitor`. It doesn't even need the name
+`.git`. Git treats any directory with `HEAD`, `objects` and `refs` as a
+repository, and obeys the `config` next to them if you run git there.
+
+After the command, the example reports each new repository, whatever its name
+is. `--no-repository-report` turns this off. With `--overlay`, there's no
+report, but `--apply` refuses a new repository.
 
 ### The identity
 
-[`present_as`] with `PresentedIdentity::Own` runs the command as the caller's own
-uid and gid. Files the caller owns read as the command's, and `id` finds the
-caller's account in the host's `/etc/passwd`. A program that refuses to run as
-root, or behaves differently as root, sees an ordinary user. The command holds no
-capability, runs with no-new-privileges, and cannot become root inside.
-[Presenting the caller as another
-identity](identity-maps.md#presenting-the-caller-as-another-identity) gives the
-detail.
+[`present_as`] with `PresentedIdentity::Own` runs the command with your own uid
+and gid. Your files belong to it, and `id` finds your account in the host's
+`/etc/passwd`. Some programs refuse to run as root, or behave differently, and
+these see an ordinary user. The command has no capabilities, runs with
+no-new-privileges, and can't become root in the sandbox. [Presenting the caller
+as another identity](identity-maps.md#presenting-the-caller-as-another-identity)
+has the details.
 
-A command that is not root inside gets no `HOME` from the base environment, and
-the caller's own home directory is hidden. The example sets `HOME` to `/tmp`,
-which is empty at each launch and is discarded with the sandbox. A tool that
-keeps a cache in the home directory then has a writable one. A tool that reads
-its configuration there finds none, and the caller passes what it needs with
-`--env`.
+A command that isn't root in the sandbox gets no default `HOME`, and your own
+home directory is hidden. The example therefore sets `HOME` to `/tmp`, which is
+empty at each launch and is thrown away afterwards. Tools that keep a cache in
+the home directory can write one there. Tools that look for their configuration
+there find none, so pass what they need with `--env`.
 
 ### The restrictions
 
-[`SeccompRules::curated`] denies the syscalls a tool command has no use for:
-mounting, creating or entering a namespace, loading a kernel module, and tracing
-among them. A tool that builds a sandbox of its own, such as a browser under
-test, needs some of them. The [seccomp
-section](hardening.md#seccomp-syscall-filters) lists the roster.
+[`SeccompRules::curated`] refuses system calls that a tool command doesn't need.
+These include mounting, creating or entering a namespace, loading a kernel
+module and tracing. A tool that builds its own sandbox needs some of them, such
+as a browser that you test with. [Seccomp syscall
+filters](hardening.md#seccomp-syscall-filters) has the full list.
 
-The paths hidden and made read-only in the working tree also put the command under
-[the mount filter](how-the-sandbox-is-built.md#the-mount-filter), whatever is
-relaxed. It can be given namespaces of its own, but no mount namespace, so a
-browser's sandbox works and a `bwrap` one does not. Its refusals are not among
-those [reported](#a-refusal-and-a-rerun-past-it).
+The hidden and read-only paths in the working tree also turn on [the mount
+filter](how-the-sandbox-is-built.md#the-mount-filter), and `--relax` doesn't
+affect that one. You can let the command create other namespaces, but never a
+mount namespace. A browser's sandbox then works, and one from `bwrap` doesn't.
+The mount filter's refusals aren't [reported](#a-refusal-and-a-rerun-past-it).
 
-A read-only mount refuses a write, and does not refuse a connection to a socket.
-A hidden path covers only the places it names. So a pathname socket anywhere else
-in view, such as one in the working tree, accepts the command's connection.
-[`landlock_resolve_unix`] refuses those connections, except to a socket the
-command or a process it started created. It needs Landlock ABI 9, and a kernel
-below it refuses the build that asks for it. The example therefore asks for it
-where [`host::landlock_enforces_fs`] reports that the kernel enforces
-`FsAccess::RESOLVE_UNIX`, and says on standard error where it cannot.
+A read-only mount doesn't stop the command from connecting to a unix socket. A
+socket anywhere the command can see, such as one in the working tree, would
+accept its connection. [`landlock_resolve_unix`] refuses these connections. It
+still allows a socket that the command or its own processes created.
 
-The sandbox's own PID and network namespaces keep its signals and its abstract
-sockets from the host's processes. No [Landlock
-scope](hardening.md#landlock-scopes) is needed for either.
+This needs Landlock ABI 9, and the build fails on an older kernel. The example
+therefore asks [`host::landlock_enforces_fs`] if the kernel enforces
+`FsAccess::RESOLVE_UNIX`. If it doesn't, the example turns the restriction off
+and says so on standard error.
+
+You don't need a [Landlock scope](hardening.md#landlock-scopes) for signals or
+abstract sockets. The sandbox has PID and network namespaces of its own, so the
+command can't use either on the host's processes.
 
 ### A refusal, and a rerun past it
 
-A command the roster stops sees an errno, and its output may not say why. With
-[`seccomp_reports`], the filter's refusals reach the runtime instead: each names
-the syscall, the program that made it, and the errno it got. The example prints
-each one with the relaxation that would admit it:
+When the filter refuses a system call, the command only gets an error number,
+and its output often doesn't say why. With [`seccomp_reports`], your runtime
+gets the refusals too. Each one has the system call, the program that made it,
+and the error it got. The example prints them, with the flag that would allow
+each one:
 
 ```text
 unshare: unshare failed: Operation not permitted
 agent-tools: the seccomp filter denied unshare to thread 3159327 (unshare): EPERM (--relax unshare allows it)
 ```
 
-That is what a runtime offers its user when a command fails: rerun it in a
-wider sandbox, past exactly what stopped it. `--relax SYSCALL` takes that
-syscall's entries out of the roster with [`SeccompRules::relax`], and leaves the
-rest in force:
+A runtime can then offer its user a choice: run the command again, with only
+that call allowed. `--relax SYSCALL` does this with [`SeccompRules::relax`]. It
+removes the entries for that call and keeps all the others:
 
 ```sh
 agent-tools --worktree ~/project --relax unshare -- sh -c 'unshare --user true'
 ```
 
-A call the roster answers `ENOSYS`, as it answers `clone3` so that the C library
-falls back to `clone`, is not a refusal and is not reported. Landlock's
-refusals are not reported either: the kernel records them only where an
-unprivileged process cannot read them, and the command sees `EACCES`. [Reporting
-the filter's refusals](hardening.md#reporting-the-filters-refusals) sets out
-what reports cost and what they require.
+Two other kinds of refusal aren't reported:
+
+- **Calls that the filter answers with `ENOSYS`.** For example, `clone3` gets
+  this so that the C library uses `clone` instead.
+- **Landlock's refusals.** The command sees `EACCES`, and nothing else tells you
+  about it.
+
+[Reporting the filter's refusals](hardening.md#reporting-the-filters-refusals)
+covers what reports cost and what they need.
 
 ## Reviewing what the command wrote
 
-By default the command writes straight into the working tree. With `--overlay
-DIR`, the tree is overlaid instead, through [`overlay_at`]. The command's
-writes land in `DIR` and the tree is left as it was. After the command, the
-example prints what changed, and what an apply would refuse:
+By default, the command writes directly to the working tree. With
+`--overlay DIR`, it writes to `DIR` instead, through [`overlay_at`], and your
+tree doesn't change. After the command, the example prints what changed, and
+what it would refuse to apply:
 
 ```text
 agent-tools: the command's changes to the working tree, in /home/user/.cache/agent/1:
@@ -289,47 +349,58 @@ agent-tools: the command's changes to the working tree, in /home/user/.cache/age
 agent-tools: --apply would refuse ".envrc": it touches the name ".envrc" at any depth
 ```
 
-`DIR` persists, so further commands with the same `--overlay` add to the same
-changes. `--apply` writes them into the tree and discards them. `--skip PATH`
-leaves a path out of the apply, from the tree's top or as an absolute path
-inside it. One that leaves out no change refuses the apply, since what it was
-meant to leave out would otherwise be written. `--discard` throws the changes
-away. Both work with no command:
+`DIR` stays there afterwards. More commands with the same `--overlay` add to the
+same changes. When you're ready, use one of these, with or without a command:
+
+- `--apply` writes the changes to your tree and deletes `DIR`. Add `--skip PATH`
+  to leave out a path. **Its changes are deleted too**, so copy them first if
+  you need them. The path starts at the top of the tree, or is an absolute path
+  inside it. If it has no changes, nothing is applied, because you probably
+  meant another one.
+- `--discard` throws the changes away.
 
 ```sh
 agent-tools --worktree ~/project --overlay ~/.cache/agent/1 -- make fmt
 agent-tools --worktree ~/project --overlay ~/.cache/agent/1 --apply --skip .envrc
 ```
 
-An apply protects the library's [default paths](provisioning.md#protected-paths),
-and the held paths git obeys as well. A directory the command composed into a
-repository, under any name, is refused with them. It refuses a path the tree
-changed after the first command's overlay was made, and a symbolic link the
-command made that leads out of the tree. A refused apply writes nothing and
-exits 1. The command's commits still come back under `refs/agent/`, and the
-branch does not move. Until an apply, the tree on the host is the one before the
-command. A branch moved to the command's commits would show it as undoing them.
+With a command, `--apply` writes the changes as soon as the command has ended,
+so you can't review them first. You can't use `--overlay` with `--git isolated`.
+
+`--apply` refuses these, and [a few
+others](provisioning.md#applying-a-change-set):
+
+- The library's [default protected paths](provisioning.md#protected-paths)
+- The [paths that git obeys](#protected-git-paths)
+- A directory that the command made into a repository, under any name
+- A path that has changed in your tree since the first command with this overlay
+- A symbolic link that the command made and that leads out of the tree
+
+If it refuses anything, it writes nothing and exits with 1.
+
+With `--overlay`, the command's commits still come back under `refs/agent/`, but
+your branch never moves. Your tree doesn't have the changes until you apply
+them. If the branch had moved, git would show them as undone.
 
 ## One sandbox for a session
 
-The example runs each command in a sandbox of its own. That keeps what a command
-writes in the project, and nothing it starts. Some runtimes need a process to
-outlive the command that started it, such as a server the next command tests
-against. Such a runtime keeps one sandbox for the session.
+The example runs each command in a sandbox of its own. Files that a command
+writes in the project stay, and the processes it starts don't. Some runtimes
+need a process to continue after its command ends, such as a server that the
+next command tests. They can keep one sandbox for the whole session.
 
-It starts the sandbox with no command of its own. Each command then runs in it as a further command,
-confined as a first command is. [Further
-commands](process-model.md#further-commands) sets out what such commands share
-and what each keeps to itself. The `session-sandbox` example runs one. A
-runtime that drives `fcage` keeps one through [a session over a
-socket](#a-session-over-a-socket).
+To do this, start the sandbox without a command, and run each command in it as a
+further command. These are confined just like a first command. [Further
+commands](process-model.md#further-commands) describes what they share and what
+each has to itself, and the `session-sandbox` example runs one. If your runtime
+uses `fcage`, see [a session over a socket](#a-session-over-a-socket).
 
 ## The service
 
-The sandbox's network namespace has a loopback of its own, which reaches nothing
+The sandbox's network has only its own loopback, with no connection to anything
 outside. The runtime gives the command one way out: a TCP port on that loopback,
-which the runtime serves itself. [`Pending::listen`] makes the listener in the
-sandbox's namespace before the command starts, and hands it to the caller:
+which the runtime itself serves. [`Pending::listen`] opens the port in the
+sandbox before the command starts, and returns the listener to you:
 
 ```rust,no_run
 use std::net::{Ipv4Addr, SocketAddr};
@@ -345,29 +416,31 @@ let mut running = pending.proceed()?;
 # }
 ```
 
-The example answers each connection with a stand-in service, which replies to an
-HTTP request with a line naming it. A runtime puts its own service there, such
-as a proxy that admits the registries a build needs. What that service carries,
-and where, is the runtime's policy, and the command's network reaches nothing
-else. `--port` moves the port.
+The example puts a placeholder service here. It answers each HTTP request with a
+line that says what it is. In your runtime, use your own service, such as a
+proxy that allows the registries that a build needs. The command's network has
+nothing else, so your service decides everything it can connect to. `--port`
+changes the port.
 
-The service runs in the caller's process. What it holds for the command, a
-thread, a buffer, and the time each connection takes, is bounded by none of the
-command's limits. The example answers at most 16 connections at once, and gives
-each 10 seconds in all for its request. A connection past that waits in the
-listener's backlog. A runtime's own service needs bounds of the same kind.
+The service runs in your own process, so the command's limits don't apply to it.
+Each connection can cost you a thread, a buffer and time. The example answers at
+most 16 connections at once, and allows each one 10 seconds for its request.
+More connections wait in the listener's backlog. Give your own service limits
+like these.
 
-Nothing of the caller's runs inside the sandbox, so the command is the sandbox's
-only program, and a request to stop reaches it directly.
+None of your code runs in the sandbox. The command is the only program there, so
+a request to stop goes straight to it.
 
 ### Waiting
 
-The example waits on two descriptors in one `poll`. The handle's [readiness
-descriptor](embedding.md#waiting-without-a-thread) is readable while
-[`Running::try_wait`] has work, and the listener is readable once the command
-connects. The timeout is the next deadline of an [`Escalation`]. Once
-`--timeout` runs out, the escalation asks the command to stop, and kills it 5
-seconds later:
+The example waits for two descriptors in one `poll`:
+
+- The handle's [readiness descriptor](embedding.md#waiting-without-a-thread),
+  which is readable when [`Running::try_wait`] has something to do.
+- The listener, which is readable when the command connects.
+
+An [`Escalation`] sets the time limit for the poll. When `--timeout` runs out,
+it asks the command to stop, and kills it 5 seconds later:
 
 ```rust,no_run
 # use std::net::TcpListener;
@@ -409,23 +482,24 @@ let status = loop {
 # }
 ```
 
-An event loop registers the same two descriptors. A listener keeps the
-sandbox's network namespace in being, so the example drops it once the wait
+If you have an event loop, register the same two descriptors with it. The
+listener keeps the sandbox's network namespace alive, so drop it when the wait
 returns.
 
 ## The registries
 
-A build fetches its dependencies, which the service alone does not reach.
-`--registries` gives the command a second way out: the library's [network
-stack](userspace-networking.md#the-native-stack), bounded to the package
-registries a build fetches from. The listener stays, so the command reaches the
-service as well. A build then runs its dependencies' code with the registries in
-reach. [Installing dependencies](installing-dependencies.md) fetches them in one
-sandbox and builds them in another, which has no network.
+A build also has to download its dependencies. `--registries` gives the command
+a second way out: the library's [network
+stack](userspace-networking.md#the-native-stack), which allows only the package
+registries. The service is still there too.
 
-The stack takes one allow rule for each name a registry serves from, on port 443
-alone. They are the names `cargo`, `pip`, `npm` and `go` reach to fetch a
-package, as the stack's reports name them:
+The build then runs its dependencies' code while it can still connect to the
+registries. [Installing dependencies](installing-dependencies.md) shows a safer
+way. It downloads in one sandbox, and builds in another with no network.
+
+The stack has one allow rule for each name that a registry uses, and only for
+its port 443. `cargo`, `pip`, `npm` and `go` connect to these when they download
+a package:
 
 | Ecosystem | Names |
 |---|---|
@@ -434,9 +508,9 @@ package, as the stack's reports name them:
 | npm | `registry.npmjs.org` |
 | Go | `proxy.golang.org`, `sum.golang.org` |
 
-The stack is built before the sandbox, whose `resolv.conf` names the stack's
-nameserver. It is attached before the command starts, as the listener is made,
-and stopped once the command has exited:
+Build the stack before the sandbox, because the sandbox's `resolv.conf` needs
+the stack's nameserver. Attach it before the command starts, at the same point
+as the listener. Stop it when the command has exited:
 
 ```rust,no_run
 use ferroday_cage::{Cage, NetStack};
@@ -487,14 +561,16 @@ printer.join().expect("the printer finishes once the stack stops");
 
 ### What the rules admit
 
-The stack's [nameserver](userspace-networking.md#dns) answers these names and
-no other, and pins each address it resolves for one to that name. A TCP flow to
-port 443 reaches a pinned address alone. A server name the flow sends must be
-one of the names too, since a content network serves many sites at one address.
-A flow that sends none, in a ClientHello without one or in bytes that are
-neither TLS nor HTTP, is held to its address alone. A UDP flow is refused, so a
-QUIC client falls back to TCP. [Names](userspace-networking.md#names) and
-[Server names](userspace-networking.md#server-names) set out each rule.
+The stack has its own [nameserver](userspace-networking.md#dns), which only
+answers for these names. It remembers which addresses it gave for each name. The
+command can then make a TCP connection to port 443 only at those addresses.
+
+One address often serves many sites, so the stack also checks the server name
+that a connection sends. It must be one of the allowed names. If the connection
+sends no server name, or isn't TLS or HTTP, only the address is checked. UDP is
+refused, so a QUIC client uses TCP instead.
+[Names](userspace-networking.md#names) and [Server
+names](userspace-networking.md#server-names) have the exact rules.
 
 Everything else is refused. The stack reports each refusal, and the example
 prints it on standard error:
@@ -504,32 +580,37 @@ agent-tools: the network stack refused the A question for example.com from 10.0.
 agent-tools: the network stack refused tcp from 10.0.2.15:46748 to 198.51.100.7:443: no allow rule admits the address, and the stack resolved no name an allow rule admits to it
 ```
 
-The stack never waits on a reader, so a thread of the example's reads the
-reports beside the wait. A report the queue has no room for is dropped and
-counted, and the example says how many once the stack has stopped.
+The stack never waits for you to read a report, so the example reads them on a
+thread of its own. If the queue is full, new reports are dropped and counted.
+The example prints how many once the stack has stopped.
 
-`--allow RULE` admits more, in the [rule
-grammar](userspace-networking.md#destination-rules). `github.com:443` admits a
-dependency fetched from Git. A mirror on the local network needs an address
-rule, since a name rule never admits a private address. `fcage --netstack
---netstack-learn FILE` [writes the rules](userspace-networking.md#learning-an-allowlist)
-that admit what one run of a build reached, for review.
+Together with `--registries`, use `--allow RULE` to allow more, with the [rule
+syntax](userspace-networking.md#destination-rules):
 
-`--registries` needs the host's own root. The empty root binds the host's
-`/etc`, and a host directory bound there claims its `resolv.conf`. The library
-then places no file naming the stack's nameserver, and the command resolves no
-name.
+- `github.com:443` allows a dependency that comes from Git.
+- A mirror on your local network needs a rule for its address. A rule for a name
+  never allows a private address.
+
+`fcage --netstack --netstack-learn FILE` runs a build once and [writes the
+rules](userspace-networking.md#learning-an-allowlist) for everything it
+connected to. That run can connect anywhere, so review the rules before you use
+them.
+
+`--registries` doesn't work with `--empty-root`. That root binds the host's
+`/etc`, so the library can't put its own `resolv.conf` there. The command then
+couldn't look up any name.
 
 ### Asking for more
 
-A build that needs one host more is refused, and runs again with a wider rule.
-`--ask PROGRAM` has the stack [ask before it
+If a build needs one more host, it's refused, and you have to run it again with
+another rule. With `--registries --ask PROGRAM`, the stack [asks before it
 refuses](asking-before-a-refusal.md) instead. The example runs `PROGRAM` on the
-host for each request, one at a time. Its arguments are the rule that would admit
-the attempt, and what the command attempted. Exit status 0 allows the rule until
-the command exits, and any other status refuses it.
+host for each request, one at a time. The program gets two arguments: the rule
+that would allow the attempt, and what the command tried. If the program exits
+with 0, the rule is allowed until the command exits. Any other status refuses
+it.
 
-A desktop's dialog makes a short one:
+With a desktop dialog, the program is short:
 
 ```sh
 #!/bin/sh
@@ -541,29 +622,30 @@ exec zenity --question --no-markup --default-cancel \
 agent-tools --worktree ~/project --registries --ask ~/bin/ask-me -- npm ci
 ```
 
-The command waits up to 120 seconds for an answer, and a later one counts for its
-next attempt. Once the command has exited, the example prints the flag that states
-each rule allowed:
+The command waits up to 120 seconds for an answer. A later answer counts for its
+next attempt. When the command has exited, the example prints the flag for each
+rule that you allowed:
 
 ```text
 agent-tools: allowed while the command ran (--allow example.com states it)
 ```
 
-The answer is [the user's to give](asking-before-a-refusal.md#who-can-answer),
-and the command must have no part in it. Its output shares the example's
-terminal, where it could imitate a prompt, so the question goes to a dialog. The
-example refuses a program inside the working tree, which the command could
-rewrite. A runtime that links the library answers from its own interface, as [In
-the library](asking-before-a-refusal.md#in-the-library) shows.
+[The answer must come from the user](asking-before-a-refusal.md#who-can-answer),
+and the command must not be able to affect it. The command's output goes to the
+same terminal as the example's, where it could print a fake question. That's why
+this program uses a dialog. The example also refuses a program inside the
+working tree, because the command could change it. If your runtime uses the
+library, ask in your own interface, as in [In the
+library](asking-before-a-refusal.md#in-the-library).
 
 ## The limits
 
-A command can fork without end and allocate without end, so the example bounds
-both. It bounds each process alone everywhere, and where it runs in a delegated
-cgroup, it bounds the whole process tree in a [cgroup of the command's
-own](hardening.md#limits-on-the-whole-tree) as well. The cgroup limits are not
-required, so a sandbox without a parent runs on the per-process limits, and its
-resolved inputs report the cgroup limits as not applied:
+A command can start any number of processes and use any amount of memory, so the
+example limits both. It always limits each process. If it can, it also puts the
+command in [a cgroup of its own](hardening.md#limits-on-the-whole-tree), and
+limits the command and all its processes together. The cgroup limits aren't
+required. If there's no cgroup to use, only the limits for each process apply,
+and the resolved inputs record that the others weren't applied:
 
 ```rust,no_run
 use ferroday_cage::{Cage, CgroupLimit, Resource};
@@ -588,44 +670,46 @@ let builder = match delegated {
 # }
 ```
 
-A memory limit alone lets a tree that reaches it go on in swap, and a swap limit
-of 0 keeps the tree in memory. A host that does not account swap has no
-`memory.swap.max`, and the library refuses the launch with
-`Error::CgroupRefused`, which the example learns from `host::cgroup_blocker`
-before it names the parent. The per-process limits bound less: each process can
-hold 4 GiB of writable memory, and [Resource limits](hardening.md#resource-limits)
-says how the kernel counts processes.
+With only a memory limit, the command's processes can continue in swap once they
+reach it. The swap limit of 0 stops that. Some hosts don't count swap, and have
+no `memory.swap.max`. A launch with this limit fails there, with
+`Error::CgroupRefused`. The example finds that out first, with
+`host::cgroup_blocker`.
+
+The limits for each process are weaker. Every process can have 4 GiB of writable
+memory. [Resource limits](hardening.md#resource-limits) explains how the kernel
+counts processes.
 
 ### Finding a delegated cgroup
 
-A delegated cgroup is one the caller can create cgroups in. The example looks for
-one in the cgroup it runs in:
+A delegated cgroup is one that you can create cgroups in. The example tries the
+one that it's running in:
 
-1. [`host::own_cgroup`] names the cgroup it runs in.
-2. It takes that cgroup only where it runs there alone, since a cgroup that holds
-   processes cannot enable a controller for its children.
-3. It creates a leaf named `agent-tools`, and moves itself into it. The
-   commands' cgroups are then created beside the leaf. The move is the
-   example's own: the library moves no process of the caller's.
-4. [`host::cgroup_blocker`] answers whether the cgroup can hold a command's
-   cgroup with the limits, by the steps a launch takes. Its answer is the
-   refusal a launch would fail with: a cgroup not delegated to the example, a
-   controller the cgroup does not offer, or a kernel without
-   `memory.swap.max`, among others.
+1. [`host::own_cgroup`] says which cgroup that is.
+2. The example uses it only if no other process is in it. A cgroup with
+   processes in it can't turn on limits for its children.
+3. It creates a child called `agent-tools` and moves itself there. The commands'
+   cgroups go next to that one. The example does this itself, because the
+   library never moves your processes.
+4. [`host::cgroup_blocker`] tries the same steps as a launch, and reports what
+   would stop it. The cgroup might not be delegated, or might lack a controller,
+   or the kernel might have no `memory.swap.max`.
 
-Where a step fails, the example names no parent and runs on the per-process
-limits, and says why on standard error. A scope from `systemd-run --user --scope -p Delegate=yes` is a
-delegated cgroup with nothing else in it, and so is a service with
-`Delegate=yes`.
+If a step fails, the example uses only the limits for each process, and says why
+on standard error. To get a delegated cgroup with nothing else in it, use
+`systemd-run --user --scope -p Delegate=yes`, or a service with `Delegate=yes`.
 
 ## The report
 
-Once the command has exited, the example reports its status and what it used, on
-standard error. Under a cgroup the figures are the whole tree's: processor time,
-peak memory, the most processes at once, and the processes the memory limit
-ended. Otherwise they are the processor time of the command and its collected
-descendants, and the peak memory of the largest one process. A command that
-allocates past the memory limit reports:
+When the command has exited, the example prints its status and what it used, on
+standard error. With a cgroup, this covers all of the command's processes. It
+shows their CPU time, peak memory, the most processes at once, and what the
+memory and process limits stopped. Without one, you get two things:
+
+- The CPU time of the sandbox's processes that had exited
+- The peak memory of the largest single process
+
+This is the report of a command that went past the memory limit:
 
 ```text
 agent-tools: limits on the whole tree, in a cgroup beneath /sys/fs/cgroup/user.slice/user-1000.slice/user@1000.service/app.slice/run-r2d51.scope
@@ -634,23 +718,32 @@ agent-tools: the whole tree used 0.16 s of user time and 1.98 s of system time, 
 agent-tools: the memory limit ended a process of the tree
 ```
 
-A command that ignores the request to stop is killed. The kill ends the
-sandbox's init before it reports, as [The process
-model](process-model.md#resource-usage) sets out, so a killed command reports
-the whole tree's figures under a cgroup and none otherwise.
+If a command ignores the request to stop, it's killed. That also ends the
+sandbox's init before it can report. A killed command therefore has figures only
+if it had a cgroup. See [The process model](process-model.md#resource-usage).
 
-The example exits with the command's own exit code, or 128 plus the number of
-the signal that ended it. A command that outlives `--timeout` gives 124, as
-`fcage --timeout` does.
+These are the exit codes:
+
+| Exit code | Meaning |
+| --- | --- |
+| The command's own, or 128 plus a signal's number | The command ran and ended |
+| 1 | An `--apply` was refused |
+| 2 | The command line is wrong |
+| 124 | `--timeout` ran out |
+| 125 | The sandbox couldn't be started, the commits couldn't be taken in, or a `--skip` had no changes |
+| 126, 127 | The command can't be run, or doesn't exist |
+
+If the commits can't be taken in, an `--overlay` stays as it is, even with
+`--apply` or `--discard`.
 
 ## From the command line
 
-`crates/ferroday-cage/examples/agent-tools.toml` gives `fcage` the same sandbox.
-The profile extends the [preset](profiles.md#presets) `:registries`, which holds
-what every command shares, the registries included. `--profile :registries`
-names it where the file is not at hand. The command line adds the working tree,
-its repository read-only, and a forward of the loopback port to the runtime's
-service on the host:
+The profile `crates/ferroday-cage/examples/agent-tools.toml` gives `fcage` the
+same sandbox. It extends the [preset](profiles.md#presets) `:registries`, which
+has everything that's the same for every command, including the registries. If
+you don't have the file, use `--profile :registries`. On the command line, you
+add the working tree, its repository as read-only, and the port for the
+runtime's service on the host:
 
 ```sh
 fcage --profile crates/ferroday-cage/examples/agent-tools.toml \
@@ -659,29 +752,35 @@ fcage --profile crates/ferroday-cage/examples/agent-tools.toml \
     --timeout 600 -- git status
 ```
 
-`fcage` offers the read-only mode alone, since a private gitdir needs the
-example's steps before and after the command. A submodule's `.git` file takes a
-`--read-only` of its own, as `agent-tools --git read-only --protected` lists. A
-path made read-only must exist, so run `git init` first in a tree that is no
-repository's. Without the flag, the command could make a repository there for
-the user's git to obey.
+`fcage` can only do the read-only git mode, because a private git directory
+needs the example's work before and after the command. The command line above
+protects only `.git`. Your git also obeys other paths in the tree, such as the
+`.git` file of a submodule. `agent-tools --git read-only --protected` lists them
+all. Give each one a `--read-only` of its own.
 
-`--forward-loopback` carries each connection to the target the service listens
-at on the host, a TCP address or a unix socket. Keep a unix target, and every
-directory above it, outside the working tree and every other writable bind. A
-command that can write there can put another socket at the target's name for
-`fcage` to connect to. It holds at most 128
-connections at once, gives the service 30 seconds to take each one, and resets
-every one it holds when the command ends, so a connection the service keeps
-open does not outlast the run. [A listener on the sandbox's
-loopback](userspace-networking.md#a-listener-on-the-sandboxs-loopback) sets out
-its bounds.
+If the tree isn't a repository, run `git init` first, because a path must exist
+before you can make it read-only. Without the flag, the command could create a
+repository there, and your git would obey it.
 
-The profile's `[netstack]` table holds the registries' rules. `--netstack`
-attaches the stack it configures, as `--registries` does, and `fcage` writes
-each refusal the stack reports on standard error. Without `--netstack` the
-table is unused, and `fcage` says so. With `--share-net` as well, `fcage`
-refuses the run, since no rule holds on the host's network:
+`--forward-loopback` passes each connection to the service on the host, at a TCP
+address or a unix socket. If it's a unix socket, keep it outside the working
+tree and every other place the command can write. The same goes for all the
+directories above it. Otherwise the command could put another socket there for
+`fcage` to connect to. These limits apply:
+
+- At most 128 connections at once
+- 30 seconds for the service to accept each one
+- When the command ends, every connection that's still open is reset
+
+[A listener on the sandbox's
+loopback](userspace-networking.md#a-listener-on-the-sandboxs-loopback) has the
+details.
+
+The profile's `[netstack]` table has the rules for the registries. Add
+`--netstack` to use them, as `--registries` does in the example. `fcage` then
+prints each refusal on standard error. Without `--netstack`, the table isn't
+used, and `fcage` tells you so. You can't use this profile with `--share-net` at
+all, because the rules don't apply to the host's network:
 
 ```sh
 fcage --profile crates/ferroday-cage/examples/agent-tools.toml --netstack \
@@ -690,87 +789,102 @@ fcage --profile crates/ferroday-cage/examples/agent-tools.toml --netstack \
     --timeout 600 -- cargo fetch
 ```
 
-`--netstack-allow RULE` admits more, as `--allow` does. A project that needs more
-at every run states it in a profile of its own, which
-[extends](profiles.md#profiles-over-profiles) this one. `--netstack-ask SOCKET`
-asks before a refusal, as `--ask` does. `fcage --approve SOCKET` answers from
-another terminal, and so does [a program of the
-runtime's](driving-fcage-from-a-program.md#answering-a-runs-requests). Keep the
-socket outside the working tree and every other writable bind.
+These flags match the example's:
 
-The profile turns the seccomp filter's reports on, so `fcage` writes each call
-the roster refuses on standard error, and `--seccomp-relax SYSCALL` relaxes the
-roster as `--relax` does.
+| `fcage` | `agent-tools` |
+| --- | --- |
+| `--netstack-allow RULE` | `--allow` |
+| `--netstack-ask SOCKET` | `--ask` |
+| `--seccomp-relax SYSCALL` | `--relax` |
 
-The profile carries both sets of limits, the cgroup's with `required = false`.
-With a delegated parent, `--cgroup-parent DIR` applies the limits on the whole
-tree; [Limits on the whole tree](hardening.md#limits-on-the-whole-tree) shows a
-shell moving itself into a leaf first. Without one, `fcage` runs the command on
-the per-process limits and says so on standard error.
+If a project needs another rule every time, put it in a profile of its own that
+[extends](profiles.md#profiles-over-profiles) this one. For `--netstack-ask`,
+you answer from another terminal with `fcage --approve SOCKET`, or from [your
+own program](driving-fcage-from-a-program.md#answering-a-runs-requests). Keep
+that socket outside the working tree and every other place the command can
+write.
 
-The profile leaves the unix-socket restriction to the host root's default,
-which applies where the kernel enforces it. `--landlock-resolve-unix` asks for
-it outright, and a kernel below Landlock ABI 9 then refuses the launch. The
-example's tests hold the profile, composed with the flags above, to the sandbox
-the example builds. They hold its `[netstack]` table to the stack
-`--registries` attaches.
+The profile turns on the seccomp reports, so `fcage` prints each refused call on
+standard error.
+
+The profile has both sets of limits. The cgroup limits have `required = false`.
+To apply them, give `fcage` a delegated cgroup with `--cgroup-parent DIR`.
+[Limits on the whole tree](hardening.md#limits-on-the-whole-tree) shows how a
+shell moves itself out of the way first. Without a cgroup, `fcage` uses only the
+limits for each process, and says so on standard error.
+
+The profile doesn't set the unix-socket restriction. With the host's root, it's
+on by default if the kernel can enforce it. To insist on it, use
+`--landlock-resolve-unix`. The launch then fails on a kernel below Landlock ABI
+9.
+
+The example's tests check that this profile, with the flags above, builds the
+same sandbox as the example with `--git read-only`. They also check that its
+`[netstack]` table is the same as the stack that `--registries` attaches.
 
 ### A session over a socket
 
-A runtime in any language keeps [one sandbox for a
-session](#one-sandbox-for-a-session) through `fcage`. `fcage --serve` holds the
-sandbox, and the runtime asks for each tool command over the session's socket:
+A runtime in any language can use `fcage` to keep [one sandbox for a
+session](#one-sandbox-for-a-session). `fcage --serve` keeps the sandbox, and the
+runtime sends each tool command to it over a socket. A session refuses a profile
+that closes standard input, and this profile does. Undo that with a second
+profile, `session.toml`, that has only the line `stdin = "inherit"`:
 
 ```sh
 fcage --serve "$XDG_RUNTIME_DIR/agent.sock" \
     --events /dev/fd/3 --serve-until-closed /dev/fd/4 \
-    --profile crates/ferroday-cage/examples/agent-tools.toml --netstack \
+    --profile crates/ferroday-cage/examples/agent-tools.toml \
+    --profile session.toml --netstack \
     --bind "$PWD" "$PWD" --chdir "$PWD" --read-only "$PWD/.git" \
     --hide "$PWD/.env"
 ```
 
 The runtime starts `fcage` with two pipes. It reads the session's events from
-the first, and holds the write end of the second, so the session ends with the
-runtime. [Driving fcage from a program](driving-fcage-from-a-program.md#a-session)
-sets out the protocol, and each step of a task has a place in it:
+the first. It keeps the write end of the second open, so the session ends when
+the runtime does. [Driving fcage from a
+program](driving-fcage-from-a-program.md#a-session) describes the protocol. This
+is how it fits the steps of a task:
 
-| The runtime's step | In the session |
+| What the runtime does | How it does it in the session |
 | --- | --- |
-| Start a task's sandbox | Start `fcage --serve`, and wait for `serving` on its event stream |
-| Run a tool command | Send an `exec` request that passes a pipe for the command's output |
-| Bound a command | State the request's `timeout` |
-| Cancel a command | Send a `signal` request, or close the connection |
-| Learn why a command failed | Read the exec's `seccomp` events and the session's `network` events |
-| Ask the user about a new destination | Start the session with `--netstack-ask`, and [answer each request](driving-fcage-from-a-program.md#answering-a-runs-requests) on that socket |
-| End the task | Send a `stop` request |
+| Starts the sandbox for a task | Start `fcage --serve`, and wait for `serving` in its events |
+| Runs a tool command | Send an `exec` request with a pipe for the command's output |
+| Limits a command's time | Set `timeout` in the request |
+| Cancels a command | Send a `signal` request, or close the connection |
+| Finds out why a command failed | Read the command's `seccomp` events and the session's `network` events |
+| Asks the user about a new destination | Start the session with `--netstack-ask`, and [answer each request](driving-fcage-from-a-program.md#answering-a-runs-requests) on that socket |
+| Ends the task | Send a `stop` request |
 
-The command writes straight into the pipe the request passed. The runtime
-reads the pipe while it waits for the response, since a command blocks once its
-pipe is full. The response says that the command has ended. The pipe's end does
-not, because a process the command left running holds the pipe open.
+The command writes directly to the pipe that you sent. Read it while you wait
+for the response, because the command blocks when the pipe is full. Wait for the
+response to know that the command has ended. The end of the pipe doesn't tell
+you that, because a process that the command left running can keep it open.
 
-Such a process is what a session is for: a server one command starts is there
-for the next. Where the filter reports its refusals, the session waits 2
-seconds for the last of them after a command that left a process behind. It
-then sends a `warning` event before the response, and writes no more of that
-process's refusals.
+Those processes are the reason to use a session: one command starts a server,
+and the next one uses it. This only works without `--cgroup-parent`. With it,
+[everything that a command started ends with the
+command](driving-fcage-from-a-program.md#exec). With seccomp reports on, some
+refusals can still be on their way when a command leaves a process running. The
+session waits up to 2 seconds for them. It then sends a `warning` event before
+the response, and doesn't report any more of that process's refusals.
 
-A refusal of the seccomp filter's belongs to one command, and arrives on that
-command's connection. A refusal of the network stack's belongs to the sandbox,
-and arrives on the session's own event stream, whichever command caused it.
+You get the two kinds of refusal in different places:
 
-A tool command cannot use the session it runs in. The session refuses every
-connection from a sandbox, and the host's root hides `$XDG_RUNTIME_DIR`, which
-holds its socket.
-[Who can use a session](driving-fcage-from-a-program.md#who-can-use-a-session)
-sets out both defenses.
+- **From the seccomp filter:** on the connection of the command that caused it.
+- **From the network stack:** in the session's own events, because it belongs to
+  the sandbox. It doesn't say which command caused it.
+
+A tool command can't use the session that it runs in. The session refuses every
+connection from a sandbox, and the host's root hides `$XDG_RUNTIME_DIR`, where
+the socket is. [Who can use a
+session](driving-fcage-from-a-program.md#who-can-use-a-session) describes both.
 
 ## Running the example
 
-The example lives in `crates/ferroday-cage/examples/agent-tools/` and needs
-the `hardening` and `netstack` features. `--worktree` names the working tree,
-and the current directory is the working tree without it. A command without a
-slash is found on the sandbox's `PATH`:
+The example is in `crates/ferroday-cage/examples/agent-tools/`, and needs the
+`hardening` and `netstack` features. `--worktree` sets the working tree, and the
+default is the current directory. A command without a slash is looked up on the
+sandbox's `PATH`:
 
 ```sh
 cargo run --example agent-tools --features hardening,netstack -- \
@@ -781,8 +895,8 @@ cargo run --example agent-tools --features hardening,netstack -- \
     --registries --worktree ~/project -- npm ci
 ```
 
-A toolchain installed under the home directory is hidden with it. `--expose`
-binds it back, and `--env` names it, as for a rustup installation:
+A toolchain in your home directory is hidden along with it. Add it back with
+`--expose`, and use `--env` to tell your tools where it is. For rustup:
 
 ```sh
 cargo run --example agent-tools --features hardening,netstack -- \
@@ -792,8 +906,9 @@ cargo run --example agent-tools --features hardening,netstack -- \
     -- cargo fetch
 ```
 
-To bound the whole tree, run the example in a scope of its own. `cargo run`
-replaces itself with the example, which then runs in the scope alone:
+To limit all of the command's processes together, run the example in a scope of
+its own. `cargo run` replaces itself with the example, so the example is then
+the only process in the scope:
 
 ```sh
 systemd-run --user --scope -p Delegate=yes \
@@ -803,27 +918,26 @@ systemd-run --user --scope -p Delegate=yes \
 
 ## What stays in view
 
-The sandbox confines what the command writes and whom it talks to. Six things
-remain the caller's to decide:
+The sandbox limits what the command can write and what it can connect to. You
+still have to think about six things:
 
-- The rest of the host's tree stays readable, `/etc`, `/opt` and `/sys` among
-  it. A path there that holds a secret is hidden with `--hide`, or left out by
-  `--empty-root`.
-- The project's files are the command's to write, those a tool runs included.
-  That covers a Makefile and an `.envrc`. It covers the scripts a hook manager
-  such as husky, pre-commit or lefthook keeps in the tree, which the user's own
-  commit runs.
-- The service is as narrow as its policy. A proxy that admits every
-  destination gives the command the network.
-- What `--ask` allows is as wide as the rule it shows, until the command exits.
-- The registries are as narrow as a name rule. Each sits behind a content
-  network, where a client can name an admitted server and ask it for another
-  site. A registry that takes uploads where it serves downloads, as npm's does,
-  carries what a command publishes there with a token of its own. [Server
-  names](userspace-networking.md#server-names) sets out the rest.
-- The curated seccomp roster is a convenience posture rather than a boundary
-  claim, and neither limit covers I/O or disk use. [What this boundary does not
-  cover](hardening.md#what-this-boundary-does-not-cover) sets out the rest.
+- **The rest of the host's files can be read**, including `/etc`, `/opt` and
+  `/sys`. If a path there has a secret, hide it with `--hide`. `--empty-root`
+  leaves out most of it, but still shows `/etc` and `/usr`.
+- **The command can change any file of the project, including ones that your
+  tools run.** Examples are a Makefile, an `.envrc`, and the scripts that husky,
+  pre-commit or lefthook keep in the tree. Your own next commit runs those.
+- **The service allows whatever you make it allow.** A proxy that connects to
+  every destination gives the command the whole network.
+- **`--ask` allows the whole rule that it shows**, until the command exits.
+- **The registries' rules only check names.** Each registry is behind a content
+  network. A client can send an allowed server name there, and then ask for
+  another site. Some registries also accept uploads at the address they serve
+  downloads from, and npm's is one. A command with a token of its own can
+  publish there. See [Server names](userspace-networking.md#server-names).
+- **The curated seccomp rules are a convenience, not a security boundary.** The
+  limits also don't cover I/O or disk space. See [What this boundary does not
+  cover](hardening.md#what-this-boundary-does-not-cover).
 
 [`host_rootfs`]: https://docs.rs/ferroday-cage/latest/ferroday_cage/struct.CageBuilder.html#method.host_rootfs
 [`read_only`]: https://docs.rs/ferroday-cage/latest/ferroday_cage/struct.CageBuilder.html#method.read_only

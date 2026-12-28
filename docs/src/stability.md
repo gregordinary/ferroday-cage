@@ -1,79 +1,73 @@
 # Stability and versioning
 
-ferroday-cage publishes two interfaces: the Rust API and the TOML profile
-format. This chapter states what each promises, and — as importantly — what
-neither covers.
+ferroday-cage has two interfaces that you can build on: the Rust API and the
+TOML profile format. This chapter explains what stays the same between releases
+for each of them, and what doesn't.
 
 ## Versioning
 
-The library follows Cargo's semantic versioning. Before 1.0 the minor position
-is the breaking one: releases sharing a minor version are compatible with each
-other, and a new minor version may break. A release that breaks says so, entry
-by entry, in the [changelog](https://github.com/gregordinary/ferroday-cage/blob/main/CHANGELOG.md).
+The library follows Cargo's semantic versioning. Before version 1.0, a new minor
+version, such as 0.7 to 0.8, can contain breaking changes. Releases with the
+same minor version are compatible with each other. The
+[changelog](https://github.com/gregordinary/ferroday-cage/blob/main/CHANGELOG.md)
+marks each breaking change.
 
-`fcage`, the command-line interface, versions independently of the library. Its
-compatibility contract is its flags, exit codes, and output format, so a
-library release does not move it and a library break does not force one.
+The `fcage` tool has its own version number. That number covers its flags, exit
+codes and output format. A breaking change to one of those needs a new minor
+version of the tool. A breaking change in the library doesn't.
 
-### The userlands version with the library
+### The distribution modules share the library's version
 
-`provision::debian`, `provision::alpine` and `provision::gentoo` are a little
-over a third of the library's public functions, and their shape is driven by
-three external archives' formats rather than by this library's design. They
-version with the library: a Debian layer that has to break to follow a change in
-the archive breaks the whole library's minor version with it.
+The Debian, Alpine and Gentoo modules, `provision::debian`, `provision::alpine`
+and `provision::gentoo`, have the same version as the library. Together, they're
+about a quarter of its public functions. Their design depends on the formats of
+three archives that this project doesn't control. If one of them needs a
+breaking change to follow its archive, the whole library gets a new minor
+version.
 
-The layers, and the archive machinery only they use, are the userland side of
-`provision`. That machinery is the transport, digests, the plan-document syntax,
-OpenPGP, the package cache, mirror coordination and layered builds.
-`tools/seam.toml` records every item the userland side reaches that is not
-public API. Each comes with what it would cost a userland side that was a crate
-of its own. Most are operations both sides share, and
-`crates/ferroday-cage/shared-api.txt` holds their signatures.
+If you work on the library itself, a tool keeps those modules separate from the
+rest. They share some machinery that nothing else uses: the transport, digests,
+the plan document syntax, OpenPGP, the package cache, mirror coordination and
+layered builds. `tools/seam.toml` lists every item that this side uses and that
+isn't public API. Each entry says what the item would cost if the modules were a
+crate of their own. Most are operations that both sides use, and
+`crates/ferroday-cage/shared-api.txt` has their signatures.
 
-The record also holds the code elsewhere that names the userland side, and every
-`cfg` predicate elsewhere that names a userland feature. `tools/check-seam.py`
-fails on any difference from that record, and refuses a layer naming another
-layer outright. It refuses the archive machinery naming a layer too, so the
-machinery serves a provisioner of another kind unchanged.
+The file also lists the code elsewhere that refers to those modules, and every
+`cfg` elsewhere that refers to one of their features. `tools/check-seam.py`
+fails if the code and the list differ. It also refuses a distribution module
+that refers to another one, and shared machinery that refers to a distribution
+module. The machinery can then be used for another kind of provisioner without
+changes.
 
 ## What the Rust API promises
 
-Within a compatible release series:
+Within a compatible series of releases:
 
 - No public item is removed or renamed, and no signature changes.
-- No trait gains a method without a default body.
-- No public type loses `Send` or `Sync`. These are pinned by assertions in the
-  test suite, because losing an auto trait produces no compiler error inside
-  the crate and no diagnostic from a semver checker.
-- Cargo features are purely additive: enabling one adds items and never
-  changes or removes existing ones. No feature is renamed or removed.
+- No trait gets a new method without a default implementation.
+- No public type stops being `Send` or `Sync`. The test suite checks this,
+  because the compiler wouldn't report it.
+- Cargo features only add. Turning one on adds items, and never changes or
+  removes any. No feature is renamed or removed.
 
 ### The two opt-outs
 
-Two settings are promises about what the library will *not* do, and they are
-covered here rather than in the uncovered list below:
+Two settings promise what the library will *not* do:
 
-- **`base_env(false)`.** The command's environment is exactly the pairs the
-  caller set. The library supplies no variable of its own, in this release or
-  any later one.
-- **`managed_mounts(false)`.** The library establishes no mount of its own. A
-  managed mount introduced in a later release is suppressed too.
+- **`base_env(false)`**: the command's environment has exactly the variables
+  that you set. The library adds none, in this release or any later one.
+- **`managed_mounts(false)`**: the library adds no mounts of its own. That
+  includes any that a later release adds to the defaults.
 
-Both exist because the corresponding defaults are *not* covered, and a
-consumer cannot pre-empt an addition it cannot yet name. Overriding a base
-variable requires knowing its name; disabling a managed mount requires knowing
-it exists. The opt-outs are the form of protection that does not require
-knowing what comes next, which is why the guarantee has to sit here — an
-opt-out the library could later add to would have exactly the defect it exists
-to fix.
-
-Neither promises anything about the *defaults*, which remain free to change.
+You need these if the defaults matter to you, because the defaults can change.
+You can't override a variable or turn off a mount that doesn't exist yet. With
+an opt-out, you don't have to know what a later release will add.
 
 ### Matching on a `#[non_exhaustive]` type
 
-Every public enum is `#[non_exhaustive]`, and so is every struct variant. Both
-levels are load-bearing, and each needs its own escape in a `match`:
+Every public enum is `#[non_exhaustive]`, and so is every variant with named
+fields. A `match` therefore needs two things:
 
 ```rust,ignore
 match event {
@@ -85,210 +79,205 @@ match event {
 }
 ```
 
-A wildcard arm alone is not enough: without `..`, adding a field to
-`Downloading` would still fail to compile. Writing both means new variants and
-new fields both arrive as patch releases.
+The wildcard arm covers new variants, and `..` covers new fields in a variant
+you already match. The compiler makes you write both. With them, new variants
+and fields can arrive in a patch release.
 
-Unit and tuple variants — `DebianEvent::Resolving`, `Network::Host`,
-`IdentityMap::Subordinate` — are never marked `#[non_exhaustive]`, because that
-attribute makes them unnameable outside the crate rather than merely
-unconstructible. They are matched and constructed as ordinary variants.
+Variants without named fields, such as `DebianEvent::Resolving`, `Network::Host`
+and `IdentityMap::Subordinate`, are never marked `#[non_exhaustive]` themselves.
+The attribute would stop you from using their names at all. Match and construct
+them as usual.
 
 ### Constructing errors
 
-Error types a consumer produces, rather than only inspects, carry
-constructors: `FetchError::not_found`, `IdMapError::unsatisfiable`,
-`ProvisionError::other`, and their siblings. Use them. The variants themselves
-are `#[non_exhaustive]` so they can gain fields, which means struct-literal
-construction is reserved to the crate.
+If you implement one of the library's traits, you sometimes need to return one
+of its errors. Use the constructors, such as `FetchError::not_found`,
+`IdMapError::unsatisfiable` and `ProvisionError::other`. You can't write the
+variants out yourself, because they're `#[non_exhaustive]` so that they can gain
+fields.
 
 ### Reading errors
 
-Every error type's message says what failed and what it was operating on, and
-stops there. The cause underneath is returned from `source()` and never
-repeated in the message. That cause is an OS error, or another error of the
-library's, such as the `ConfigError` inside `Error::Config`. Printing an error
-with `{}` therefore prints one layer of it. `ErrorChain` renders every layer on
-one line, as do anyhow's `{:#}` and eyre's reports, and each layer appears once.
+An error's message says what failed and what it was working on. It doesn't
+include the cause, which you get from `source()`. The cause can be an operating
+system error, or another of the library's errors, such as the `ConfigError`
+inside `Error::Config`.
+
+Printing an error with `{}` therefore shows only the outermost layer. To print
+all of them on one line, use `ErrorChain`, anyhow's `{:#}` or an eyre report.
+Each layer appears once.
 
 ### Extension traits
 
-`Provisioner`, `Fetch`, `IdMapper`, and `Observer` are the seams a consumer
-implements. Every method added to any of them in a later release will carry a
-default body, so an existing implementation keeps compiling.
+The main traits that you can implement are `Provisioner`, `Fetch`, `IdMapper`
+and `Observer`. The same rules apply to the provisioners' own observers, such as
+`DebianObserver`, and to `relay::Remote`. Any method that a later release adds
+to them has a default implementation, so your code keeps compiling.
 
-New *inputs* to an existing method are a separate problem, since adding a
-parameter breaks the signature whatever the defaults. `Provisioner::provision`
-and `Fetch::fetch` therefore take a request value — `ProvisionRequest`,
-`FetchRequest` — rather than loose parameters, and new inputs arrive as
-accessors on it.
+A new parameter for an existing method would still be a breaking change. To
+avoid that, `Provisioner::provision` and `Fetch::fetch` take a request value,
+`ProvisionRequest` or `FetchRequest`. New inputs are added as methods on the
+request.
 
 #### Thread bounds
 
-Which of the four carry `Send`/`Sync` follows one rule: **a seam the library
-stores is bounded; a seam it only borrows for the duration of a call is not.**
+Some of these traits require `Send` or `Sync`, and one rule decides which: **if
+the library stores your implementation, it has bounds. If the library only
+borrows it for one call, it doesn't.**
 
 | Trait | How the library holds it | Bounds |
 | --- | --- | --- |
-| `IdMapper` | Stored in every builder that takes one, and in the `Cage` a `CageBuilder` builds | `Send + Sync` |
-| `Fetch` | Stored in `Debian`, `Alpine`, and `Gentoo` | `Send` |
+| `IdMapper` | Stored in every builder that takes one, and in the `Cage` that a `CageBuilder` builds | `Send + Sync` |
+| `Fetch` | Stored in `Debian`, `Alpine` and `Gentoo` | `Send` |
 | `Provisioner` | `&mut dyn`, for one `ensure` call | None |
 | `Observer` | `&mut dyn`, for one run | None |
 
-A stored seam's bounds become the bounds of the type that owns it, so leaving
-`Fetch` unbounded would make `Debian` unable to cross a thread. A borrowed seam
-has no such reach: the library calls it on the caller's own thread, from inside
-a blocking wait, and does not outlive the call. Bounding those would cost
-implementations something and buy nothing.
+A type can only be sent to another thread if everything stored in it can.
+Without the bound on `Fetch`, `Debian` couldn't move between threads. A borrowed
+implementation doesn't have that effect. The library calls it on your own
+thread, during a blocking call, so a bound would only get in your way.
 
-`Fetch` requires `Send` and not `Sync`, because every operation on a `Debian`
-takes `&mut self` — a shared reference to one cannot do any work, so requiring
-`Sync` would only rule out a transport that caches behind a `Cell`. The
-requirement is on *moving* a transport, never on calling it concurrently.
+`Fetch` doesn't need `Sync`, because every operation of a `Debian` that uses the
+transport takes `&mut self`. The library moves a transport between threads but
+never calls it from two at once. You can use a `Cell` for a cache in your
+transport, for example.
 
-That `&mut self` is also why fetching several resources at once is a method
-rather than something a caller can arrange from outside: the provisioner holds
-the only handle. `Fetch::fetch_all` is that method. It carries a default body —
-one `fetch` per job, in order — so it is not a requirement on an implementation,
-and a transport that can overlap requests says so by overriding it. Every method
-added to this trait in a later release will carry one, for the same reason.
+In practice, `Debian` and `DebianBuilder` are `Send`, so you can build a
+provisioner on one thread and run it on another. `Running`, `Pending`, and the
+`Observed` value from `Debian::observe` aren't `Send` or `Sync`, because each
+borrows an observer without bounds. They stay on the thread that created them.
+To stop a sandbox from another thread, use a `KillHandle`. To stop a bootstrap,
+return `true` from your observer's `cancelled`.
 
-An override is written against the surface the bundled client is written
-against: `FetchJob::parts` hands a job's request and its sink back together, and
-`FetchJob::new` rebuilds a job from them, so a transport that speaks for only
-part of a batch passes the rest on as a batch of its own rather than one request
-at a time. Nothing about this seam is reserved to the crate.
+#### Fetching several resources at once
 
-The consequence for a consumer: `Debian` and `DebianBuilder` are `Send`, so a
-provisioner can be built on one thread and run on another. `Running`, `Pending`,
-and `Debian::observe`'s `Observed` are neither, because each borrows an
-unbounded sink; they stay on the thread that created them, and `KillHandle` is
-the piece that crosses threads to stop a run.
+The provisioner has the only handle to your transport, so you can't run several
+fetches at once from outside. If your transport can overlap requests, override
+`Fetch::fetch_all`. The default runs `fetch` for each job, in order.
+
+An override can use everything that the library's own client uses.
+`FetchJob::parts` gives you a job's request and its sink, and `FetchJob::new`
+puts them together again. If your transport only handles part of a batch, it can
+pass the rest on as a smaller batch.
 
 ### Parameter conventions
 
-Settled so that generalising a parameter later is never a breaking change:
+The library uses the most general type for each kind of parameter from the
+start, so that it never has to widen one later:
 
 | Input | Type |
 | --- | --- |
 | A filesystem path | `impl AsRef<Path>` |
-| An owned string the callee keeps | `impl Into<String>` |
-| Borrowed text the callee only reads | `&str` |
+| An owned string that the library keeps | `impl Into<String>` |
+| Text that the library only reads | `&str` |
 | A collection | `impl IntoIterator<Item = ...>` |
-| A delegate the callee keeps: a transport, an identity mapper | `impl Fetch + 'static`, `impl IdMapper + 'static` |
+| A delegate that the library keeps: a transport or an identity mapper | `impl Fetch + 'static`, `impl IdMapper + 'static` |
 
-A delegate is taken by value and kept. A provisioner holds its transport for
-its whole life. A builder hands its identity mapper to every sandbox or child
-process it starts. Each delegate crosses a thread with whatever holds it.
+A delegate is passed by value and kept. A provisioner keeps its transport for as
+long as it exists. A builder gives its identity mapper to every sandbox or child
+process it starts. The delegate moves between threads with whatever holds it.
 
-A `Box` of either is a delegate too, for one chosen at run time. So is an `Arc`
-of a mapper, for one instance named to several builders. A transport that
-shares state with its caller keeps that state behind an `Arc`.
+You can also pass a `Box` of either, if you choose one at run time. You can pass
+an `Arc` of an identity mapper, to use one with several builders. If a transport
+shares state with your program, put the state in an `Arc` inside it.
 
 ## What the profile format promises
 
-A profile is a serialized `CageBuilder`. Every key is the kebab-case form of the
-field's name, derived by `rename_all` on the container; the two exceptions are
-stated explicitly, and both are a plural Rust field naming a singular TOML table
-(`rlimits` becomes `rlimit`, `mounts` becomes `mount`). A test pins the exact
-key set the format can carry, so a Rust-side field rename, a changed
-`rename_all`, or a newly added field moves a key only where that diff is
-reviewed.
+**A profile works with the library version that wrote it, and with every later
+one, but not with an earlier one.**
 
-Compatibility runs in one direction: **a profile works with the library
-version that wrote it, or any later one, and never with an earlier one.**
+A profile is a serialized `CageBuilder`. Each key is the field's name in kebab
+case. In two cases, a plural field has a singular table: `rlimits` becomes
+`rlimit`, and `mounts` becomes `mount`. A test checks the exact set of keys, so
+that a key can't change by accident.
 
-Unknown keys are rejected rather than ignored. This is deliberate. A profile
-key names a security-relevant posture, and silently discarding one the library
-does not understand would run a sandbox weaker than the profile asked for — the
-same reasoning that makes a `serde`-without-`hardening` build refuse a profile
-configuring hardening, rather than drop it. An older library therefore refuses
-a newer profile by design; upgrade the library rather than trimming the
-profile.
+The library refuses a key it doesn't know instead of ignoring it. A key can be a
+security setting, and ignoring one would run a weaker sandbox than the profile
+asks for. For the same reason, a build with `serde` but without `hardening`
+refuses a profile that configures hardening. If an older library refuses a newer
+profile, upgrade the library instead of removing keys from the profile.
 
 ## What is not covered
 
-None of the following is part of either interface. Each can change in any
-release, including a patch.
+None of the following is part of either interface, and any of it can change in
+any release, including a patch:
 
-- **`Display` strings on every type.** Error messages are for humans and
-  change as diagnostics improve. Match on the variant, never on the text.
-- **`SetupStep` discriminants.** The explicit `#[repr(u32)]` values are the
-  setup-error pipe's wire encoding, written and read by the same build. A step
-  inserted later renumbers the ones after it. Do not persist, transmit, or
-  compare them.
-- **Event granularity and ordering.** How many `Progress` or `DebianEvent`
-  events an operation emits, and in what order, is not fixed. Treat them as
-  advisory.
-- **The curated seccomp roster's exact contents.** The roster grows, and a
-  syscall it comes to deny is a syscall some command needs. Roster additions
-  land in minor releases, never patches — but the precise set is not a
-  contract. `SeccompRules::curated()` follows the roster wherever it is used,
-  extended or not, so a consumer that depends on an exact set names it:
-  `SeccompPolicy::Rules(SeccompRules::denying([...]))` with every syscall it
-  refuses.
-- **The default mount profile.** The six `/dev` device nodes, the five `/dev`
-  symlinks, the tmpfs `/tmp`, and the fresh `/proc` are defaults, not
-  guarantees. A consumer that needs an exact set should turn the managed
-  mounts off with `managed_mounts(false)` and declare its own — mounts apply
-  in declaration order, so a `raw_mount` tmpfs followed by the binds that
-  populate it reproduces a managed mount's structure as well as its contents.
-  Its own set includes a procfs, which every container needs, as [Recording
-  what a build ran under](embedding.md#recording-what-a-build-ran-under) shows.
-- **The base environment.** `PATH`, and `HOME=/root` for a command running as
-  uid 0 of its namespace, and nothing else, is the current default. A build whose output depends on the environment should set
-  every variable it cares about explicitly through `env`, and use
-  `base_env(false)` so that a variable added to the base later cannot reach
-  the command.
-- **The embedded Debian archive keyring.** This one is expected to change in
-  patch releases: a keyring rotation is a security fix, changes no types, and
-  must be shippable without a version bump. A consumer pinning a specific
-  keyring should supply its own through `DebianBuilder::keyring`.
+- **The text of messages**, from `Display` on any type. Error messages are for
+  people, and they change as they improve. Match on the variant and not on the
+  text.
+- **The numbers of `SetupStep`.** The `#[repr(u32)]` values are only used
+  between two parts of the same build, and a new step renumbers the ones after
+  it. Don't save, send or compare them.
+- **How many events you get, and in what order.** That applies to `Progress` and
+  to the events of the provisioners, such as `DebianEvent`. Use them to show
+  what's happening, and don't base decisions on them.
+- **The exact contents of the curated seccomp filter.** Calls are added over
+  time, and your command might need one of them. Additions come in minor
+  releases and never in patches. `SeccompRules::curated()` always follows the
+  current list, even if you extend it. If you need an exact set, list every call
+  to refuse yourself, with `SeccompPolicy::Rules(SeccompRules::denying([...]))`.
+- **The default mounts.** At present, `/dev` is a tmpfs with six device nodes,
+  five symbolic links, `/dev/pts` and `/dev/shm`. There is also a tmpfs `/tmp`
+  and a new `/proc`. With the host's network, there is the host's `resolv.conf`
+  as well. If you need an exact set, use `managed_mounts(false)` and add your
+  own.
 
-The last three matter most to a caller making a reproducibility claim. The
-mount profile and the base environment are inputs to what a build inside the
-sandbox produces, and a version number alone does not record which ones were
-in force. A pipeline whose output must be reproducible has two tools for this,
-and they are complements rather than alternatives:
+  Mounts are applied in the order you declare them. To rebuild a default one,
+  use a `raw_mount` tmpfs followed by the binds that go in it. Include a procfs,
+  which every sandbox needs, as [Recording what a build ran
+  under](embedding.md#recording-what-a-build-ran-under) shows.
+- **The base environment.** At present, that's `PATH`, and `HOME=/root` for a
+  command that runs as root in the sandbox. If your build's output depends on
+  the environment, set every variable that matters with `env`. Also use
+  `base_env(false)`, so that a variable added later can't reach the command.
+- **The Debian archive keyring that comes with the library.** Expect this to
+  change in patch releases, because a new keyring is a security fix and changes
+  no types. If you need a particular keyring, supply it with
+  `DebianBuilder::keyring`.
 
-- **Declare, with the two opt-outs above.** `managed_mounts(false)` and
-  `base_env(false)` reduce the library's contribution to nothing, so the
-  sandbox carries exactly what the consumer declared, a procfs among it. This
-  is prevention: the inputs cannot drift under a library upgrade.
-- **Record, with `Cage::resolved_inputs`.** The built cage reports the
-  environment, the mounts, and the posture it will apply, as data. Stamped
-  into an artifact's provenance beside the library version, it states the
-  inputs a build actually ran under rather than leaving them to be inferred.
-  This is verification, and it is worth doing even with both opt-outs set,
-  because it is what catches the case where a declaration and the sandbox
-  disagree. Its serialized keys are part of its type's shape, which the API
-  promises cover. A stored record reads the same way under a later compatible
-  release.
+### If your output has to be reproducible
+
+The default mounts and the base environment affect what a build in the sandbox
+produces. The library's version number alone doesn't tell you which ones were
+used. There are two ways to deal with that, and it's best to use both:
+
+- **Declare everything yourself**, with `managed_mounts(false)` and
+  `base_env(false)`. The sandbox then has only what you asked for, including the
+  procfs, and upgrading the library can't change it.
+- **Record what was used**, with `Cage::resolved_inputs`. It returns the
+  environment, the mounts and the restrictions that the sandbox will apply, as
+  data. Save it with your output, beside the library version. This is useful
+  even with both opt-outs, because it shows if the sandbox differs from what you
+  declared.
+
+The promises for the Rust API cover the serialized keys of that record. A record
+that you save now therefore has the same keys as one from a later compatible
+release, and your own tools can read both.
 
 ## Minimum supported Rust version
 
-`rust-version` in `Cargo.toml` is the supported floor. It may rise in a minor
-release and never in a patch. CI builds at the declared version on every
-change, so the floor is verified rather than asserted.
+The oldest supported Rust version is the `rust-version` in `Cargo.toml`. It can
+go up in a minor release, but never in a patch. CI builds with that version on
+every change.
 
-`rust-toolchain.toml` pins a toolchain for contributors, to keep `rustfmt` and
-`clippy` output identical everywhere. That pin is a convenience and may sit
-ahead of the floor; the `rust-version` field is the supported minimum.
+`rust-toolchain.toml` sets the version that contributors use, so that `rustfmt`
+and `clippy` give everyone the same results. It can be newer than the oldest
+supported one.
 
 ## How the promises are kept
 
-Policy that only lives in a document decays. These are enforced:
+Each of these is checked automatically or in review:
 
-| Promise | Enforcement |
+| Promise | How it's checked |
 | --- | --- |
-| No breaking API change without a version bump | `cargo-semver-checks` against the last release tag, both sides built from their own lockfiles |
-| No unintended public item, path, or re-export | A committed `cargo-public-api` snapshot, diffed in review |
-| No public type loses `Send`/`Sync` | `const` assertions in `tests/auto_traits.rs` |
-| A boxed or shared delegate runs the delegate's own methods | `tests/stability.rs`, comparing each forwarding implementation's methods with its trait's in the API snapshot |
-| Every feature combination compiles | `cargo hack --feature-powerset --depth 2`, plus an explicit featureless check |
-| The MSRV holds | A CI build at the declared `rust-version` |
-| The profile and record key sets are deliberate | `rename_all` on every container, a census of the field-level renames in `tools/idioms.toml`, and tests pinning the key sets of the profile format, of the resolved provenance record, and of `NetStackBuilder` |
-| Every public enum and every struct variant is `#[non_exhaustive]` | `tests/stability.rs`, reading the committed API snapshot |
-| The untrusted-profile surface cannot widen silently | `check_restricted` destructures `CageBuilder` and its hardening request exhaustively, and matches every `Mount` and `Network` variant. A new field or variant fails to compile until it is classified. A test drives each refusal `RestrictedProfile` lists, and holds every key of the profile format to a profile the policy refuses or one it admits |
-| A userland reaching past the public API, or the rest of the crate naming a userland, is a decision | `tools/check-seam.py` against the record in `tools/seam.toml` |
-| What the userlands share with the library changes by addition | A committed snapshot of its signatures, diffed in review, and `tools/shared-api.py`, which refuses an exhaustive enum or another crate's type in one |
+| No breaking API change without a new minor version | `cargo-semver-checks` against the last release tag, with each side built from its own lockfile |
+| No unintended public item, path or re-export | A `cargo-public-api` snapshot in the repository, compared in review |
+| No public type stops being `Send` or `Sync` | `const` assertions in `tests/auto_traits.rs` |
+| A boxed or shared delegate runs the delegate's own methods | `tests/stability.rs`, which compares each forwarding implementation's methods with its trait's in the API snapshot |
+| Every pair of features compiles | `cargo hack --feature-powerset --depth 2`, and a check without features |
+| The minimum Rust version works | A CI build with the declared `rust-version` |
+| The keys of profiles and records only change on purpose | `rename_all` on every container, a list of the renamed fields in `tools/idioms.toml`, and tests that check the exact keys of the profile format, the resolved inputs record and `NetStackBuilder` |
+| Every public enum and every variant with named fields is `#[non_exhaustive]` | `tests/stability.rs`, which reads the API snapshot |
+| What an untrusted profile can do doesn't grow unnoticed | `check_restricted` lists every field of `CageBuilder` and its hardening request, and every `Mount` and `Network` variant, so a new one doesn't compile until someone classifies it. Tests cover each refusal that `RestrictedProfile` lists, and check every key of the profile format against a profile that is refused or accepted |
+| A distribution module that uses something outside the public API, or other code that refers to a distribution module, is a deliberate choice | `tools/check-seam.py`, against the list in `tools/seam.toml` |
+| What the distribution modules share with the library only grows | A snapshot of its signatures in the repository, compared in review, and `tools/shared-api.py`, which refuses signatures that would be hard to extend, such as one with an exhaustive enum |

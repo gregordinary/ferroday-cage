@@ -1,31 +1,30 @@
 # A foreign-architecture test run
 
-A sandbox whose root filesystem is built for an architecture the host cannot
-execute turns that host into a test environment for the other one: build on
-x86_64, run the suite in an arm64 userland, on the machine that is already
-there. The kernel supplies the mechanism through `binfmt_misc`, which hands a
-foreign binary to an interpreter — `qemu-user` — instead of refusing to execute
-it. Everything else is a cage as usual.
+You can test software for another architecture without a second machine. For
+example, an x86_64 host can compile and run a test suite in an arm64 root
+filesystem. The kernel's `binfmt_misc` feature makes this possible. If a program
+is for an architecture the host can't run, the kernel starts it through an
+interpreter, `qemu-user`. The rest is an ordinary sandbox.
 
-The [Debian provisioner](debian.md) takes an architecture, so the root comes
-from the archive the same way any other does. What is different is that every
-process the sandbox runs afterwards is emulated, including the ones the
-bootstrap itself runs. The library ships a worked example.
+The [Debian provisioner](debian.md) can create a root for the architectures that
+both Debian and `qemu-user` support. Unless the host can run them itself, all
+the programs in that root run under emulation. This includes the ones that the
+bootstrap runs. The library has an example that does all of this:
 
 ```sh
 cross-arch-test --rootfs ./trixie-arm64 --cache ./deb-cache
 ```
 
-It provisions an arm64 Debian root with a C toolchain, compiles a program inside
-it, and runs the program. The compiler, the linker, and the program they produce
-are all arm64 binaries on an x86_64 host.
+It creates an arm64 Debian root with a C compiler, compiles a program in it, and
+runs the program. The compiler, the linker and the program are all arm64
+binaries on an x86_64 host.
 
 ## What the host has to provide
 
-A registered `qemu-user` handler for the target architecture, enabled, and
-carrying the **fix-binary** (`F`) flag. On Debian and Ubuntu hosts that is the
-`qemu-user-static` and `binfmt-support` packages; the registration then looks
-like this:
+The host needs a `qemu-user` handler for the target architecture. The handler
+has to be registered and enabled, with the **fix-binary** (`F`) flag. On Debian
+and Ubuntu, install the `qemu-user-static` and `binfmt-support` packages. The
+registration then looks like this:
 
 ```text
 $ cat /proc/sys/fs/binfmt_misc/qemu-aarch64
@@ -37,20 +36,22 @@ magic 7f454c460201010000000000000000000200b700
 mask ffffffffffffff00fffffffffffffffffeffffff
 ```
 
-The name is whatever the host registered, such as `qemu-aarch64-static`. The
-kernel matches the first bytes of the file it runs against each `magic`. The
-library finds the target's handler the same way.
+The host chooses the name, so yours can be different, such as
+`qemu-aarch64-static`. The kernel compares the start of each program with the
+`magic` of every handler, and the library finds the right handler in the same
+way.
 
-The `F` flag is the one that matters here, and it is why a foreign sandbox works
-at all. Without it the kernel resolves the interpreter's path at execution time,
-inside whatever mount namespace and root the process has — and a cage has
-pivoted into the target rootfs by then, where `/usr/libexec/qemu-binfmt` does not
-exist. With `F` the kernel opens the interpreter at *registration* time and
-holds it, so it keeps working wherever the process ends up. Nothing in the
-library's launch path touches the registration.
+A foreign sandbox needs the `F` flag. Normally, the kernel looks up the
+interpreter's path when it runs a program, in that program's own root
+filesystem. In a sandbox, that's the target's root, which has no
+`/usr/libexec/qemu-binfmt`. With `F`, the kernel opens the interpreter when the
+handler is registered and keeps it open, so it works in any root. The library
+never changes the registration.
 
-[`foreign_interpreter`] reports what is registered, so a consumer can check
-before committing to a bootstrap and tell the three failures apart:
+### Checking the handler
+
+[`foreign_interpreter`] tells you what is registered, so you can check before
+you start a bootstrap:
 
 ```rust,no_run
 use ferroday_cage::provision::debian::foreign_interpreter;
@@ -71,80 +72,82 @@ match foreign_interpreter("arm64") {
 # }
 ```
 
-Those are three different problems with three different fixes — install it,
-enable it, re-register it — and a message that collapsed them would send a
-reader to the wrong one. The provisioner's own preflight tells them apart too,
-before it downloads anything. The example checks on every run all the same,
-since a root that already exists is reused without a bootstrap, and its command
-needs the handler just as much.
+The three problems need different fixes: install the handler, enable it, or
+register it again with the flag. The provisioner makes the same checks before it
+downloads anything, and its errors also tell the three apart. The example still
+checks on every run. If the root already exists there is no bootstrap, but its
+command needs the handler too.
 
-The preflight also reads the host-wide switch, `/proc/sys/fs/binfmt_misc/status`,
-and refuses a host where it reads `disabled`. A container that has not mounted
-`binfmt_misc` still runs foreign binaries through the host's registrations,
-which the kernel holds rather than the mount. There the preflight cannot see a
-registration, so it lets the bootstrap proceed, and a missing handler fails the
-first foreign binary with `ENOEXEC`. A registration that cannot be read leaves
-the same question open, and the bootstrap proceeds.
+The provisioner also refuses a host in two other cases:
 
-`Interpreter` also carries [`resolved`], the interpreter path canonicalized. The
-two are separate facts worth recording separately: the registration usually
-names a wrapper that is a symlink to the real binary, and repointing that
-symlink changes the interpreter — and so, silently, the compiled output — without
-changing the registration. An artifact signature that records provenance wants
-both.
+- `/proc/sys/fs/binfmt_misc/status` says `disabled`.
+- Two enabled handlers match the architecture, and only one has the `F` flag.
+
+A container that hasn't mounted `binfmt_misc` can still run foreign programs,
+because the registrations belong to the host's kernel and not to the mount. The
+provisioner can't see them there, so it goes ahead. If there's no handler, the
+first foreign program fails with `ENOEXEC`. [`foreign_interpreter`] can't see
+them either and returns `None`, so the example stops there. The provisioner also
+goes ahead if it finds a registration that it can't read.
+
+### Recording the interpreter
+
+If you record how a build was made, record both the registered path and
+[`resolved`], which is the same path with symbolic links followed. The
+registered path is usually a symbolic link to the real program. If someone
+points that link somewhere else, the kernel uses the new program once the
+handler is registered again. That's usually at the next boot. The output of a
+build can then change, while the registered path looks the same.
 
 ## Where the architecture is decided, and where it is not
 
-Three answers, and it is worth knowing which is which.
+Three parts of the library deal with architecture in different ways.
 
-[`host_architecture`] reports the *host's* Debian architecture, and it comes
-from `uname`, not from `std::env::consts::ARCH`. The two differ in a way that
-matters: `ARCH` reports what the calling binary was compiled for, and it reports
-`powerpc64` for both endiannesses, so it cannot tell `ppc64` from `ppc64el` —
-different Debian architectures with incompatible binaries.
+**The host's architecture** comes from [`host_architecture`], which uses `uname`
+and returns Debian's name for it. Don't use `std::env::consts::ARCH` for this.
+It gives the architecture your program was compiled for, and it says `powerpc64`
+for both byte orders. Debian's `ppc64` and `ppc64el` are different
+architectures, and their programs aren't compatible.
 
-[`architecture`] sets the *target*, and defaults to the host's. Nothing above
-the provisioner reads it back: a cage is told a root filesystem and a command,
-and it neither knows nor asks what either was built for. That is what makes the
-foreign case work without a mode of its own.
+**The target's architecture** is set with [`architecture`], and the default is
+the host's. Only the provisioner uses it. A sandbox gets a root filesystem and a
+command, and doesn't need to know what they were built for. That's why there is
+no special mode for foreign sandboxes.
 
-A **seccomp filter** raises no architecture problem under emulation. A filter
-gates on the audit architecture of the task making the syscall, and under
-`qemu-user` that task is the emulator — a native binary. The syscalls reaching
-the kernel are the host's, issued by qemu on the guest's behalf, so a filter
-compiled for the host applies exactly as it does to any other process. There is
-no translation to get wrong.
+**A seccomp filter** works as usual under emulation. The filter checks the
+architecture of the process that makes a system call. Under `qemu-user`, that's
+the emulator, which is a native program making the host's system calls. A filter
+compiled for the host therefore applies as it does to any other process.
 
-A root the host runs without an emulator is the exception. An i386 root on an
-amd64 host makes its syscalls itself, under the 32-bit audit architecture, and
-a policy the hardening layer compiles names only the host's. Any such policy
-kills the root's first process at its first syscall. [Host
-requirements](host-requirements.md#architecture) describes this.
+An i386 root on an amd64 host is an exception, because the host runs it without
+an emulator. Its programs make 32-bit system calls themselves, and the hardening
+layer's filters only list the host's own architecture. Any such filter kills the
+root's first process at its first system call. [Host
+requirements](host-requirements.md#architecture) has more on this.
 
-What does change is the *set* of syscalls a workload makes. An emulator maps the
-guest's address space, keeps threads of its own, and turns guest calls into host
-calls that need not correspond one to one, so a policy narrow enough for a
-native workload can be too narrow for the same workload emulated. That is a
-property of the emulator rather than a defect.
+### Filters that are too narrow
 
-In practice the curated policy is wide enough: `cross-arch-test --harden`
-compiles and runs the probe under it unchanged. The caveat is worth keeping for
-a caller-authored allowlist, which is narrow by construction and was written
-against whatever syscalls the workload made natively.
+An emulator also makes system calls of its own. It maps the guest's memory, runs
+its own threads, and doesn't always turn one guest call into one host call. A
+filter that is just wide enough for a native program can be too narrow for the
+same program under emulation.
+
+The curated filter is wide enough for the example: `cross-arch-test --harden`
+compiles and runs its test program under it. If you write your own list of
+allowed calls, test it under emulation too.
 
 ## When the binaries cannot run at all
 
-An architecture with no `qemu-user` handler — or a host with no `binfmt_misc` —
-can still have a root laid out for it, just not configured. [`extract_only`]
-unpacks every package without running a single target binary. The tree holds
-the packages' files and an empty dpkg database, which records none of them as
-installed. It is what a cross-build wants when it needs headers and libraries
-rather than a working userland, and it is the documented alternative the
-preflight's failure message points at.
+If there's no `qemu-user` handler, or the host has no `binfmt_misc`, you can
+still create a root for the architecture. [`extract_only`] unpacks the packages
+without running any of their programs. You get the packages' files, and a dpkg
+database that lists nothing as installed. That's enough for a cross-build that
+only needs headers and libraries. The error you get for a missing handler
+suggests it too.
 
-[`resolve`] and [`available`] need neither a handler nor an identity map either,
-since they talk to the archive and run nothing. Asking what an architecture's
-archive contains works from any host.
+[`resolve`] and [`available`] only talk to the archive and run nothing, so they
+need no handler and no identity map. You can ask what an architecture's archive
+contains from any host.
 
 ## Running it
 
@@ -162,11 +165,11 @@ cargo run --example cross-arch-test --features debian,hardening -- \
     --rootfs ./trixie-arm64 -- /bin/bash
 ```
 
-A command after `--` and the probe both run over the root in an overlay, so what
-they write into it goes with the run.
+The test program, or the command you give after `--`, runs in an overlay over
+the root. Anything it writes to the root is gone when the run ends.
 
-The first run reports the interpreter it will use, bootstraps the root, and then
-compiles and runs the probe:
+The first run says which interpreter it will use and creates the root. Then it
+compiles and runs the test program:
 
 ```text
 cross-arch-test: arm64 runs through /usr/libexec/qemu-binfmt/aarch64-binfmt-P (flags POF)
@@ -177,18 +180,16 @@ probe: built for arm64, 64-bit pointers, little-endian
 probe: all checks passed
 ```
 
-The probe compares what it was *built* for with what was asked for, which is what
-makes it a test rather than a demonstration. Its architecture, pointer width and
-byte order come from the compiler's own view of its target, and the example
-compiles it with those `--architecture` names. So a toolchain that quietly
-produced host binaries makes a probe that fails. `readelf` reads the machine out
-of the ELF header before the program is ever executed, which is the check a
-running program cannot make about itself.
+The program checks that it was really built for the architecture you asked for.
+Its architecture, pointer size and byte order come from the compiler, and the
+example passes the expected values when it compiles it. If a toolchain produces
+programs for the host by mistake, the check fails. Before the program runs,
+`readelf` also reads the architecture from the file itself, which a running
+program can't check.
 
-The bootstrap is the slow part, and it is slow because of emulation rather than
-download: every `dpkg` invocation and every maintainer script in the
-configuration wave is an arm64 binary running under the interpreter. The root is
-published once and reused, so only the first run pays for it.
+Creating the root is slow because of the emulation, not the download. Every
+`dpkg` command and maintainer script is an arm64 program. The root is reused, so
+this only happens on the first run.
 
 [`architecture`]: https://docs.rs/ferroday-cage/latest/ferroday_cage/provision/debian/struct.DebianBuilder.html#method.architecture
 [`available`]: https://docs.rs/ferroday-cage/latest/ferroday_cage/provision/debian/struct.Debian.html#method.available
