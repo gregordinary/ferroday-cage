@@ -296,14 +296,19 @@ impl Policy {
             return (refused(rule), None);
         }
         let decline = |name: &Arc<str>| self.declines(transport, port, name);
-        let open = names.clone().filter(|name| decline(name).is_none());
-        if open.clone().next().is_none()
+        // Gathered once, since each granted rule reads them again and telling
+        // whether a name is open reads every decline.
+        let open: Vec<&Arc<str>> = names
+            .clone()
+            .filter(|name| decline(name).is_none())
+            .collect();
+        if open.is_empty()
             && let Some(name) = names.clone().next()
             && let Some(rule) = decline(name)
         {
             return (refused(rule), Some(name));
         }
-        let granted = matching(self.granted(), by_address, port, open);
+        let granted = matching(self.granted(), by_address, port, open.iter().copied());
         if let Some((rule, name)) = granted
             && admits(rule)
         {

@@ -21,10 +21,12 @@ use super::{DestinationRule, Policy, Transport};
 /// The most answers after which the stack still asks.
 ///
 /// The guest chooses what is asked about, and a caller may answer by a program,
-/// so without a bound the guest would choose how much memory the answers take
-/// and how long a decision reads them. Past it a destination no rule admits is
-/// refused as it is where the stack does not ask. The answers given stay, since
-/// a decline forgotten would let a broader grant admit what it refused.
+/// so without a bound the guest would choose how much memory the answers take.
+/// A decision reads each of the names pinned at an address against each answer,
+/// so the bound holds its time too, beside the bound on the pins. Past it a
+/// destination no rule admits is refused as it is where the stack does not ask.
+/// The answers given stay, since a decline forgotten would let a broader grant
+/// admit what it refused.
 const MAX_ANSWERS: usize = 1024;
 
 /// What the caller has answered during an attachment.
@@ -600,5 +602,34 @@ mod tests {
         assert_eq!(question(&policy, "n2.example", A).0, declined("n2.example"));
         let policy = policy.with(&["a.example"], &[]);
         assert_eq!(question(&policy, "a.example", A).0, granted("a.example"));
+    }
+
+    #[test]
+    fn a_decision_reads_the_names_once_for_each_answer() {
+        const EACH: usize = 100;
+        let policy = {
+            let mut policy = asking(&[], &[]);
+            let answers = policy.answers.as_mut().expect("the policy asks");
+            for index in 0..EACH {
+                answers.grant(rule(&format!("granted-{index}.example")));
+                answers.decline(rule(&format!("declined-{index}.example")));
+            }
+            policy
+        };
+        let names: Vec<Arc<str>> = (0..EACH)
+            .map(|index| Arc::from(format!("open-{index}.example")))
+            .collect();
+        let read = std::cell::Cell::new(0);
+        let counted = names.iter().inspect(|_| read.set(read.get() + 1));
+        let address = "198.51.100.7".parse().unwrap();
+        let (decision, _) = policy.decide(Tcp, address, 443, counted, std::iter::empty());
+        assert_eq!(decision, Err(FlowRefusal::NotAllowed));
+        // A name is held to the declines each time it is read here, so reading
+        // them again for each grant multiplies the two.
+        assert!(
+            read.get() <= 2 * EACH,
+            "read {} times: {EACH} names",
+            read.get()
+        );
     }
 }
