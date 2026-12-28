@@ -765,10 +765,11 @@ impl CageBuilder {
     ///
     /// It is a presentation, not a boundary. On the host the command is still
     /// the caller, so it owns every file the caller owns, a rootfs the caller
-    /// provisioned among them. A mount target of `/` is refused, so a plain
-    /// rootfs cannot be mounted read-only whole. A command that must not write
-    /// it is kept from it another way:
+    /// provisioned among them. A command that must not write a plain rootfs is
+    /// kept from it by one of these:
     ///
+    /// - [`read_only_rootfs`](Self::read_only_rootfs), which makes the whole
+    ///   root read-only and leaves the mounts over it as they are;
     /// - a root composed with [`empty_rootfs`](Self::empty_rootfs) from
     ///   read-only binds;
     /// - a [`bind_ro`](Self::bind_ro) of each part of the rootfs it must not

@@ -389,10 +389,11 @@ A presented identity changes nothing on the host, where the command is still
 you. It owns every file you own, including a root filesystem that you created,
 and the files it writes belong to you.
 
-A plain root filesystem can't be mounted read-only as a whole, because a mount
-target of `/` is refused. To stop the command from writing to it, use one of
-these:
+To stop the command from writing to a plain root filesystem, use one of these:
 
+- [`read_only_rootfs`](https://docs.rs/ferroday-cage/latest/ferroday_cage/struct.CageBuilder.html#method.read_only_rootfs),
+  which makes the whole root read-only. The mounts over it, such as `/tmp` and
+  your binds, keep their own settings.
 - An [empty root](how-the-sandbox-is-built.md#an-empty-root), put together from
   read-only binds.
 - A read-only bind over each part that the command must not write.
