@@ -156,7 +156,12 @@ impl Protected {
     ///   installs in git reads at the next commit, running each `local` hook it
     ///   defines; `prek` reads it too;
     /// - `.vscode` and `.idea` at the top: an editor runs the tasks they hold
-    ///   on opening the project;
+    ///   on opening the project. `.exrc`, `.nvimrc` and `.nvim.lua` at the top:
+    ///   Vim and Neovim run the one they find in the directory they start in,
+    ///   where their `exrc` option is set;
+    /// - cargo's `.cargo/config.toml` and `.cargo/config` at the top, which name
+    ///   the compiler, wrappers and aliases every cargo command in the project
+    ///   runs, and in a home directory every one of the user's;
     /// - an agent runtime's project settings at the top, which define the
     ///   commands it runs as hooks or as tool servers when it starts in the
     ///   project: Claude Code's `.claude` and `.mcp.json`, Gemini CLI's
@@ -167,14 +172,18 @@ impl Protected {
     ///   them with the repository's secrets;
     /// - the shell's startup files at the top, for a tree that is a home
     ///   directory: `.profile`, bash's `.bashrc`, `.bash_profile`,
-    ///   `.bash_login` and `.bash_logout`, zsh's `.zshenv`, `.zprofile`,
-    ///   `.zshrc`, `.zlogin` and `.zlogout`, and fish's `.config/fish`;
+    ///   `.bash_login`, `.bash_logout` and `.bash_aliases`, zsh's `.zshenv`,
+    ///   `.zprofile`, `.zshrc`, `.zlogin` and `.zlogout`, and fish's
+    ///   `.config/fish`;
     /// - what a login or a session acts on at the top of such a tree: `.ssh`,
     ///   whose `authorized_keys` admits a login and whose `config` names
     ///   commands `ssh` runs; the user's systemd units, in
-    ///   `.config/systemd/user` and `.local/share/systemd/user`; the desktop's
-    ///   `.config/autostart`; and the environment every session is given,
-    ///   `.config/environment.d` and `.pam_environment`;
+    ///   `.config/systemd/user` and `.local/share/systemd/user`; the services
+    ///   its message bus starts, in `.local/share/dbus-1/services`; what a
+    ///   graphical login runs, `.xprofile`, `.xinitrc`, `.xsession` and
+    ///   `.xsessionrc`; the desktop's `.config/autostart`; and the environment
+    ///   every session is given, `.config/environment.d` and
+    ///   `.pam_environment`;
     /// - git's user configuration there, `.gitconfig` and `.config/git`, which
     ///   every git command reads. Where the target holds the caller's own home
     ///   directory, `HOME`, an apply protects what that configuration includes,
@@ -210,11 +219,17 @@ impl Protected {
             ".agents",
             ".github/workflows",
             ".gitlab-ci.yml",
+            ".exrc",
+            ".nvimrc",
+            ".nvim.lua",
+            ".cargo/config",
+            ".cargo/config.toml",
             ".profile",
             ".bashrc",
             ".bash_profile",
             ".bash_login",
             ".bash_logout",
+            ".bash_aliases",
             ".zshenv",
             ".zprofile",
             ".zshrc",
@@ -224,6 +239,11 @@ impl Protected {
             ".ssh",
             ".config/systemd/user",
             ".local/share/systemd/user",
+            ".local/share/dbus-1/services",
+            ".xprofile",
+            ".xinitrc",
+            ".xsession",
+            ".xsessionrc",
             ".config/autostart",
             ".config/environment.d",
             ".pam_environment",

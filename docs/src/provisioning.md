@@ -1187,8 +1187,12 @@ default:
 These are protected at the top of the target:
 
 - `.vscode`, `.idea`, `.github/workflows` and `.gitlab-ci.yml`
+- `.exrc`, `.nvimrc` and `.nvim.lua`, which Vim and Neovim can run from the
+  directory that they start in
+- Cargo's `.cargo/config.toml` and `.cargo/config`
 - Shell startup files and `.ssh`
-- The user's systemd units, desktop autostart entries and session environment
+- The user's systemd units, message bus services, graphical login scripts,
+  desktop autostart entries and session environment
 - Git's `.gitconfig` and `.config/git`
 - The configuration and script directories of lefthook
 - `.pre-commit-config.yaml`, from pre-commit

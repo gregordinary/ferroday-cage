@@ -636,19 +636,29 @@ fn what_a_login_or_a_session_acts_on_is_protected() {
     std::fs::create_dir_all(lower.join(".local/share/systemd")).unwrap();
     let since = after_a_tick();
     let acted_on = [
+        ".bash_aliases",
         ".bashrc",
+        ".cargo/config.toml",
         ".config/autostart/run.desktop",
         ".config/environment.d/run.conf",
         ".config/systemd/user/run.service",
+        ".exrc",
+        ".local/share/dbus-1/services/run.service",
         ".local/share/systemd/user/run.service",
+        ".nvim.lua",
         ".pam_environment",
         ".ssh/authorized_keys",
+        ".xinitrc",
+        ".xprofile",
+        ".xsession",
+        ".xsessionrc",
     ];
-    for path in
-        acted_on
-            .into_iter()
-            .chain([".config/tool/settings", ".local/share/tool/data", "notes"])
-    {
+    for path in acted_on.into_iter().chain([
+        ".cargo/registry/index",
+        ".config/tool/settings",
+        ".local/share/tool/data",
+        "notes",
+    ]) {
         write(upper.join(path), "run\n");
     }
     let refusals = ChangeSet::read(&overlay)

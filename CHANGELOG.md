@@ -206,6 +206,12 @@ consumer upgrading can skip it.
   `RestrictionBuilder::allow_vsock(true)`, `allow-vsock = true` in a profile and
   `fcage --allow-vsock` allow all three, and a `RestrictedProfile` refuses the key.
   A host that installs no seccomp filter fails either launch without it.
+- `Protected::defaults` also holds, at the top of a tree, `.exrc`, `.nvimrc` and
+  `.nvim.lua`, which Vim and Neovim can run from the directory they start in;
+  `.cargo/config.toml` and `.cargo/config`; and for a home directory
+  `.bash_aliases`, `.xprofile`, `.xinitrc`, `.xsession`, `.xsessionrc` and
+  `.local/share/dbus-1/services`. An apply that changes one is refused until it is
+  filtered out or `protected` gives another set.
 
 ### Fixed
 
