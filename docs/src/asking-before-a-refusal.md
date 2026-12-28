@@ -1,22 +1,23 @@
 # Asking before a refusal
 
-[Destination rules](userspace-networking.md#destination-rules) state what a
-sandbox reaches before it starts. A command often needs one destination more. The
-[native network stack](userspace-networking.md#the-native-stack) refuses it, and
-the caller widens the rules and runs the command again.
+With [destination rules](userspace-networking.md#destination-rules), you decide
+what a sandbox can connect to before it starts. Often, a command turns out to
+need one more destination. The [native network
+stack](userspace-networking.md#the-native-stack) refuses it, and you have to add
+a rule and run the command again.
 
-The stack can ask instead. It holds what the command attempted, asks its caller,
-and carries or refuses it by the answer. The sandbox runs on meanwhile, and the
-answer stands until it ends.
+The stack can ask you instead. It holds the attempt, asks, and then allows or
+refuses it depending on the answer. The rest of the sandbox keeps running in the
+meantime, and the answer applies until the sandbox ends.
 
-`fcage` puts each request to a person at a terminal, or to a program over a unix
-socket. A program that links the library [answers in its own
-code](#in-the-library).
+`fcage` can ask a person at a terminal, or a program over a unix socket. If your
+program links the library, it can [answer in its own code](#in-the-library).
 
 ## At a terminal
 
-`--netstack-ask SOCKET` has a run ask. `fcage` creates the socket, in a directory
-only its user can write:
+To make a run ask, add `--netstack-ask SOCKET`. `fcage` creates the socket. Its
+directory must be yours, and nobody else can have write access to it, or `fcage`
+refuses to start:
 
 ```sh
 fcage --host-rootfs --path-lookup --netstack \
@@ -24,14 +25,14 @@ fcage --host-rootfs --path-lookup --netstack \
     --netstack-ask "$XDG_RUNTIME_DIR/ask.sock" -- ./fetch.sh
 ```
 
-`fcage --approve SOCKET` answers it, in a second terminal:
+Then answer from a second terminal:
 
 ```sh
 fcage --approve "$XDG_RUNTIME_DIR/ask.sock"
 ```
 
-It shows each request in turn. `y` allows it and `n` refuses it, for the rest of
-the run:
+It shows one request at a time. Type `y` to allow it or `n` to refuse it, for
+the rest of the run:
 
 ```text
 fcage: waiting for what the run asks about; end with ^D
@@ -44,141 +45,161 @@ fcage: ask-2: tcp:10.9.8.7:81 is refused by process 41877
 fcage: the run closed the connection, as it does when it ends
 ```
 
-At its end the run prints the rules that were allowed, for a
-[profile](profiles.md) to keep. The next run then has nothing to ask about them:
+When the run ends, it prints the rules you allowed. Copy them to a
+[profile](profiles.md), and the next run won't ask about them:
 
 ```text
 fcage: allowed while it ran, for a profile's [netstack] table to keep: allow = ["example.com"]
 ```
 
-A run that a signal ends, as `^C` does, prints no such line. It also leaves its
-socket behind, which the next run at that path replaces.
+If a signal ends the run, such as a `^C`, it doesn't print that line. It also
+leaves its socket behind. The next run that uses the same path replaces it. A
+session handles the signal, so it prints the line and removes its socket.
 
 ### What counts as an answer
 
-The command writes to its own terminal, so nothing it prints appears among the
-requests. Another client can settle a request while a person types. `fcage
---approve` therefore takes a line as an answer only where it was typed at the
-request shown:
+The command writes to its own terminal, so it can't print anything among the
+requests. Another client can also answer a request while you're typing. For that
+reason, `fcage --approve` only accepts an answer that was typed at the request
+on the screen:
 
-- Standard input and standard output must both be a terminal, so `yes` in a pipe
+- Standard input and output must both be a terminal, so piping `yes` into it
   approves nothing.
-- What was typed before a request was shown is discarded.
-- If another client settles the request shown, the next line typed is dropped,
-  and only then is another request shown.
-- A request whose time runs out stays shown, since [a late answer
-  counts](#what-an-answer-does).
+- Anything typed before a request appears is discarded.
+- If another client answers the request on the screen, the next line you type is
+  dropped. Only then does the next request appear.
+- A request stays on the screen after its time runs out, because [a late answer
+  still counts](#what-an-answer-does).
 
-`fcage --approve` speaks only to an `fcage` that its own user runs, in its own
-user namespace. It ends with the run or on `^D`, with exit status 0. The run goes
-on without it, and another can connect. If it cannot connect, or has no terminal,
-it exits 125.
+`fcage --approve` only connects to an `fcage` run by the same user, in the same
+user namespace. It exits with 0 when the run ends, or if you type `^D`. The run
+continues without it, and you can connect again. If it can't connect, or has no
+terminal, it exits with 125.
 
-A program answers through the same socket. [Answering a run's
-requests](driving-fcage-from-a-program.md#answering-a-runs-requests) sets out the
-protocol. A [session](driving-fcage-from-a-program.md#a-session) asks as a single
-launch does, on a socket apart from its own.
+A program can answer through the same socket. [Answering a run's
+requests](driving-fcage-from-a-program.md#answering-a-runs-requests) describes
+the protocol. A [session](driving-fcage-from-a-program.md#a-session) can ask in
+the same way, on a second socket beside its own.
 
 ## What is asked about
 
-With asking on, the stack admits nothing by default. An allow rule admits what it
-matches and a deny rule refuses it, both without a request. The stack asks about
-the rest. With no allow rule, that is every destination.
+When asking is on, nothing is allowed by default. The stack allows what an allow
+rule matches and refuses what a deny rule matches, both without asking. It asks
+about everything else. If you have no allow rules, that's every destination.
 
-Each request names the narrowest rule that admits the attempt:
+Each request suggests the narrowest rule that would allow the attempt:
 
-| The command attempts | The rule | As in |
+| What the command tries | The rule it suggests | Example |
 | --- | --- | --- |
-| To resolve a name | The name, on every port | `crates.io` |
-| A TCP connection to an address the stack resolved a name to | The name, on that port | `crates.io:8443` |
+| To look up a name | The name, on every port | `crates.io` |
+| A TCP connection to an address that the stack looked up for a name | The name, on that port | `crates.io:8443` |
 | A TCP connection to any other address, or to a local one | The address, on that port | `tcp:192.0.2.7:443` |
 | A UDP datagram | The address, on that port | `udp:192.0.2.7:443` |
 
-A name's port is unknown when it is resolved, so allowing the name allows each of
-its ports. Where the rules admit a name on some ports alone, a connection on
-another is asked about with its port.
+The stack doesn't know the port yet when a name is looked up, so if you allow a
+name, you allow all its ports. If your rules allow a name only on certain ports,
+a connection to another port is asked about with its port.
 
-A name rule [admits no local address](userspace-networking.md#names). A name that
-resolves into the host's own network is therefore asked about twice: once as a
-name, and then by address, as `a local address`. Read the second with care, since
-anyone can point a name of theirs at a local address.
+A rule for a name [doesn't allow a local
+address](userspace-networking.md#names). If a name leads into the host's own
+network, you're asked twice. The first request is about the name. The second is
+about the address, and shows it as `a local address`. Be careful with the second
+one, because anyone can point a name of theirs at a local address.
 
-A UDP request is about one address, so a QUIC client asks again for each address
-of a site. Refuse it, and the client falls back to TCP, which the name covers.
+A UDP request is for one address. A QUIC client therefore asks again for every
+address of a site. If you refuse, the client falls back to TCP, which the rule
+for the name covers.
 
-Some destinations are refused without a request:
+### What is refused without asking
 
-- One that a deny rule matches.
-- One the stack [always refuses](userspace-networking.md#what-the-stack-forwards),
-  such as loopback, link-local and the clouds' instance services.
-- [A server a flow asks for](userspace-networking.md#server-names) that no rule
-  admits. The stack asks about a name as the command resolves it, and not as a
-  flow names it.
-- A question for a record other than an address or a service binding, such as TXT,
-  before its name is allowed. Such a question can carry data out.
-- A name no rule can spell.
+- A destination that a deny rule matches.
+- A destination that the stack [always
+  refuses](userspace-networking.md#what-the-stack-forwards), such as loopback,
+  link-local addresses and the cloud providers' metadata services.
+- [A server that a connection asks for](userspace-networking.md#server-names)
+  and no rule allows. The stack only asks about a name when the command looks it
+  up, not when a connection mentions it.
+- A lookup for anything other than an address or a service binding, such as a
+  TXT record, before its name is allowed. Such a lookup can carry data out.
+- A name that no rule can express.
 
-Nothing about a destination leaves the host before the answer. A name is not
-resolved first, so its request cannot say where it leads.
+Nothing about a destination leaves the host before you answer. The name isn't
+looked up first, so the request can't tell you which address it leads to.
 
 ## What waits, and for how long
 
-A lookup goes unanswered while its request is open, and a connection
-unacknowledged. The command sees a slow network. Attempts that one rule admits
-share one request, such as the lookups of a name's IPv4 and IPv6 addresses.
+While a request is open, a lookup gets no reply and a connection isn't
+acknowledged. To the command, it looks like a slow network. Attempts that lead
+to the same suggested rule share one request, such as the IPv4 and IPv6 lookups
+of a name.
 
-A request waits 120 seconds, or as long as `--netstack-ask-timeout SECONDS` says.
-What waits is then refused, a lookup as NXDOMAIN and a connection by a reset. The
-next attempt asks again.
+A request waits for 120 seconds, or for the time you set with
+`--netstack-ask-timeout SECONDS`. After that, the attempt is refused. A lookup
+gets NXDOMAIN and a connection is reset. The next attempt asks again.
 
-Left alone, a resolver commonly gives up within ten seconds. `fcage` therefore
-has the sandbox's resolver wait as long as the stack does, through an `options`
-line in its `resolv.conf`. `--resolver-wait SECONDS` states another wait, and so
-does the [profile key](profiles.md) `resolver-wait`. With a wait of a minute or
-more, glibc and Go go on for two minutes and longer, and musl for one.
+### Resolvers and programs that give up first
 
-A program can give up sooner than its resolver. Waiting for a connection, Node's
-`fetch` gives up after some 11 seconds. `go` and `cargo` give up after 30, and
-curl, git and npm after two minutes. An answer that comes after the
-program has gone counts for its next attempt.
+A resolver usually gives up within ten seconds. `fcage` therefore tells the
+sandbox's resolver to wait as long as the stack does, with an `options` line in
+its `resolv.conf`. Resolvers have a limit of their own, however long the stack
+waits. For musl it's one minute, and for glibc two. To ask for another minimum,
+use `--resolver-wait SECONDS` or the [profile key](profiles.md) `resolver-wait`.
 
-The command decides how much is asked, so what waits is bounded. The stack holds
-32 requests, 64 lookups, and the first frames of 64 connections or UDP flows. A
-destination past that is refused at once. After 1,024 answers the stack asks
-nothing more, and refuses what no rule and no answer admits.
+Some programs give up before their resolver does. These are the times that some
+of them wait for a connection:
+
+- About 11 seconds: Node's `fetch`
+- 30 seconds: `go` and `cargo`
+- Two minutes: curl, git and npm
+
+If you answer after the program has given up, the answer counts for its next
+attempt.
+
+### Limits
+
+The command decides how much there is to ask about, so the stack limits what it
+holds at one time:
+
+- 32 requests
+- 64 lookups
+- The first frames of 64 connections or UDP flows
+
+A destination beyond that is refused at once. After 1,024 answers, the stack
+stops asking and refuses whatever no rule or answer allows.
 
 ## What an answer does
 
-An answer changes the rules of this run and of nothing else:
+An answer changes the rules of this run only:
 
-- **Allowing** a rule admits everything it matches from then on. It admits what an
-  allow rule of the launch does.
-- **Refusing** a rule refuses everything it matches from then on. A program that
-  retries is refused without another request.
-- **No answer** refuses the attempt alone.
+- **Allow** a rule, and everything it matches is allowed from then on, except
+  what you've refused during the run.
+- **Refuse** a rule, and everything it matches is refused from then on. A
+  program that tries again is refused without another request.
+- **Don't answer**, and only this attempt is refused.
 
-An answer that comes after its time still counts for the attempts that follow.
+If you answer after the time has run out, the answer still counts for later
+attempts.
 
-If several rules match a destination, the first of these decides it:
+A destination can match several rules. The first of these that matches decides:
 
 1. What the stack always refuses
-2. The launch's deny rules
-3. The launch's allow rules
-4. The rules refused during the run
-5. The rules allowed during the run
+2. The deny rules you started with
+3. The allow rules you started with
+4. The rules you refused during the run
+5. The rules you allowed during the run
 
-A refusal therefore stands against a broader rule allowed later. A caller that
-refuses `api.example.com` and then allows `*.example.com` leaves the first refused.
+So a refusal still holds if you allow a broader rule later. If you refuse
+`api.example.com` and then allow `*.example.com`, the first one stays refused.
 
-No answer can be taken back while the sandbox runs. Allowing a rule is no
-permission for one connection, either: a download is several, and the stack cannot
-tell where one use ends.
+You can't take an answer back while the sandbox runs. You also can't allow only
+one connection. A single download can use several, and the stack can't tell when
+one use ends and the next begins.
 
 ## In the library
 
-[`NetStackBuilder::ask`] turns asking on, with the time a request waits.
-[`NetStackHandle::take_requests`] hands over the requests, which a thread of the
-caller's answers:
+Turn asking on with [`NetStackBuilder::ask`], which also sets how long a request
+waits. [`NetStackHandle::take_requests`] gives you the requests, and you answer
+them on a thread of your own:
 
 ```rust,no_run
 use std::time::Duration;
@@ -219,86 +240,97 @@ answers.join().expect("the requests end with the stack");
 # }
 ```
 
-[`CageBuilder::resolver_wait`] takes the wait the stack needs from
-[`NetStack::resolver_wait`]. Take the requests before the command starts. The stack
-asks whether or not anyone takes them, and an attempt nobody answers waits out its
-time.
+Take the requests before the command starts. The stack asks whether or not
+anyone is listening, and an attempt that nobody answers waits until its time
+runs out. Also set [`CageBuilder::resolver_wait`] to the value from
+[`NetStack::resolver_wait`], so that the sandbox's resolver waits long enough.
 
-A [`NetStackRequest`] carries what the command attempted and the rule it
-suggests. Three calls answer it:
+A [`NetStackRequest`] has the destination that the command tried, and the rule
+it suggests. You can answer in three ways:
 
 - `allow` allows the suggested rule.
-- `allow_rule` allows another rule in its place, such as `*.example.com`. A rule
-  the builder refuses as an allow rule is an error, and the request stays open.
+- `allow_rule` allows another rule instead, such as `*.example.com`. If the
+  builder wouldn't accept it as an allow rule, you get an error and the request
+  stays open.
 - `refuse` refuses the suggested rule.
 
-Dropping a request while it is open refuses it. If the receiving end is dropped,
-the stack asks nothing more, and refuses at once what no rule and no answer admits.
+If you drop a request while it's still open, that's the same as `refuse`. If its
+time has already run out, dropping it does nothing. If you drop the receiver,
+the stack stops asking, and refuses at once whatever no rule or answer allows.
 
-[`NetStack::forwards`] answers `false` for a destination the stack asks about. The
-stack's [reports](userspace-networking.md#reports) say that it asks, and what each
-attempt came to.
+[`NetStack::forwards`] returns `false` for a destination that the stack would
+ask about. The stack's [reports](userspace-networking.md#reports) say when it
+asks and what happened to each attempt.
 
 ## Who can answer
 
-Asking gives the person who launched the sandbox nothing new, since they chose its
-rules. What is new is that others can widen a sandbox while it runs. Four things
-decide who:
+If you start a sandbox, you choose its rules, so being asked gives you no new
+power. But it does let others widen the sandbox's rules while it runs. Four
+things decide who can:
 
-- **Only the launch turns asking on.** That is a builder call, or
-  `--netstack-ask`. A profile that states it is refused, so a profile from
-  elsewhere cannot open the way.
-- **An answer over the socket is yes or no** to the rule the request shows. It
-  cannot state a rule of its own.
-- **A sandboxed command cannot answer.** The socket has [a session's
-  defenses](driving-fcage-from-a-program.md#who-can-use-a-session): its placement,
-  and a check that each client runs in `fcage`'s own user namespace. Bind neither
-  the socket nor its directory into a sandbox.
-- **Every other process of the same user can,** and so can root. The socket does
-  not tell a person from a program.
+- **Only the launch can turn asking on**, with a builder call or
+  `--netstack-ask`. A profile that tries to is refused, so a profile from
+  someone else can't.
+- **An answer over the socket is only yes or no** to the rule in the request. It
+  can't give a rule of its own.
+- **A sandboxed command can't answer.** The socket has [the same protection as a
+  session's](driving-fcage-from-a-program.md#who-can-use-a-session): where it's
+  placed, and a check that each client is in `fcage`'s own user namespace. Don't
+  bind the socket or its directory into a sandbox.
+- **Every other process of the same user can answer**, and so can root. The
+  socket can't tell a person from a program.
 
-The last one decides whether asking fits:
+Each answer is recorded with the process id of the client that connected. That
+can help you find out later what happened. It doesn't prove who answered, and it
+doesn't control who can.
 
-**An agent that also runs commands outside a sandbox.** Such a command runs as the
-user, reaches the socket, and can approve what the agent's sandboxed commands ask
-for. `fcage --approve` reads only a terminal, which prevents an accident and stops
-no program. Ask only where everything the agent runs is sandboxed.
+### When asking isn't the right choice
 
-**An operator who is not to widen the rules.** Whoever launches the sandbox chooses
-its rules, so that person cannot be held to them. Launch from a service with an
-account of its own instead. The service owns the socket and its directory, which
-keeps the operator out, and it decides which requests to pass on. A limit that has
-to hold whatever the service does belongs in the network's own firewall.
+Any process of your user can answer, so asking doesn't fit every situation:
 
-**A destination that is never to be reached.** State it as a deny rule. The stack
-does not ask about it, and no answer overrides it.
 
-Each answer is recorded with the process id of the client that connected. It says
-where to look afterwards, and authorizes nothing.
+
+**An agent that also runs commands outside a sandbox.** Those commands run as
+your user and can connect to the socket, so they can approve what the sandboxed
+ones ask for. `fcage --approve` only reads from a terminal, but that only
+prevents accidents and doesn't stop a program. Turn asking on only if everything
+the agent runs is sandboxed.
+
+**An operator who must not widen the rules.** Whoever starts the sandbox chooses
+its rules, so you can't hold that person to them. Start it from a service with
+its own account instead. The service owns the socket and its directory, which
+keeps the operator out, and it decides which requests to pass on. If a limit has
+to hold whatever the service does, put it in the network's own firewall.
+
+**A destination that must never be allowed.** Add a deny rule instead. The stack
+doesn't ask about it, and no answer can override it.
+
+
 
 ## Reading a request
 
-The command chooses what is asked about, so a request is its claim on a person's
-attention:
+The command chooses what you're asked about, so read each request carefully:
 
-- Read a name from its right-hand end. `github.com.example.net` belongs to whoever
-  holds `example.net`.
-- A name says nothing of what is sent there. Allowing a host that takes uploads
-  allows the command to send it whatever the sandbox can read.
-- The request does not say which command asked. The stack serves the whole
-  sandbox, and in a session that is every command in it.
-- A command that asks for much wears its reader down. If the requests of a run stop
-  making sense, end the run.
+- Read a name from the right. `github.com.example.net` belongs to whoever owns
+  `example.net`.
+- A name doesn't tell you what will be sent there. If you allow a host that
+  accepts uploads, the command can send it anything that the sandbox can read.
+- The request doesn't say which command is asking. The stack serves the whole
+  sandbox, and in a session that means every command in it.
+- A command that asks a lot can wear you down. If the requests stop making
+  sense, end the run.
 
 ## An unattended run
 
-Leave asking off where nobody answers. Each new destination then costs the run the
-whole wait, where a refusal costs it nothing.
+If nobody is there to answer, don't turn asking on. Each new destination would
+hold up the run for the full wait, while a refusal takes no time.
 
-Without asking, the stack refuses at once and [reports](userspace-networking.md#reports)
-what it refused. The rules change between runs, after someone has read the report.
-[`--netstack-learn`](userspace-networking.md#learning-an-allowlist) writes the list
-that a first run needs.
+Without asking, a stack with at least one allow rule refuses at once and
+[reports](userspace-networking.md#reports) what it refused. Keep at least one,
+because a stack with no allow rules allows everything that no deny rule matches.
+You can then read the report and change the rules for the next run. For a first
+run, [`--netstack-learn`](userspace-networking.md#learning-an-allowlist) can
+write the list of rules for you.
 
 [`NetStackBuilder::ask`]: https://docs.rs/ferroday-cage/latest/ferroday_cage/struct.NetStackBuilder.html#method.ask
 [`NetStackHandle::take_requests`]: https://docs.rs/ferroday-cage/latest/ferroday_cage/struct.NetStackHandle.html#method.take_requests

@@ -1,22 +1,26 @@
 # A terminal of the sandbox's own
 
-A sandboxed command can be given a pseudoterminal allocated for it: `isatty` is
-true on all three of its standard streams, a full-screen program behaves,
-`/dev/tty` resolves, and a shell inside the sandbox runs jobs of its own —
-against a terminal the caller does not share.
+You can give a sandboxed command a pseudoterminal made just for it. All three of
+its standard streams are then a terminal. Full-screen programs work, `/dev/tty`
+works, and a shell in the sandbox can run its own jobs. The sandbox doesn't
+share that terminal with your program.
 
-That last part is the point. [Streaming output](streaming.md) describes the two
-postures available without it, and both are compromises. Inheriting standard
-input makes an interactive command work, but everything that works there works
-by reaching into the caller's session: the sandbox can read what is typed at the
-caller's terminal, change its settings, and take its foreground process group.
-Not inheriting it closes that, and nothing that wants a terminal works. A
-terminal of the sandbox's own gives both.
+Without one, you have the two choices in [Streaming output](streaming.md), and
+each gives something up:
+
+- If the command inherits your standard input, interactive programs work. They
+  do so by using your session. The sandbox can then read what you type in your
+  terminal, change its settings, and take over its foreground process group.
+- If the command doesn't inherit it, your terminal is safe, but nothing that
+  needs a terminal works.
+
+With a terminal of the sandbox's own, interactive programs work and your
+terminal stays yours.
 
 ## Starting one
 
-A terminal is a *launch mode* rather than builder state, so it is passed to the
-launch and hands back a live resource:
+You ask for a terminal when you launch, not on the builder. The launch returns
+the terminal along with the running sandbox:
 
 ```rust,no_run
 use ferroday_cage::{Cage, Terminal};
@@ -36,69 +40,74 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 ```
 
-`Terminal` states the window size and nothing else: `Terminal::new()` is 80
-columns by 24 rows, a stated constant rather than anything read from the host,
-and `Terminal::new().size(rows, cols)` says otherwise. A zero dimension is left
-at its default: zero is what a terminal reports when its size is *unknown*, not
-a terminal with no rows, and a caller passing along what its own terminal
-reported should not have to filter that out. The replica is wired onto
-the command's file descriptors 0, 1 and 2 — a terminal is one stream — and the
-launch owns its session, so the pseudoterminal is the sandbox's controlling
-terminal whatever the standard-input disposition would otherwise have decided.
+`Terminal` only sets the window size. `Terminal::new()` is always 80 columns by
+24 rows, whatever the host's terminal is. Use `Terminal::new().size(rows, cols)`
+for another size. A row or column count of zero leaves the default, because a
+terminal reports zero when its size is unknown. You can therefore pass on what
+your own terminal reports without checking it first.
 
-`Pty` is the caller's end. It reads what the sandbox wrote to its terminal and
-writes what the sandbox reads as typed input.
+A pseudoterminal has two ends. The command gets the *replica*, on file
+descriptors 0, 1 and 2. It's also the controlling terminal of the sandbox's
+session. Your program gets the *primary*, as a `Pty`. Read from it to get what
+the sandbox wrote, and write to it to send typed input.
 
-Three things are the caller's to supply, because the library reads nothing from
-the host:
+The library reads nothing from the host, so you need to supply three things:
 
-- **`TERM`** is an environment variable rather than terminal configuration, so
-  set it with `.env("TERM", ...)`. Without one, `vim` fails on first use.
-- **The size**, if the caller has a better answer than 80x24 — and afterwards,
-  because a terminal's size changes over the life of a session and no
-  launch-time constant can track it. See [Resizing](#resizing).
-- **The caller's own terminal**, which an interactive session must put into raw
-  mode and restore afterwards. `ferroday_cage::relay` does both; what stays the
-  caller's is saying so. See [The relay](#the-relay).
+- **`TERM`.** This is an environment variable, so set it with
+  `.env("TERM", ...)`. Without it, `vim` fails as soon as you use it.
+- **The size**, if 80 by 24 isn't right. A terminal's size can also change
+  during a session, so keep it up to date. See [Resizing](#resizing).
+- **Your own terminal.** An interactive session has to put it into raw mode, and
+  restore it afterwards. `ferroday_cage::relay` does both when you ask it to.
+  See [The relay](#the-relay).
 
 ## Draining, and the one order that deadlocks
 
-The primary's buffer is a few kilobytes. A command that writes more than that
-blocks, so a caller that waits without reading deadlocks — which is why `run`
-and `output` are not terminal entry points at all. When an unbounded `wait()`
-starts, the `Pty` is in one of three states:
+The terminal's buffer is only a few kilobytes. A command that writes more than
+that blocks until something reads it. If your program waits for the command
+without reading, both wait forever. That's why `run` and `output` can't use a
+terminal.
 
-- **Drained to end-of-file** — safe. End-of-file means every replica is
-  closed, so nothing can block writing to the terminal. It does not mean the
-  command has exited: one that closes its standard streams goes on running, and
-  the wait lasts as long as it does.
-- **Dropped** — safe. After the hangup the command's writes fail with `EIO`
-  rather than block, so a caller that has dropped the primary owes the wait no
-  drain.
-- **Held and unread** — the deadlocking case.
+When you start a `wait()` with no time limit, the `Pty` is in one of three
+states:
 
-This is the same obligation `Stdio::from_fd` already carries for a pipe, with
-the same answer: where the caller owns both ends, the feed and the drain are the
-caller's, and a wait that must be bounded is bounded.
+- **Read to end-of-file: safe.** End-of-file means that every replica is closed,
+  so nothing can block on writing to the terminal. The command can still be
+  running, if it closed its standard streams. The wait then lasts until it
+  exits.
+- **Dropped: safe.** The terminal is hung up, and the command's writes fail with
+  `EIO` instead of blocking. You don't need to read anything.
+- **Kept and not read: this can deadlock.**
 
-**A caller that sends no input** drains to end-of-file and then waits. That
-cannot deadlock. It ends when the last process holding the terminal closes it,
-which under the default PID namespace is the command's exit. Without one, a
-descendant that outlives the command can hold the terminal open, and the drain
-lasts as long as that descendant does. The example above is the whole pattern,
-and its second line is the part worth understanding.
+The same is true of a pipe that you pass with `Stdio::from_fd`. If your program
+has both ends, it has to do the reading and the writing. If a wait must not last
+forever, give it a time limit.
 
-**An interactive caller** needs both directions at once, and
-[the relay](#the-relay) is the answer: one poll loop that cannot be stalled by
-either direction, with the signal handling and the raw-mode discipline an
-interactive session also owes. Everything below is for a caller composing
-something else out of a `Pty` — a recorder, a test harness, a driver that is not
-a terminal session at all.
+### If you send no input
 
-Both directions at once needs concurrency: writes to the primary block too once
-its input buffer fills, so a large paste into a command that is not reading
-stalls a loop that writes from the thread it also reads on. Two threads is the
-right minimum — a reader beside the main thread in the wait:
+Read to end-of-file, and then wait, as in the example above. This can't
+deadlock.
+
+The read ends when the last process with the terminal open closes it. With the
+default PID namespace, that's when the command exits. Without one, a process
+that the command started can keep the terminal open after the command exits. The
+read then lasts as long as that process does.
+
+### If your session is interactive
+
+You need to read and write at the same time. [The relay](#the-relay) does this
+for you. It uses one poll loop that neither direction can hold up. It also
+handles the signals and the raw mode that an interactive session needs.
+
+### If you build something else
+
+For a recorder, a test harness or another program that isn't a terminal session,
+you can use the `Pty` directly. To send and receive at the same time, you need
+two threads, or a poll loop like the relay's. Writes can block too, once the
+terminal's input buffer is full. If one thread does both, a large paste into a
+command that isn't reading stops it.
+
+Use one thread to read, and wait on the main thread:
 
 ```rust,no_run
 use std::io::Read as _;
@@ -134,44 +143,48 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 ```
 
-`Read` and `Write` are implemented for `&Pty` as well as for `Pty`, and `resize`
-takes `&self`, which is what makes that shape possible at all. Wrapping the
-`Pty` in a mutex instead is worse: the reader holds the lock while blocked in
-`read`, so a resize lands only when the sandbox next produces output.
+This works because `Read` and `Write` are implemented for `&Pty` as well as
+`Pty`, and `resize` takes `&self`. Don't put the `Pty` in a mutex instead. The
+reader would keep the lock while it waits for data, so a resize would only
+happen the next time the sandbox writes something.
 
 ## Resizing
 
-`Pty::resize` sets the window size and delivers `SIGWINCH` to the sandbox's
-foreground process group, which is how a full-screen program learns to redraw.
-An interactive caller calls it on every `SIGWINCH` of its own, with the size its
-own terminal reports.
+`Pty::resize` sets the window size and sends `SIGWINCH` to the sandbox's
+foreground process group. That's how a full-screen program knows to redraw. In
+an interactive program, call it each time you get a `SIGWINCH` of your own, with
+the size that your terminal reports. Skip a size of zero, because `resize` sets
+exactly what you give it.
 
 `Pty::size` reads the size back.
 
 ## Closing input
 
-There is no way to close the write side of a pseudoterminal. End-of-file is sent
-as the `VEOF` character — `^D` in the baseline below — and that is a line
-discipline behavior rather than a property of the descriptor: it holds only
-while the replica is in canonical mode. A program that has put its terminal in
-raw mode, an editor or a shell reading a line itself, receives `VEOF` as the
-literal byte `0x04` and does whatever it does with it, and even in canonical
-mode `VEOF` on a partial line flushes that line rather than signalling
-end-of-file, so a strict end-of-input takes it twice.
+You can't close only the input side of a pseudoterminal. To send end-of-file,
+you write the `VEOF` character, which is `^D` with the [default
+settings](#the-termios-baseline). The terminal treats it as end-of-file only
+while it's in canonical mode, where it passes input on one line at a time:
 
-A caller that needs end-of-input to be unambiguous **drops the `Pty`**, which
-hangs the terminal up and cannot be mistaken for data, or does not use a
-terminal at all — `Stdio::from_fd` on a pipe closes for real.
+- A program in raw mode gets it as an ordinary byte, `0x04`. Editors do this,
+  and so do shells that read a line themselves.
+- In canonical mode, `VEOF` after part of a line only sends that part. You need
+  to write it twice to end the input.
 
-Dropping the primary is also how a session is ended deliberately: the kernel
-sends `SIGHUP` to the sandbox's foreground process group. Dropping it early ends
-the session early, which is why it normally outlives the wait.
+If the end of the input must be clear, there are two better ways:
+
+- **Drop the `Pty`.** This hangs up the terminal, which can't be mistaken for
+  data.
+- **Use a pipe instead of a terminal**, with `Stdio::from_fd`. You can really
+  close a pipe.
+
+Dropping the `Pty` is also how you end a session on purpose. The kernel then
+sends `SIGHUP` to the sandbox's foreground process group. If you don't want the
+session to end early, keep the `Pty` until the wait is over.
 
 ## The termios baseline
 
-The line discipline is stated by the library rather than inherited from
-anything, so it is a promise rather than whatever the kernel happened to
-default to. It is field for field the kernel's own `tty_std_termios`:
+The library sets every terminal setting itself, so they're the same on every
+host. They match the kernel's own defaults, `tty_std_termios`:
 
 | Group | Flags |
 | --- | --- |
@@ -180,67 +193,67 @@ default to. It is field for field the kernel's own `tty_std_termios`:
 | Control | `B38400`, `CS8`, `CREAD`, `HUPCL` |
 | Local | `ISIG`, `ICANON`, `ECHO`, `ECHOE`, `ECHOK`, `ECHOCTL`, `ECHOKE`, `IEXTEN` |
 | Characters | `VINTR` `^C`, `VQUIT` `^\`, `VERASE` `DEL`, `VKILL` `^U`, `VEOF` `^D`, `VSTART` `^Q`, `VSTOP` `^S`, `VSUSP` `^Z`, `VREPRINT` `^R`, `VDISCARD` `^O`, `VWERASE` `^W`, `VLNEXT` `^V` |
-| Reads | `VMIN` 1, `VTIME` 0; `VEOL` and `VEOL2` unset |
+| Reads | `VMIN` 1, `VTIME` 0, with `VEOL` and `VEOL2` unset |
 
-It governs line-mode behavior only. A full-screen application calls `tcsetattr`
-on the replica itself and takes the terminal from there.
+These matter for programs that read a line at a time. A full-screen program
+calls `tcsetattr` and chooses its own.
 
-One consequence is visible immediately: `OPOST | ONLCR` means a `\n` the command
-writes arrives at the primary as `\r\n`. **A terminal rewrites what the sandbox
-wrote**, so no reproducibility-sensitive path should ever use one. None can:
-a terminal arrives only from `spawn_terminal`, which captures nothing and takes
-no observer, so no capturing pipeline — `output`, an export, provisioning — can
-compose one.
+You'll notice one effect straight away. Because of `OPOST` and `ONLCR`, a `\n`
+that the command writes reaches you as `\r\n`. **A terminal changes what the
+sandbox wrote**, so don't use one for output that has to be reproducible. The
+library's own captures can't use one: `output`, exports and provisioning never
+run on a terminal.
 
 ## Where the terminal comes from
 
-The sandbox allocates its terminal itself. Once its root is in place, the first
-process of the sandbox opens the `/dev/ptmx` the command will see. It makes the
+The sandbox makes its own terminal. When its root is ready, the first process in
+the sandbox opens the same `/dev/ptmx` that the command will see. It makes the
 terminal the controlling terminal of the sandbox's session, and sends the
-primary back to the caller over a channel of the launch's own. The replica stays
-behind for the command, and the sandbox holds no host pseudoterminal at all.
+primary back to your program. The replica stays in the sandbox for the command.
+The sandbox never has a pseudoterminal of the host's.
 
-The replica is therefore a node in the sandbox's own `devpts` instance, and a
-program that names its terminal by path finds it. `ttyname` reports
-`/dev/pts/0`, so `tty(1)`, `who`, and `GPG_TTY` all work. gpg fills `GPG_TTY`
-from `tty`, and pinentry then opens that path. Under a [run-as
-identity](identity-maps.md#running-as-a-non-root-identity) the replica belongs
-to that identity, the way a login's terminal belongs to the user logging in.
-The command can then open its terminal by that path as well as use the
-descriptor.
+The replica is in the sandbox's own `devpts` filesystem, so a program can find
+it by its path. `ttyname` returns `/dev/pts/0`, and `tty(1)`, `who` and
+`GPG_TTY` all work. For example, `GPG_TTY` is usually set from the output of
+`tty`, and pinentry then opens that path.
 
-`/dev/tty` is the character device `5:0`, a per-process redirect to the opener's
-own controlling terminal. Inside a terminal launch it yields the sandbox's own
-terminal. `TIOCSTI` on that terminal injects into its own input queue, which
-only the command reads.
+If you [run as another
+identity](identity-maps.md#running-as-a-non-root-identity), the replica belongs
+to that identity. This is the same as a login, where the terminal belongs to the
+user who logs in. The command can then open its terminal by its path, as well as
+use the descriptors it was given.
 
-Nested allocation, by `tmux`, `script`, `sshd`, or Python's `pty`, draws on the
-same private instance, and sees no pseudoterminal but the sandbox's own.
+`/dev/tty` always means the controlling terminal of the process that opens it.
+Here, that's the sandbox's own terminal. A `TIOCSTI` there puts input only into
+the sandbox's terminal, and only the command reads that.
+
+`tmux`, `script`, `sshd` and Python's `pty` can make more terminals in the
+sandbox. These come from the same private `devpts`, and they can't see any
+pseudoterminal outside the sandbox.
 
 ### What the allocation needs
 
-The managed `/dev` profile provides both the `/dev/ptmx` the allocation opens and
-the `devpts` instance behind it. `mount_dev(false)` or `managed_mounts(false)`
-removes them. A terminal launch in a root that ships no `/dev/ptmx` of its own
-then fails, reporting `SetupStep::AllocateTerminal`. A caller that assembles
-`/dev` itself mounts a `devpts` instance with `newinstance` and links
-`/dev/ptmx` to its `ptmx`, as the managed profile does.
+Making the terminal needs `/dev/ptmx` and the `devpts` behind it. The library
+provides both in the `/dev` that it sets up. Either `mount_dev(false)` or
+`managed_mounts(false)` removes them. If the root has no `/dev/ptmx` of its own,
+the launch then fails with `SetupStep::AllocateTerminal`. If you set up `/dev`
+yourself, mount a `devpts` with `newinstance`, and link `/dev/ptmx` to its
+`ptmx`.
 
-A sandbox's private instance draws on the host's pseudoterminal budget. The
-budget is `/proc/sys/kernel/pty/max`, less the `/proc/sys/kernel/pty/reserve`
-kept for the host's own instance. A host that has spent it reports
+The sandbox's terminals count towards the host's limit on pseudoterminals. The
+limit is `/proc/sys/kernel/pty/max`, minus `/proc/sys/kernel/pty/reserve`, which
+is kept for the host itself. If none are left, you get
 `Error::TerminalsExhausted`.
 
-**A terminal launch reports no launch milestones.** The observer is the progress
-sink as well as the capture sink, and the terminal entry points take no
-observer, so `Progress::Launching`, `Supervised`, and `Executing` go
-unwitnessed. For an interactive session the loss is small: a human is watching
-the terminal itself.
+**A terminal launch doesn't report its progress.** Those reports go to an
+observer, and the terminal methods don't take one. You don't see
+`Progress::Launching`, `Supervised` or `Executing`. In an interactive session,
+this seldom matters, because someone is watching the terminal.
 
 ## Refusals
 
-A terminal is all three standard streams, so a sandbox that directs one of them
-somewhere else has asked for two different things. The launch refuses it:
+The terminal is all three standard streams. If you send one of them somewhere
+else, the launch is refused:
 
 ```rust,no_run
 # use ferroday_cage::{Cage, ConfigError, Error, Stdio, Terminal};
@@ -260,20 +273,16 @@ assert!(matches!(
 # }
 ```
 
-`Stdio::Inherit` — the default on all three — states no *destination*, so it is
-not a contradiction: the launch is free to supply one. Only `Stdio::Null` and
-`Stdio::from_fd` name a destination of their own.
+`Stdio::Inherit`, the default for all three, is fine, because it doesn't choose
+a destination. Only `Stdio::Null` and `Stdio::from_fd` do.
 
-A profile cannot describe a terminal, and `resolved_inputs()` does not report
-one. Both follow from the same boundary: the record reports the plan — what
-every launch of the cage shares — and a launch-time attachment supersedes it at
-the one call site that made it. A terminal describes how the caller attaches
-rather than what the sandbox is.
+You can't put a terminal in a profile, and `resolved_inputs()` doesn't record
+one. Both describe the sandbox, which is the same for every launch. A terminal
+belongs to one launch.
 
 ## With the network seam
 
-`Cage::spawn_pending_terminal` is the composition an interactive session
-usually wants — a shell with outbound networking:
+For a shell with a network connection, use `Cage::spawn_pending_terminal`:
 
 ```rust,no_run
 # use ferroday_cage::{Cage, Terminal};
@@ -287,22 +296,25 @@ let mut running = pending.proceed()?;
 # }
 ```
 
-The primary comes back beside the `Pending` rather than out of `proceed`. The
-sandbox allocates the terminal and sends its primary before the command reaches
-the gate, so `spawn_pending_terminal` waits for the primary and then returns. A
-setup step that fails before the terminal exists is reported there rather than
-from `proceed`. Nothing writes to the terminal while the launch is held, so the
-caller attaches its stack and proceeds with the primary already in hand.
+You get the primary together with the `Pending`, before you call `proceed`. The
+sandbox makes the terminal before the point where it waits for you, and
+`spawn_pending_terminal` returns once the primary arrives. If a setup step fails
+before that, you get the error here instead of from `proceed`. Nothing writes to
+the terminal while the launch is waiting, so you have time to attach the network
+stack.
 
 ## A further command
 
 [`Running::exec_terminal`] runs a [further
 command](process-model.md#further-commands) in a running sandbox, on a terminal
-of the command's own. It is `Running::exec` with the terminal a first command
-gets. The command allocates it from the sandbox's `/dev/ptmx`, so its replica
-is a node the command can name. It is the controlling terminal of a session
-the command leads. The `Exec` names no stream of its own, since all three are
-the terminal.
+of its own. It's `Running::exec` with a terminal like the one a first command
+gets:
+
+- The terminal comes from the sandbox's `/dev/ptmx`, so the command can find it
+  by its path.
+- The command leads its own session, and this is the session's controlling
+  terminal.
+- You can't set a stream on the `Exec`, because all three are the terminal.
 
 ```rust,no_run
 # use ferroday_cage::{Cage, Exec, Terminal};
@@ -315,55 +327,59 @@ let (mut shell, mut pty) = sandbox.exec_terminal(&Exec::new("/bin/sh"), &Termina
 # }
 ```
 
-The handle is the further command's, and the `Pty` is the caller's end, as a
-terminal launch returns them. Everything this chapter says of a `Pty` holds
-for it, the relay included.
+You get back the handle for the further command, and the `Pty` for its terminal.
+Everything in this chapter about a `Pty` is true of this one too, including the
+relay.
 
 ## The restriction fallback
 
-`Restriction::spawn_terminal` gives the [restriction
-fallback](restriction-fallback.md) the same interactive story, by the same
-mechanism. A restriction has no `/dev` of its own, so the `/dev/ptmx` its
-command sees is the host's. Its terminal therefore comes from the host's
-`devpts`, and a path for it resolves against the host's `/dev/pts`, which the
-command also sees. So does the caller's own terminal, `/dev/pts/N` there, and
-the calling user owns it. The terminal the command is given is its controlling
-terminal and the one its streams are on, but only a Landlock domain that grants
-nothing beneath `/dev/pts` keeps it from opening the caller's by its path.
+`Restriction::spawn_terminal` does the same for the [restriction
+fallback](restriction-fallback.md). A restriction has no `/dev` of its own, so
+its command uses the host's `/dev/ptmx`, and its terminal is in the host's
+`/dev/pts`.
+
+The command can see everything else in `/dev/pts` too, including your own
+terminal, which your user owns. The command's streams and controlling terminal
+are its own. But by default, it can still open your terminal by its path. To
+prevent that, give the restriction Landlock filesystem grants that don't include
+`/dev/pts`.
 
 ## At a shell prompt
 
-`fcage --terminal` is the whole of this from the command line:
+`fcage --terminal` does all of this from the command line:
 
 ```sh
 fcage --rootfs /srv/rootfs/alpine --terminal -- /bin/sh
 ```
 
-It asks for a terminal the current size of *this* one, and relays the two. `TERM` passes through as it does for every `fcage` run, so
-`--setenv TERM ...` overrides it. It composes with `--restrict` and with
-`--netstack`; `--terminal` with `--stdin null` is refused at parse time, naming
-both flags. From a script, where `fcage`'s own input is not a terminal, it
-degrades to a plain byte relay around a sandbox that still has a real terminal
-of its own, at 80x24.
+It makes a terminal of the same size as yours, and relays between the two.
+`TERM` is passed on, as in every `fcage` run, unless you use `--no-base-env`.
+`--setenv TERM ...` changes it. You can use it with `--restrict` and with
+`--netstack`. If you use it with `--stdin null`, `fcage` refuses to start and
+names both flags.
 
-`fcage --exec SOCKET --terminal` gives a command in a
-[session's](driving-fcage-from-a-program.md#a-session) sandbox a terminal the
-same way:
+In a script, the standard input of `fcage` often isn't a terminal. `fcage` then
+passes the bytes through as they are. The sandbox still has a real terminal, of
+80 by 24.
+
+`fcage --exec SOCKET --terminal` does the same for a command in the sandbox of a
+running [session](driving-fcage-from-a-program.md#a-session):
 
 ```sh
 fcage --exec "$XDG_RUNTIME_DIR/build.sock" --terminal -- /bin/sh
 ```
 
-The session's server allocates the terminal, and the client relays this one to
-it. [A command another process holds](#a-command-another-process-holds) is the
-relay it runs.
+The session's server makes the terminal, and the client relays yours to it. The
+command gets the session's environment, so add `--setenv TERM "$TERM"` to pass
+on your own `TERM`. [A command another process
+holds](#a-command-another-process-holds) describes the relay it uses.
 
 ## The relay
 
-`ferroday_cage::relay` is the caller's side of an interactive session: one poll
-loop over the sandbox's terminal, the caller's own terminal, and the signals a
-session has to handle, with raw mode and its restoration on every exit the
-process can observe.
+`ferroday_cage::relay` is your side of an interactive session. One poll loop
+handles the sandbox's terminal, your own terminal, and the signals that a
+session needs. It also turns raw mode on, and turns it off again on every exit
+that your program can still react to.
 
 ```rust,no_run
 use std::os::fd::AsFd as _;
@@ -408,215 +424,228 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 ### What stays yours
 
-The relay does nothing process-global as a side effect and reads nothing from
-the environment, so four decisions belong to the program driving the session:
+The relay doesn't change anything process-wide unless you ask, and it reads
+nothing from the environment. You decide four things: the signals, raw mode, the
+panic hook and the size of the sandbox's terminal.
 
-- **Installing `Signals`**, early and on the main thread, and keeping the
-  handle. Blocking the relayed set is process-wide, so it is an explicit call
-  rather than something `run` does on the way past — and it must precede every
-  thread the run may start, because a thread inherits the mask of the thread
-  that created it.
+**Install `Signals` early.** The relay reads eight signals from a descriptor
+instead of handling them, so it has to block them for the whole process. Call
+`Signals::install` on the main thread before you start any other thread. A new
+thread copies the blocked signals of the thread that starts it.
 
-  The library starts threads in four places. Attaching the [native network
-  stack](userspace-networking.md) starts its pump, which runs for as long as
-  the stack is attached. A program composing a relay with a stack therefore
-  installs the signals before it attaches one. A launch whose seccomp
-  refusals are reported starts a thread that answers them for as long as its
-  command runs, so it too comes after the signals are installed. A held
-  `Interrupt` reads `SIGINT` on a thread of its own, and is held before the
-  signals are installed or after the relay is done. `HttpFetch::fetch_all`
-  runs a provisioner's batch downloads on scoped workers and joins each before
-  it returns. Those matter only to a program that provisions while it relays a
+The library itself starts threads in four places:
+
+- Attaching the [native network stack](userspace-networking.md) starts one that
+  runs for as long as the stack is attached. Install the signals first.
+- A launch that reports seccomp refusals starts one that runs for as long as the
+  command does. Before Linux 5.8, it runs until your program ends. Install the
+  signals first.
+- An `Interrupt` reads `SIGINT` on a thread of its own. Never have one at the
+  same time as `Signals`, because each `SIGINT` would go to only one of them.
+- `HttpFetch::fetch_all` downloads on several threads, and they all end before
+  it returns. This matters only if you provision a root while you relay a
   session.
 
-  The relay restores no mask, deliberately: a relay that unblocked on the way
-  out would leave a window in which the signals it exists to handle were fatal
-  again, and a program that relays one session usually relays another. What
-  follows from that is the handle's lifetime. Dropping it closes the descriptor
-  and unblocks nothing, so the eight signals stay blocked with nowhere to be
-  read from and the process then ignores `SIGINT`, `SIGTERM`, `SIGHUP` and
-  `SIGQUIT` entirely — a shell's `^C` and a supervisor's `SIGTERM` both do
-  nothing, and only `SIGKILL` is left. A longer-lived program holds the handle
-  for the program's life, which is also the one-per-process shape the type asks
-  for. A program done relaying gives the signals back with `Signals::release`,
-  which restores the mask the install found. `fcage` does that as soon as its
-  one session ends, so a `^C` while it winds down still ends it.
+**Keep the `Signals` for as long as your program runs.** The relay doesn't
+unblock the signals when it returns. If it did, one of them could end your
+program before the next session starts. Dropping the handle doesn't unblock them
+either. It only closes the descriptor that they're read from. Your program then
+ignores `SIGINT`, `SIGTERM`, `SIGHUP` and `SIGQUIT`, and only `SIGKILL` can end
+it.
 
-  That permanence belongs to a *successful* install. A call that blocks the set
-  and then cannot open the descriptor — descriptor exhaustion, a seccomp policy
-  refusing `signalfd4` — restores the exact mask it found before it reports the
-  failure, so a program that logs it and carries on is not left unable to answer
-  `SIGINT` by the call that told it the relay was unavailable. The prior mask is
-  restored rather than the relayed set unblocked, so a signal the program had
-  blocked for its own reasons stays blocked.
-- **Raw mode.** `Relay::raw` is off unless asked. Whether the caller's own
-  standard input *is* a terminal is the program's reading to make; `fcage` asks
-  `tcgetattr` and passes the answer.
-- **The panic hook.** `install_panic_restore()` is one call, or a program with a
-  hook of its own calls `restore_terminal()` from it.
-- **The sandbox's terminal.** `Terminal` states a size; a program that wants its
-  own window's size reads it and passes it, because the library reads nothing of
-  the host. See [Resizing](#resizing).
+When you've finished relaying, call `Signals::release` on the thread that
+installed them. It puts back the signal mask from before the install. `fcage`
+does this as soon as its session ends, so `^C` still works while it cleans up.
+
+If the install fails, it puts the old mask back before it returns the error.
+This can happen if the process has no descriptors left, or if a seccomp policy
+refuses `signalfd4`. You can report the error and carry on, and your program
+still responds to `SIGINT`. A signal that you had blocked yourself stays
+blocked.
+
+**Turn on raw mode.** `Relay::raw` is off by default. Turn it on if your
+standard input is a terminal. `fcage` calls `tcgetattr` to find out.
+
+**Install the panic hook.** Call `install_panic_restore()`. If you have a panic
+hook of your own, call `restore_terminal()` from it instead.
+
+**Set the terminal's size.** To match your own window, read its size and pass it
+to `Terminal`. See [Resizing](#resizing).
 
 ### What the loop does
 
-One thread, one poll: the primary, the signal descriptor, the command's exit,
-and the caller's input — in that order, because the input is the one channel
-that retires and a retired channel must leave the polled set rather than be
-given an empty events mask. `poll` reports `POLLHUP`, `POLLERR`, and `POLLNVAL` whatever the requested
-events are, so a muted slot on a hung-up pipe is ready on every pass and the
-loop stops blocking; dropping the slot is what keeps `producer | fcage --terminal
-...` from burning a core after the producer exits.
+The loop runs on one thread, with one `poll`. It watches four things: the
+sandbox's terminal, the signals, the command's exit, and your input.
 
-The primary is set non-blocking so a large paste cannot stall the loop; bytes
-that do not fit yet wait in a pending buffer behind `POLLOUT`, and the input is
-left unwatched while that buffer is occupied, so it cannot grow without bound.
-End of input sends `VEOF` to the primary — read from the replica's *current*
-settings rather than assumed, since a program inside is free to have changed it
-— and retires that channel. An invalid input (`fcage --terminal ... 0<&-`) takes
-the same path, since it says the same thing. An `Escalation` is the poll
-deadline, consulted on every wakeup rather than only on the one `poll` timed out
-on, so a sandbox printing without pause cannot postpone its own expiry.
+#### Input
 
-End-of-file on the primary ends the relaying, and says nothing more: no replica
-is open, and a command that closed its standard streams is still running. The
-relay restores the caller's terminal and waits for the command's exit. The
-deadline and the relayed signals stay in force, so a timeout still escalates and
-a `SIGTERM` from outside still reaches the command.
+Your input goes to the sandbox's terminal. Writes to it never block, so a large
+paste can't hold up the loop. Bytes that don't fit yet wait in a buffer, and the
+relay reads no more input until that buffer is empty.
 
-The command's exit ends the relaying too, even while its terminal stays open.
-Without a PID namespace, a descendant that outlives the command can hold the
-terminal for as long as it runs, and a kill reaches only the command. Once the
-command has exited, the relay delivers what the terminal holds at that moment
-and stops. That includes everything the command wrote, since Linux queues only
-a few tens of kilobytes between a pseudoterminal's two ends. The drain reads at
-most 64 KiB, so a descendant writing without pause cannot prolong it. A timeout
-or an interrupt therefore ends the session however long a descendant keeps the
-terminal.
+When your input ends, the relay sends `VEOF`. It looks up the terminal's current
+`VEOF` character first, because a program in the sandbox can change it. An
+invalid input, as in `fcage --terminal ... 0<&-`, is treated the same way. After
+that, the relay stops watching the input completely. A closed pipe would
+otherwise wake the loop again and again, so `producer | fcage --terminal ...`
+would use a whole CPU core once `producer` exits.
 
-Signals are read as data rather than handled: no library code runs in signal
-context, so there are no handlers, no async-signal-safety reasoning, and no
-shared flags. `SIGWINCH` resizes the sandbox's terminal;
-`SIGINT`/`SIGTERM`/`SIGHUP`/`SIGQUIT` from *outside* terminate the sandbox and a
-second one kills it, while a typed `^C` is a byte the sandbox's own line
-discipline acts on; `SIGTSTP` restores and stops, where there is a shell to
-continue the process; `SIGCONT` re-enters raw mode, where the session asked for
-it, and re-reads the size. The module's own documentation carries the whole
-table, including why `SIGTTOU` is blocked and why `SIGTTIN` never arises.
+#### Output
 
-Raw mode is entered only while the relaying process is in the foreground process
-group of its terminal. With `SIGTTOU` blocked, nothing else would stop a session
-started in the background, `fcage --terminal ... &`, from rewriting the settings
-of the shell that holds the terminal. Such a session relays without raw mode,
-and enters it once it is in the foreground. It looks every quarter of a second.
-A shell's `fg` need not say so: bash sends a `SIGCONT` only to a job it has seen
-stop. A continue from `bg` leaves it in the background and changes nothing.
+The sandbox's output goes to yours with ordinary writes, which can block. If the
+program reading your output stops, the whole loop stops with it, including the
+signals. `ssh` works this way too, for the same reason. Not blocking would need
+`O_NONBLOCK` on your output. That flag also changes the output of your shell,
+and of every other process that shares it.
 
-The caller's input waits for the foreground the same way. A session in the
-background neither watches nor reads its terminal, so what is typed there is the
-shell's. The session keeps relaying the sandbox's output, and a timeout or a
-`SIGTERM` still ends it. Its input is watched again once it is in the
-foreground. A read from the background would stop the session with
-`SIGTTIN`, and the `fg` that continued it would find the read waiting for a line
-in a cooked terminal, with nothing relayed until one came.
+#### How it ends
 
-The two directions are not symmetric: the caller-bound one is a plain blocking
-write, outside the poll. Making it symmetric would need `O_NONBLOCK` on the
-output descriptor, and that flag lives on the open file description rather than
-on the descriptor — setting it would set it for the caller's shell and for every
-other process in the pipeline the program was started from. What is given up is
-that a stopped downstream reader stalls the loop, including the signal channel;
-`ssh` has the same shape for the same reason.
+There are two ways for the relaying to end:
+
+- **The command exits.** The relay passes on what the terminal still has in it,
+  which includes everything the command wrote, and stops. It reads at most 64
+  KiB, so another process that keeps writing can't hold it up. Without a PID
+  namespace, a process that the command started can keep the terminal open. The
+  relay doesn't wait for it.
+- **The sandbox's terminal reaches end-of-file.** Nothing has it open any more,
+  but the command can still be running. The relay restores your terminal and
+  waits for the command to exit. Time limits and signals still work while it
+  waits.
+
+A time limit doesn't end the relaying directly. You set one with an
+`Escalation`, which has two durations. After the first, the relay asks the
+command to end. If the command is still running after the second, the relay
+kills it. The relaying ends when the command exits, and `run` returns `None`.
+
+The relay checks the limit every time it wakes, so a sandbox that keeps printing
+can't put it off.
+
+#### Signals
+
+The library installs no signal handlers. It reads the signals as data in the
+loop:
+
+| Signal | What the relay does |
+| --- | --- |
+| `SIGWINCH` | Resizes the sandbox's terminal |
+| `SIGINT`, `SIGTERM`, `SIGHUP`, `SIGQUIT`, sent to your program from outside | Sends `SIGTERM` to the command, and kills the sandbox at the second one |
+| `SIGTSTP` | Restores your terminal and stops, if there's a shell that can continue the process |
+| `SIGCONT` | Goes back to raw mode, if you asked for it, and reads the size again |
+
+Without a PID namespace or a cgroup, a kill only ends the command, and not the
+processes that it started.
+
+In raw mode, a `^C` that you type isn't a signal. It's a byte that goes to the
+sandbox, and the sandbox's own terminal turns it into a signal there. The eighth
+signal is `SIGTTOU`. The documentation of the `relay` module explains why it's
+blocked, and why `SIGTTIN` never happens.
+
+#### In the background
+
+A session that you start in the background, as with `fcage --terminal ... &`,
+doesn't change your terminal's settings and doesn't read what you type. Both
+still belong to the shell. The session still passes on the sandbox's output, and
+a time limit or a `SIGTERM` still ends it.
+
+When you bring the session to the foreground, it turns on raw mode and starts to
+read. It checks for this every quarter of a second, because a shell's `fg`
+doesn't always tell it. For example, bash sends `SIGCONT` only to a job that it
+has seen stop. After `bg`, the session stays in the background and nothing
+changes.
 
 ### What restoration promises
 
-Raw mode is entered last — everything fallible happens first, so a failure
-before the loop leaves the caller's terminal untouched — and undone by three
-things that between them cover every exit the process can observe: a guard in
-`run`'s own frame, dropped on normal exit, on error, and on a panic unwinding
-through it; the optional panic hook, which restores *before* the default hook
-prints, because with `OPOST` off a backtrace prints stair-stepped and a drop
-runs after the hook; and the stop path, which restores before the process stops
-and re-enters raw mode when it continues in the foreground.
+The relay turns on raw mode last. If anything fails before the loop starts, your
+terminal hasn't changed. Three things turn raw mode off again:
 
-`SIGKILL` and `SIGSTOP` are uncatchable and out of scope, with the same honesty
-the leaked-handle case gets: the remedy is `stty sane`, and no process can
-promise otherwise. Restoration means *termios*. Screen contents — an alternate
-screen left active, a hidden cursor — were written by the sandboxed program
-through the relay verbatim and belong to it, exactly as `ssh` treats them.
+- **A guard in `run`.** It works when `run` returns, with or without an error,
+  and when a panic passes through it.
+- **The panic hook**, if you install it. It restores the terminal before the
+  panic message prints. In raw mode, each line of a backtrace would start where
+  the last one ended.
+- **The stop path.** The relay restores the terminal before the process stops.
+  It turns raw mode on again when the process continues in the foreground.
 
-`restore_terminal()` reaches the terminal of the raw session in force, with the
-settings that session found there. Sequential sessions are each covered, on one
-terminal or on several. Outside a session it does nothing: the terminal's
-settings are the shell's again, and replaying a finished session's settings
-overwrites whatever the shell has set since. It also does nothing while the
-process is in the background. The job in the foreground holds the terminal
-then, and the session's own guard restores it as the session ends.
+Nothing can catch `SIGKILL` or `SIGSTOP`. If one of these leaves your terminal
+in raw mode, run `stty sane`.
 
-Called during a panic, from the hook or from a drop the panic unwinds through,
-it restores only for a panic that ends the session or the process: one on the
-thread the session runs on, one on the main thread, or any panic in a build that
-aborts on panic. A panic on another thread of a build that unwinds ends that
-thread alone, and the session goes on in raw mode. The network stack's pump is
-such a thread: the library catches its panic, and a `--terminal --netstack`
-session keeps its raw mode through it.
+Only the terminal's settings are restored. If the program in the sandbox hid the
+cursor or left the alternate screen on, that stays, as it does with `ssh`.
 
-A panic restored for need not end anything. The caller can catch one on the
-main thread. One on the session's thread can be caught before it leaves the
-session, in a caller's `Remote` for instance. The session then goes on, and the
-relay puts the terminal back into raw mode at its next wakeup. What the
-restored line discipline made of a key typed in between, a `^C` turned into a
-signal among them, is done by then.
+#### Calling `restore_terminal()`
+
+`restore_terminal()` restores the terminal of the session that's running now,
+with the settings from before that session. It does nothing in two cases:
+
+- **No session is running.** The settings belong to the shell again, and old
+  ones could overwrite something the shell has set since.
+- **The process is in the background.** The foreground job has the terminal. The
+  guard in `run` restores it when the session ends.
+
+During a panic, it only restores the terminal if the panic ends the session or
+the process. These panics do:
+
+- One on the thread that the session runs on
+- One on the main thread
+- Any panic, in a build that aborts on panic
+
+A panic on another thread ends only that thread, and the session continues in
+raw mode. The network stack's thread is an example. The library catches its
+panic, and a `--terminal --netstack` session stays in raw mode.
+
+Your program can also catch a panic after the terminal has been restored. If the
+panic was on the main thread, or if you catch it before it leaves `run`, the
+session continues. The relay turns raw mode on again the next time it wakes. In
+between, the terminal handles keys in the normal way, so a `^C` typed then is a
+real signal.
 
 ### What the sandbox's output reaches
 
-The relay copies the sandbox's output to the caller's terminal byte for byte, so
-its escape sequences act on the caller's terminal emulator. That is how a
-full-screen program draws. It also lets the program set the window title and,
-where the emulator permits it, the clipboard. The same holds for any command
-whose output is the caller's terminal, with or without the relay.
+The relay passes the sandbox's output to your terminal unchanged. Any escape
+sequences in it therefore act on your terminal emulator. That's how a
+full-screen program draws. It also lets the program set the window title, and
+the clipboard if your emulator allows it. This is true of any command that
+writes to your terminal, with or without the relay.
 
-Some sequences are queries: a cursor-position report, a device-attributes
-request, a color query. The emulator answers each by writing the reply into its
-own input, as though it had been typed. While the session is relayed, that input
-is read as the caller's and forwarded to the sandbox, which asked. A reply that
-arrives after the session ends lands at whatever reads the terminal next,
-usually the caller's shell. Restoration discards the input pending at that
-moment, but not a reply still on its way.
+Some sequences ask the emulator a question, such as where the cursor is. The
+emulator answers as if someone had typed the reply. During the session, that
+reply goes to the sandbox. A reply that comes after the session goes to whatever
+reads the terminal next, which is usually your shell. At the end of the session,
+the relay discards the input that has already arrived. It can't stop a reply
+that's still on its way.
 
-A reply carries what the emulator reports about itself, not text the program
-chose. The exception is an emulator configured to report its window title, which
-echoes text the program set. Modern emulators disable that report by default for
-this reason. The relay filters nothing, as `ssh` filters nothing, so a caller
-that runs an untrusted command keeps such reports off.
+A reply only says something about the emulator. It has no text that the program
+chose. The exception is an emulator that's set up to report its window title,
+because a program can set that title. Modern emulators turn that report off by
+default for this reason. The relay filters nothing, and neither does `ssh`. If
+you run commands you don't trust, keep that report turned off.
 
 ### A command another process holds
 
-The process with the caller's terminal is not always the one that runs the
-command. One process can hold a sandbox and run commands in it for others. It
-passes each terminal's primary across a unix socket to the process whose own
-terminal the session is relayed to.
+The process that has your terminal isn't always the one that runs the command.
+One process can keep a sandbox and run commands in it for others. It passes the
+primary of each command's terminal over a unix socket to the process that has
+your terminal.
 
-The receiving process makes a `Pty` of the descriptor with `Pty::try_from`.
-The conversion asks the descriptor for the number of its replica, which only a
-pseudoterminal's primary answers. A replica, a pipe and the caller's own
-terminal are refused with `Error::Terminal`.
+The process that receives the descriptor turns it into a `Pty` with
+`Pty::try_from`. This only works for the primary of a pseudoterminal. A replica,
+a pipe or your own terminal is refused with `Error::Terminal`.
 
-[`Relay::run_remote`] then relays that `Pty`. The loop is `run`'s own. Raw
-mode and its restoration, the window size, and a stop and a continue belong to
-the relaying process. Its terminal is therefore restored whatever becomes of
-the process that holds the command.
+[`Relay::run_remote`] then relays that `Pty`, with the same loop as `run`. Raw
+mode, restoring the terminal, the window size, and stopping and continuing all
+happen in the process that has your terminal. Your terminal is therefore
+restored whatever happens to the process that runs the command.
 
-`run` asks its `Running` two things: whether the command has ended, and where
-a signal that asks it to end goes. `run_remote` asks a [`Remote`] instead,
-which the caller implements over its connection to the holder:
+`run` uses its `Running` to find out if the command has ended, and to pass on a
+signal that should end it. `run_remote` uses a [`Remote`] for this. You
+implement it for your connection to the other process:
 
-- `as_fd` names the descriptor the holder reports on. The relay polls it
-  beside the terminal and reads nothing from it.
-- `ready` reads what the holder sent, without waiting, and breaks once the
-  command has ended or the holder has gone.
-- `interrupt` passes on a `SIGINT`, `SIGTERM`, `SIGHUP` or `SIGQUIT` sent to
-  the relaying process.
+- `as_fd` returns the descriptor to watch for messages from the other process.
+  The relay polls it, but never reads from it.
+- `ready` reads those messages without waiting. It returns `Break` once the
+  command has ended or the other process has gone.
+- `interrupt` passes on a `SIGINT`, `SIGTERM`, `SIGHUP` or `SIGQUIT` that was
+  sent to your process.
 
 ```rust,no_run
 use std::ops::ControlFlow;
@@ -672,30 +701,32 @@ fn relay(connection: UnixStream, primary: OwnedFd) -> Result<(), RelayError> {
 # }
 ```
 
-The relay calls `ready` once before it first waits, and then each time the
-descriptor has input, a hangup or an error. The caller has often read from the
-connection already, to receive the terminal, and the command's end can arrive
-in the same read. A descriptor that has been read is not ready again, so the
-first call is what finds an end that came early.
+The relay calls `ready` once before it starts to wait. After that, it calls it
+each time the descriptor has input, a hangup or an error. The first call matters
+because you've often read from the connection already, to receive the terminal.
+If the message about the command's end came in the same read, the descriptor has
+nothing more to report.
 
-`run_remote` returns once `ready` breaks, having delivered what the terminal
-held at that moment. It also returns at end-of-file on the primary, which says
-only that no replica is open. It reports failures of its own and no outcome.
-Whether the command has ended, and how, is the `Remote`'s to say. The deadline
-is the holder's to keep, so the relay consults no `Escalation`. It counts no
-interrupt either: whether a second one kills the command is the holder's rule.
+`run_remote` returns when `ready` returns `Break`, after it passes on what the
+terminal still has in it. It also returns if the terminal reaches end-of-file,
+which only means that nothing has it open. It returns its own errors, and says
+nothing about how the command ended. Your `Remote` has to keep track of that.
+
+The process that runs the command also handles time limits and repeated signals.
+`run_remote` ignores any `Escalation`, and doesn't count the signals that it
+passes on.
 
 ### The worked consumer
 
-`fcage --terminal` is this, configured: it reads whether its standard input is a
-terminal and what size it reports, installs the hook when it is one, and hands
-the relay descriptors 0 and 1. Everything else it does with a session is a
-library call. [`crates/ferroday-cage-cli/src/terminal.rs`][fcage-relay] is the
-whole of what is left.
+`fcage --terminal` uses the relay as this section describes. If its standard
+input is a terminal, it reads the size and installs the panic hook. It then
+gives the relay descriptors 0 and 1. All of `fcage`'s own part is in
+[`crates/ferroday-cage-cli/src/terminal.rs`][fcage-relay], and the rest is
+library calls.
 
-`fcage --exec --terminal` is the consumer of `run_remote`. Its `Remote` is its
-connection to the session. `ready` reads the session's messages, and
-`interrupt` sends a `signal` request.
+`fcage --exec --terminal` uses `run_remote`. Its `Remote` is its connection to
+the session. `ready` reads the session's messages, and `interrupt` sends a
+`signal` request.
 
 [fcage-relay]: https://github.com/gregordinary/ferroday-cage/blob/main/crates/ferroday-cage-cli/src/terminal.rs
 [`Running::exec_terminal`]: https://docs.rs/ferroday-cage/latest/ferroday_cage/struct.Running.html#method.exec_terminal
