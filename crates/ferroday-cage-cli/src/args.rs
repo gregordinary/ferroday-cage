@@ -32,13 +32,13 @@ use ferroday_cage::{
 
 use crate::forward;
 use crate::modes::{
-    ApplyChangesRequest, ChangesArgs, ChangesRequest, DebianKeyringRequest, ExecRequest,
-    ExportArgs, ExportRequest, GentooInstalledRequest, GentooPackagesRequest,
+    ApplyChangesRequest, ApproveRequest, ChangesArgs, ChangesRequest, DebianKeyringRequest,
+    ExecRequest, ExportArgs, ExportRequest, GentooInstalledRequest, GentooPackagesRequest,
     GentooVariantsRequest, HostReportRequest, ListingArgs, PrintProfileRequest, RemovalArgs,
-    RemoveRequest, apply_changes_invocation, changes_invocation, debian_keyring_invocation,
-    exec_invocation, export_invocation, gentoo_installed_invocation, gentoo_packages_invocation,
-    gentoo_variants_invocation, host_report_invocation, print_profile_invocation,
-    removal_invocation,
+    RemoveRequest, apply_changes_invocation, approve_invocation, changes_invocation,
+    debian_keyring_invocation, exec_invocation, export_invocation, gentoo_installed_invocation,
+    gentoo_packages_invocation, gentoo_variants_invocation, host_report_invocation,
+    print_profile_invocation, removal_invocation,
 };
 use flags::{Arity, FLAGS, Flag, Mode, Take};
 use help::{mode_conflict, unrecognized_option};
@@ -76,6 +76,8 @@ pub(crate) enum Invocation {
     ApplyChanges(ApplyChangesRequest),
     /// Run a command in the sandbox a session holds.
     Exec(ExecRequest),
+    /// Put what a run's network stack asks to a person at a terminal.
+    Approve(ApproveRequest),
     Help,
     Version,
     /// Print the AppArmor profile this `fcage` ships with.
@@ -271,6 +273,8 @@ pub(crate) struct Options {
     pub(crate) netstack_ask: Option<PathBuf>,
     /// `--netstack-ask-timeout`: how long it waits for an answer.
     pub(crate) netstack_ask_timeout: Option<Duration>,
+    /// `--approve`: the socket whose requests a person answers.
+    pub(crate) approve: Option<PathBuf>,
     /// The `--forward-loopback` listeners, each with its target on the host.
     pub(crate) forwards: Vec<(SocketAddr, forward::Target)>,
     /// What the Gentoo listings take of their own.
@@ -433,6 +437,7 @@ pub(crate) fn parse(args: impl Iterator<Item = OsString>) -> Result<Invocation, 
         Mode::Changes => changes_invocation(options),
         Mode::ApplyChanges => apply_changes_invocation(options),
         Mode::Exec => exec_invocation(options),
+        Mode::Approve => approve_invocation(options),
         // The profile is the same text wherever it is printed, so the mode
         // takes no settings.
         Mode::AppArmorProfile => Ok(Invocation::AppArmorProfile),

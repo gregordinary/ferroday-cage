@@ -18,6 +18,7 @@ Usage: fcage [--rootfs DIR | --empty-rootfs | --host-rootfs | --overlay-lower DI
        fcage --changes UPPER --overlay-lower DIR... [--json]
        fcage --apply-changes UPPER --overlay-lower DIR... --to DIR [--only PATH] [--protect PATH] [--protect-name NAME] [--no-protection] [--since EPOCH] [--links-leading-out] [--json]
        fcage --exec SOCKET [--chdir DIR] [--setenv NAME VALUE]... [--path-lookup | --no-path-lookup] [--stdin MODE] [--terminal] [--timeout SECS] [--kill-after SECS] [--events PATH] [--] COMMAND [ARGS...]
+       fcage --approve SOCKET
        fcage --gentoo-variants ARCH [--gentoo-mirror URL] [--gentoo-mirror-fallback URL] [--gentoo-max-pointer-age DAYS]
        fcage --gentoo-packages ARCH --gentoo-binhost SUBARCH [--gentoo-mirror URL] [--gentoo-mirror-fallback URL]
        fcage --gentoo-installed ROOT

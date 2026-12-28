@@ -90,6 +90,7 @@ fn main() -> ExitCode {
         }),
         Ok(Invocation::Run(options)) => run(*options),
         Ok(Invocation::Exec(request)) => request.run(),
+        Ok(Invocation::Approve(request)) => request.run(),
         Ok(Invocation::Remove(request)) => request.run(),
         Ok(Invocation::GentooVariants(request)) => request.run(),
         Ok(Invocation::GentooPackages(request)) => request.run(),

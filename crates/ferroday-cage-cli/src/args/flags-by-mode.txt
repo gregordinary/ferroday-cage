@@ -28,6 +28,7 @@ refused: "-- cannot be used with {flag}"
     --export-rootfs
     --changes
     --apply-changes
+    --approve
     --host-report
     --apparmor-profile
     --print-profile
@@ -91,7 +92,7 @@ the same answers as the section above
 
 == fcage {typo} -- true
 refused: "unrecognized option {typo}\nTry 'fcage {flag}'."
-    every other flag (180)
+    every other flag (181)
 refused: "unrecognized option {typo}"
     --keep-lock
     --export-to
@@ -174,6 +175,7 @@ refused: "--rootfs cannot be used with {flag}"
     --changes
     --apply-changes
     --exec
+    --approve
     --restrict
     --host-report
     --apparmor-profile
@@ -234,7 +236,7 @@ the same answers as the section above
 
 == fcage --rootfs /roots/a {typo} -- true
 refused: "unrecognized option {typo}\nTry 'fcage {flag}'."
-    every other flag (180)
+    every other flag (181)
 refused: "unrecognized option {typo}"
     --keep-lock
     --export-to
@@ -300,6 +302,7 @@ refused: "--rootfs cannot be used with {flag}"
     --changes
     --apply-changes
     --exec
+    --approve
     --restrict
     --host-report
     --apparmor-profile
@@ -360,7 +363,7 @@ the same answers as the section above
 
 == fcage --rootfs /roots/a --provision-debian trixie {typo} -- true
 refused: "unrecognized option {typo}\nTry 'fcage {flag}'."
-    every other flag (180)
+    every other flag (181)
 refused: "unrecognized option {typo}"
     --keep-lock
     --export-to
@@ -430,6 +433,7 @@ refused: "--rootfs cannot be used with {flag}"
     --changes
     --apply-changes
     --exec
+    --approve
     --restrict
     --host-report
     --apparmor-profile
@@ -490,7 +494,7 @@ the same answers as the section above
 
 == fcage --rootfs /roots/a --provision-alpine v3.23 {typo} -- true
 refused: "unrecognized option {typo}\nTry 'fcage {flag}'."
-    every other flag (180)
+    every other flag (181)
 refused: "unrecognized option {typo}"
     --keep-lock
     --export-to
@@ -564,6 +568,7 @@ refused: "--rootfs cannot be used with {flag}"
     --changes
     --apply-changes
     --exec
+    --approve
     --restrict
     --host-report
     --apparmor-profile
@@ -624,7 +629,7 @@ the same answers as the section above
 
 == fcage --rootfs /roots/a --provision-gentoo amd64 --gentoo-variant openrc {typo} -- true
 refused: "unrecognized option {typo}\nTry 'fcage {flag}'."
-    every other flag (180)
+    every other flag (181)
 refused: "unrecognized option {typo}"
     --keep-lock
     --export-to
@@ -707,6 +712,7 @@ refused: "--rootfs cannot be used with {flag}"
     --changes
     --apply-changes
     --exec
+    --approve
     --restrict
     --host-report
     --apparmor-profile
@@ -748,7 +754,7 @@ the same answers as the section above
 
 == fcage --rootfs /roots/a --netstack {typo} -- true
 refused: "unrecognized option {typo}\nTry 'fcage {flag}'."
-    every other flag (180)
+    every other flag (181)
 refused: "unrecognized option {typo}"
     --keep-lock
     --export-to
@@ -777,6 +783,7 @@ refused: "--restrict cannot be used with {flag}"
     --changes
     --apply-changes
     --exec
+    --approve
     --host-report
     --apparmor-profile
     --print-profile
@@ -841,7 +848,7 @@ the same answers as the section above
 
 == fcage --restrict --landlock-ro /usr {typo} -- true
 refused: "unrecognized option {typo}\nTry 'fcage {flag}'."
-    every other flag (180)
+    every other flag (181)
 refused: "unrecognized option {typo}"
     --keep-lock
     --export-to
@@ -857,7 +864,7 @@ refused: "unrecognized option {typo}\nTry 'fcage --tmp'."
 
 == fcage --remove-rootfs /roots/a {flag}
 refused: "{flag} cannot be used with --remove-rootfs"
-    every other flag (181)
+    every other flag (182)
 accepted as Remove
     --remove-rootfs
     --keep-lock
@@ -888,6 +895,7 @@ refused: "--remove-rootfs cannot be used with {flag}"
     --changes
     --apply-changes
     --exec
+    --approve
     --host-report
     --apparmor-profile
     --print-profile
@@ -910,7 +918,7 @@ refused: "--print-resolved cannot be used with --remove-rootfs"
 
 == fcage --remove-rootfs /roots/a {typo}
 refused: "{typo} cannot be used with --remove-rootfs"
-    every other flag (186)
+    every other flag (187)
 refused: "unrecognized option {typo}\nTry 'fcage {flag}'."
     --remove-rootfs
     --keep-lock
@@ -919,7 +927,7 @@ refused: "unrecognized option {typo}\nTry 'fcage {flag}'."
 
 == fcage --remove-overlay-upper /roots/a {flag}
 refused: "{flag} cannot be used with --remove-overlay-upper"
-    every other flag (181)
+    every other flag (182)
 refused: "--remove-overlay-upper and {flag} are alternatives"
     --remove-rootfs
 refused: "{flag} cannot be used with --remove-overlay-upper, which leaves any lock beside the upper in place"
@@ -951,6 +959,7 @@ refused: "--remove-overlay-upper cannot be used with {flag}"
     --changes
     --apply-changes
     --exec
+    --approve
     --host-report
     --apparmor-profile
     --print-profile
@@ -974,7 +983,7 @@ refused: "--print-resolved cannot be used with --remove-overlay-upper"
 
 == fcage --remove-overlay-upper /roots/a {typo}
 refused: "{typo} cannot be used with --remove-overlay-upper"
-    every other flag (186)
+    every other flag (187)
 refused: "unrecognized option {typo}\nTry 'fcage {flag}'."
     --remove-rootfs
     --keep-lock
@@ -983,7 +992,7 @@ refused: "unrecognized option {typo}\nTry 'fcage {flag}'."
 
 == fcage --export-rootfs /roots/a {flag}
 refused: "{flag} cannot be used with --export-rootfs"
-    every other flag (181)
+    every other flag (182)
 accepted as Export
     --export-rootfs
     --export-to
@@ -1014,6 +1023,7 @@ refused: "--export-rootfs cannot be used with {flag}"
     --changes
     --apply-changes
     --exec
+    --approve
     --host-report
     --apparmor-profile
     --print-profile
@@ -1035,7 +1045,7 @@ refused: "--print-resolved cannot be used with --export-rootfs"
 
 == fcage --export-rootfs /roots/a {typo}
 refused: "{typo} cannot be used with --export-rootfs"
-    every other flag (186)
+    every other flag (187)
 refused: "unrecognized option {typo}\nTry 'fcage {flag}'."
     --export-rootfs
     --export-to
@@ -1044,7 +1054,7 @@ refused: "unrecognized option {typo}\nTry 'fcage {flag}'."
 
 == fcage --changes /upper --overlay-lower /lower {flag}
 refused: "{flag} cannot be used with --changes"
-    every other flag (183)
+    every other flag (184)
 accepted as Changes
     --changes
     --overlay-lower
@@ -1073,6 +1083,7 @@ refused: "--changes cannot be used with {flag}"
     --export-rootfs
     --apply-changes
     --exec
+    --approve
     --host-report
     --apparmor-profile
     --print-profile
@@ -1092,7 +1103,7 @@ refused: "--print-resolved cannot be used with --changes"
 
 == fcage --changes /upper --overlay-lower /lower {typo}
 refused: "{typo} cannot be used with --changes"
-    every other flag (187)
+    every other flag (188)
 refused: "unrecognized option {typo}\nTry 'fcage {flag}'."
     --changes
     --overlay-lower
@@ -1100,7 +1111,7 @@ refused: "unrecognized option {typo}\nTry 'fcage {flag}'."
 
 == fcage --apply-changes /upper --overlay-lower /lower --to /dest {flag}
 refused: "{flag} cannot be used with --apply-changes"
-    every other flag (175)
+    every other flag (176)
 accepted as ApplyChanges
     --apply-changes
     --to
@@ -1138,6 +1149,7 @@ refused: "--apply-changes cannot be used with {flag}"
     --export-rootfs
     --changes
     --exec
+    --approve
     --host-report
     --apparmor-profile
     --print-profile
@@ -1166,7 +1178,7 @@ refused: "--print-resolved cannot be used with --apply-changes"
 
 == fcage --apply-changes /upper --overlay-lower /lower --to /dest {typo}
 refused: "{typo} cannot be used with --apply-changes"
-    every other flag (180)
+    every other flag (181)
 refused: "unrecognized option {typo}\nTry 'fcage {flag}'."
     --apply-changes
     --to
@@ -1181,7 +1193,7 @@ refused: "unrecognized option {typo}\nTry 'fcage {flag}'."
 
 == fcage --exec /run/session {flag} -- true
 refused: "{flag} cannot be used with --exec"
-    every other flag (176)
+    every other flag (177)
 accepted as Exec
     --path-lookup
     --setenv
@@ -1216,6 +1228,7 @@ refused: "--exec cannot be used with {flag}"
     --export-rootfs
     --changes
     --apply-changes
+    --approve
     --host-report
     --apparmor-profile
     --print-profile
@@ -1241,7 +1254,7 @@ refused: "--print-resolved cannot be used with --exec"
 
 == fcage --exec /run/session {typo} -- true
 refused: "{typo} cannot be used with --exec"
-    every other flag (180)
+    every other flag (181)
 refused: "unrecognized option {typo}\nTry 'fcage {flag}'."
     --path-lookup
     --setenv
@@ -1254,9 +1267,62 @@ refused: "unrecognized option {typo}\nTry 'fcage {flag}'."
     --exec
     --no-path-lookup
 
+== fcage --approve /run/ask {flag}
+refused: "{flag} cannot be used with --approve"
+    every other flag (185)
+refused: "--timeout cannot be used with --approve"
+    --kill-after
+accepted as Approve
+    --approve
+refused: "--seccomp cannot be used with --approve"
+    --seccomp-relax
+accepted as Help
+    --help
+accepted as Version
+    --version
+refused: "--print-resolved cannot be used with --approve"
+    --json
+
+== fcage {flag} --approve /run/ask
+refused: "{flag} cannot be used with --approve"
+    every other flag (171)
+refused: "--approve cannot be used with {flag}"
+    --gentoo-variants
+    --gentoo-packages
+    --gentoo-installed
+    --gentoo-keyring-horizon
+    --debian-keyring-horizon
+    --remove-rootfs
+    --remove-overlay-upper
+    --export-rootfs
+    --changes
+    --apply-changes
+    --exec
+    --host-report
+    --apparmor-profile
+    --print-profile
+refused: "--timeout cannot be used with --approve"
+    --kill-after
+accepted as Approve
+    --approve
+refused: "--seccomp cannot be used with --approve"
+    --seccomp-relax
+accepted as Help
+    --help
+accepted as Version
+    --version
+refused: "--print-resolved cannot be used with --approve"
+    --json
+
+== fcage --approve /run/ask {typo}
+refused: "{typo} cannot be used with --approve"
+    every other flag (190)
+refused: "unrecognized option {typo}\nTry 'fcage {flag}'."
+    --approve
+
 == fcage --gentoo-variants amd64 {flag}
 refused: "{flag} cannot be used with --gentoo-variants"
-    every other flag (180)
+    every other flag (181)
 refused: "unrecognized option {flag}\nTry 'fcage --gentoo-variants'."
     --gentoo-variant
 accepted as GentooVariants
@@ -1296,6 +1362,7 @@ refused: "--gentoo-variants cannot be used with {flag}"
     --changes
     --apply-changes
     --exec
+    --approve
     --host-report
     --apparmor-profile
     --print-profile
@@ -1312,7 +1379,7 @@ refused: "--print-resolved cannot be used with --gentoo-variants"
 
 == fcage --gentoo-variants amd64 {typo}
 refused: "{typo} cannot be used with --gentoo-variants"
-    every other flag (185)
+    every other flag (186)
 refused: "unrecognized option {typo}\nTry 'fcage --gentoo-variants'."
     --gentoo-variant
 refused: "unrecognized option {typo}\nTry 'fcage {flag}'."
@@ -1323,7 +1390,7 @@ refused: "unrecognized option {typo}\nTry 'fcage {flag}'."
 
 == fcage --gentoo-packages amd64 --gentoo-binhost x86-64 {flag}
 refused: "{flag} cannot be used with --gentoo-packages"
-    every other flag (181)
+    every other flag (182)
 accepted as GentooPackages
     --gentoo-binhost
     --gentoo-mirror
@@ -1359,6 +1426,7 @@ refused: "--gentoo-packages cannot be used with {flag}"
     --changes
     --apply-changes
     --exec
+    --approve
     --host-report
     --apparmor-profile
     --print-profile
@@ -1375,7 +1443,7 @@ refused: "--print-resolved cannot be used with --gentoo-packages"
 
 == fcage --gentoo-packages amd64 --gentoo-binhost x86-64 {typo}
 refused: "{typo} cannot be used with --gentoo-packages"
-    every other flag (186)
+    every other flag (187)
 refused: "unrecognized option {typo}\nTry 'fcage {flag}'."
     --gentoo-binhost
     --gentoo-mirror
@@ -1384,7 +1452,7 @@ refused: "unrecognized option {typo}\nTry 'fcage {flag}'."
 
 == fcage --gentoo-installed /roots/a {flag}
 refused: "{flag} cannot be used with --gentoo-installed"
-    every other flag (183)
+    every other flag (184)
 refused: "unrecognized option {flag}\nTry 'fcage --gentoo-installed'."
     --gentoo-install
 accepted as GentooInstalled
@@ -1416,6 +1484,7 @@ refused: "--gentoo-installed cannot be used with {flag}"
     --changes
     --apply-changes
     --exec
+    --approve
     --host-report
     --apparmor-profile
     --print-profile
@@ -1434,7 +1503,7 @@ refused: "--print-resolved cannot be used with --gentoo-installed"
 
 == fcage --gentoo-installed /roots/a {typo}
 refused: "{typo} cannot be used with --gentoo-installed"
-    every other flag (188)
+    every other flag (189)
 refused: "unrecognized option {typo}\nTry 'fcage --gentoo-installed'."
     --gentoo-install
 refused: "unrecognized option {typo}\nTry 'fcage {flag}'."
@@ -1442,7 +1511,7 @@ refused: "unrecognized option {typo}\nTry 'fcage {flag}'."
 
 == fcage --gentoo-keyring-horizon {flag}
 refused: "{flag} cannot be used with --gentoo-keyring-horizon"
-    every other flag (184)
+    every other flag (185)
 accepted as GentooKeyring
     --gentoo-keyring-horizon
 refused: "--timeout cannot be used with --gentoo-keyring-horizon"
@@ -1470,6 +1539,7 @@ refused: "--gentoo-keyring-horizon cannot be used with {flag}"
     --changes
     --apply-changes
     --exec
+    --approve
     --host-report
     --apparmor-profile
     --print-profile
@@ -1488,13 +1558,13 @@ refused: "--print-resolved cannot be used with --gentoo-keyring-horizon"
 
 == fcage --gentoo-keyring-horizon {typo}
 refused: "{typo} cannot be used with --gentoo-keyring-horizon"
-    every other flag (189)
+    every other flag (190)
 refused: "unrecognized option {typo}\nTry 'fcage {flag}'."
     --gentoo-keyring-horizon
 
 == fcage --debian-keyring-horizon {flag}
 refused: "{flag} cannot be used with --debian-keyring-horizon"
-    every other flag (183)
+    every other flag (184)
 accepted as DebianKeyring
     --debian-keyring
     --debian-keyring-horizon
@@ -1526,6 +1596,7 @@ refused: "--debian-keyring-horizon cannot be used with {flag}"
     --changes
     --apply-changes
     --exec
+    --approve
     --host-report
     --apparmor-profile
     --print-profile
@@ -1542,14 +1613,14 @@ refused: "--print-resolved cannot be used with --debian-keyring-horizon"
 
 == fcage --debian-keyring-horizon {typo}
 refused: "{typo} cannot be used with --debian-keyring-horizon"
-    every other flag (188)
+    every other flag (189)
 refused: "unrecognized option {typo}\nTry 'fcage {flag}'."
     --debian-keyring
     --debian-keyring-horizon
 
 == fcage --host-report {flag}
 refused: "{flag} cannot be used with --host-report"
-    every other flag (184)
+    every other flag (185)
 refused: "--timeout cannot be used with --host-report"
     --kill-after
 refused: "--seccomp cannot be used with --host-report"
@@ -1578,6 +1649,7 @@ refused: "--host-report cannot be used with {flag}"
     --changes
     --apply-changes
     --exec
+    --approve
     --apparmor-profile
     --print-profile
 refused: "--timeout cannot be used with --host-report"
@@ -1595,14 +1667,14 @@ refused: "--print-resolved cannot be used with --host-report"
 
 == fcage --host-report {typo}
 refused: "{typo} cannot be used with --host-report"
-    every other flag (188)
+    every other flag (189)
 refused: "unrecognized option {typo}\nTry 'fcage {flag}'."
     --host-report
     --json
 
 == fcage --apparmor-profile {flag}
 refused: "{flag} cannot be used with --apparmor-profile"
-    every other flag (184)
+    every other flag (185)
 refused: "--timeout cannot be used with --apparmor-profile"
     --kill-after
 refused: "--seccomp cannot be used with --apparmor-profile"
@@ -1631,6 +1703,7 @@ refused: "--apparmor-profile cannot be used with {flag}"
     --changes
     --apply-changes
     --exec
+    --approve
     --host-report
     --print-profile
 refused: "--timeout cannot be used with --apparmor-profile"
@@ -1648,13 +1721,13 @@ refused: "--print-resolved cannot be used with --apparmor-profile"
 
 == fcage --apparmor-profile {typo}
 refused: "{typo} cannot be used with --apparmor-profile"
-    every other flag (189)
+    every other flag (190)
 refused: "unrecognized option {typo}\nTry 'fcage {flag}'."
     --apparmor-profile
 
 == fcage --print-profile --profile /etc/fcage/a.toml {flag}
 refused: "{flag} cannot be used with --print-profile"
-    every other flag (183)
+    every other flag (184)
 accepted as PrintProfile
     --profile
     --print-profile
@@ -1684,6 +1757,7 @@ refused: "--print-profile cannot be used with {flag}"
     --changes
     --apply-changes
     --exec
+    --approve
     --host-report
     --apparmor-profile
 accepted as PrintProfile
@@ -1702,7 +1776,7 @@ refused: "--print-resolved cannot be used with --print-profile"
 
 == fcage --print-profile --profile /etc/fcage/a.toml {typo}
 refused: "{typo} cannot be used with --print-profile"
-    every other flag (187)
+    every other flag (188)
 refused: "unrecognized option {typo}\nTry 'fcage {flag}'."
     --profile
     --print-profile
@@ -1710,11 +1784,11 @@ refused: "unrecognized option {typo}\nTry 'fcage {flag}'."
 
 == fcage --help {flag}
 accepted as Help
-    every other flag (190)
+    every other flag (191)
 
 == fcage {flag} --help
 accepted as Help
-    every other flag (179)
+    every other flag (180)
 refused: "unrecognized option {flag}\n{flag} is an option of --remove-rootfs, which is a mode of its own."
     --keep-lock
 refused: "unrecognized option {flag}\n{flag} is an option of --export-rootfs, which is a mode of its own."
@@ -1733,15 +1807,15 @@ accepted as Version
 
 == fcage --help {typo}
 accepted as Help
-    every other flag (190)
+    every other flag (191)
 
 == fcage --version {flag}
 accepted as Version
-    every other flag (190)
+    every other flag (191)
 
 == fcage {flag} --version
 accepted as Version
-    every other flag (179)
+    every other flag (180)
 refused: "unrecognized option {flag}\n{flag} is an option of --remove-rootfs, which is a mode of its own."
     --keep-lock
 refused: "unrecognized option {flag}\n{flag} is an option of --export-rootfs, which is a mode of its own."
@@ -1760,4 +1834,4 @@ accepted as Help
 
 == fcage --version {typo}
 accepted as Version
-    every other flag (190)
+    every other flag (191)

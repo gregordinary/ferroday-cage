@@ -1,9 +1,10 @@
 //! A client's connection to a socket `fcage` serves: the way there, and the
 //! check of what serves.
 //!
-//! `fcage --exec` takes it, and passes a session's server its standard streams.
-//! It has nothing to do with a server that is not the user's own `fcage`, and
-//! [`connect`] refuses one.
+//! Two clients take it. `fcage --exec` passes a session's server its standard
+//! streams, and `fcage --approve` puts what a run's network stack asks to a
+//! person. Neither has anything to do with a server that is not the user's own
+//! `fcage`, and [`connect`] refuses one.
 
 use std::io;
 use std::os::fd::BorrowedFd;

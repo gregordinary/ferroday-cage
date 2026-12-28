@@ -7,7 +7,8 @@
 //! [`send_message`] writes one, its descriptors attached to its first byte,
 //! and [`send_now`] as much of one as the socket takes without waiting. The
 //! server reads its clients' requests this way and writes what it answers
-//! them, and a client, `fcage --exec`, writes its own and reads the server's.
+//! them, and a client, `fcage --exec` or `fcage --approve`, writes its own and
+//! reads the server's.
 
 use std::io::{self, IoSlice, IoSliceMut, Write as _};
 use std::mem::MaybeUninit;

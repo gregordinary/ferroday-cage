@@ -3,7 +3,9 @@
 //!
 //! The stack asks before it refuses a destination no rule matches, and holds
 //! what the sandbox attempted until it is answered. The socket carries each
-//! request to every client that watches, and takes the first answer.
+//! request to every client that watches, and takes the first answer. A person
+//! answers through one such client, `fcage --approve`
+//! ([`approve`](mod@super::approve)).
 //!
 //! # The protocol
 //!
@@ -70,7 +72,7 @@ const MAX_CLIENTS: usize = 16;
 /// The most requests whose time ran out that can still be answered. As many as
 /// the stack holds open at once, so all it asked together can be answered late
 /// together.
-const MAX_LATE: usize = 32;
+pub(super) const MAX_LATE: usize = 32;
 
 /// The result a client answers a request with, as a refusal of another says it.
 const EXPECTED: &str = r#"{"allow": true} or {"allow": false}"#;

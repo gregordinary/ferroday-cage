@@ -2551,6 +2551,34 @@ fn a_client_refuses_what_configures_a_sandbox_and_a_missing_command() {
 }
 
 #[test]
+fn an_approver_takes_a_socket_and_nothing_else() {
+    for args in [&["--approve", "/a.sock"][..], &["--approve=/a.sock"]] {
+        match parse_args(args) {
+            Ok(Invocation::Approve(request)) => {
+                assert_eq!(request.socket, PathBuf::from("/a.sock"), "{args:?}");
+            }
+            _ => panic!("{args:?} is no approver"),
+        }
+    }
+    for (args, expected) in [
+        (&["--approve"][..], "--approve requires a socket"),
+        (&["--approve", ""], "an empty value"),
+        (
+            &["--approve", "/a.sock", "--netstack"],
+            "--netstack cannot be used with --approve",
+        ),
+        (
+            &["--approve", "/a.sock", "--events", "/e"],
+            "--events cannot be used with --approve",
+        ),
+        (&["--approve", "/a.sock", "/bin/true"], "/bin/true"),
+    ] {
+        let error = parse_error(args);
+        assert!(error.contains(expected), "{args:?}: {error}");
+    }
+}
+
+#[test]
 fn kill_after_requires_timeout() {
     // --kill-after alone has nothing to hang on.
     let err = parse_error(&["--rootfs", "/r", "--kill-after", "5", "/bin/true"]);
@@ -3405,6 +3433,7 @@ const MODE_COMMAND_LINES: &[&str] = &[
     "--changes /upper --overlay-lower /lower {flag}",
     "--apply-changes /upper --overlay-lower /lower --to /dest {flag}",
     "--exec /run/session {flag} -- true",
+    "--approve /run/ask {flag}",
     "--gentoo-variants amd64 {flag}",
     "--gentoo-packages amd64 --gentoo-binhost x86-64 {flag}",
     "--gentoo-installed /roots/a {flag}",
@@ -3448,6 +3477,7 @@ fn invocation_name(invocation: &Invocation) -> &'static str {
         Invocation::Changes(_) => "Changes",
         Invocation::ApplyChanges(_) => "ApplyChanges",
         Invocation::Exec(_) => "Exec",
+        Invocation::Approve(_) => "Approve",
         Invocation::Help => "Help",
         Invocation::Version => "Version",
         Invocation::AppArmorProfile => "AppArmorProfile",

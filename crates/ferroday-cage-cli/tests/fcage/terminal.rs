@@ -620,8 +620,9 @@ fn run_with_input(rootfs: &Path, command: &[&str], input: &str) -> std::process:
     common::finish_bounded(child, PATIENCE)
 }
 
-/// A driven `fcage --terminal` session: a pseudoterminal of the test's own,
-/// with `fcage` in a session of its own on the replica.
+/// A driven `fcage --terminal` session, or another `fcage` a person sits at: a
+/// pseudoterminal of the test's own, with `fcage` in a session of its own on the
+/// replica.
 ///
 /// This is what makes `fcage`'s standard input a terminal, which is the
 /// condition for raw mode, the size copy, and the restoration. The test holds
@@ -681,6 +682,11 @@ impl Session {
     /// replica, so this reads the settings `fcage` itself sees on descriptor 0.
     pub(crate) fn settings(&self) -> termios::Termios {
         termios::tcgetattr(&self.primary).expect("the settings are readable")
+    }
+
+    /// The pid of the running `fcage`.
+    pub(crate) fn id(&self) -> u32 {
+        self.child.id()
     }
 
     /// Types `text` at the session.

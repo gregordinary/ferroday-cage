@@ -112,6 +112,11 @@ consumer upgrading can skip it.
   default. The event stream gains `asking`, `asked`, `answered`, which carries the
   pid of the client that answered, and `granted`, which lists at the end the rules
   that were allowed. Without an event stream each is a line on standard error.
+- `fcage --approve SOCKET` answers a `--netstack-ask` run from a terminal. It shows
+  each request in turn and takes `y` or `n`. Standard input and output must both be a
+  terminal. What was typed before a request was shown does not answer it, and neither
+  does a line typed as another client answered the request before it. A request whose
+  time runs out stays shown, since an answer still counts for the next attempt.
 - `host::peer_pid` answers the pid of the process at the other end of a unix
   socket, for a record of who asked for something.
 

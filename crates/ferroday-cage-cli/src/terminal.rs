@@ -1,5 +1,6 @@
 //! `fcage`'s side of `--terminal`: the decisions a binary makes and a library
-//! does not.
+//! does not. What tells `--approve` that a person is there to answer is one
+//! more of them.
 //!
 //! The relay is [`ferroday_cage::relay`]. What is left here is what it
 //! deliberately will not do on a caller's behalf: read the terminal `fcage` was
@@ -7,12 +8,17 @@
 //! panic hook that restores it. All three are ambient readings of the process,
 //! which a binary may make and a library may not.
 
-use std::os::fd::AsFd as _;
+use std::os::fd::AsFd;
 use std::time::Duration;
 
 use ferroday_cage::relay::{Escalation, Relay, RelayError, Remote, Signals, install_panic_restore};
 use ferroday_cage::{Pty, Running, Terminal};
 use rustix::termios;
+
+/// Whether `stream` is a terminal.
+fn is_terminal(stream: impl AsFd) -> bool {
+    termios::tcgetattr(stream).is_ok()
+}
 
 /// Whether `fcage`'s own standard input is a terminal.
 ///
@@ -20,7 +26,13 @@ use rustix::termios;
 /// whose input is a pipe still relays; it simply has no terminal of its own to
 /// put into raw mode or restore.
 fn caller_is_terminal() -> bool {
-    termios::tcgetattr(rustix::stdio::stdin()).is_ok()
+    is_terminal(rustix::stdio::stdin())
+}
+
+/// Whether a person can be asked something and answer it: `fcage`'s standard
+/// input and its standard output are both a terminal.
+pub fn has_a_person() -> bool {
+    caller_is_terminal() && is_terminal(rustix::stdio::stdout())
 }
 
 /// The terminal to allocate for the sandbox: the caller's own size where there
@@ -125,7 +137,7 @@ fn between_the_callers_terminal<T>(drive: impl FnOnce(Relay<'_>) -> T) -> T {
     // Lines `fcage` writes while the relay runs, a network stack's or a
     // forward's reports among them, go to a terminal in raw mode where standard
     // error is one.
-    let raw_stderr = interactive && termios::tcgetattr(rustix::stdio::stderr()).is_ok();
+    let raw_stderr = interactive && is_terminal(rustix::stdio::stderr());
     let _lines = crate::output::RawLines::hold(raw_stderr);
     drive(Relay::new(stdin.as_fd(), stdout.as_fd()).raw(interactive))
 }

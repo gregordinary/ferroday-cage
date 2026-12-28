@@ -62,6 +62,8 @@ pub(super) enum Mode {
     ApplyChanges,
     /// `--exec`.
     Exec,
+    /// `--approve`.
+    Approve,
     /// `--gentoo-variants`.
     GentooVariants,
     /// `--gentoo-packages`.
@@ -2488,13 +2490,13 @@ pub(super) const FLAGS: &[Flag] = &[
         placeholder: "SOCKET",
         help: &[
             "Ask before refusing a destination that no rule",
-            "matches: a program that connects to SOCKET, a unix",
-            "socket fcage creates in a directory only you can write",
-            "and removes when done, allows it or refuses it for the",
-            "rest of the run. With no allow rule everything is",
-            "asked about, and with nobody to answer it is refused.",
-            "A destination a deny rule matches is refused unasked.",
-            "A process of a sandbox cannot connect",
+            "matches: fcage --approve, or a program that connects",
+            "to SOCKET, a unix socket fcage creates in a directory",
+            "only you can write and removes when done, allows it or",
+            "refuses it for the rest of the run. With no allow rule",
+            "everything is asked about, and with nobody to answer",
+            "it is refused. A destination a deny rule matches is",
+            "refused unasked. A process of a sandbox cannot connect",
         ],
         take: Take::One(|options, _flag, value| {
             options.netstack_ask = Some(PathBuf::from(value));
@@ -2512,6 +2514,29 @@ pub(super) const FLAGS: &[Flag] = &[
         ],
         take: Take::One(|options, flag, value| {
             options.netstack_ask_timeout = Some(parse_seconds(flag, &value)?);
+            Ok(())
+        }),
+        ..Flag::DEFAULTS
+    },
+    Flag {
+        long: "--approve",
+        section: Section::Networking,
+        placeholder: "SOCKET",
+        help: &[
+            "Answer an fcage --netstack-ask run on SOCKET from the",
+            "terminal this is started on, in a window beside the",
+            "run's. Each destination the run asks about is shown in",
+            "turn, and y allows it or n refuses it for the rest of",
+            "the run. Ends with the run, or on ^D. Reads no answer",
+            "from a pipe or a file: a program connects to SOCKET",
+            "itself. A server of another user's, or in another",
+            "user namespace, is refused",
+        ],
+        modes: &[Mode::Approve],
+        selects: true,
+        needs: "a socket",
+        take: Take::One(|options, _flag, value| {
+            options.approve = Some(PathBuf::from(value));
             Ok(())
         }),
         ..Flag::DEFAULTS

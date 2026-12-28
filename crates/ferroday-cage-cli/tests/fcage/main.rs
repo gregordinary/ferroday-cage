@@ -9,6 +9,7 @@
 mod common;
 
 mod apparmor;
+mod approve;
 mod ask;
 mod changes;
 mod events;

@@ -2263,6 +2263,32 @@ fn probe_session_impostor() {
 /// `directory`, has a client ask it for a command, and answers the client's
 /// status and standard error, the impostor having been sent nothing.
 fn exec_at_an_impostor(directory: &Path, args: &[&str]) -> (Option<i32>, String) {
+    let output = at_an_impostor(directory, args, |socket| {
+        common::run_bounded(
+            Command::new(fcage_path())
+                .arg("--exec")
+                .arg(socket)
+                .arg("/bin/true")
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::piped()),
+            PATIENCE,
+        )
+    });
+    (
+        output.status.code(),
+        String::from_utf8_lossy(&output.stderr).into_owned(),
+    )
+}
+
+/// Starts an impostor of a server in a sandbox with `args`, its socket in
+/// `directory`, and answers what `client` came to at that socket, the impostor
+/// having been sent nothing.
+pub(super) fn at_an_impostor<T>(
+    directory: &Path,
+    args: &[&str],
+    client: impl FnOnce(&Path) -> T,
+) -> T {
     let exe = std::env::current_exe().expect("the test binary has a path");
     let mut impostor = common::spawn_grouped(
         Command::new(fcage_path())
@@ -2294,25 +2320,13 @@ fn exec_at_an_impostor(directory: &Path, args: &[&str]) -> (Option<i32>, String)
             panic!("the impostor did not listen: {output:?}");
         }
     }
-    let output = common::run_bounded(
-        Command::new(fcage_path())
-            .arg("--exec")
-            .arg(directory.join("s.sock"))
-            .arg("/bin/true")
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::piped()),
-        PATIENCE,
-    );
+    let came_to = client(&directory.join("s.sock"));
     let mut rest = String::new();
     said.read_to_string(&mut rest)
         .expect("the impostor's output reads");
     assert!(rest.contains("probe was sent 0 bytes"), "{rest}");
     common::finish_bounded(impostor, PATIENCE);
-    (
-        output.status.code(),
-        String::from_utf8_lossy(&output.stderr).into_owned(),
-    )
+    came_to
 }
 
 #[test]

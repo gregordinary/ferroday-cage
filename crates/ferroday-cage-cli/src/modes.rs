@@ -2,10 +2,11 @@
 //! invocation it builds from the options the walk returns, and the execution
 //! it selects: removing a tree a launch left, exporting a root file system,
 //! listing and applying an overlay's changes, running a command in a session,
-//! the Gentoo listings, the keyring horizons, the host report, the AppArmor
+//! answering what a run's network stack asks, the Gentoo listings, the keyring horizons, the host report, the AppArmor
 //! profile, and the profile several compose.
 
 mod apparmor;
+mod approve;
 mod changes;
 mod exec;
 mod export;
@@ -16,6 +17,7 @@ mod print_profile;
 mod remove;
 
 pub(crate) use apparmor::apparmor_profile;
+pub(crate) use approve::{ApproveRequest, approve_invocation};
 pub(crate) use changes::{
     ApplyChangesRequest, ChangesArgs, ChangesRequest, apply_changes_invocation, changes_invocation,
 };

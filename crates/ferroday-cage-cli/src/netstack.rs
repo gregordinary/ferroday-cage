@@ -27,11 +27,14 @@
 //! ([`learn`]).
 //!
 //! Under `--netstack-ask` the stack asks before it refuses a destination no
-//! rule matches, and the clients of a socket answer ([`ask`]).
+//! rule matches, and the clients of a socket answer ([`ask`]). `--approve` is
+//! the client a person answers through ([`approve`](mod@approve)).
 
+mod approve;
 mod ask;
 mod learn;
 
+pub(crate) use approve::run as approve;
 pub(crate) use ask::Asking;
 pub(crate) use learn::{LearnFile, Learner, unbounded};
 

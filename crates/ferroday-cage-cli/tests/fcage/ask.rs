@@ -23,16 +23,16 @@ use crate::session::{
 };
 
 /// Looks up the name the stand-in resolver knows.
-const LOOK_UP: &str = "/usr/bin/getent hosts resolver.example >&2";
+pub(super) const LOOK_UP: &str = "/usr/bin/getent hosts resolver.example >&2";
 /// The address the resolver gives it.
 const RESOLVED: &str = "192.0.2.1";
 
 /// An `fcage --netstack-ask` under test, and the resolver its stack asks.
-struct Asker {
-    run: Run,
-    resolver: Resolver,
+pub(super) struct Asker {
+    pub(super) run: Run,
+    pub(super) resolver: Resolver,
     /// The directory the socket is in, which the sandbox has at `/mnt`.
-    directory: PathBuf,
+    pub(super) directory: PathBuf,
     /// The same, held open so a client reaches a path longer than a socket's
     /// address through it.
     held: File,
@@ -41,7 +41,7 @@ struct Asker {
 impl Asker {
     /// Runs `/bin/sh -c script` with `--netstack-ask` and `args`, and waits
     /// until `fcage` says it asks. `None` where the host cannot, the skip said.
-    fn start(test: &str, args: &[&str], script: &str) -> Option<Asker> {
+    pub(super) fn start(test: &str, args: &[&str], script: &str) -> Option<Asker> {
         let rootfs = fixture()?;
         let directory = socket_directory(test);
         let socket = directory.join("ask.sock");
@@ -65,20 +65,25 @@ impl Asker {
         })
     }
 
+    /// The socket's path.
+    pub(super) fn socket(&self) -> PathBuf {
+        self.directory.join("ask.sock")
+    }
+
     /// A client connected to the socket.
     fn connect(&self) -> Client {
         Client::connect(&reachable(&self.held))
     }
 
     /// A client that watches.
-    fn watch(&self) -> Client {
+    pub(super) fn watch(&self) -> Client {
         watching(self.connect())
     }
 }
 
 /// The fixture's root, or `None` where the host cannot run a test on its
 /// network stack.
-fn fixture() -> Option<String> {
+pub(super) fn fixture() -> Option<String> {
     let rootfs = common::fixture_rootfs()?;
     if !common::require::tun() {
         return None;
@@ -100,21 +105,21 @@ fn watching(mut client: Client) -> Client {
 }
 
 /// The next message `client` is sent, which is a request about a destination.
-fn requested(client: &mut Client) -> Value {
+pub(super) fn requested(client: &mut Client) -> Value {
     let request = client.next().expect("a request");
     assert_eq!(request["method"], "allow-destination", "{request}");
     request
 }
 
 /// The next message `client` is sent, which says what became of a request.
-fn told(client: &mut Client) -> Value {
+pub(super) fn told(client: &mut Client) -> Value {
     let event = client.next().expect("an event");
     assert_eq!(event["event"], "answered", "{event}");
     event
 }
 
 /// A response to `request` with `result`.
-fn response(request: &Value, result: Value) -> Value {
+pub(super) fn response(request: &Value, result: Value) -> Value {
     json!({"id": request["id"], "result": result})
 }
 
@@ -515,7 +520,7 @@ fn a_peer_inside_a_sandbox_cannot_answer() {
     let Some(mut asker) = Asker::start("fcage-ask-peer", &[], hold) else {
         return;
     };
-    let answer = answer_inside_a_sandbox(&asker.directory.join("ask.sock"));
+    let answer = answer_inside_a_sandbox(&asker.socket());
     assert_eq!(answer["error"]["code"], "peer-refused", "{answer}");
     let warning = asker.run.wait_for("warning");
     let text = warning["text"].as_str().expect("a line");
@@ -588,6 +593,6 @@ fn a_path_is_refused_by_the_flag_that_names_it_and_lines_say_the_rest() {
 }
 
 /// `path` as `fcage` writes it.
-fn path(path: &Path) -> &str {
+pub(super) fn path(path: &Path) -> &str {
     path.to_str().expect("a UTF-8 scratch path")
 }
