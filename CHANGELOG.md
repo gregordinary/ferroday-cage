@@ -251,6 +251,8 @@ consumer upgrading can skip it.
   as it registered the package.
 - An Alpine index fetched as `edge` is refused where it describes itself as
   v3.24.0, since v3.25 is out.
+- `DebianError::Configure` names each package that dpkg failed to unpack. It gave
+  the path of the package's archive in the cache, which is a digest.
 
 ### Internal
 

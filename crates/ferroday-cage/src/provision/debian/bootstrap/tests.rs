@@ -666,7 +666,7 @@ fn a_failing_wave_names_the_packages_dpkg_listed() {
              Errors were encountered while processing:\n \
              systemd\n udev\n initramfs-tools-core\n";
     assert_eq!(
-        failed_packages(stderr.as_bytes()),
+        failed_packages(stderr.as_bytes(), &[]),
         ["systemd", "udev", "initramfs-tools-core"],
     );
 }
@@ -675,8 +675,29 @@ fn a_failing_wave_names_the_packages_dpkg_listed() {
 fn a_wave_that_named_no_package_reports_none() {
     // dpkg exits non-zero for reasons no package owns, and an empty list is
     // the honest answer rather than a guess at one.
-    assert!(failed_packages(b"dpkg: error: cannot access archives\n").is_empty());
-    assert!(failed_packages(b"").is_empty());
+    assert!(failed_packages(b"dpkg: error: cannot access archives\n", &[]).is_empty());
+    assert!(failed_packages(b"", &[]).is_empty());
+}
+
+#[test]
+fn a_package_given_as_an_archive_is_named_rather_than_its_path() {
+    // dpkg 1.22 lists the path it was given for a package that `--unpack` or
+    // `--install` failed on, and the name for one that `--configure` did.
+    let installables = [
+        ("tool", "/fcage-debs/0a1b.deb"),
+        ("udev", "/fcage-debs/2c3d.deb"),
+    ]
+    .map(|(name, path)| Installable {
+        name: name.to_string(),
+        deb_path: path.to_string(),
+        digests: crate::provision::debian::digests::Digests::new(Some("0".repeat(64)), None)
+            .expect("a digest"),
+    });
+    let stderr = "Errors were encountered while processing:\n /fcage-debs/2c3d.deb\n tool\n";
+    assert_eq!(
+        failed_packages(stderr.as_bytes(), &installables),
+        ["udev", "tool"],
+    );
 }
 
 #[test]
@@ -687,7 +708,7 @@ fn the_last_list_wins_over_one_a_nested_dpkg_left() {
     let stderr = "Errors were encountered while processing:\n nested\n\
              Setting up udev ...\n\
              Errors were encountered while processing:\n udev\n";
-    assert_eq!(failed_packages(stderr.as_bytes()), ["udev"]);
+    assert_eq!(failed_packages(stderr.as_bytes(), &[]), ["udev"]);
 }
 
 #[test]
@@ -699,7 +720,7 @@ fn a_name_a_maintainer_script_wrote_reaches_the_error_with_its_control_character
     let failed = DebianError::Configure {
         wave: "configure",
         status: crate::ExitStatus::exited(1),
-        packages: failed_packages(stderr.as_bytes()),
+        packages: failed_packages(stderr.as_bytes(), &[]),
     };
     ferroday_cage_testkit::hostile::assert_escaped(&failed.to_string());
 }

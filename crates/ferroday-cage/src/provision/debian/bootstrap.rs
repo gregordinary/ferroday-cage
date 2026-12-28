@@ -570,7 +570,11 @@ const DPKG_ERROR_LIST: &str = "Errors were encountered while processing:";
 /// for a reason no package owns. The last list wins: a maintainer script is
 /// free to run dpkg itself, and that dpkg writes to the stderr it inherited —
 /// so its summary can precede the one the wave itself ends with.
-fn failed_packages(stderr: &[u8]) -> Vec<String> {
+///
+/// dpkg names a package it was given as an archive, as an unpack or an install
+/// is, by the archive's path. That is one of the cache's names, a digest, so it
+/// is reported as the package `installables` says the archive holds.
+fn failed_packages(stderr: &[u8], installables: &[Installable]) -> Vec<String> {
     let text = String::from_utf8_lossy(stderr);
     let Some((_, list)) = text.rsplit_once(DPKG_ERROR_LIST) else {
         return Vec::new();
@@ -578,7 +582,14 @@ fn failed_packages(stderr: &[u8]) -> Vec<String> {
     list.lines()
         .skip(1)
         .take_while(|line| line.starts_with(' ') && !line.trim().is_empty())
-        .map(|line| line.trim().to_string())
+        .map(|line| {
+            let named = line.trim();
+            installables
+                .iter()
+                .find(|package| package.deb_path == named)
+                .map_or(named, |package| package.name.as_str())
+                .to_string()
+        })
         .collect()
 }
 
@@ -667,8 +678,8 @@ fn run_dpkg(
         id_mapper,
         env,
         // The wave's own selection is spelled out in `args` by the caller,
-        // which is what dpkg is told to act on.
-        installables: _,
+        // which is what dpkg is told to act on. Read here to name what failed.
+        installables,
         statoverride: _,
         owed: _,
         // The scripts read it from `env`; the dates are the caller's to fix.
@@ -709,7 +720,7 @@ fn run_dpkg(
         Err(DebianError::Configure {
             wave: name,
             status,
-            packages: failed_packages(&stderr_tail),
+            packages: failed_packages(&stderr_tail, installables),
         })
     }
 }
