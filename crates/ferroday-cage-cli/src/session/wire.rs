@@ -7,8 +7,7 @@
 //! [`send_message`] writes one, its descriptors attached to its first byte,
 //! and [`send_now`] as much of one as the socket takes without waiting. The
 //! server reads its clients' requests this way and writes what it answers
-//! them, and `fcage --exec` writes its request and reads the session's
-//! answers.
+//! them, and a client, `fcage --exec`, writes its own and reads the server's.
 
 use std::io::{self, IoSlice, IoSliceMut, Write as _};
 use std::mem::MaybeUninit;
@@ -40,7 +39,7 @@ const MAX_DESCRIPTORS: usize = 3;
 
 /// A connection's reading of the messages its other end sends: one JSON object
 /// a line, descriptors only with a message's first byte. The server reads its
-/// clients' requests through it, and `fcage --exec` the session's answers.
+/// clients' requests through it, and a client what the server sends.
 #[derive(Default)]
 pub struct Reader {
     /// The message read so far.

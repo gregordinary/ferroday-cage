@@ -52,14 +52,13 @@ use std::io;
 use std::ops::ControlFlow;
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::os::unix::net::UnixStream;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::ExitCode;
 
 use ferroday_cage::Pty;
 use ferroday_cage::relay::{Remote, Signals};
 use rustix::event::{PollFd, PollFlags};
 use rustix::io::Errno;
-use rustix::net::{AddressFamily, SocketFlags, SocketType};
 use rustix::process::Signal;
 use serde_json::{Map, Value, json};
 
@@ -76,6 +75,16 @@ const FORWARDED: [Signal; 4] = [Signal::INT, Signal::TERM, Signal::HUP, Signal::
 /// The id of the client's one `exec` request. Each `signal` request takes the
 /// number after the last one sent.
 const EXEC_ID: u64 = 1;
+
+/// The client, as its refusals of a server name it.
+const CALLER: session::Caller = session::Caller {
+    flag: "--exec",
+    server: "session",
+    socket: "the socket a session serves on",
+    trusts: "a session is used by the user that serves it, since its server is passed the \
+             client's standard streams",
+    withheld: "is passed nothing",
+};
 
 /// What `fcage --exec` runs, and where.
 pub struct Call {
@@ -117,7 +126,7 @@ pub fn run(call: Call) -> ExitCode {
     };
     // Connected before a relay starts, so a session that cannot be reached
     // leaves the client's input unread.
-    let stream = match connect(&call.socket) {
+    let stream = match session::connect(&CALLER, &call.socket) {
         Ok(stream) => stream,
         Err(fault) => return fail(Diagnostic(fault)),
     };
@@ -152,7 +161,7 @@ fn run_on_a_terminal(mut call: Call, signals: &Signals) -> ExitCode {
         rows: Some(rows),
         cols: Some(cols),
     });
-    let stream = match connect(&call.socket) {
+    let stream = match session::connect(&CALLER, &call.socket) {
         Ok(stream) => stream,
         Err(fault) => return fail(Diagnostic(fault)),
     };
@@ -161,88 +170,6 @@ fn run_on_a_terminal(mut call: Call, signals: &Signals) -> ExitCode {
     // The connection's close is what ends a command the client gave up on.
     drop(stream);
     conclude(answer)
-}
-
-/// Connects to the session's socket at `path`, through a descriptor of its
-/// directory, as the server binds it, so a path longer than a socket's address
-/// is reached all the same. A server the client passes nothing to is refused;
-/// see [`check_server`].
-fn connect(path: &Path) -> Result<UnixStream, Fault> {
-    let refused = |what: &str| Fault::plain("fcage", format!("--exec {}: {what}", path.display()));
-    let failed =
-        |err: &io::Error| Fault::doing("fcage", format!("connecting to {}", path.display()), err);
-    let (parent, name) = session::place(path)
-        .ok_or_else(|| refused("the path names no socket; give the socket a session serves on"))?;
-    let directory = session::open_directory(parent)
-        .map_err(|err| Fault::doing("fcage", format_args!("opening {}", parent.display()), &err))?;
-    // Held until the connect has been asked.
-    let (_entry, address) = session::socket_in(&directory, name).map_err(|err| {
-        match err.raw_os_error().map(Errno::from_raw_os_error) {
-            Some(Errno::NOENT) => refused("no session serves there"),
-            _ => failed(&err),
-        }
-    })?;
-    let socket = rustix::net::socket_with(
-        AddressFamily::UNIX,
-        SocketType::STREAM,
-        SocketFlags::CLOEXEC,
-        None,
-    )
-    .map_err(|errno| {
-        Fault::doing(
-            "fcage",
-            "connecting to the session",
-            &io::Error::from(errno),
-        )
-    })?;
-    rustix::net::connect(&socket, &address).map_err(|errno| match errno {
-        Errno::CONNREFUSED => {
-            refused("nothing listens there: the session has ended or not yet begun")
-        }
-        errno => failed(&io::Error::from(errno)),
-    })?;
-    let stream = UnixStream::from(socket);
-    check_server(path, &stream)?;
-    Ok(stream)
-}
-
-/// Refuses a server of another user's, or in another user namespace than the
-/// client's.
-///
-/// The server holds its clients to the same: its socket is its user's alone, in
-/// a directory only that user writes, and it asks each client's user namespace.
-/// Root reaches any socket, and is held to this as any user is: a root client's
-/// streams are the more worth keeping from a server another user runs.
-fn check_server(path: &Path, stream: &UnixStream) -> Result<(), Fault> {
-    let refused =
-        |what: String| Fault::plain("fcage", format!("--exec {}: {what}", path.display()));
-    let unread = |error: &io::Error| {
-        Fault::doing(
-            "fcage",
-            format!(
-                "--exec {}: asking which process serves there",
-                path.display()
-            ),
-            error,
-        )
-    };
-    let user = rustix::process::geteuid().as_raw();
-    let serving = ferroday_cage::host::peer_uid(stream).map_err(|error| unread(&error))?;
-    if serving != user {
-        return Err(refused(format!(
-            "uid {serving} serves there, and fcage's user is uid {user}; a session is used by the \
-             user that serves it, since its server is passed the client's standard streams"
-        )));
-    }
-    match ferroday_cage::host::peer_in_own_user_namespace(stream) {
-        Ok(true) => Ok(()),
-        Ok(false) => Err(refused(
-            "the process that serves there runs in another user namespace, as a sandbox's process \
-             does, and is passed nothing"
-                .to_string(),
-        )),
-        Err(error) => Err(unread(&error)),
-    }
 }
 
 /// The descriptors the request passes, in stream order: each relayed stream's
@@ -261,9 +188,8 @@ fn passed_streams(relay: &mut StreamRelay, inherited: [bool; 3]) -> io::Result<V
 /// Sends the `exec` request with `passed` attached, and closes the client's
 /// copies, so a relay's pipe reaches its end once the command closes its own.
 ///
-/// A session that closed the connection first is not a failure to send: it has
-/// said why, as it says it to a connection it does not serve, or has ended, and
-/// either is read as its answer.
+/// A session that closed the connection first is read as its answer; see
+/// [`session::send_to_server`].
 fn send_exec(
     stream: &UnixStream,
     params: &ExecParams,
@@ -272,23 +198,13 @@ fn send_exec(
     let params = serde_json::to_value(params).unwrap_or(Value::Null);
     let line = session::line(&json!({"id": EXEC_ID, "method": "exec", "params": params}));
     let fds: Vec<BorrowedFd<'_>> = passed.iter().map(AsFd::as_fd).collect();
-    match session::send_message(stream, &line, &fds) {
-        Err(error)
-            if matches!(
-                error.kind(),
-                io::ErrorKind::BrokenPipe | io::ErrorKind::ConnectionReset
-            ) =>
-        {
-            Ok(())
-        }
-        sent => sent.map_err(|error| {
-            lost(Fault::doing(
-                "fcage",
-                "sending the request to the session",
-                &error,
-            ))
-        }),
-    }
+    session::send_to_server(stream, &line, &fds).map_err(|error| {
+        lost(Fault::doing(
+            "fcage",
+            "sending the request to the session",
+            &error,
+        ))
+    })
 }
 
 /// The client's side of its connection, from the `exec` it sent to the

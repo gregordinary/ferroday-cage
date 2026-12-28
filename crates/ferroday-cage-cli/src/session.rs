@@ -111,12 +111,14 @@
 //! saying so. One whose client has shut its sending side ends once the client
 //! has taken everything it is owed.
 
+mod connect;
 mod connection;
 mod outbox;
 mod protocol;
 mod socket;
 mod wire;
 
+pub(crate) use connect::{Caller, connect, send_to_server};
 pub(crate) use connection::{BATCH, Client, Door, Heard, LAST_WORDS};
 pub(crate) use protocol::{
     Disposition, ExecParams, Message, Refusal, Request, Response, TerminalParams, line, result,
