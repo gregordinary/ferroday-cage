@@ -926,7 +926,7 @@ fn a_flow_past_the_stacks_budget_is_not_asked_about() {
     asking.assert_nothing_asked();
     let lines = asking.lines();
     let last = lines.last().expect("the refusal is reported");
-    assert!(last.ends_with("no allow rule admits it"), "{last}");
+    assert!(last.ends_with("as it holds at once"), "{last}");
 }
 
 /// The pump sleeps while a request waits, and wakes for its answer and for the

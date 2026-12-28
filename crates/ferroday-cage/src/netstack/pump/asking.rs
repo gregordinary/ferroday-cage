@@ -11,7 +11,7 @@ use smoltcp::wire::IpEndpoint;
 
 use super::super::nameserver::{Deciding, Nameserver};
 use super::super::policy::{Refused, Transport, host_target};
-use super::super::report::NetStackReport;
+use super::super::report::{FlowRefusal, NetStackReport};
 use super::super::requests::{RequestId, RequestedDestination, Unasked};
 use super::super::sniff::{self, Sniff};
 use super::super::{tcp, udp};
@@ -71,18 +71,25 @@ impl Engine {
     /// cannot.
     ///
     /// A flow the stack could not carry for want of room is refused without
-    /// asking, since an answer would not make any.
+    /// asking, since an answer would not make any, and is refused for that: no
+    /// rule its caller adds would have it carried.
     fn ask_about(&mut self, flow: GuestFlow, mut refused: Refused) -> Result<RequestId, Refused> {
         let full = match flow.transport {
             Transport::Tcp => self.held(false) >= tcp::MAX_FLOWS,
             Transport::Udp => self.udp.flow_count() >= udp::MAX_FLOWS,
         };
-        let Some(requests) = self.requests.as_mut().filter(|_| !full) else {
+        let Some(requests) = self.requests.as_mut() else {
             return Err(refused);
         };
         let Some(rule) = refused.ask.take() else {
             return Err(refused);
         };
+        if full {
+            return Err(Refused {
+                refusal: FlowRefusal::TooManyFlows,
+                ..refused
+            });
+        }
         let new = !self.held_frames.iter().any(|held| held.flow == flow);
         let asked = match new && self.held_frames.len() >= MAX_HELD {
             true => Err(Unasked::TooMany),
