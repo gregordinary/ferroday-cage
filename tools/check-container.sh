@@ -7,9 +7,12 @@
 #
 #     tools/check-container.sh ENGINE FCAGE SECCOMP_PROFILE IMAGE
 #
-# ENGINE is `docker`, `podman` for Podman as root, through sudo, or
-# `podman-rootless` for Podman as the calling user. FCAGE is a statically linked
-# `fcage`, since the image has a C library of its own. SECCOMP_PROFILE is what
+# ENGINE is `docker`, `podman` for Podman as root, through sudo,
+# `podman-rootless` for Podman as the calling user, or `gvisor` for Docker with
+# gVisor's runtime. For gVisor, Docker holds that runtime under two names:
+# `runsc`, with its own defaults, and `runsc-cage`, with the options the guide
+# gives, `--in-sandbox-cgroup=v2` and `--landlock=enabled`. FCAGE is a statically
+# linked `fcage`, since the image has a C library of its own. SECCOMP_PROFILE is what
 # tools/seccomp-profile.py makes of the engine's default profile. IMAGE is a
 # Debian image the engine has already pulled.
 #
@@ -20,7 +23,7 @@
 set -uo pipefail
 
 if [ $# -ne 4 ]; then
-    echo "usage: $0 docker|podman|podman-rootless FCAGE SECCOMP_PROFILE IMAGE" >&2
+    echo "usage: $0 docker|podman|podman-rootless|gvisor FCAGE SECCOMP_PROFILE IMAGE" >&2
     exit 2
 fi
 fcage=$(realpath "$2")
@@ -45,6 +48,13 @@ case $1 in
         engine=(podman)
         needed=()
         unmasked=(--security-opt 'unmask=/proc/*')
+        ;;
+    gvisor)
+        # gVisor applies the seccomp profile and no AppArmor profile, and its
+        # procfs is its own, so a fresh one mounts whatever Docker masks.
+        engine=(docker)
+        needed=("${seccomp[@]}" --runtime=runsc-cage)
+        unmasked=()
         ;;
     *)
         echo "$0: no engine named $1" >&2
@@ -114,6 +124,37 @@ restrict() {
     echo "${engine[*]} $* / fcage --restrict exited $code"
     expect 0 "/var/tmp/file: Permission denied" "$code"
 }
+
+if [ "$1" = gvisor ]; then
+    echo "::group::The restriction fallback confines a command, where gVisor offers Landlock"
+    restrict --runtime=runsc-cage
+    restrict --runtime=runsc-cage --user 1000:1000
+    echo "::endgroup::"
+    echo "::group::A sandbox launches, with its seccomp and Landlock rules"
+    confined=(--hostname box --seccomp curated --landlock-ro /usr)
+    launch 0 "" -- "${needed[@]}" -- "${confined[@]}"
+    launch 0 "" -- "${needed[@]}" --user 1000:1000 -- "${confined[@]}"
+    echo "::endgroup::"
+    echo "::group::Docker's own seccomp profile refuses the namespaces"
+    launch 125 "user namespace" -- --runtime=runsc-cage --
+    echo "::endgroup::"
+    echo "::group::gVisor's own defaults refuse a cgroup namespace, and offer no Landlock"
+    launch 125 "unsharing the namespaces" -- "${seccomp[@]}" --runtime=runsc --
+    code=0
+    container --runtime=runsc "$image" \
+        /fcage --restrict --landlock-ro / -- /bin/true 2> "$stderr" || code=$?
+    expect 125 "the kernel offers no Landlock" "$code"
+    echo "::endgroup::"
+    echo "::group::gVisor holds no seccomp listener, and configures no tap interface"
+    launch 125 "" -- "${needed[@]}" -- --seccomp curated --seccomp-reports
+    launch 125 "the tap interface" -- "${needed[@]}" --device /dev/net/tun -- --netstack
+    report=$(container "${needed[@]}" "$image" /fcage --host-report)
+    grep -A2 '^\[seccomp-listener\]' <<< "$report"
+    grep -qF 'the kernel installs no seccomp filter with a listener' <<< "$report" \
+        || fail "the host report does not say there is no listener"
+    echo "::endgroup::"
+    exit "$failed"
+fi
 
 echo "::group::The restriction fallback confines a command in a container given no options"
 restrict

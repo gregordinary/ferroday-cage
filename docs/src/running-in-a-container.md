@@ -4,11 +4,13 @@ A sandbox can run inside a container, such as a build step in a CI job. A
 harness deployed as a pod can confine the tools it runs the same way. A
 container runtime's defaults refuse what a sandbox is built from, in four
 places, and two more refuse what a sandbox can be given. This chapter says what
-each refuses and why, then gives the remedies for Docker, Podman and Kubernetes.
+each refuses and why, then gives the remedies for Docker, Podman, Kubernetes,
+gVisor and Incus.
 
 Where none of them can be applied, [the restriction
 fallback](restriction-fallback.md) needs none. `fcage --restrict` confines a
 command with Landlock and seccomp in a container started with no options at all.
+gVisor is the exception: it offers Landlock only [when told to](#gvisor).
 
 ## The seccomp profile
 
@@ -237,8 +239,85 @@ spec:
 On a cluster without user namespaces, leave out `hostUsers` and `procMount`, and
 share the PID namespace in the sandbox instead.
 
-A pod's specification has no counterpart of Docker's `--device`. A device plugin
-on the node offers a device such as `/dev/net/tun` to the pods that request it.
+A pod's specification has no counterpart of Docker's `--device`. For a sandbox
+with a network stack, mount the node's own device as a volume:
+
+```yaml
+      volumeMounts:
+        - name: tun
+          mountPath: /dev/net/tun
+  volumes:
+    - name: tun
+      hostPath:
+        path: /dev/net/tun
+        type: CharDevice
+```
+
+This works where the node's runtime admits the tun device to every container, as
+runc 1.4 does. A policy can refuse `hostPath` volumes, and a runtime the device.
+A device plugin on the node then offers the device to the pods that request it.
+
+The node of a [kind](https://kind.sigs.k8s.io/) cluster is a container itself,
+and kind mounts over the machine's product name and UUID in its `/sys`. A pod
+with `hostUsers: false` then stays in `ContainerCreating`, with `error mounting
+"sysfs"` among its events, whatever it runs. Unmount them on the node first:
+
+```sh
+docker exec kind-control-plane sh -c \
+    'umount /sys/devices/virtual/dmi/id/product_name /sys/devices/virtual/dmi/id/product_uuid'
+```
+
+## gVisor
+
+gVisor runs a container on a kernel of its own, which offers a sandbox what it
+needs once two options of its runtime are set. `--in-sandbox-cgroup=v2` gives
+the container a cgroup v2 hierarchy, without which gVisor refuses the cgroup
+namespace of every launch. `--landlock=enabled` offers Landlock, for
+`fcage --restrict` and for a sandbox with Landlock rules. Register the runtime
+with both:
+
+```sh
+sudo runsc install --runtime=runsc-cage -- --in-sandbox-cgroup=v2 --landlock=enabled
+sudo systemctl restart docker
+```
+
+A launch then needs the generated seccomp profile alone. gVisor applies no
+AppArmor profile. Its procfs is its own, so a fresh one mounts whatever the
+runtime masks:
+
+```sh
+docker run --runtime=runsc-cage \
+    --security-opt seccomp=fcage-seccomp.json \
+    IMAGE fcage --rootfs /srv/rootfs -- /bin/true
+```
+
+Two things a sandbox can be given do not work under gVisor:
+
+- **Reports of the seccomp filter's refusals.** gVisor installs no filter with a
+  listener. `fcage --host-report` says so under `seccomp-listener`.
+- **The native network stack.** gVisor does not set a tap interface's hardware
+  address.
+
+## Incus
+
+An Incus system container needs `security.nesting`:
+
+```sh
+incus launch images:debian/13 harness -c security.nesting=true
+```
+
+Without it, the container's AppArmor profile refuses the sandbox's first mount,
+and the launch fails with `Permission denied` while mounting its root. The
+profile is not named, since the container sees itself unconfined. The option also
+gives the container a second procfs, with none of the mounts LXCFS lays over the
+first. A sandbox can then mount a fresh one.
+
+With it, a launch needs nothing more, and neither does a network stack, since
+the container has `/dev/net/tun`. The container's cgroup filesystem is writable,
+so [cgroup limits](hardening.md#limits-on-the-whole-tree) apply once its root
+cgroup holds no process and enables the controllers. Where the host restricts
+user namespaces with AppArmor, the container's root can launch a sandbox and its
+other users cannot.
 
 ## Sharing the PID namespace
 
@@ -254,11 +333,11 @@ harness. `LandlockScope::Signal`, or `fcage --landlock-scope signal`, refuses
 signals to processes outside the domain. Both need the `hardening` feature. See
 [Hardening](hardening.md).
 
-## What the CI job checks
+## What CI checks
 
 The repository's CI runs `fcage` from a stock image inside Docker, inside Podman
-run by root, and inside rootless Podman. `tools/check-container.sh` asserts what
-this chapter says of each:
+run by root, and inside rootless Podman, on every change. `tools/check-container.sh`
+asserts what this chapter says of each:
 
 - The restriction fallback works in a container started with no options, as root
   and as another user. The command writes where it is granted, and is refused a
@@ -278,3 +357,19 @@ this chapter says of each:
 Rootless Podman is checked with
 `kernel.apparmor_restrict_unprivileged_userns` at 1, and the other two with it at
 0.
+
+Two more run weekly, against the current release of each. The same script checks
+gVisor, and `tools/check-kubernetes.py` checks Kubernetes, in a kind cluster:
+
+- The pod above, read from this chapter, launches a sandbox, as root and as
+  another user. A sandbox in it attaches a network stack with the device mounted,
+  and is refused one without.
+- With the procfs masked, or without user namespaces, only a sandbox that shares
+  the PID namespace launches.
+- Under the runtime's own seccomp profile no sandbox launches, and the
+  restriction fallback works.
+- Under gVisor, a sandbox launches with the two options, and is refused without
+  them. What the section above says does not work is refused.
+
+What the chapter says of Incus was measured with Incus 6.0 on Ubuntu 24.04, and
+no job checks it.

@@ -1,0 +1,88 @@
+name: Other hosts
+
+# `fcage` inside gVisor, and inside a Kubernetes pod, as each is released today.
+#
+# Its own workflow rather than jobs in CI, because each check runs against the
+# current release of what it runs in, which changes when its project releases. A
+# failure can come from there, and holds up no change here.
+on:
+  schedule:
+    # Weekly, early on a Monday, clear of the keyrings' check.
+    - cron: "47 5 * * 1"
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
+  # A stock image, by digest. `fcage` is built static, so the image's own C
+  # library does not have to match the runner's.
+  IMAGE: docker.io/library/debian:trixie-slim@sha256:a72b4433de1cf7d6bae0c4cee74d0547f58601a643b3375f070c51600d63b6b2
+
+permissions:
+  contents: read
+
+jobs:
+  gvisor:
+    name: Inside gVisor
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      # The default profile Docker applies, as CI's container job reads it.
+      MOBY_PROFILE: https://raw.githubusercontent.com/moby/profiles/seccomp/v0.3.0/seccomp/default.json
+      MOBY_PROFILE_SHA256: 6416b47770785a41ac59073cdc77d9fe98517df2799dc83ef207e622de3053f6
+      GVISOR: https://storage.googleapis.com/gvisor/releases/release/latest/x86_64
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Rust (pinned, plus the static target)
+        uses: ./.github/actions/rust
+        with:
+          targets: x86_64-unknown-linux-musl
+      - name: Build fcage
+        run: cargo build --release --locked -p ferroday-cage-cli --target x86_64-unknown-linux-musl
+      - name: Install gVisor, under its defaults and under the guide's options
+        run: |
+          cd "$RUNNER_TEMP"
+          curl -sSLf --remote-name-all "$GVISOR/gvisor.tar.bz2" "$GVISOR/gvisor.tar.bz2.sha512"
+          sha512sum --check --strict gvisor.tar.bz2.sha512
+          sudo mkdir /opt/gvisor
+          sudo tar -xjf gvisor.tar.bz2 -C /opt/gvisor
+          /opt/gvisor/runsc --version
+          sudo /opt/gvisor/runsc install --runtime=runsc
+          sudo /opt/gvisor/runsc install --runtime=runsc-cage -- --in-sandbox-cgroup=v2 --landlock=enabled
+          sudo systemctl restart docker
+      - name: Launch inside gVisor
+        run: |
+          curl -sSLf -o "$RUNNER_TEMP/default.json" "$MOBY_PROFILE"
+          echo "${MOBY_PROFILE_SHA256}  $RUNNER_TEMP/default.json" | sha256sum --check --strict
+          python3 tools/seccomp-profile.py "$RUNNER_TEMP/default.json" > "$RUNNER_TEMP/seccomp.json"
+          docker pull "$IMAGE"
+          tools/check-container.sh gvisor target/x86_64-unknown-linux-musl/release/fcage \
+            "$RUNNER_TEMP/seccomp.json" "$IMAGE"
+
+  kubernetes:
+    name: Inside a Kubernetes pod
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Rust (pinned, plus the static target)
+        uses: ./.github/actions/rust
+        with:
+          targets: x86_64-unknown-linux-musl
+      - name: Build fcage
+        run: cargo build --release --locked -p ferroday-cage-cli --target x86_64-unknown-linux-musl
+      - name: Create a cluster
+        # The runner image's own kind, which names its node image by digest. A
+        # node cannot change a host sysctl, and the chapter says to lift this one.
+        run: |
+          sudo sysctl --write kernel.apparmor_restrict_unprivileged_userns=0
+          kind version
+          kind create cluster --wait 180s
+          kubectl get nodes --output wide
+      - name: Launch inside a pod
+        run: |
+          docker pull "$IMAGE"
+          tools/check-kubernetes.py target/x86_64-unknown-linux-musl/release/fcage "$IMAGE"
