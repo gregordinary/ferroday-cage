@@ -523,6 +523,9 @@ pub(crate) struct LaunchPlan {
     /// [`Network::Host`](crate::Network::Host) — the caller's, which is what it
     /// runs in.
     pub(crate) network: crate::Network,
+    /// Whether the command can use vsock, which the network filter refuses
+    /// otherwise, under every network.
+    pub(crate) allow_vsock: bool,
     /// The working directory inside the sandbox; `None` means `/`.
     pub(crate) workdir: Option<CString>,
     /// The mount profile, lowered into frozen ops the sandbox stage executes

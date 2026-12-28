@@ -1393,7 +1393,8 @@ interface itself can start from the bare namespace of [`Network::None`].
 A stack carries what routes through the namespace and nothing else. Whichever
 stack is attached, the command keeps [the network
 filter](how-the-sandbox-is-built.md#the-network-filter), which refuses vsock and
-the other routes out that a namespace does not cover. The stack itself runs
+the other routes out that a namespace does not cover. No rule of a stack holds
+vsock where `allow_vsock` allows it. The stack itself runs
 outside the sandbox and is not filtered.
 
 [`Network::Host`]: https://docs.rs/ferroday-cage/latest/ferroday_cage/enum.Network.html

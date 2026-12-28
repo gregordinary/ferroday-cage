@@ -149,10 +149,10 @@ wire_enum! {
         /// Hand the primary of the sandbox's pseudoterminal back to the caller.
         SendTerminal = 57 => "handing the sandbox's pseudoterminal to the caller",
         /// Install the network filter, the seccomp filter a command carries
-        /// where its sandbox has a network namespace of its own or it is held
-        /// to Landlock's network rights, which refuses the routes out that the
-        /// namespace or the rights do not cover. See
-        /// [`Network::Isolated`](crate::Network::Isolated).
+        /// unless vsock is allowed, and wherever it is held to Landlock's
+        /// network rights, which refuses the routes out that no network
+        /// namespace and no such right covers. See
+        /// [`Network`](crate::Network).
         InstallNetworkFilter = 58 => "installing the network filter",
         /// Mount the tmpfs an empty root is made of, on top of the sandbox's
         /// inherited root. See [`CageBuilder::empty_rootfs`](crate::CageBuilder::empty_rootfs).

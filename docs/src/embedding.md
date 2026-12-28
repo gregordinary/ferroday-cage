@@ -347,12 +347,12 @@ changes what a build produces:
 - **`network`** — the namespace the sandbox creates. A stack attached to a
   pending launch is not visible here, being established after the cage is built.
 - **`network-filter`** — the syscalls [the network
-  filter](how-the-sandbox-is-built.md#the-network-filter) refuses under an
-  isolated or a denied network, or a Landlock network grant, each by name, with
+  filter](how-the-sandbox-is-built.md#the-network-filter) refuses unless vsock is
+  allowed, and under a Landlock network grant, each by name, with
   the values its first, second and third arguments hold where they decide it, and
   the errno it answers. A configure test that probes vsock, io_uring or Multipath
-  TCP reads the refusal as an absent feature. The key is absent under the host
-  network without a network grant, which installs no filter.
+  TCP reads the refusal as an absent feature. The key is absent where vsock is
+  allowed without a network grant, which installs no filter.
 - **`process-filter`** — the syscalls [the process
   filter](how-the-sandbox-is-built.md#the-process-filter) refuses where the
   signal scope holds a command sharing the host's PID namespace, each by name,

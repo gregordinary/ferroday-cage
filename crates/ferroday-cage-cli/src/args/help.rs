@@ -32,14 +32,14 @@ Usage: fcage [--rootfs DIR | --empty-rootfs | --host-rootfs | --overlay-lower DI
 /// What `--help` prints below them.
 ///
 /// Prose rather than entries, so it stays written out: it names flags in
-/// sentences, and the eighteen counterpart toggles are documented here rather
+/// sentences, and the nineteen counterpart toggles are documented here rather
 /// than listed above. A test holds every name it uses to [`FLAGS`], which is
 /// what stops it drifting from the vocabulary it describes.
 const CLOSING: &str = "\
 Each toggle has a counterpart to override a profile in the other direction:
 --isolate-net, --pid-ns, --proc, --dev, --tmp, --resolv-conf,
---managed-mounts, --mount-filter, --base-env, --no-stop-with-caller,
---no-read-only-rootfs, --no-noexec-writable, --no-path-lookup,
+--managed-mounts, --mount-filter, --base-env, --no-allow-vsock,
+--no-stop-with-caller, --no-read-only-rootfs, --no-noexec-writable, --no-path-lookup,
 --netstack-ipv4, --netstack-ipv6, --netstack-nameserver,
 --netstack-no-host-loopback, and --netstack-no-report-servers.
 A profile's [hardening] table composes with the hardening flags:

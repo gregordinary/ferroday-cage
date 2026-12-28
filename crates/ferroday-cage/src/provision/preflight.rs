@@ -14,8 +14,8 @@ use crate::{IdMapper, IdentityMap};
 /// before it downloads anything, beside
 /// [`Ownership::establishable`].
 ///
-/// [`Rooting::script_cage`] leaves a wave's cage the default network, a namespace of
-/// its own, so every wave installs the network filter. A host where
+/// [`Rooting::script_cage`] leaves a wave's cage without vsock, the default, so
+/// every wave installs the network filter. A host where
 /// [`host::seccomp_available`](crate::host::seccomp_available) answers `false`
 /// fails each one at its launch, and asked before the download the refusal
 /// costs nothing and names its remedy.

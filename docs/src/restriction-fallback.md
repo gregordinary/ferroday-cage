@@ -15,8 +15,8 @@ and syscall confinement plus the library's process model — the clean
 deterministic environment, output streaming, and the running handle — on
 hosts where nothing stronger is possible.
 
-The restriction is part of the `hardening` feature and requires only
-Landlock or seccomp from the kernel, not user namespaces.
+The restriction is part of the `hardening` feature. It requires seccomp from the
+kernel, and Landlock for a grant, not user namespaces.
 
 ## Configuring a restriction
 
@@ -78,8 +78,7 @@ with a peer that does not speak it. A restriction with a network grant therefore
 runs its command under [the network
 filter](how-the-sandbox-is-built.md#the-network-filter), as a sandbox's does. The
 filter refuses creating either, and attaching SMC's upper-layer protocol to a
-TCP socket. It is a seccomp filter, so such a restriction needs seccomp as well
-as Landlock.
+TCP socket.
 
 Network rights need Landlock ABI 4, where filesystem rights need only ABI 1. A
 sandbox narrows a network grant away on an older kernel, with its network
@@ -145,6 +144,12 @@ isolation, some host-reaching surfaces remain:
   domain that governs writing files. It refuses these wherever it grants no
   write beneath `/proc`. The domain the scopes alone create governs no file, and
   nor does one whose only grants are of `FsAccess::RESOLVE_UNIX`.
+- **Vsock.** Vsock reaches a virtual machine's host, and the host's own services
+  where it runs vsock loopback. [Under WSL2](host-requirements.md#under-wsl2) it
+  starts Windows programs. No Landlock right or scope governs it, so [the network
+  filter](how-the-sandbox-is-built.md#the-network-filter) refuses it, unless
+  [`allow_vsock(true)`] or `--allow-vsock` allows it. The filter refuses io_uring
+  and a 32-bit glibc program's sockets with it.
 - **SysV IPC and POSIX message queues.** A restriction creates no IPC
   namespace, so the command shares the host's. It can attach to, read, write
   and remove every SysV shared memory segment, message queue and semaphore set
@@ -398,9 +403,11 @@ either, without the default scopes a kernel below ABI 6 cannot enforce, and
 without the default unix-socket restriction a kernel below ABI 9 cannot. One
 that names its scopes is refused there instead, with
 [`ConfigError::LandlockScopeUnenforceable`]. A restriction with a cgroup needs
-the unix-socket restriction, and so ABI 9. A restriction with a network grant
-installs the network filter, which a host that cannot install a seccomp filter
-fails at launch. [`host::landlock_abi`] reports the kernel's Landlock ABI,
+the unix-socket restriction, and so ABI 9. A restriction installs the network
+filter, which a host that cannot install a seccomp filter fails at launch. One
+that allows vsock and has no network grant installs none.
+
+[`host::landlock_abi`] reports the kernel's Landlock ABI,
 [`host::landlock_enforces_scope`] and its siblings whether the kernel enforces a
 scope or a right, and [`host::seccomp_available`] whether this process can
 install a seccomp filter.
@@ -445,6 +452,7 @@ that turns those defaults off needs a grant there.
 
 [`Restriction`]: https://docs.rs/ferroday-cage/latest/ferroday_cage/struct.Restriction.html
 [`landlock_fs`]: https://docs.rs/ferroday-cage/latest/ferroday_cage/struct.RestrictionBuilder.html#method.landlock_fs
+[`allow_vsock(true)`]: https://docs.rs/ferroday-cage/latest/ferroday_cage/struct.RestrictionBuilder.html#method.allow_vsock
 [`landlock_net`]: https://docs.rs/ferroday-cage/latest/ferroday_cage/struct.RestrictionBuilder.html#method.landlock_net
 [`ConfigError::LandlockGrantOwnProcess`]: https://docs.rs/ferroday-cage/latest/ferroday_cage/enum.ConfigError.html
 [`ConfigError::RestrictionLandlockUnenforceable`]: https://docs.rs/ferroday-cage/latest/ferroday_cage/enum.ConfigError.html

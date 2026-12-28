@@ -568,6 +568,10 @@ pub struct CageBuilder {
     // own default where unset.
     #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
     resolver_wait: Option<u64>,
+    // Whether the command can use vsock, which the network filter refuses
+    // otherwise. `Option` for the reason the mount toggles above carry one.
+    #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
+    allow_vsock: Option<bool>,
     // Whether the launch installs the mount filter where its mounts rest on a
     // name. `Option` for the reason the mount toggles above carry one.
     #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
@@ -731,6 +735,7 @@ impl Default for CageBuilder {
             resolv_conf: None,
             nameservers: Vec::new(),
             resolver_wait: None,
+            allow_vsock: None,
             mount_filter: None,
             base_env: None,
             stop_with_caller: None,

@@ -673,7 +673,7 @@ fn refusal(
 /// requests that give a vhost-vsock device its guest's context id and
 /// start its queues, `VHOST_VSOCK_SET_GUEST_CID` and
 /// `VHOST_VSOCK_SET_RUNNING`.
-fn past_a_namespace() -> Vec<ResolvedSyscallRefusal> {
+fn vsock() -> Vec<ResolvedSyscallRefusal> {
     let mut refusals = ["socket", "socketpair"]
         .map(|syscall| refusal(syscall, Some(libc::AF_VSOCK), None, libc::EAFNOSUPPORT))
         .to_vec();
@@ -733,46 +733,45 @@ fn out_of_sight() -> Vec<ResolvedSyscallRefusal> {
     refusals
 }
 
-/// The network filter reaches the record under the two postures that
-/// install it, refusal by refusal, and is absent where nothing installs
-/// it, so a host-network record renders as one made before the filter
-/// existed.
+/// The network filter reaches the record under every network, refusal by
+/// refusal, and is absent where vsock is allowed.
 #[test]
 fn the_network_filter_reaches_the_record_where_the_launch_installs_it() {
-    let record = |network: Network| {
+    let record = |network: Network, allow: bool| {
         Cage::builder()
             .rootfs("/tmp")
             .command("/bin/sh")
             .network(network)
+            .allow_vsock(allow)
             .build()
             .expect("a valid sandbox configuration")
             .resolved_inputs()
     };
-    let expected = [past_a_namespace(), out_of_sight()].concat();
-    for network in [Network::Isolated, Network::None] {
-        let filter = record(network)
+    let expected = [vsock(), out_of_sight()].concat();
+    for network in [Network::Isolated, Network::Host, Network::None] {
+        let filter = record(network, false)
             .network_filter
             .unwrap_or_else(|| panic!("{network:?} records no network filter"));
         assert_eq!(filter.refusals, expected, "{network:?}");
-    }
 
-    let host = record(Network::Host);
-    assert_eq!(host.network_filter, None);
-    let rendered = toml::to_string(&host).expect("the record serializes");
-    assert!(!rendered.contains("network-filter"), "{rendered}");
+        let allowed = record(network, true);
+        assert_eq!(allowed.network_filter, None, "{network:?}");
+        let rendered = toml::to_string(&allowed).expect("the record serializes");
+        assert!(!rendered.contains("network-filter"), "{rendered}");
+    }
 }
 
 /// A network grant has the filter refuse the sockets the grant does not
-/// govern, under every network, beside what a network namespace has it
-/// refuse.
+/// govern, under every network, beside vsock unless it is allowed.
 #[cfg(feature = "hardening")]
 #[test]
 fn a_network_grant_reaches_the_record_as_the_network_filter_it_adds_to() {
-    let record = |network: Network| {
+    let record = |network: Network, allow: bool| {
         Cage::builder()
             .rootfs("/tmp")
             .command("/bin/sh")
             .network(network)
+            .allow_vsock(allow)
             .landlock_net(crate::NetAccess::CONNECT, 443)
             .build()
             .expect("a valid sandbox configuration")
@@ -781,46 +780,49 @@ fn a_network_grant_reaches_the_record_as_the_network_filter_it_adds_to() {
             .unwrap_or_else(|| panic!("{network:?} records no network filter"))
             .refusals
     };
-    let namespaced = [
-        past_a_namespace(),
-        past_the_network_rights(),
-        out_of_sight(),
-    ]
-    .concat();
-    assert_eq!(record(Network::Isolated), namespaced);
-    assert_eq!(record(Network::None), namespaced);
+    let refused = [vsock(), past_the_network_rights(), out_of_sight()].concat();
+    let allowed = [past_the_network_rights(), out_of_sight()].concat();
     // A host-network grant the kernel cannot enforce is refused at build.
-    if crate::host::landlock_enforces_net(crate::NetAccess::CONNECT) {
-        assert_eq!(
-            record(Network::Host),
-            [past_the_network_rights(), out_of_sight()].concat()
-        );
+    let enforced = crate::host::landlock_enforces_net(crate::NetAccess::CONNECT);
+    for network in [Network::Isolated, Network::None, Network::Host] {
+        if network == Network::Host && !enforced {
+            continue;
+        }
+        assert_eq!(record(network, false), refused, "{network:?}");
+        assert_eq!(record(network, true), allowed, "{network:?}");
     }
 }
 
-/// A restriction creates no network namespace, and installs the network
-/// filter where a network grant applies alone, and its record says so.
+/// A restriction installs the network filter unless vsock is allowed, and
+/// where a network grant applies, and its record says so.
 #[cfg(feature = "hardening")]
 #[test]
-fn a_restriction_records_the_network_filter_where_a_grant_applies() {
-    let inputs = crate::Restriction::builder()
-        .command("/bin/true")
-        .seccomp(crate::SeccompPolicy::Rules(crate::SeccompRules::curated()))
-        .build()
-        .expect("a valid restriction")
-        .resolved_inputs();
-    assert_eq!(inputs.network_filter, None);
+fn a_restriction_records_the_network_filter_it_installs() {
+    let record = |builder: crate::RestrictionBuilder| {
+        builder
+            .command("/bin/true")
+            .build()
+            .expect("a valid restriction")
+            .resolved_inputs()
+            .network_filter
+            .map(|filter| filter.refusals)
+    };
+    let curated = || {
+        crate::Restriction::builder()
+            .seccomp(crate::SeccompPolicy::Rules(crate::SeccompRules::curated()))
+    };
+    assert_eq!(record(curated()), Some([vsock(), out_of_sight()].concat()));
+    assert_eq!(record(curated().allow_vsock(true)), None);
     // A restriction's network grant the kernel cannot enforce is refused
     // at build.
     if crate::host::landlock_enforces_net(crate::NetAccess::CONNECT) {
-        let inputs = crate::Restriction::builder()
-            .command("/bin/true")
-            .landlock_net(crate::NetAccess::CONNECT, 443)
-            .build()
-            .expect("a valid restriction")
-            .resolved_inputs();
+        let granted = || crate::Restriction::builder().landlock_net(crate::NetAccess::CONNECT, 443);
         assert_eq!(
-            inputs.network_filter.map(|filter| filter.refusals),
+            record(granted()),
+            Some([vsock(), past_the_network_rights(), out_of_sight()].concat())
+        );
+        assert_eq!(
+            record(granted().allow_vsock(true)),
             Some([past_the_network_rights(), out_of_sight()].concat())
         );
     }

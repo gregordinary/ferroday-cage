@@ -159,7 +159,7 @@ pub(crate) fn hands_over(program: &[SockFilter], arch: u32, channel: RawFd) -> b
 pub(in crate::mechanism) fn install_in_probe() -> i32 {
     let _ = crate::mechanism::postfork::child::sweep_fds_keeping(&[]);
     let installed = rustix::thread::set_no_new_privs(true).is_ok()
-        && install(NetworkFilter::Namespace.program()).is_ok();
+        && install(NetworkFilter::Vsock.program()).is_ok();
     if installed { 0 } else { 1 }
 }
 

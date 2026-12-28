@@ -4,9 +4,11 @@
 /// The sandbox's network posture.
 ///
 /// [`Isolated`](Self::Isolated) and [`None`](Self::None) give the sandbox a
-/// network namespace of its own. Some routes out of a sandbox do not pass
-/// through a network namespace, so a sandbox under either posture also carries
-/// a seccomp filter that refuses them:
+/// network namespace of its own. Vsock passes through no network namespace, so
+/// a sandbox under any posture, [`Host`](Self::Host) included, also carries a
+/// seccomp filter that refuses it and the routes by which a socket is created
+/// out of a filter's sight, unless
+/// [`CageBuilder::allow_vsock`](crate::CageBuilder::allow_vsock) allows vsock:
 ///
 /// - An `AF_VSOCK` socket is refused with `EAFNOSUPPORT`. From any network
 ///   namespace, vsock reaches the hypervisor's host from a virtual machine
@@ -38,10 +40,9 @@
 /// A host that cannot install the filter fails the launch at
 /// [`SetupStep::InstallNetworkFilter`](crate::SetupStep::InstallNetworkFilter).
 /// [`host::seccomp_available`](crate::host::seccomp_available) reports whether
-/// this process can install one. [`Host`](Self::Host) carries no filter of
-/// its own. Under any posture, a Landlock network grant of the hardening layer
-/// has the filter refuse the sockets the grant does not govern that reach a
-/// TCP service, as [the network
+/// this process can install one. Under any posture, a Landlock network grant of
+/// the hardening layer has the filter refuse the sockets the grant does not
+/// govern that reach a TCP service, as [the network
 /// filter](https://gregordinary.github.io/ferroday-cage/how-the-sandbox-is-built.html#the-network-filter)
 /// sets out.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
@@ -59,14 +60,14 @@ pub enum Network {
     Isolated,
     /// Share the host's network namespace. The sandbox sees the host's
     /// interfaces, and the host's `resolv.conf` is bound read-only into the
-    /// rootfs unless disabled with [`CageBuilder::resolv_conf`]. No network
-    /// filter is installed: the host's network includes its vsock.
+    /// rootfs unless disabled with [`CageBuilder::resolv_conf`]. The filter the
+    /// type's documentation describes is installed here too: the host's network
+    /// does not include its vsock.
     ///
     /// [`CageBuilder::resolv_conf`]: crate::spec::CageBuilder::resolv_conf
     Host,
     /// A new network namespace with no interface brought up, not even
-    /// loopback, and the same filter as [`Isolated`](Self::Isolated). The
-    /// sandbox has no connectivity at all. Unlike `Isolated`, it cannot even
+    /// loopback, and the same filter. The sandbox has no connectivity at all. Unlike `Isolated`, it cannot even
     /// reach `127.0.0.1`.
     None,
 }

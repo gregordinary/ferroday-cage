@@ -404,6 +404,7 @@ pub struct RestrictionBuilder {
     stop_with_caller: bool,
     rlimits: BTreeMap<Resource, (Limit, Limit)>,
     cgroup: CgroupSettings,
+    allow_vsock: bool,
     hardening: Request,
     /// Whether the caller named the scopes through
     /// [`landlock_scope`](Self::landlock_scope), rather than leaving the default
@@ -426,6 +427,7 @@ impl Default for RestrictionBuilder {
             stop_with_caller: false,
             rlimits: BTreeMap::new(),
             cgroup: CgroupSettings::default(),
+            allow_vsock: false,
             hardening: {
                 // Every scope, which a restriction needs and a sandbox does not: it
                 // has no PID namespace and no network namespace to hide the
@@ -690,6 +692,27 @@ impl RestrictionBuilder {
         self
     }
 
+    /// Allows the command vsock (default `false`).
+    ///
+    /// Vsock reaches the hypervisor's host from a virtual machine guest, and the
+    /// host's own services where the host runs vsock loopback. What answers
+    /// there runs outside the restriction: under WSL2, it starts a Windows
+    /// program as the Windows user. No Landlock right or scope governs it, so
+    /// the launch refuses it through the network filter, which
+    /// [`CageBuilder::allow_vsock`](crate::CageBuilder::allow_vsock) describes.
+    /// The filter also refuses `io_uring_setup` and x86's `socketcall`, which
+    /// create a socket out of its sight, so no 32-bit glibc program creates a
+    /// socket under it. The filter needs seccomp, and a host that cannot install
+    /// it fails the launch at
+    /// [`SetupStep::InstallNetworkFilter`](crate::SetupStep::InstallNetworkFilter).
+    ///
+    /// Set to `true`, the filter refuses none of these, and is installed only
+    /// where a [network grant](Self::landlock_net) needs it.
+    pub fn allow_vsock(mut self, allow: bool) -> Self {
+        self.allow_vsock = allow;
+        self
+    }
+
     /// Grants `access` beneath the host path `path` under a Landlock
     /// ruleset.
     ///
@@ -931,6 +954,11 @@ impl RestrictionBuilder {
         self.stop_with_caller
     }
 
+    /// Whether the command can use vsock; see [`allow_vsock`](Self::allow_vsock).
+    pub fn get_allow_vsock(&self) -> bool {
+        self.allow_vsock
+    }
+
     /// The configured resource limits, ordered by resource.
     pub fn get_rlimits(&self) -> impl Iterator<Item = (Resource, Limit, Limit)> {
         self.rlimits
@@ -1070,6 +1098,7 @@ impl RestrictionBuilder {
                 // No network namespace is created, so the command runs in the
                 // caller's.
                 network: crate::Network::Host,
+                allow_vsock: self.allow_vsock,
                 workdir,
                 ops: Vec::new(),
                 // A restriction establishes no mount, so none of its own rests
@@ -1278,6 +1307,7 @@ mod tests {
         let RestrictionBuilder {
             // The same field, meaning the same thing, on `CageBuilder`. A
             // change to one of these is a change to both.
+            allow_vsock: _,
             command: _,
             args: _,
             env: _,

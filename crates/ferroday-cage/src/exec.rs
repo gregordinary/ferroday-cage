@@ -311,6 +311,7 @@ impl Exec {
             unshare: sandbox.unshare,
             pid_namespace: sandbox.pid_namespace,
             network: sandbox.network,
+            allow_vsock: sandbox.allow_vsock,
             mount_filter: sandbox.mount_filter,
             noexec_writable: sandbox.noexec_writable,
             rlimits: sandbox.rlimits.clone(),

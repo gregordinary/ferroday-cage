@@ -1,5 +1,5 @@
-//! Integration tests for the network filter, which a sandbox with a network
-//! namespace of its own carries, and a command held to Landlock's network
+//! Integration tests for the network filter, which a sandbox and a restriction
+//! carry unless vsock is allowed, and a command held to Landlock's network
 //! rights. It refuses the routes out that a network namespace does not cover,
 //! vsock, by a socket or through a vhost-vsock device, and the sockets the
 //! network rights do not govern that reach a TCP
@@ -11,8 +11,8 @@
 //! holding the host's own userland, bound read-only, or in a restriction, so
 //! the calls under test are made directly rather than through a tool that
 //! might not make them. A probe run prints one line per route. Each test
-//! compares a sandbox under [`Network::Host`] with no network grant, which
-//! carries no filter, with the postures that do, so a refusal the host's
+//! compares a sandbox under [`Network::Host`] with vsock allowed and no network
+//! grant, which carries no filter, with the postures that do, so a refusal the host's
 //! kernel would have made anyway is told apart from one the filter made. Each
 //! also holds the provenance record to what the probe saw: the record states
 //! the refusals a command observes, and none where it observes none.
@@ -486,6 +486,14 @@ fn probe(network: Network, test: &str) -> (Report, Option<ResolvedNetworkFilter>
     probe_with(network, test, |builder| builder)
 }
 
+/// [`probe`], under the host's network with vsock allowed, where the launch
+/// installs no filter.
+fn probe_unfiltered(test: &str) -> Report {
+    let (report, recorded) = probe_with(Network::Host, test, |builder| builder.allow_vsock(true));
+    assert_eq!(recorded, None, "vsock allowed records no filter");
+    report
+}
+
 /// [`probe`], with the sandbox's builder passed through `configure` before it
 /// is built.
 fn probe_with(
@@ -575,15 +583,14 @@ fn recorded_errno(
 }
 
 #[test]
-fn an_isolated_network_refuses_vsock_and_io_uring() {
+fn every_network_refuses_vsock_and_io_uring() {
     if !host_runs_the_filter() {
         return;
     }
-    let (host, unfiltered) = probe(Network::Host, &common::test_name!(probe_native));
-    let host = host.expect("the host-network probe reports");
-    assert_eq!(unfiltered, None, "the host network records no filter");
+    let host = probe_unfiltered(&common::test_name!(probe_native));
+    let host = host.expect("the unfiltered probe reports");
     let vsock = u32::try_from(libc::AF_VSOCK).expect("a family fits a u32");
-    for network in [Network::Isolated, Network::None] {
+    for network in [Network::Isolated, Network::Host, Network::None] {
         let (filtered, recorded) = probe(network, &common::test_name!(probe_native));
         let filtered = filtered.expect("the filtered probe reports");
         assert_eq!(
@@ -653,7 +660,7 @@ fn an_isolated_network_refuses_vsock_and_io_uring() {
             );
         }
         assert_eq!(outcome(&filtered, "ioctl"), Err(libc::EBADF), "{network:?}");
-        // Every other family is the namespace's to govern, and is created.
+        // Every other family is the network's to govern, and is created.
         assert_eq!(outcome(&filtered, "unix"), Ok(()), "{network:?}");
         assert_eq!(outcome(&filtered, "inet"), Ok(()), "{network:?}");
     }
@@ -684,13 +691,93 @@ fn an_isolated_network_refuses_vsock_and_io_uring() {
     }
 }
 
+/// Vsock is allowed by name, under a network namespace as on the host's
+/// network, and the calls that create a socket out of a filter's sight with it.
+#[test]
+fn vsock_is_allowed_by_name() {
+    if !host_runs_the_filter() {
+        return;
+    }
+    let test = common::test_name!(probe_native);
+    let host = probe_unfiltered(&test).expect("the unfiltered probe reports");
+    let (isolated, recorded) = probe_with(Network::Isolated, &test, |builder| {
+        builder.allow_vsock(true)
+    });
+    let isolated = isolated.expect("the probe reports");
+    assert_eq!(recorded, None);
+    for route in ["vsock", "vsock-pair", "vhost-vsock-cid", "io_uring"] {
+        assert_eq!(outcome(&isolated, route), outcome(&host, route), "{route}");
+    }
+    // The kernel's answer for the descriptor, where the filter's is ENOTTY.
+    assert_eq!(outcome(&isolated, "vhost-vsock-cid"), Err(libc::EBADF));
+}
+
+/// A restriction shares the host's network, and refuses vsock there unless it
+/// is allowed.
+#[test]
+#[cfg(feature = "hardening")]
+fn a_restriction_refuses_vsock_unless_it_is_allowed() {
+    use ferroday_cage::{Restriction, SeccompPolicy, SeccompRules};
+
+    if !common::require::seccomp() {
+        return;
+    }
+    let exe = std::env::current_exe().expect("the test binary has a path");
+    let routes = |allow: bool| {
+        let restriction = Restriction::builder()
+            .command(&exe)
+            .args(common::rerun_args(&common::test_name!(probe_native)))
+            .env(PROBE, "1")
+            .seccomp(SeccompPolicy::Rules(SeccompRules::curated()))
+            .allow_vsock(allow)
+            .build()
+            .expect("a valid restriction configuration");
+        let recorded = restriction.resolved_inputs().network_filter;
+        let output = restriction.output().expect("the restriction launches");
+        (read_report(&output).expect("the probe reports"), recorded)
+    };
+    let (refused, recorded) = routes(false);
+    let vsock = u32::try_from(libc::AF_VSOCK).expect("a family fits a u32");
+    for (route, syscall, arguments, errno) in [
+        (
+            "vsock",
+            "socket",
+            [Some(vsock), None, None],
+            libc::EAFNOSUPPORT,
+        ),
+        (
+            "vhost-vsock-cid",
+            "ioctl",
+            [None, Some(VHOST_VSOCK_SET_GUEST_CID), None],
+            libc::ENOTTY,
+        ),
+    ] {
+        assert_eq!(outcome(&refused, route), Err(errno), "{route}");
+        assert_eq!(
+            recorded_errno(recorded.as_ref(), syscall, arguments),
+            errno,
+            "{route}"
+        );
+    }
+    assert_eq!(outcome(&refused, "unix"), Ok(()));
+    let (allowed, recorded) = routes(true);
+    assert_eq!(recorded, None);
+    assert_eq!(outcome(&allowed, "vhost-vsock-cid"), Err(libc::EBADF));
+    if outcome(&allowed, "vsock").is_err() {
+        common::require::premise_unmet(format!(
+            "this host refuses a vsock socket itself ({:?})",
+            outcome(&allowed, "vsock")
+        ));
+    }
+}
+
 #[test]
 fn the_kernel_refuses_bluetooth_and_nfc_in_a_network_namespace() {
     if !host_runs_the_filter() {
         return;
     }
-    let host = probe(Network::Host, &common::test_name!(probe_undivided_families)).0;
-    let host = host.expect("the host-network probe reports");
+    let host = probe_unfiltered(&common::test_name!(probe_undivided_families));
+    let host = host.expect("the unfiltered probe reports");
     for network in [Network::Isolated, Network::None] {
         let filtered = probe(network, &common::test_name!(probe_undivided_families)).0;
         let filtered = filtered.expect("the filtered probe reports");
@@ -715,14 +802,14 @@ fn the_kernel_refuses_bluetooth_and_nfc_in_a_network_namespace() {
 
 #[test]
 #[cfg(target_arch = "x86_64")]
-fn an_isolated_network_closes_the_32_bit_entry_points() {
+fn every_network_closes_the_32_bit_entry_points() {
     if !host_runs_the_filter() {
         return;
     }
     // Without the 32-bit entry point there is nothing to close: a kernel
     // built without IA32 emulation, or booted with it off, faults the probe or
     // refuses its calls.
-    let Some(host) = probe(Network::Host, &common::test_name!(probe_compat)).0 else {
+    let Some(host) = probe_unfiltered(&common::test_name!(probe_compat)) else {
         common::require::premise_unmet("this host offers no 32-bit x86 entry point");
         return;
     };
@@ -733,7 +820,7 @@ fn an_isolated_network_closes_the_32_bit_entry_points() {
         ));
         return;
     }
-    for network in [Network::Isolated, Network::None] {
+    for network in [Network::Isolated, Network::Host, Network::None] {
         let (filtered, recorded) = probe(network, &common::test_name!(probe_compat));
         let filtered = filtered.expect("the filtered probe reports");
         assert_eq!(
@@ -770,7 +857,7 @@ fn an_isolated_network_closes_the_32_bit_entry_points() {
             "{network:?}"
         );
     }
-    // The host network carries no filter, and socketcall works there.
+    // With vsock allowed there is no filter, and socketcall works.
     assert_eq!(outcome(&host, "i386-socketcall-unix"), Ok(()));
 }
 
@@ -784,7 +871,7 @@ fn a_network_grant_closes_the_32_bit_upper_layer_protocol() {
         return;
     }
     let test = common::test_name!(probe_compat);
-    let Some(host) = probe(Network::Host, &test).0 else {
+    let Some(host) = probe_unfiltered(&test) else {
         common::require::premise_unmet("this host offers no 32-bit x86 entry point");
         return;
     };
@@ -1062,13 +1149,13 @@ fn a_network_grant_leaves_a_sandbox_no_socket_past_it() {
                     Some(granted) => {
                         builder.landlock_net(ferroday_cage::NetAccess::CONNECT, granted)
                     }
-                    None => builder,
+                    None => builder.allow_vsock(true),
                 }
             });
         (report.expect("the probe reports"), recorded)
     };
     let (open, unfiltered) = routes(Network::Host, None);
-    assert_eq!(unfiltered, None, "the host network records no filter");
+    assert_eq!(unfiltered, None, "vsock allowed records no filter");
     for network in [Network::Host, Network::Isolated] {
         let (report, recorded) = routes(network, Some(ungranted));
         assert_refused_past_the_grant(&format!("{network:?}"), &report, recorded.as_ref());
@@ -1095,10 +1182,12 @@ fn a_network_grant_leaves_a_restriction_no_socket_past_it() {
             .env(PROBE, "1")
             .env(PORT, port.to_string());
         // Without a grant, the curated policy is what the restriction
-        // confines with, which refuses no socket.
+        // confines with, which refuses no socket once vsock is allowed.
         let builder = match grant {
             Some(granted) => builder.landlock_net(NetAccess::CONNECT, granted),
-            None => builder.seccomp(SeccompPolicy::Rules(SeccompRules::curated())),
+            None => builder
+                .seccomp(SeccompPolicy::Rules(SeccompRules::curated()))
+                .allow_vsock(true),
         };
         let restriction = builder.build().expect("a valid restriction configuration");
         let recorded = restriction.resolved_inputs().network_filter;
@@ -1108,7 +1197,7 @@ fn a_network_grant_leaves_a_restriction_no_socket_past_it() {
     let (open, unfiltered) = routes(None);
     assert_eq!(
         unfiltered, None,
-        "a restriction without a grant records no filter"
+        "a restriction with vsock allowed and no grant records no filter"
     );
     let (report, recorded) = routes(Some(ungranted));
     assert_refused_past_the_grant("a restriction", &report, recorded.as_ref());

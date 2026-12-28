@@ -131,10 +131,10 @@ pub(super) fn exec_command(
     withhold_image().unwrap_or_else(|failure| fail(context, failure));
 
     // The launch's own filters, each where a boundary the configuration sets
-    // leaves a reach open that a filter closes. The network filter, wherever
-    // the sandbox has a network namespace of its own or the command is held to
-    // Landlock's network rights: it refuses the routes out that the namespace
-    // or the rights do not cover. The process filter, wherever the signal
+    // leaves a reach open that a filter closes. The network filter, unless the
+    // caller allowed vsock, and wherever the command is held to Landlock's
+    // network rights: it refuses the routes out that no network namespace and
+    // no such right covers. The process filter, wherever the signal
     // scope holds a command sharing the PID namespace of processes outside the
     // sandbox: it refuses changing their limits and scheduling, which the
     // scope does not cover. The mount filter, wherever the sandbox's mounts

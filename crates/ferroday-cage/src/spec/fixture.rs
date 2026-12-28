@@ -177,6 +177,7 @@ shm-size = 67108864
 resolv-conf = false
 nameservers = ["10.0.2.3", "fd00::3"]
 resolver-wait = 60
+allow-vsock = true
 mount-filter = false
 base-env = false
 stop-with-caller = true
@@ -320,7 +321,8 @@ names = [".env*", "*.pem"]
 
 /// The keys the profiles above render between them, in sorted order.
 #[cfg(all(feature = "serde", feature = "hardening"))]
-pub(super) const EXPECTED_PROFILE_KEYS: [&str; 120] = [
+pub(super) const EXPECTED_PROFILE_KEYS: [&str; 121] = [
+    "allow-vsock",
     "args",
     "base-env",
     "cgroup",

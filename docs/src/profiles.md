@@ -61,6 +61,8 @@ resolver-wait = 60          # seconds; default the resolver's own time, often
                             # nameservers, where it can
 managed-mounts = true       # default true; false establishes none of the four
                             # above, nor any managed mount a later release adds
+allow-vsock = false         # default false; true lets the command use vsock,
+                            # which reaches past any network, and io_uring
 mount-filter = true         # default true; false lets the command replace the
                             # names its mounts rest on, and build a sandbox
                             # of its own

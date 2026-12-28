@@ -307,20 +307,15 @@ pub fn landlock_enforces_scope(scope: crate::LandlockScope) -> bool {
 ///
 /// `false` on a kernel built without `CONFIG_SECCOMP_FILTER`, and where a
 /// seccomp policy the caller already runs under refuses the `seccomp` syscall,
-/// as a container runtime's profile can. A sandbox with a network namespace of
-/// its own, [`Network::Isolated`] or [`Network::None`], then fails to launch,
-/// since the filter that closes the routes out such a namespace does not cover
-/// cannot be installed. A seccomp policy of the hardening layer would fail to
-/// install too. [`Network::Host`] needs no filter.
+/// as a container runtime's profile can. A sandbox and a restriction then fail
+/// to launch, since the filter that refuses vsock cannot be installed, unless
+/// [`allow_vsock`](crate::CageBuilder::allow_vsock) allowed it. A seccomp policy
+/// of the hardening layer would fail to install too.
 ///
 /// The probe forks a short-lived child that installs the filter a launch
 /// installs and exits, so it answers what a launch would meet rather than what
 /// the kernel was configured with. It changes nothing in the calling process.
 /// A fork that fails answers `false`.
-///
-/// [`Network::Isolated`]: crate::Network::Isolated
-/// [`Network::None`]: crate::Network::None
-/// [`Network::Host`]: crate::Network::Host
 pub fn seccomp_available() -> bool {
     crate::mechanism::seccomp::installable()
 }

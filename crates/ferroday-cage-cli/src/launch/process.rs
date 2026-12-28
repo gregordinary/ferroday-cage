@@ -36,6 +36,7 @@ pub(super) trait ProcessSettings: Sized {
     fn cgroup_limit(self, limit: CgroupLimit) -> Self;
     fn cgroup_required(self, required: bool) -> Self;
     fn stop_with_caller(self, stop: bool) -> Self;
+    fn allow_vsock(self, allow: bool) -> Self;
     fn landlock_fs(self, access: FsAccess, path: PathBuf) -> Self;
     fn landlock_net(self, access: NetAccess, port: u16) -> Self;
     fn landlock_scope(self, scopes: Vec<LandlockScope>) -> Self;
@@ -94,6 +95,10 @@ macro_rules! process_settings {
 
             fn stop_with_caller(self, stop: bool) -> Self {
                 <$builder>::stop_with_caller(self, stop)
+            }
+
+            fn allow_vsock(self, allow: bool) -> Self {
+                <$builder>::allow_vsock(self, allow)
             }
 
             fn landlock_fs(self, access: FsAccess, path: PathBuf) -> Self {
@@ -189,6 +194,9 @@ pub(super) fn apply_process<B: ProcessSettings>(
         builder = builder.cgroup_required(required);
     }
     builder = builder.stop_with_caller(stop_with_caller(args.stop_with_caller, stated_tie));
+    if let Some(allow) = args.allow_vsock {
+        builder = builder.allow_vsock(allow);
+    }
     for (path, access) in args.landlock {
         builder = builder.landlock_fs(access, path);
     }

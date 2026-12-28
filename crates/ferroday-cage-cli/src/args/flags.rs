@@ -2137,6 +2137,22 @@ pub(super) const FLAGS: &[Flag] = &[
         ..Flag::DEFAULTS
     },
     Flag {
+        long: "--allow-vsock",
+        section: Section::Networking,
+        help: &[
+            "Let the command use vsock, which reaches a virtual",
+            "machine's host, or this host's own services, past any",
+            "network; under WSL2 it starts Windows programs. This",
+            "also gives back io_uring, and a 32-bit glibc program's",
+            "sockets, which are refused with it",
+        ],
+        restriction: true,
+        take: Take::Bare(|options| {
+            options.process.allow_vsock = Some(true);
+        }),
+        ..Flag::DEFAULTS
+    },
+    Flag {
         long: "--deny-net",
         section: Section::Networking,
         help: &[
@@ -3096,6 +3112,15 @@ pub(super) const FLAGS: &[Flag] = &[
         section: Section::Counterpart,
         take: Take::Bare(|options| {
             options.managed_mounts = Some(true);
+        }),
+        ..Flag::DEFAULTS
+    },
+    Flag {
+        long: "--no-allow-vsock",
+        section: Section::Counterpart,
+        restriction: true,
+        take: Take::Bare(|options| {
+            options.process.allow_vsock = Some(false);
         }),
         ..Flag::DEFAULTS
     },

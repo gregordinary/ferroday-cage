@@ -176,9 +176,7 @@ model](process-model.md) describes.
     (below). The limit on open files waits until the launch has opened its own.
     With that map written, it makes itself not dumpable and unblocks its
     signals, as step 1 says. It then installs the [network
-    filter](#the-network-filter) where the sandbox has its own network namespace
-    or a Landlock network grant applies, applies any hardening, and calls
-    `execve`, resolved inside the new root. The hardening layer applies in two
+    filter](#the-network-filter), applies any hardening, and calls `execve`, resolved inside the new root. The hardening layer applies in two
     halves around the switch to the configured [run-as
     identity](identity-maps.md#running-as-a-non-root-identity), when one is set:
     securebits, no-new-privileges, and Landlock before it, the capability drop
@@ -311,6 +309,10 @@ Bluetooth and NFC are not divided among namespaces either, and the kernel
 answers `EAFNOSUPPORT` to a socket of either in any but the host's, so the
 filter has nothing to refuse there.
 
+The filter therefore refuses vsock under every network, `Network::Host` and a
+restriction's among them. What answers on it runs outside the sandbox. [Under
+WSL2](host-requirements.md#under-wsl2), it starts Windows programs.
+
 A [Landlock network grant](hardening.md#landlock-network-rules), under any
 network and in a [restriction](restriction-fallback.md), holds the command to
 Landlock's network rights. They govern the bind and connect of a TCP socket and
@@ -325,8 +327,8 @@ The filter refuses what the boundaries a launch has leave open:
 
 | Route | Why the boundary misses it | Where | Answer |
 | --- | --- | --- | --- |
-| `socket` with `AF_VSOCK` | vsock reaches the hypervisor's host from a virtual machine guest, and the host's own services where the host runs vsock loopback, whatever the namespace | A namespace | `EAFNOSUPPORT` |
-| `ioctl` with `VHOST_VSOCK_SET_GUEST_CID` or `VHOST_VSOCK_SET_RUNNING` | A process that opens `/dev/vhost-vsock` plays a virtual machine's driver, and the device carries its connections to the host's vsock services with no socket created. Without its guest's context id and its start it carries none | A namespace | `ENOTTY` |
+| `socket` with `AF_VSOCK` | vsock reaches the hypervisor's host from a virtual machine guest, and the host's own services where the host runs vsock loopback, whatever the namespace | Unless allowed | `EAFNOSUPPORT` |
+| `ioctl` with `VHOST_VSOCK_SET_GUEST_CID` or `VHOST_VSOCK_SET_RUNNING` | A process that opens `/dev/vhost-vsock` plays a virtual machine's driver, and the device carries its connections to the host's vsock services with no socket created. Without its guest's context id and its start it carries none | Unless allowed | `ENOTTY` |
 | `socket` with `AF_SMC` | An SMC socket falls back to TCP | A grant | `EAFNOSUPPORT` |
 | `socket` with `AF_INET` or `AF_INET6` and `IPPROTO_MPTCP` or `IPPROTO_SMC` | A Multipath TCP socket falls back to TCP, and so does an SMC one created this way | A grant | `EPROTONOSUPPORT` |
 | `socketpair`, with any of the families and protocols above | No such pair connects anywhere, but creating one loads its family's module, so the call is held to `socket`'s tests | As for `socket` | As for `socket` |
@@ -356,8 +358,13 @@ The `socketcall` refusal has a cost. A 32-bit x86 program built against glibc
 creates every socket through `socketcall`, so under the filter it creates none,
 a Unix-domain socket included. A program built against musl tries the direct
 `socket` call first, and a 64-bit program always makes it, so neither is
-affected. A 32-bit glibc userland that needs sockets runs under `Network::Host`
-with no network grant, which carries no filter.
+affected.
+
+[`allow_vsock(true)`] allows vsock, as do `allow-vsock = true` in a profile and
+`fcage --allow-vsock`. A `RestrictedProfile` refuses the key. The launch then
+installs the filter only where a network grant applies. A 32-bit glibc userland
+that needs sockets runs with vsock allowed and no network grant, and so does a
+command that needs io_uring.
 
 The refusal answers `EAFNOSUPPORT`, as `socket` does for a family the kernel
 does not offer, so a program that opens a socket only for an optional facility
@@ -387,6 +394,8 @@ filter. Where both refuse a syscall with an errno, the command sees the
 policy's. A host that cannot install the filter fails the launch at
 `SetupStep::InstallNetworkFilter`. [Host requirements](host-requirements.md)
 covers the hosts that cannot.
+
+[`allow_vsock(true)`]: https://docs.rs/ferroday-cage/latest/ferroday_cage/struct.CageBuilder.html#method.allow_vsock
 
 ## The process filter
 

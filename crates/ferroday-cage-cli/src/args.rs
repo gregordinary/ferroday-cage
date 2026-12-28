@@ -103,6 +103,7 @@ pub(crate) struct ProcessArgs {
     /// like every other toggle, so a profile's setting survives: the default
     /// is applied where the profile is known rather than at the parse.
     pub(crate) stop_with_caller: Option<bool>,
+    pub(crate) allow_vsock: Option<bool>,
     /// The `--landlock-ro`, `--landlock-rw`, `--landlock-fs`, and
     /// `--landlock-unix` grants, in the order given.
     pub(crate) landlock: Vec<(PathBuf, FsAccess)>,

@@ -7,10 +7,10 @@ user to create user namespaces. The 5.6 floor comes from `openat2`, which
 the sandbox uses to confine mount-target resolution to the rootfs and the
 tarball provisioner uses to confine extraction to its destination.
 
-The default network posture also needs seccomp filtering. A sandbox with a
-network namespace of its own installs a filter, which closes the routes out that
-the namespace does not cover. So does a sandbox or a restriction with a Landlock
-network grant, for the sockets the grant does not govern. [The network
+A launch also needs seccomp filtering. Every sandbox and every restriction
+installs a filter that refuses vsock, which no network namespace covers, unless
+`allow_vsock` allows it. One with a Landlock network grant installs the filter
+either way, for the sockets the grant does not govern. [The network
 filter](how-the-sandbox-is-built.md#the-network-filter) describes it.
 
 A kernel built without `CONFIG_SECCOMP_FILTER` fails such a launch at
@@ -20,8 +20,7 @@ profile refuses the `seccomp` syscall.
 reports whether this process can install a filter. It installs one in a
 short-lived child, so it answers for both cases. A Debian or Alpine bootstrap
 runs its packages' scripts in such sandboxes, and asks the same before it
-downloads anything. `Network::Host` installs no network filter unless a
-Landlock network grant applies.
+downloads anything.
 
 A sandbox whose mounts rest on a name in a tree the command can write, such as a
 path made read-only in a writable bind, installs [the mount
@@ -188,6 +187,32 @@ CI launches a hardened sandbox with a network stack, an overlay root and a cgrou
 limit inside a [Firecracker](https://firecracker-microvm.github.io/) microVM,
 with `tools/check-microvm.sh`.
 
+## Under WSL2
+
+A sandbox and a restriction launch under WSL2 with no setup, as root and as
+another user. The network stack, overlays and Landlock work, on the kernel WSL
+3.0 ships, 6.18. A directory of a Windows drive, such as one beneath `/mnt/c`,
+serves as a root or a bind.
+
+WSL's interop starts Windows programs from Linux. A Windows program runs as the
+Windows user, outside every restriction the command is held to. Interop reaches
+Windows over vsock, which [the network
+filter](how-the-sandbox-is-built.md#the-network-filter) refuses, so a command
+cannot start one unless `allow_vsock` allows vsock.
+
+Interop also listens on a unix socket beneath `/run/WSL`. A sandbox does not
+have it unless a bind brings it into view. A
+[restriction](restriction-fallback.md) leaves it reachable on a kernel below
+Landlock ABI 9, WSL's 6.18 among them. Turn interop off for a distribution that
+runs commands you do not trust in a restriction, in its `/etc/wsl.conf`:
+
+```ini
+[interop]
+enabled = false
+```
+
+`wsl --shutdown`, run in Windows, applies the change at the next start.
+
 ## A fresh procfs
 
 A sandbox with a PID namespace of its own, the default, mounts a procfs for
@@ -345,9 +370,8 @@ matching `qemu-user` binfmt handler must be registered for them.
 An i386 userland runs on an amd64 host as it would on its own, with two
 exceptions:
 
-- **Sockets under the network filter.** The filter applies under a network
-  posture with a namespace of its own, and under a Landlock network grant. There
-  a 32-bit program built against glibc creates no socket but the pairs
+- **Sockets under the network filter.** The filter applies unless vsock is
+  allowed, and under a Landlock network grant. There a 32-bit program built against glibc creates no socket but the pairs
   `socketpair` makes.
   That C library creates every socket through `socketcall`, which [the network
   filter](how-the-sandbox-is-built.md#the-network-filter) refuses with

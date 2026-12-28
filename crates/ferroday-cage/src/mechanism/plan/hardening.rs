@@ -18,8 +18,8 @@ use std::ffi::CString;
            `Vec<SockFilter>` through \
            [`SeccompPolicy::Program`](crate::SeccompPolicy::Program)."
 )]
-// Every build carries the type, since every sandbox with a network namespace
-// of its own installs `seccomp::NetworkFilter`. Only the `hardening` feature
+// Every build carries the type, since every launch that does not allow vsock
+// installs `seccomp::NetworkFilter`. Only the `hardening` feature
 // exports it, and only there does a caller have a program to hand the crate.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[repr(C)]

@@ -1394,6 +1394,33 @@ impl CageBuilder {
         self
     }
 
+    /// Allows the command vsock (default `false`).
+    ///
+    /// Vsock passes through no network namespace. From any, it reaches the
+    /// hypervisor's host from a virtual machine guest, and the host's own
+    /// services where the host runs vsock loopback. What answers there runs
+    /// outside the sandbox: under WSL2, it starts a Windows program as the
+    /// Windows user. The launch therefore refuses it under every
+    /// [network](Self::network), [`Network::Host`] included, through the filter
+    /// that type's documentation describes. The filter also refuses
+    /// `io_uring_setup` and x86's `socketcall`, which create a socket out of its
+    /// sight, so no 32-bit glibc program creates a socket under it.
+    ///
+    /// Set to `true`, the filter refuses none of these, and is installed only
+    /// where a Landlock network grant needs it. Allow it for a command that uses
+    /// vsock, and beside [`Network::Host`] for one that needs io_uring or a
+    /// 32-bit glibc program's sockets.
+    /// [`resolved_inputs`](crate::spec::Cage::resolved_inputs) reports what the
+    /// filter refuses as [`network_filter`](crate::ResolvedInputs::network_filter).
+    ///
+    /// ```toml
+    /// allow-vsock = true
+    /// ```
+    pub fn allow_vsock(mut self, allow: bool) -> Self {
+        self.allow_vsock = Some(allow);
+        self
+    }
+
     /// Controls whether the command is kept in the mount namespace it was given
     /// where the sandbox's mounts rest on a name (default `true`).
     ///
@@ -1638,6 +1665,11 @@ impl CageBuilder {
     /// Whether the library contributes any mount of its own.
     pub fn get_managed_mounts(&self) -> bool {
         self.managed_mounts.unwrap_or(true)
+    }
+
+    /// Whether the command can use vsock; see [`allow_vsock`](Self::allow_vsock).
+    pub fn get_allow_vsock(&self) -> bool {
+        self.allow_vsock.unwrap_or(false)
     }
 
     /// Whether the command is kept in the mount namespace it was given where the

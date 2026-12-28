@@ -161,17 +161,15 @@ namespace the sandbox creates, not what may later be plugged into it.
 "
     )]
     pub network: Network,
-    /// What the network filter refuses, where the command carries it: under
-    /// [`Network::Isolated`] and [`Network::None`], which give the sandbox a
-    /// network namespace of its own, and wherever a Landlock network grant
-    /// holds the command to Landlock's network rights, under any network and
-    /// in a restriction.
+    /// What the network filter refuses, where the command carries it: unless
+    /// [`allow_vsock(true)`](crate::CageBuilder::allow_vsock) allowed vsock,
+    /// and wherever a Landlock network grant holds the command to Landlock's
+    /// network rights, under any network and in a restriction.
     ///
-    /// `None` under [`Network::Host`] and for a restriction, unless a network
-    /// grant applies there. The filter is the library's own rather than a
-    /// policy of the caller's, so what it refuses follows the library version
-    /// and which of the two boundaries the launch has, rather than anything
-    /// else of the configuration. It is recorded for the reason
+    /// `None` where vsock is allowed and no network grant applies. The filter is
+    /// the library's own rather than a policy of the caller's, so what it
+    /// refuses follows the library version and those two settings, rather than
+    /// anything else of the configuration. It is recorded for the reason
     /// [`hardening`](Self::hardening) is: a configure test that probes one of
     /// these calls reads the refusal as an absent feature.
     pub network_filter: Option<ResolvedNetworkFilter>,
@@ -410,9 +408,9 @@ pub enum ResolvedStdio {
     Fd,
 }
 
-/// The seccomp filter a launch installs where its sandbox has a network
-/// namespace of its own, or its command is held to Landlock's network rights,
-/// closing the routes out that the namespace or the rights do not cover.
+/// The seccomp filter a launch installs unless its caller allowed vsock, and
+/// wherever its command is held to Landlock's network rights, closing the routes
+/// out that no network namespace and no such right covers.
 ///
 /// The guide's [network
 /// filter](https://gregordinary.github.io/ferroday-cage/how-the-sandbox-is-built.html#the-network-filter)

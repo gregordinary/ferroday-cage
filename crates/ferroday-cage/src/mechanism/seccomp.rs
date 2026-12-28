@@ -3,8 +3,8 @@
 //!
 //! Six kinds of program reach the kernel through [`install`]: a caller's
 //! hardening policy, compiled at build time by the `hardening` layer; the
-//! [`NetworkFilter`], which a launch carries wherever its sandbox has a network
-//! namespace of its own or its command is held to Landlock's network rights;
+//! [`NetworkFilter`], which a launch carries unless its caller allowed vsock, and
+//! wherever its command is held to Landlock's network rights;
 //! [`PROCESS_FILTER`], which a launch carries where the Landlock signal scope
 //! holds a command sharing the PID namespace of processes outside the sandbox;
 //! [`MOUNT_FILTER`], which a launch carries where its profile rests on a name in
@@ -36,8 +36,6 @@ pub(crate) use mount::UNSHARE_NO_NAMESPACE;
 pub(crate) use mount::{MOUNT_FILTER, MOUNT_FILTER_REFUSALS, installs_mount_filter};
 #[cfg(feature = "hardening")]
 pub(crate) use prologue::{errno_prologue, x32_deny_prologue};
-
-use rustix::thread::UnshareFlags;
 
 use super::plan::{LaunchPlan, SockFilter};
 use super::postfork::seccomp::install_in_probe;
@@ -424,8 +422,8 @@ const fn call(at: usize, nr: u32, then: usize) -> SockFilter {
 ///   [4]  A = nr
 ///   [5]  setsockopt: to [36]            the network rights'
 ///   [6]  x32's setsockopt: to [36]      the network rights'
-///   [7]  ioctl: to [41]                 a namespace's
-///   [8]  x32's ioctl: to [41]           a namespace's
+///   [7]  ioctl: to [41]                 vsock's
+///   [8]  x32's ioctl: to [41]           vsock's
 ///   [9]  A &= !__X32_SYSCALL_BIT        an x32 call reads as its 64-bit twin
 ///   [10] socket: to [26]
 ///   [11] socketpair: to [26]
@@ -435,7 +433,7 @@ const fn call(at: usize, nr: u32, then: usize) -> SockFilter {
 ///   [15] socket: to [26]
 ///   [16] socketpair: to [26]
 ///   [17] setsockopt: to [36]            the network rights'
-///   [18] ioctl: to [41]                 a namespace's
+///   [18] ioctl: to [41]                 vsock's
 ///   [19] socketcall: to [22]
 ///   [20] io_uring_setup: to [48]
 ///   [21] allow
@@ -444,7 +442,7 @@ const fn call(at: usize, nr: u32, then: usize) -> SockFilter {
 ///   [24] SYS_SETSOCKOPT: to [47]        the network rights'
 ///   [25] allow
 ///   [26] A = the low half of args[0]    the address family
-///   [27] AF_VSOCK: to [45]              a namespace's
+///   [27] AF_VSOCK: to [45]              vsock's
 ///   [28] AF_SMC: to [45]                the network rights'
 ///   [29] AF_INET: to [32]               the network rights'
 ///   [30] AF_INET6: to [32]              the network rights'
@@ -539,18 +537,18 @@ const X86_NETWORK_FILTER: [SockFilter; 50] = [
 ///   [5]  socket: to [18]
 ///   [6]  socketpair: to [18]
 ///   [7]  setsockopt: to [28]            the network rights'
-///   [8]  ioctl: to [33]                 a namespace's
+///   [8]  ioctl: to [33]                 vsock's
 ///   [9]  io_uring_setup: to [40]
 ///   [10] allow
 ///   [11] A = nr
 ///   [12] socket: to [18]
 ///   [13] socketpair: to [18]
 ///   [14] setsockopt: to [28]            the network rights'
-///   [15] ioctl: to [33]                 a namespace's
+///   [15] ioctl: to [33]                 vsock's
 ///   [16] io_uring_setup: to [40]
 ///   [17] allow
 ///   [18] A = the low half of args[0]    the address family
-///   [19] AF_VSOCK: to [37]              a namespace's
+///   [19] AF_VSOCK: to [37]              vsock's
 ///   [20] AF_SMC: to [37]                the network rights'
 ///   [21] AF_INET: to [24]               the network rights'
 ///   [22] AF_INET6: to [24]              the network rights'
@@ -632,11 +630,11 @@ const ARM_NETWORK_FILTER: [SockFilter; 42] = [
 ///   [5]  socket: to [11]
 ///   [6]  socketpair: to [11]
 ///   [7]  setsockopt: to [21]            the network rights'
-///   [8]  ioctl: to [26]                 a namespace's
+///   [8]  ioctl: to [26]                 vsock's
 ///   [9]  io_uring_setup: to [33]
 ///   [10] allow
 ///   [11] A = the low half of args[0]    the address family
-///   [12] AF_VSOCK: to [30]              a namespace's
+///   [12] AF_VSOCK: to [30]              vsock's
 ///   [13] AF_SMC: to [30]                the network rights'
 ///   [14] AF_INET: to [17]               the network rights'
 ///   [15] AF_INET6: to [17]              the network rights'
@@ -706,22 +704,22 @@ const RISCV_NETWORK_FILTER: [SockFilter; 35] = [
 /// it stays as written. What is left behind the jump is unreachable, which the
 /// kernel's verifier allows.
 struct Forms<const N: usize> {
-    /// Under a network namespace of the sandbox's own alone.
-    namespace: [SockFilter; N],
-    /// Under Landlock's network rights alone.
+    /// Where vsock is refused, and no network rights hold.
+    vsock: [SockFilter; N],
+    /// Under Landlock's network rights, with vsock allowed.
     rights: [SockFilter; N],
-    /// Under both.
+    /// Where vsock is refused, under the network rights.
     both: [SockFilter; N],
 }
 
 impl<const N: usize> Forms<N> {
-    /// The forms of `program`, whose instructions at the positions `namespace`
-    /// lists test for a refusal only a namespace needs, and at the positions
-    /// `rights` lists for one only the network rights need.
-    const fn of(program: [SockFilter; N], namespace: &[usize], rights: &[usize]) -> Forms<N> {
+    /// The forms of `program`, whose instructions at the positions `vsock`
+    /// lists test for a refusal only vsock needs, and at the positions `rights`
+    /// lists for one only the network rights need.
+    const fn of(program: [SockFilter; N], vsock: &[usize], rights: &[usize]) -> Forms<N> {
         Forms {
-            namespace: without(program, rights),
-            rights: without(program, namespace),
+            vsock: without(program, rights),
+            rights: without(program, vsock),
             both: program,
         }
     }
@@ -731,9 +729,9 @@ impl<const N: usize> Forms<N> {
     /// A static program, which the command stage takes after the fork.
     fn get(&'static self, filter: NetworkFilter) -> &'static [SockFilter] {
         match filter {
-            NetworkFilter::Namespace => &self.namespace,
+            NetworkFilter::Vsock => &self.vsock,
             NetworkFilter::Rights => &self.rights,
-            NetworkFilter::NamespaceAndRights => &self.both,
+            NetworkFilter::VsockAndRights => &self.both,
         }
     }
 }
@@ -748,19 +746,19 @@ const fn without<const N: usize>(mut program: [SockFilter; N], tests: &[usize]) 
     program
 }
 
-/// [`X86_NETWORK_FILTER`]'s forms: the tests at 7, 8, 18 and 27 are a
-/// namespace's, and those at 5, 6, 17, 24 and 28 through 30 the network
+/// [`X86_NETWORK_FILTER`]'s forms: the tests at 7, 8, 18 and 27 are
+/// vsock's, and those at 5, 6, 17, 24 and 28 through 30 the network
 /// rights'.
 static X86_NETWORK_FILTERS: Forms<50> = Forms::of(
     X86_NETWORK_FILTER,
     &[7, 8, 18, 27],
     &[5, 6, 17, 24, 28, 29, 30],
 );
-/// [`ARM_NETWORK_FILTER`]'s forms: the tests at 8, 15 and 19 are a
-/// namespace's, and those at 7, 14 and 20 through 22 the network rights'.
+/// [`ARM_NETWORK_FILTER`]'s forms: the tests at 8, 15 and 19 are
+/// vsock's, and those at 7, 14 and 20 through 22 the network rights'.
 static ARM_NETWORK_FILTERS: Forms<42> =
     Forms::of(ARM_NETWORK_FILTER, &[8, 15, 19], &[7, 14, 20, 21, 22]);
-/// [`RISCV_NETWORK_FILTER`]'s forms: the tests at 8 and 12 are a namespace's,
+/// [`RISCV_NETWORK_FILTER`]'s forms: the tests at 8 and 12 are vsock's,
 /// and those at 7 and 13 through 15 the network rights'.
 static RISCV_NETWORK_FILTERS: Forms<35> =
     Forms::of(RISCV_NETWORK_FILTER, &[8, 12], &[7, 13, 14, 15]);
@@ -803,25 +801,26 @@ fn network_program_for(family: Family, filter: NetworkFilter) -> &'static [SockF
     }
 }
 
-/// The filter a launch installs where a boundary of its network leaves routes
-/// open, closing them: the network filter, in the form its boundaries call
-/// for.
+/// The filter that closes the routes out no boundary of a launch's network
+/// governs: the network filter, in the form the launch calls for.
 ///
-/// Two boundaries leave routes open. A network namespace governs the address
-/// families that route through it, and the launch leaves the sandbox only its
-/// loopback. Bluetooth and NFC route through none, and the kernel refuses a
-/// socket of either in any namespace but the initial one, with the answer a
-/// filter would give. Landlock's network rights govern TCP sockets alone. Three routes
-/// pass by one or both, and `socketpair` is held to `socket`'s tests in each,
-/// since it takes the same first three arguments: no pair of these families
-/// connects anywhere, but creating one loads its family's module. The one
-/// `socketpair` the filter lets by untested is 32-bit x86's through
-/// `socketcall`, as stated below.
+/// A network namespace governs the address families that route through it, and
+/// the launch leaves the sandbox only its loopback. Bluetooth and NFC route
+/// through none, and the kernel refuses a socket of either in any namespace but
+/// the initial one, with the answer a filter would give. Landlock's network
+/// rights govern TCP sockets alone. Three routes pass by one or both, and
+/// `socketpair` is held to `socket`'s tests in each, since it takes the same
+/// first three arguments: no pair of these families connects anywhere, but
+/// creating one loads its family's module. The one `socketpair` the filter lets
+/// by untested is 32-bit x86's through `socketcall`, as stated below.
 ///
-/// - **vsock**, past a namespace. An `AF_VSOCK` socket reaches the
-///   hypervisor's host from a virtual machine guest, and the host's own
-///   services wherever the host runs vsock loopback, from whichever network
-///   namespace it was created in. `socket` with that family is answered
+/// - **vsock**, past a namespace, and so refused under every network, the
+///   host's included, unless the caller allowed it. An `AF_VSOCK` socket
+///   reaches the hypervisor's host from a virtual machine guest, and the host's
+///   own services wherever the host runs vsock loopback, from whichever network
+///   namespace it was created in. What answers there runs outside the sandbox:
+///   under WSL2, it is what starts a Windows program as the Windows user.
+///   `socket` with that family is answered
 ///   `EAFNOSUPPORT`, as a kernel built without vsock answers it, so a program
 ///   that probes for vsock reads it as absent. The host's vhost-vsock device,
 ///   where a bind of `/dev/vhost-vsock` brings it into view, reaches the same
@@ -888,21 +887,22 @@ fn network_program_for(family: Family, filter: NetworkFilter) -> &'static [SockF
 /// build runs on. Everything else is allowed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum NetworkFilter {
-    /// Under a network namespace of the sandbox's own: vsock, and the sockets
-    /// out of a filter's sight.
-    Namespace,
+    /// Unless the caller allowed vsock: vsock, and the sockets out of a
+    /// filter's sight.
+    Vsock,
     /// Under Landlock's network rights: MPTCP, SMC, SMC's upper-layer
     /// protocol, and the sockets out of a filter's sight.
     Rights,
-    /// Under both: every route the two forms above close.
-    NamespaceAndRights,
+    /// Both: every route the two forms above close.
+    VsockAndRights,
 }
 
 impl NetworkFilter {
     /// The network filter a launch of `plan` installs, or `None` where it
-    /// installs none: wherever its sandbox has a network namespace of its own,
-    /// and wherever its command is held to Landlock's network rights, which a
-    /// network grant does in a sandbox of any network and in a restriction.
+    /// installs none: wherever its caller did not allow vsock, whatever the
+    /// network, and wherever its command is held to Landlock's network rights,
+    /// which a network grant does in a sandbox of any network and in a
+    /// restriction.
     ///
     /// The launch asks this before it installs the filter, and the provenance
     /// record asks it before it reports the filter, so the two cannot disagree.
@@ -912,15 +912,15 @@ impl NetworkFilter {
     ///
     /// It allocates nothing, and the command stage asks it after the fork.
     pub(crate) fn of(plan: &LaunchPlan) -> Option<NetworkFilter> {
-        let namespace = plan.unshare.contains(UnshareFlags::NEWNET);
+        let vsock = !plan.allow_vsock;
         #[cfg(feature = "hardening")]
         let rights = plan.hardening.landlock_net_handled != 0;
         #[cfg(not(feature = "hardening"))]
         let rights = false;
-        match (namespace, rights) {
-            (true, false) => Some(NetworkFilter::Namespace),
+        match (vsock, rights) {
+            (true, false) => Some(NetworkFilter::Vsock),
             (false, true) => Some(NetworkFilter::Rights),
-            (true, true) => Some(NetworkFilter::NamespaceAndRights),
+            (true, true) => Some(NetworkFilter::VsockAndRights),
             (false, false) => None,
         }
     }
@@ -1006,7 +1006,7 @@ const fn vhost_vsock_ioctl(request: u32) -> Refusal {
 const VHOST_VSOCK_CID: Refusal = vhost_vsock_ioctl(VHOST_VSOCK_SET_GUEST_CID);
 /// `ioctl` starting a vhost-vsock device's queues.
 const VHOST_VSOCK_RUNNING: Refusal = vhost_vsock_ioctl(VHOST_VSOCK_SET_RUNNING);
-/// What a namespace's form refuses of vsock: a socket, a pair, and a
+/// What the vsock form refuses of vsock itself: a socket, a pair, and a
 /// vhost-vsock device's context id and start.
 const VSOCK: [Refusal; 4] = [
     VSOCK_SOCKET,
@@ -1106,11 +1106,11 @@ const fn joined<const A: usize, const B: usize, const N: usize>(
 
 /// What `family`'s form of `filter` refuses: the socket creation a form
 /// refuses, in the order its program tests for it, `socket`'s before
-/// `socketpair`'s, and a namespace's form's vhost-vsock requests after its
-/// vsock sockets, then the upper-layer protocol at each entry point that sets
+/// `socketpair`'s, and the vhost-vsock requests after the vsock
+/// sockets, then the upper-layer protocol at each entry point that sets
 /// it, and then the sockets out of a filter's sight.
 fn network_refusals_for(family: Family, filter: NetworkFilter) -> &'static [Refusal] {
-    use NetworkFilter::{Namespace, NamespaceAndRights, Rights};
+    use NetworkFilter::{Rights, Vsock, VsockAndRights};
     /// What the network rights' form refuses on x86 beside the sockets: the
     /// upper-layer protocol, through `setsockopt` and through `socketcall`,
     /// and the sockets out of a filter's sight.
@@ -1124,18 +1124,18 @@ fn network_refusals_for(family: Family, filter: NetworkFilter) -> &'static [Refu
     /// sockets.
     const RIGHTS_REST: [Refusal; 2] = [ULP_SETSOCKOPT, RING_SETUP];
     static X86_RIGHTS: [Refusal; 14] = joined(RIGHTS_SOCKETS, X86_RIGHTS_REST);
-    static X86_NAMESPACE: [Refusal; 6] = joined(VSOCK, [RING_SETUP, SOCKETCALL_SOCKET]);
+    static X86_VSOCK: [Refusal; 6] = joined(VSOCK, [RING_SETUP, SOCKETCALL_SOCKET]);
     static X86_BOTH: [Refusal; 18] = joined(VSOCK, X86_RIGHTS);
-    static NAMESPACE: [Refusal; 5] = joined(VSOCK, [RING_SETUP]);
+    static VSOCK_ALONE: [Refusal; 5] = joined(VSOCK, [RING_SETUP]);
     static RIGHTS: [Refusal; 12] = joined(RIGHTS_SOCKETS, RIGHTS_REST);
     static BOTH: [Refusal; 16] = joined(VSOCK, RIGHTS);
     match (family, filter) {
-        (Family::X86, Namespace) => &X86_NAMESPACE,
+        (Family::X86, Vsock) => &X86_VSOCK,
         (Family::X86, Rights) => &X86_RIGHTS,
-        (Family::X86, NamespaceAndRights) => &X86_BOTH,
-        (Family::Arm | Family::RiscV, Namespace) => &NAMESPACE,
+        (Family::X86, VsockAndRights) => &X86_BOTH,
+        (Family::Arm | Family::RiscV, Vsock) => &VSOCK_ALONE,
         (Family::Arm | Family::RiscV, Rights) => &RIGHTS,
-        (Family::Arm | Family::RiscV, NamespaceAndRights) => &BOTH,
+        (Family::Arm | Family::RiscV, VsockAndRights) => &BOTH,
     }
 }
 
@@ -1911,12 +1911,12 @@ mod tests {
     const FAMILIES: [Family; 3] = [Family::X86, Family::Arm, Family::RiscV];
 
     const FILTERS: [NetworkFilter; 3] = [
-        NetworkFilter::Namespace,
+        NetworkFilter::Vsock,
         NetworkFilter::Rights,
-        NetworkFilter::NamespaceAndRights,
+        NetworkFilter::VsockAndRights,
     ];
 
-    /// Whether `filter` closes the route past a network namespace, vsock.
+    /// Whether `filter` closes vsock.
     fn closes_vsock(filter: NetworkFilter) -> bool {
         filter != NetworkFilter::Rights
     }
@@ -1924,11 +1924,11 @@ mod tests {
     /// Whether `filter` closes the routes past the network rights, MPTCP and
     /// SMC.
     fn closes_mptcp_and_smc(filter: NetworkFilter) -> bool {
-        filter != NetworkFilter::Namespace
+        filter != NetworkFilter::Vsock
     }
 
     #[test]
-    fn every_entry_point_refuses_a_vsock_socket_where_a_namespace_is() {
+    fn every_entry_point_refuses_a_vsock_socket_unless_it_is_allowed() {
         for family in FAMILIES {
             for filter in FILTERS {
                 let program = network_program_for(family, filter);
@@ -1958,7 +1958,7 @@ mod tests {
     fn high_bits_do_not_hide_the_vsock_family() {
         // The kernel reads the family as an int, so these are all AF_VSOCK.
         for family in FAMILIES {
-            let program = network_program_for(family, NetworkFilter::Namespace);
+            let program = network_program_for(family, NetworkFilter::Vsock);
             for entry in entry_points(family) {
                 for domain in [1 << 32 | 40, u64::MAX << 32 | 40] {
                     let call = Call::new(entry.arch, entry.call("socket"), &[domain, 1, 0]);
@@ -2043,7 +2043,7 @@ mod tests {
     }
 
     #[test]
-    fn every_entry_point_refuses_the_vhost_vsock_device_where_a_namespace_is() {
+    fn every_entry_point_refuses_the_vhost_vsock_device_unless_vsock_is_allowed() {
         // `ioctl(fd, request, argument)`: the device's context id and its
         // start are refused wherever vsock is, with high bits set on the
         // request too, which the kernel reads as an unsigned int.

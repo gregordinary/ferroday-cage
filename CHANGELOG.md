@@ -185,6 +185,17 @@ consumer upgrading can skip it.
   seccomp listener, as a `host::SeccompListenerBlocker`. The host report said that
   another filter held it on a kernel that offers none, as gVisor's is.
 
+- **Breaking.** Every sandbox and every restriction refuses vsock, where only a
+  sandbox with a network namespace of its own did. Vsock reaches a virtual
+  machine's host from any network, and under WSL2 a command in a restriction could
+  start a Windows program over it. The network filter that refuses it also refuses
+  `io_uring_setup` with `ENOSYS`, and on x86 socket creation through `socketcall`,
+  so under `Network::Host` and in a restriction io_uring is unavailable and a 32-bit
+  glibc program creates no socket. `CageBuilder::allow_vsock(true)`,
+  `RestrictionBuilder::allow_vsock(true)`, `allow-vsock = true` in a profile and
+  `fcage --allow-vsock` allow all three, and a `RestrictedProfile` refuses the key.
+  A host that installs no seccomp filter fails either launch without it.
+
 ### Fixed
 
 - An overlay-rooted launch, and one with an overlay at a path, mount on Linux 5.11

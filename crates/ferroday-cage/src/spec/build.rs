@@ -194,6 +194,7 @@ impl CageBuilder {
                 hostname,
                 configure_loopback,
                 network: self.network,
+                allow_vsock: self.get_allow_vsock(),
                 workdir,
                 ops: lowering.ops,
                 mount_filter,

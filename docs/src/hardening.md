@@ -412,13 +412,12 @@ the architecture first, as every program the library compiles does.
 [`host::seccomp_available`] reports whether this process can install a filter
 at all.
 
-A sandbox with a network namespace of its own already carries a filter of the
-launch's own. It refuses vsock, by a socket or through a vhost-vsock device,
-io_uring, and socket creation through x86's `socketcall`. Under a network grant
-it also refuses Multipath TCP and SMC sockets and a TCP socket's upper-layer
-protocol, as [The network filter](how-the-sandbox-is-built.md#the-network-filter)
-describes. A restriction or a host-network sandbox carries it under a network
-grant.
+A sandbox and a restriction already carry a filter of the launch's own, unless
+`allow_vsock` allows vsock. It refuses vsock, by a socket or through a
+vhost-vsock device, io_uring, and socket creation through x86's `socketcall`.
+Under a network grant it also refuses Multipath TCP and SMC sockets and a TCP
+socket's upper-layer protocol, as [The network
+filter](how-the-sandbox-is-built.md#the-network-filter) describes.
 
 A policy here is installed after it. Where both refuse a syscall with an errno,
 the command sees the policy's. Under the curated policy, `io_uring_setup`

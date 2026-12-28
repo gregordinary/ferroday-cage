@@ -73,6 +73,8 @@ use crate::error::ConfigError;
 ///   consumer gave and is there for the next sandbox on it, and so does the
 ///   mount point of a mount the consumer places beneath one. On the host's own
 ///   root the build hides the host's directory in its place.
+/// - vsock allowed (`allow-vsock = true`), through which the command reaches the
+///   hypervisor's host, or the host's own services, past any network namespace.
 /// - the mount filter turned off (`mount-filter = false`). It keeps the names
 ///   the sandbox's mounts rest on from the command, those of the consumer's own
 ///   mounts included, where it adds some inside a tree the command can write.
@@ -283,6 +285,8 @@ impl CageBuilder {
             // A line of the same file, which the command could wait out as well
             // without it.
             resolver_wait: _,
+            // Examined below: it reaches past the sandbox's network.
+            allow_vsock,
             // Examined below: it holds the consumer's own mounts as much as the
             // profile's.
             mount_filter,
@@ -333,6 +337,13 @@ impl CageBuilder {
             }
             // A namespace of the sandbox's own, which reaches no host network.
             Network::Isolated | Network::None => {}
+        }
+        // Vsock passes through no network namespace, so what the match above
+        // refuses would not close it.
+        if *allow_vsock == Some(true) {
+            return Err(ConfigError::ProfileOperationForbidden {
+                operation: "vsock (allow-vsock = true)",
+            });
         }
         // An overlay root reaches further onto the host than the rootfs it
         // layers over. The rootfs must already exist, so a profile naming one
@@ -595,6 +606,7 @@ mod tests {
             "mount-tmp = false\n",
             "the managed /tmp turned off (mount-tmp = false)",
         ),
+        ("allow-vsock = true\n", "vsock (allow-vsock = true)"),
         (
             "mount-filter = false\n",
             "the mount filter turned off (mount-filter = false)",

@@ -291,6 +291,7 @@ fn a_profile_omitting_everything_is_the_default_builder() {
         (None, None)
     );
     assert!(builder.mount_filter.is_none() && builder.get_mount_filter());
+    assert!(builder.allow_vsock.is_none() && !builder.get_allow_vsock());
     assert!(!builder.get_read_only_rootfs() && !builder.get_noexec_writable());
     assert_eq!(builder.network, Network::Isolated);
     assert!(matches!(builder.stdin, Stdio::Inherit));
@@ -574,6 +575,7 @@ fn the_profile_key_set_is_pinned() {
         .nameservers([IpAddr::from([10, 0, 2, 3])])
         .resolver_wait(Duration::from_secs(60))
         .managed_mounts(true)
+        .allow_vsock(true)
         .mount_filter(false)
         .base_env(false)
         .stop_with_caller(true)
@@ -623,6 +625,7 @@ fn the_profile_key_set_is_pinned() {
     assert_eq!(
         keys,
         [
+            "allow-vsock",
             "args",
             "base-env",
             "command",

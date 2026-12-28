@@ -362,6 +362,7 @@ mod tests {
                 "resolv-conf",
                 "nameservers",
                 "resolver-wait",
+                "allow-vsock",
                 "mount-filter",
                 "base-env",
                 "stop-with-caller",

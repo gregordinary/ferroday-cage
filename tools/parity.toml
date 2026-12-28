@@ -203,6 +203,10 @@ name = "network"
 flags = ["--share-net", "--isolate-net", "--deny-net"]
 
 [[builder.setting]]
+name = "allow_vsock"
+flags = ["--allow-vsock", "--no-allow-vsock"]
+
+[[builder.setting]]
 name = "pid_namespace"
 flags = ["--pid-ns", "--share-pid"]
 
@@ -366,6 +370,10 @@ flags = [
 [[builder.setting]]
 name = "seccomp_reports"
 flags = ["--seccomp-reports", "--no-seccomp-reports"]
+
+[[builder.setting]]
+name = "allow_vsock"
+flags = ["--allow-vsock", "--no-allow-vsock"]
 
 [[builder.setting]]
 name = "landlock_fs"
