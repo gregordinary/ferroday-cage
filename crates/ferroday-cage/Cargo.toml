@@ -13,10 +13,11 @@ keywords = ["sandbox", "rootless", "seccomp", "debootstrap", "alpine"]
 # The suites, and the fixtures they read, run from the repository alone: they
 # are built on `ferroday-cage-testkit`, a path-only dev-dependency that cargo
 # leaves out of a published manifest, so from a published tarball none of them
-# compiles. The API snapshots are review artifacts. None of them is part of the
-# published crate. The examples are, since they build from it, and their
-# tests, like the unit tests beside the code, run from the repository.
-exclude = ["tests", "public-api.txt", "shared-api.txt"]
+# compiles. The benchmark reads the same fixtures. The API snapshots are review
+# artifacts. None of them is part of the published crate. The examples are, since
+# they build from it, and their tests, like the unit tests beside the code, run
+# from the repository.
+exclude = ["benches", "tests", "public-api.txt", "shared-api.txt"]
 
 # docs.rs builds with default features only; the public API is spread across
 # the optional features, so document them all. The `docsrs` cfg is set for
@@ -277,6 +278,14 @@ required-features = ["hardening"]
 # stderr) where none is available.
 [[test]]
 name = "identity"
+required-features = ["tarball"]
+
+# What a launch costs, measured against the rootfs fixture. It is a program of
+# its own rather than the harness's, which is unstable: it prints its medians,
+# and fails only where a launch takes about ten times what it should.
+[[bench]]
+name = "launch"
+harness = false
 required-features = ["tarball"]
 
 # A worked consumer: a profile-driven, group-based sandbox orchestrator. It

@@ -147,6 +147,15 @@ jobs:
           FERRODAY_CAGE_SKIP_LOG: ${{ runner.temp }}/skips.log
           FERRODAY_CAGE_REQUIRE_USERNS: '1'
           FERRODAY_CAGE_REQUIRE_CGROUP: '1'
+      - name: Launch cost
+        # The benchmark prints what a launch costs here, and fails only where
+        # the median is past about ten times what it should be: a hosted runner
+        # is too noisy to hold to anything closer. `cargo test` runs it in the
+        # build the steps above made, where `cargo bench` would build again.
+        run: cargo test --locked --workspace --all-features --bench launch
+        env:
+          FERRODAY_CAGE_SKIP_LOG: ${{ runner.temp }}/skips.log
+          FERRODAY_CAGE_REQUIRE_USERNS: '1'
       - name: Test (serde without hardening)
         # A profile format built without the hardening layer must refuse a
         # profile that configures hardening, and only this feature combination

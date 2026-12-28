@@ -59,11 +59,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 Otherwise, the launches share nothing except the configuration. Each one gets
 its own namespaces, supervisor and pipes.
 
-Launching is cheap. On an ordinary developer machine with a small Alpine root,
-20 launches of a trivial command, one after another, took 22.3 ms. That's about
-**1.1 ms per launch**. Eight launches at once, from 8 threads sharing one
-`Arc<Cage>`, took 3.2 ms in total. Your numbers depend on the mounts, the root
-filesystem and the host.
+Launching is cheap. On a 16-core x86_64 machine with a small Alpine root, a
+launch of `/bin/true` takes about **1.7 ms**. About 0.3 ms of that is
+[the network filter](how-the-sandbox-is-built.md#the-network-filter), which
+closes the ways out that a network namespace doesn't cover. Eight launches at
+once, from 8 threads sharing one `Arc<Cage>`, take 4.9 ms in total.
+
+These are medians of 500 launches, from the repository's `launch` benchmark.
+Your numbers depend on the mounts, the root filesystem and the host.
 
 ## Launching from an async runtime
 

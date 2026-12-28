@@ -211,6 +211,12 @@ consumer upgrading can skip it.
   could leave the caller's terminal with the sandbox's process group. The caller's
   group takes it back then too.
 
+### Internal
+
+- `benches/launch.rs` measures what a launch costs, by default and with parts of
+  the configuration left out. CI's checks job runs it, and it fails only where a
+  default launch's median is past 20 ms.
+
 ## [0.7.1] - 2026-12-23
 
 `fcage` 0.8.1, which requires this release of the library. The network stack

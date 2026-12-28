@@ -332,6 +332,24 @@ bytes, processes or text is the same on both sides, and belongs in the testkit.
 The integration suites link the same build of the library the testkit does, so
 the limit does not reach them.
 
+### The launch benchmark
+
+`crates/ferroday-cage/benches/launch.rs` measures what a launch of `/bin/true`
+costs, by default and with parts of the configuration left out:
+
+```sh
+cargo bench -p ferroday-cage --features tarball --bench launch
+```
+
+It takes a few seconds and prints each case's median in microseconds. The
+figures depend on the host, so compare two versions on the same one, in the same
+sitting. Run it before a release, and on a change to the launch, against the
+version before.
+
+It fails only where a default launch's median is past 20 ms, about ten times
+what one takes on an ordinary developer machine. CI runs it for that alone,
+since a hosted runner is too noisy to hold to anything closer.
+
 ### Feature-gating a test
 
 Every command above selects all features. None of them catches a test that uses
