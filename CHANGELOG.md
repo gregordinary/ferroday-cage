@@ -217,6 +217,9 @@ consumer upgrading can skip it.
 - A handle dropped, or a wait ended, as a job of a shell inside the sandbox ended
   could leave the caller's terminal with the sandbox's process group. The caller's
   group takes it back then too.
+- A launch given an observer while its thread unwinds from a panic, as a cleanup
+  command run from a `Drop` is, runs. It was killed as if the observer had panicked,
+  and failed with `Error::SupervisorLost`.
 
 ### Internal
 

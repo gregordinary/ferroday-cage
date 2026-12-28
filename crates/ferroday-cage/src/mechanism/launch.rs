@@ -620,8 +620,8 @@ fn abort_launch(stage: &Forked, supervisor: &OwnedFd) {
     let _ = await_exit(supervisor.as_fd());
 }
 
-/// Ends a launch as a panic leaves it, through [`abort_launch`], and does
-/// nothing when dropped otherwise.
+/// Ends a launch as a panic leaves it, through [`abort_launch`], when it is
+/// dropped without being [disarmed](Self::disarm).
 ///
 /// Held across each call into the caller's observer once the supervisor is in
 /// hand, which is the only code of the caller's a launch runs between its fork
@@ -641,11 +641,20 @@ struct EndOnUnwind<'a> {
     report: Option<(&'a OwnedFd, &'a mut Vec<CreatedTarget>, usize)>,
 }
 
+impl EndOnUnwind<'_> {
+    /// Lets the launch go on, the observer having returned.
+    ///
+    /// This is what tells the observer's panic from one already unwinding this
+    /// thread, which `std::thread::panicking` does not: a cleanup command run as
+    /// something drops is launched under such a panic, and is not to be ended.
+    fn disarm(self) {
+        // It holds references alone, so nothing is leaked.
+        std::mem::forget(self);
+    }
+}
+
 impl Drop for EndOnUnwind<'_> {
     fn drop(&mut self) {
-        if !std::thread::panicking() {
-            return;
-        }
         abort_launch(self.stage, self.supervisor);
         if let Some((report, created, ops)) = self.report.take() {
             let _ = read_report(report, created, ops, None);
@@ -655,8 +664,8 @@ impl Drop for EndOnUnwind<'_> {
 
 /// Reports the milestone `event` to `progress` under `ending`.
 fn milestone(progress: &mut dyn FnMut(Progress), event: Progress, ending: EndOnUnwind<'_>) {
-    let _ending = ending;
     progress(event);
+    ending.disarm();
 }
 
 /// Launches the sandbox and blocks until the command is executing.

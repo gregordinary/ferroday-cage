@@ -189,6 +189,51 @@ fn an_observer_that_panics_ends_the_launch() {
     }
 }
 
+/// A command that a `Drop` runs to clean up runs whole where the drop is part of
+/// a panic's unwinding, of a launch and of a pending one: the panic is not its
+/// observer's.
+#[test]
+fn a_launch_made_while_a_panic_unwinds_runs() {
+    struct RunsOnDrop<'a> {
+        cage: Cage,
+        pending: bool,
+        ran: &'a RefCell<Option<Result<i32, String>>>,
+    }
+
+    impl Drop for RunsOnDrop<'_> {
+        fn drop(&mut self) {
+            let mut observer = Milestones::default();
+            let status = match self.pending {
+                false => self.cage.run_with(&mut observer),
+                true => self
+                    .cage
+                    .spawn_pending_with(&mut observer)
+                    .and_then(|pending| pending.proceed())
+                    .and_then(|mut running| running.wait()),
+            };
+            let code = status.map(|status| status.shell_code().into());
+            *self.ran.borrow_mut() = Some(code.map_err(|err| err.to_string()));
+        }
+    }
+
+    let Some(rootfs) = common::fixture_rootfs() else {
+        return;
+    };
+    for pending in [false, true] {
+        let ran = RefCell::new(None);
+        let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _cleanup = RunsOnDrop {
+                cage: common::shell(rootfs, "exit 7"),
+                pending,
+                ran: &ran,
+            };
+            panic!("what the cleanup follows");
+        }));
+        assert!(unwound.is_err());
+        assert_eq!(ran.into_inner(), Some(Ok(7)), "pending {pending}");
+    }
+}
+
 #[test]
 fn a_pending_launch_reports_the_gate_before_it_opens_and_the_exec_after() {
     let Some(rootfs) = common::fixture_rootfs() else {
