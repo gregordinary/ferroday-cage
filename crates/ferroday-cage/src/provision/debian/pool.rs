@@ -66,7 +66,7 @@
 //! still name the bytes that `Release` described, however many publishes land
 //! while it works.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs::File;
 use std::io::Seek;
 use std::path::{Path, PathBuf};
@@ -599,9 +599,11 @@ fn write_pool<P: AsRef<Path>>(
     // epoch apart, end with the later one's entry in the index, so the later
     // one's bytes are the ones the path must hold: its staged copy replaces the
     // earlier's, and one matching the pool's file already, which stages
-    // nothing, drops the earlier's.
+    // nothing, drops the earlier's. A version placed at another path drops the
+    // staged copy of the one its entry replaces, which no index names.
     let mut others = OtherIndexes::beside(&binary_rel);
     let mut staged: BTreeMap<PathBuf, Staged> = BTreeMap::new();
+    let mut staged_for: HashMap<String, PathBuf> = HashMap::new();
     for deb_path in debs {
         let deb_path = deb_path.as_ref();
         if let Some(Placed {
@@ -617,11 +619,13 @@ fn write_pool<P: AsRef<Path>>(
             &by_name,
             &mut others,
         )? {
+            if let Some(superseded) = staged_for.insert(entry.name.clone(), dest.clone()) {
+                staged.remove(&superseded);
+            }
             insert_highest(&mut by_name, entry);
-            match pending {
-                Some(file) => staged.insert(dest, file),
-                None => staged.remove(&dest),
-            };
+            if let Some(file) = pending {
+                staged.insert(dest, file);
+            }
         }
     }
     // Nothing is refused from here on. Before anything this call writes can be
@@ -2265,6 +2269,40 @@ mod tests {
             .component("main/debian-installer")
             .publish::<&Path>([])
             .expect("a slashed component publishes");
+    }
+
+    #[test]
+    fn a_version_the_same_call_supersedes_is_not_copied_in_either_order() {
+        let dir = Scratch::for_test("pool", "superseded");
+        let debs = ["1.0", "2.0"].map(|version| {
+            let deb = dir.join(format!("{version}.deb"));
+            std::fs::write(
+                &deb,
+                ferroday_cage_testkit::deb::deb_with_control(
+                    &format!("Package: tool\nVersion: {version}\nArchitecture: amd64\n"),
+                    &ferroday_cage_testkit::tar::Tar::new().finish(),
+                ),
+            )
+            .unwrap();
+            deb
+        });
+        for (at, order) in [[&debs[0], &debs[1]], [&debs[1], &debs[0]]]
+            .iter()
+            .enumerate()
+        {
+            let pool = dir.join(format!("pool-{at}"));
+            Pool::at(&pool)
+                .suite("local")
+                .architecture("amd64")
+                .date(1_700_000_000)
+                .publish(order)
+                .expect("the packages are published");
+            let held: Vec<_> = std::fs::read_dir(pool.join("pool/main/t/tool"))
+                .unwrap()
+                .map(|entry| entry.unwrap().file_name())
+                .collect();
+            assert_eq!(held, ["tool_2.0_amd64.deb"], "{order:?}");
+        }
     }
 
     #[test]

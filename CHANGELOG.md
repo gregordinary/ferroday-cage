@@ -253,6 +253,9 @@ consumer upgrading can skip it.
   v3.24.0, since v3.25 is out.
 - `DebianError::Configure` names each package that dpkg failed to unpack. It gave
   the path of the package's archive in the cache, which is a digest.
+- `Pool::publish` with two versions of a package leaves only the newer one in the
+  pool, whichever comes first. Where the older one did, it was copied too, and no
+  index named it.
 
 ### Internal
 
