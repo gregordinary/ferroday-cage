@@ -78,9 +78,9 @@ impl Places {
     ///
     /// The links resolve as the kernel resolves them for the tool that reads
     /// the path, so a `..` after a link climbs from where the link leads, and an
-    /// absolute one is read against the host ([`inside`](Self::inside)). What is
-    /// not there yet is protected where it would be, since the tool reads it
-    /// once it is.
+    /// absolute one is read against the host ([`inside`](Self::inside)), as is
+    /// one that climbs out of the target's top. What is not there yet is
+    /// protected where it would be, since the tool reads it once it is.
     pub(super) fn place(&mut self, path: &Path) -> Result<Option<PathBuf>, Errno> {
         let top = self.held(Path::new(""))?;
         self.place_from(top, PathBuf::new(), path)
@@ -104,7 +104,12 @@ impl Places {
                 b"" | b"." => continue,
                 b".." => {
                     if !at.pop() {
-                        return Ok(None);
+                        // Out of the target, which the rest can lead back into.
+                        let Some(inside) = self.back_inside(&pending) else {
+                            return Ok(None);
+                        };
+                        pending.clear();
+                        splice(inside.as_os_str().as_bytes(), &mut pending);
                     }
                     dir = self.held(&at)?;
                     continue;
@@ -180,6 +185,24 @@ impl Places {
             }
         }
         None
+    }
+
+    /// Where `rest`, the names left of a path that has climbed out of the
+    /// target's top, leads back into the target, as [`inside`](Self::inside)
+    /// answers it, or `None` where it does not. `../project/f` in a target the
+    /// host names `/srv/project` is the target's own `f`.
+    fn back_inside(&self, rest: &VecDeque<Vec<u8>>) -> Option<PathBuf> {
+        // Nothing is above the host's own root, so a `..` there stays.
+        let top = self.top.as_ref()?;
+        let mut above = top.parent().unwrap_or(top).to_path_buf();
+        // An empty name, of a slash that ends a path or follows another, says
+        // nothing.
+        above.extend(
+            rest.iter()
+                .filter(|name| !name.is_empty())
+                .map(|name| OsStr::from_bytes(name)),
+        );
+        self.inside(&above)
     }
 
     /// Protects what each symbolic link at or beneath `path`, a place with no
@@ -291,6 +314,36 @@ mod tests {
     use super::*;
     use crate::provision::changes::ChangeSet;
     use crate::provision::changes::apply::fixture::{layers, write};
+
+    /// A path that climbs out of the target and comes back leads where the
+    /// kernel takes it, whether by the target's own name, by a link beside the
+    /// target, or more than once; one that stays out leads nowhere here.
+    #[test]
+    fn a_path_that_leaves_the_target_and_comes_back_is_followed() {
+        let (scratch, _overlay, lower, _upper) = layers("places-out-and-back");
+        std::fs::create_dir(lower.join("dotfiles")).unwrap();
+        std::fs::create_dir(scratch.join("beside")).unwrap();
+        std::os::unix::fs::symlink("../lower", scratch.join("beside/alias")).unwrap();
+        let target = std::fs::File::open(&lower).unwrap();
+        for (path, leads) in [
+            ("../lower/dotfiles/bashrc", Some("dotfiles/bashrc")),
+            ("dotfiles/../..//lower/./dotfiles/f", Some("dotfiles/f")),
+            ("../beside/alias/dotfiles/bashrc", Some("dotfiles/bashrc")),
+            ("../lower/../lower/dotfiles/f", Some("dotfiles/f")),
+            ("../lower/not/there/yet", Some("not/there/yet")),
+            ("../lower", Some("")),
+            ("../beside/f", None),
+            ("../missing/../lower/f", None),
+            ("..", None),
+        ] {
+            let mut places = Places::new(target.as_fd(), &lower).unwrap();
+            assert_eq!(
+                places.place(Path::new(path)).unwrap().as_deref(),
+                leads.map(Path::new),
+                "{path}"
+            );
+        }
+    }
 
     /// Each directory a change lies at or beneath is a candidate once, after
     /// every directory above it.

@@ -1241,7 +1241,8 @@ target and along each change's path:
 
 A path is resolved the way git does it: relative to where it's named, and
 through the target's own links. Each link on the way is protected too. An
-absolute path, or one under `~/`, counts if it's inside the target. If a git
+absolute path, one under `~/`, or one that climbs out of the target, counts if
+it leads back inside the target. If a git
 directory is outside the target, the apply doesn't read it, so whatever its
 configuration names isn't protected.
 

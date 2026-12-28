@@ -267,6 +267,10 @@ consumer upgrading can skip it.
 - An apply refuses an upper whose directory changed after the change set was read
   with `ProvisionError::SourceChanged`, before it writes anything. It wrote every
   change first and then stopped with `ProvisionError::ApplyIncomplete`.
+- An apply follows a relative link that climbs out of the target and comes back.
+  With the target's `.bashrc` a link to `../project/dotfiles/bashrc`, a change to
+  the project's own `dotfiles/bashrc` was applied, where the same link written as an
+  absolute path had it refused.
 
 ### Internal
 

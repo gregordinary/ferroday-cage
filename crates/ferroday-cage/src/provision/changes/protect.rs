@@ -446,6 +446,8 @@ mod tests {
         symlink("dotfiles/bashrc", lower.join(".bashrc")).unwrap();
         std::fs::create_dir_all(lower.join("dotfiles/config/git")).unwrap();
         symlink("dotfiles/config", lower.join(".config")).unwrap();
+        // One that leaves the target and comes back.
+        symlink("../lower/dotfiles/profile", lower.join(".profile")).unwrap();
         write(lower.join("dotfiles/gitconfig"), "[user]\n");
         symlink(lower.join("dotfiles/gitconfig"), lower.join(".gitconfig")).unwrap();
         std::fs::create_dir(lower.join(".ssh")).unwrap();
@@ -478,6 +480,7 @@ mod tests {
             "dotfiles/config/git/config",
             "dotfiles/config/autostart/run.desktop",
             "dotfiles/gitconfig",
+            "dotfiles/profile",
             "keys/authorized_keys",
             "scripts/pre-commit",
             "fishconf/other.fish",
@@ -522,6 +525,7 @@ mod tests {
                     at("dotfiles/config/git")
                 ),
                 ("dotfiles/gitconfig".to_string(), at("dotfiles/gitconfig")),
+                ("dotfiles/profile".to_string(), at("dotfiles/profile")),
                 ("fishconf/other.fish".to_string(), at("fishconf")),
                 (
                     "keys/authorized_keys".to_string(),
