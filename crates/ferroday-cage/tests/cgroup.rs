@@ -1078,6 +1078,53 @@ fn a_further_commands_handle_pauses_that_command_alone() {
     remove_once_empty(&own, Duration::from_secs(10));
 }
 
+/// A pause that comes while a further command joins stops it before its exec, and
+/// the join is then refused as it would have been a moment later.
+#[test]
+fn a_pause_that_stops_a_join_is_what_the_join_reports() {
+    /// Pauses the sandbox once a further command's launch is supervised, which
+    /// is before the command's exec.
+    struct Pauses(ferroday_cage::KillHandle);
+
+    impl ferroday_cage::Observer for Pauses {
+        fn progress(&mut self, event: ferroday_cage::Progress) {
+            if event == ferroday_cage::Progress::Supervised {
+                self.0.pause().expect("the sandbox pauses");
+            }
+        }
+    }
+
+    if !common::require::userns() {
+        return;
+    }
+    let Some(parent) = delegated() else {
+        return;
+    };
+    let own = own_parent(parent, "pause-join");
+    let mut sandbox = sh_in(&own, "exec sleep 60")
+        .stop_with_caller(true)
+        .build()
+        .expect("a valid sandbox configuration")
+        .spawn()
+        .expect("the sandbox launches");
+    let mut pauses = Pauses(sandbox.kill_handle().expect("a kill handle"));
+    // Whether the pause lands before the exec is the scheduler's to decide, so
+    // commands are run until it does. One that got through started.
+    let refused = (0..200).find_map(|_| {
+        let joined = sandbox.exec_with(&Exec::new("/bin/true"), &mut pauses);
+        let refused = joined.map(|mut further| further.kill()).err();
+        sandbox.resume().expect("the sandbox resumes");
+        refused
+    });
+    let refused = refused.expect("a pause lands before an exec");
+    assert!(matches!(refused, Error::SandboxPaused), "{refused:?}");
+    assert!(exec_quietly(&sandbox, "exit 0").success());
+    sandbox.kill().expect("the kill is delivered");
+    sandbox.wait().expect("the outcome is collected");
+    drop((pauses, sandbox));
+    remove_once_empty(&own, Duration::from_secs(10));
+}
+
 #[test]
 fn the_last_handle_to_drop_resumes_a_sandbox_it_leaves_running() {
     if !common::require::userns() {

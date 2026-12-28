@@ -94,6 +94,22 @@ fn sandbox_ended(err: Error, holder: BorrowedFd<'_>) -> Error {
     }
 }
 
+/// `err`, or [`Error::SandboxPaused`] where the join it stands for was not done
+/// in time and the sandbox is paused. A pause made once the command was on its way
+/// in stops it short of its exec, as one made before is refused.
+fn stopped_by_a_pause(err: Error, sandbox: Option<&Cgroup>) -> Error {
+    let ran_out = matches!(
+        &err,
+        Error::Setup { step: SetupStep::JoinSandbox, source, .. }
+            if source.raw_os_error() == Some(Errno::TIMEDOUT.raw_os_error())
+    );
+    if ran_out && sandbox.is_some_and(Cgroup::is_paused) {
+        Error::SandboxPaused
+    } else {
+        err
+    }
+}
+
 /// Running a further command in the sandbox.
 impl<'obs> Running<'obs> {
     /// Runs a further command in this handle's sandbox, confined as its first
@@ -166,7 +182,8 @@ impl<'obs> Running<'obs> {
     ///
     /// [`Error::SandboxEnded`] where the sandbox has ended, before or while the
     /// command joined it, [`Error::SandboxPaused`] where it is
-    /// [paused](Self::pause), and [`ConfigError::ExecIntoRestriction`] on a
+    /// [paused](Self::pause), which takes the bound above to say where the pause
+    /// came as the command joined, and [`ConfigError::ExecIntoRestriction`] on a
     /// restriction's handle, which has nothing to join. A command the launch's
     /// composition refuses is a configuration error, as at build. The join
     /// itself fails as [`Error::Setup`] at [`SetupStep::JoinSandbox`], where
@@ -300,7 +317,8 @@ impl<'obs> Running<'obs> {
         );
         let (launched, primary) = spawned
             .inspect_err(|_| Cgroup::abandon(cgroup.as_ref()))
-            .map_err(|err| sandbox_ended(err, joinable.holder.as_fd()))?;
+            .map_err(|err| sandbox_ended(err, joinable.holder.as_fd()))
+            .map_err(|err| stopped_by_a_pause(err, joinable.cgroup.as_deref()))?;
         let running = Running::from_launched(
             launched,
             observer,
