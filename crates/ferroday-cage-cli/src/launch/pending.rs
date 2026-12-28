@@ -172,8 +172,8 @@ pub(super) fn unwritten_code(unwritten: Result<(), Fault>) -> Option<ExitCode> {
 pub(super) struct Wanted {
     /// The native network stack, built and not yet attached.
     pub(super) stack: Option<NetStack>,
-    /// Which of the stack's reports the run writes, where it writes any.
-    pub(super) shown: Option<netstack::Shown>,
+    /// Which of the stack's reports the run writes.
+    pub(super) shown: netstack::Shown,
     /// What learns from the stack's reports, and where what it learns goes,
     /// where the run learns.
     pub(super) learning: Option<(Learner, LearnFile)>,
@@ -207,8 +207,7 @@ pub(super) struct Beside {
     handle: Option<NetStackHandle>,
     /// The `--forward-loopback` forwards.
     forwards: Option<forward::Forwards>,
-    /// The thread handing on the stack's reports, where the run writes any or
-    /// learns from them.
+    /// The thread handing on the stack's reports, where the run has a stack.
     stack_reports: Option<netstack::StackReports>,
     /// Where what the run learns goes, where it learns.
     learned: Option<LearnFile>,
@@ -299,15 +298,14 @@ impl Beside {
         &mut self,
         pending: &Pending<'_>,
         wanted: Vec<(SocketAddr, forward::Target)>,
-        shown: Option<netstack::Shown>,
+        shown: netstack::Shown,
         learning: Option<(Learner, LearnFile)>,
     ) -> Result<(), Failure> {
-        let read = self.handle.is_some() && (shown.is_some() || learning.is_some());
-        if wanted.is_empty() && !read {
+        if wanted.is_empty() && self.handle.is_none() {
             return Ok(());
         }
         let reporter = self.start_reports()?;
-        if let Some(handle) = self.handle.as_mut().filter(|_| read) {
+        if let Some(handle) = &mut self.handle {
             let (learner, file) = learning.unzip();
             self.learned = file;
             let taken = handle

@@ -629,7 +629,7 @@ fn what_nobody_answers_is_refused_in_time_and_asked_about_again() {
     asking.settle_at(start + WINDOW / 2);
     assert_eq!(asking.lines(), [""; 0], "ended ahead of its time");
     let timeout = asking.engine.poll_timeout().expect("the pump wakes for it");
-    assert!(timeout.tv_sec <= 120, "{timeout:?}");
+    assert!(timeout <= Duration::from_secs(120), "{timeout:?}");
 
     // Both are over once the later one's time is up, and not a moment past it.
     let now = StdInstant::now();

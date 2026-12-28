@@ -7,8 +7,10 @@
 //! refusal, so the command's caller reads why a connection or a lookup failed.
 //! `--netstack-log` writes every report, carried flows and relayed questions
 //! too, which with no rules is a log of where the sandbox goes, by name, and
-//! `--netstack-report-servers` has the stack read every flow for its server. Each
-//! is one line, or on an event stream one `network` event:
+//! `--netstack-report-servers` has the stack read every flow for its server.
+//! Every run writes the connections the stack cut short at the run's end, since
+//! what they carried is lost. Each is one line, or on an event stream one
+//! `network` event:
 //!
 //! ```text
 //! fcage: the network stack refused tcp from 10.0.2.15:41234 to 192.0.2.1:443: no allow rule admits it
@@ -47,9 +49,13 @@ use crate::events::{self, Event};
 use crate::output::Reporter;
 
 /// Which of the stack's reports a run writes.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(crate) enum Shown {
-    /// Its refusals: a run with destination rules, or one that asks.
+    /// The flows it cut short at the run's end alone: every other run, since
+    /// what a command sent is lost there with nothing else to say so.
+    #[default]
+    Cuts,
+    /// Its refusals and the cuts: a run with destination rules, or one that asks.
     Refusals,
     /// Every report: a run with `--netstack-log`.
     Every,
@@ -57,13 +63,25 @@ pub(crate) enum Shown {
 
 impl Shown {
     /// What a run writes: every report under `--netstack-log`, the refusals
-    /// where something can refuse, destination rules or an answer, and nothing
-    /// otherwise.
-    pub(crate) fn of(log: bool, ruled: bool) -> Option<Shown> {
+    /// where something can refuse, destination rules or an answer, and the
+    /// flows cut short alone otherwise.
+    pub(crate) fn of(log: bool, ruled: bool) -> Shown {
         match (log, ruled) {
-            (true, _) => Some(Shown::Every),
-            (false, true) => Some(Shown::Refusals),
-            (false, false) => None,
+            (true, _) => Shown::Every,
+            (false, true) => Shown::Refusals,
+            (false, false) => Shown::Cuts,
+        }
+    }
+
+    /// Whether the run writes `report`.
+    fn writes(self, report: &NetStackReport) -> bool {
+        match (self, report) {
+            // That the stack asks is said once, by what puts it to the clients,
+            // under the id they answer to.
+            (_, NetStackReport::DestinationAsked { .. }) => false,
+            (Shown::Every, _) | (_, NetStackReport::FlowCut { .. }) => true,
+            (Shown::Refusals, report) => report.is_refusal(),
+            (Shown::Cuts, _) => false,
         }
     }
 }
@@ -81,7 +99,7 @@ impl StackReports {
     /// `reporter`, and every one to `learner`, where the run has one.
     pub(crate) fn start(
         reports: Reports<NetStackReport>,
-        shown: Option<Shown>,
+        shown: Shown,
         learner: Option<Learner>,
         reporter: Reporter,
     ) -> io::Result<StackReports> {
@@ -101,10 +119,11 @@ impl StackReports {
 
 /// Hands each report `shown` selects to `reporter`, as a line of `fcage`'s, and
 /// each one to `learner`, until the stack has stopped, and then how many
-/// reports the stack dropped, where it dropped any.
+/// reports the stack dropped, where it dropped any and the run writes more than
+/// the cuts.
 fn hand_on(
     reports: &Reports<NetStackReport>,
-    shown: Option<Shown>,
+    shown: Shown,
     mut learner: Option<Learner>,
     reporter: &Reporter,
 ) -> Option<Learner> {
@@ -112,20 +131,12 @@ fn hand_on(
         if let Some(learner) = &mut learner {
             learner.note(&report);
         }
-        let written = match shown {
-            Some(Shown::Every) => true,
-            Some(Shown::Refusals) => report.is_refusal(),
-            None => false,
-        };
-        // That the stack asks is said once, by what puts it to the clients,
-        // under the id they answer to.
-        let said = matches!(report, NetStackReport::DestinationAsked { .. });
-        if written && !said {
+        if shown.writes(&report) {
             reporter.offer(events::network(&report));
         }
     }
     let dropped = reports.dropped();
-    if dropped > 0 {
+    if dropped > 0 && (shown != Shown::Cuts || learner.is_some()) {
         reporter.offer(Event::queue_full("network", "the network stack", dropped));
     }
     if let Some(learner) = &mut learner {
@@ -140,9 +151,9 @@ mod tests {
 
     #[test]
     fn a_run_writes_what_its_flags_ask_for() {
-        assert_eq!(Shown::of(false, false), None);
-        assert_eq!(Shown::of(false, true), Some(Shown::Refusals));
-        assert_eq!(Shown::of(true, false), Some(Shown::Every));
-        assert_eq!(Shown::of(true, true), Some(Shown::Every));
+        assert_eq!(Shown::of(false, false), Shown::Cuts);
+        assert_eq!(Shown::of(false, true), Shown::Refusals);
+        assert_eq!(Shown::of(true, false), Shown::Every);
+        assert_eq!(Shown::of(true, true), Shown::Every);
     }
 }

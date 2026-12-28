@@ -13,10 +13,15 @@
 //! thread waits in one `poll` on the stop pipe, the listener, each connection
 //! to the target still being made, and each connection being carried. Every
 //! socket it holds is non-blocking, so nothing it does waits on a peer, and
-//! closing the stop pipe ends it at its next wakeup, whatever the target or the
-//! command's end of a connection is doing. Ending it closes the listener, which
-//! keeps the sandbox's network namespace alive, and resets every connection it
-//! holds: the run's end ends every forwarded connection.
+//! closing the stop pipe reaches it at its next wakeup, whatever the target or
+//! the command's end of a connection is doing.
+//!
+//! The run's end ends every forwarded connection, but not at once. A command can
+//! send, close and exit while what it sent is still in a socket's queue, or its
+//! connection in the listener's. So the thread goes on past the stop until the
+//! target has taken that, for [`WIND_UP`] at most, and reports what it had to
+//! cut short. Ending it then closes the listener, which keeps the sandbox's
+//! network namespace alive, and every connection it holds.
 //!
 //! # Reports
 //!
@@ -101,12 +106,15 @@
 //! the forward holds: a failure of either side, a target that refuses the
 //! connection or does not take it in time, a side that does not take what the
 //! other finished sending, and the forward's own end with the connection still
-//! open. Closing those plainly
-//! would hand each peer an end of stream after whatever arrived, and a peer
-//! reading to the end would take a cut-off stream for a complete one. A zero
-//! linger makes the close a reset instead, as the library's network stack does
-//! for a flow. A unix socket has no reset to send, so a unix target reads an
-//! end of stream all the same.
+//! open. Closing those plainly would hand each peer an end of stream after
+//! whatever arrived, and a peer reading to the end would take a cut-off stream
+//! for a complete one. A zero linger makes the close a reset instead, as the
+//! library's network stack does for a flow. A unix socket has no reset to send,
+//! so a unix target reads an end of stream all the same.
+//!
+//! At the forward's own end, a target that has been told the end of what the
+//! command sent has a complete stream, so its side closes in order, and only the
+//! command's is reset.
 //!
 //! A target can reset a connection before the forward has found it made. A TCP
 //! connect reports its end as writability, and `SO_ERROR` then says how it
@@ -224,6 +232,29 @@ const ACCEPT_BATCH: usize = 32;
 /// The network stack's figure for a published port, for the reason
 /// [`MAX_CONNECTIONS`] gives.
 const ACCEPT_BACKOFF: Duration = Duration::from_millis(250);
+
+/// The longest a forward goes on past its stop, for the target to take what the
+/// command sent. What a target still has not taken is lost, and reported.
+///
+/// The network stack's figure for its own flows, for the reason
+/// [`MAX_CONNECTIONS`] gives.
+const WIND_UP: Duration = Duration::from_secs(5);
+
+/// Written out as five seconds in the guide's userspace-networking chapter.
+const _: () = assert!(WIND_UP.as_secs() == 5);
+
+/// How long nothing has to come from the command past the stop before a
+/// connection it has not finished is taken for one it still has open.
+///
+/// What a command that has exited left on a connection is in the kernel's
+/// queues for the sandbox's loopback, which hand it on as they are read, the
+/// end of the stream last.
+const QUIET: Duration = Duration::from_millis(50);
+
+/// The most a connection reads and drops of what the target sent, as the
+/// forward ends: the network stack's figure, which is above the largest receive
+/// buffer the kernel grows a TCP socket's to by default.
+const UNREAD_LIMIT: usize = 8 * 1024 * 1024;
 
 /// Where a forwarded connection goes on the host.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -394,12 +425,13 @@ impl Forwards {
         Ok(forwards)
     }
 
-    /// Ends every forward. What they reported is written by the run's reports
-    /// thread, which the run finishes once everything that reports through it
-    /// has stopped.
+    /// Ends every forward, all at the same time, so they take no longer than one
+    /// does. What they reported is written by the run's reports thread, which
+    /// the run finishes once everything that reports through it has stopped.
     pub(crate) fn stop(self) {
-        for forward in self.running {
-            forward.stop();
+        let threads: Vec<_> = self.running.into_iter().map(Forward::stop).collect();
+        for thread in threads {
+            let _ = thread.join();
         }
     }
 }
@@ -451,12 +483,11 @@ impl Forward {
         Ok(Forward { thread, stop })
     }
 
-    /// Ends the forward, and returns once its thread has. The listener, each
-    /// connection to the target still being made, and each connection being
-    /// carried are closed.
-    ///
-    /// The thread never waits on a peer, so the join is bounded whatever the
-    /// target or the command's end of a connection is doing.
+    /// Tells the forward to end, and returns its thread, which ends once the
+    /// target has taken what the command sent, and within [`WIND_UP`] whatever
+    /// the target or the command's end of a connection is doing. The listener,
+    /// each connection to the target still being made, and each connection being
+    /// carried are closed by then.
     ///
     /// The stop is the close of a pipe's write end. A fork copies that end,
     /// and the close reaches the thread only once every copy has closed, which
@@ -465,9 +496,9 @@ impl Forward {
     /// fork `fcage` makes is the library's, whose children sweep the
     /// descriptors they inherit as they start, before they run anything of the
     /// caller's, so no copy of the write end outlives the start of a child.
-    fn stop(self) {
+    fn stop(self) -> JoinHandle<()> {
         drop(self.stop);
-        let _ = self.thread.join();
+        self.thread
     }
 }
 
@@ -501,6 +532,8 @@ struct Relay {
     connecting: Vec<Connecting>,
     /// The connections being carried.
     carried: Vec<Carried>,
+    /// How long the relay goes on past its stop: [`WIND_UP`], but for a test.
+    wind_up: Duration,
 }
 
 /// What a slot of the relay's poll set belongs to.
@@ -552,31 +585,93 @@ impl Relay {
             connect_failing: false,
             connecting: Vec::new(),
             carried: Vec::new(),
+            wind_up: WIND_UP,
         })
     }
 
-    /// Carries connections until the stop pipe reports its writer gone, then
-    /// drops everything the relay holds.
+    /// Carries connections until the stop pipe reports its writer gone, and then
+    /// until the target has what the command sent, and drops everything the
+    /// relay holds.
     ///
     /// A `poll` that fails ends the forward, and is reported; nothing it holds
     /// can be served without one.
     fn run(mut self) {
-        loop {
-            match self.wait() {
-                Ok(true) => return,
-                Ok(false) => self.step(Instant::now()),
-                Err(errno) => {
-                    self.say_failed("waiting on its connections", &errno.into());
-                    return;
-                }
-            }
+        if let Err(errno) = self.serve().and_then(|()| self.wind_up()) {
+            self.say_failed("waiting on its connections", &errno.into());
         }
+    }
+
+    /// Carries connections until the stop pipe reports its writer gone.
+    fn serve(&mut self) -> Result<(), Errno> {
+        while !self.wait(None)? {
+            self.step(Instant::now());
+        }
+        Ok(())
+    }
+
+    /// Carries what the command sent before the stop to the target, and lets go
+    /// of each connection: the target's side in order where it has been told the
+    /// end of that. Connections whose target has yet to take it all, once
+    /// [`WIND_UP`] has passed, are cut, and reported.
+    fn wind_up(&mut self) -> Result<(), Errno> {
+        let began = Instant::now();
+        let deadline = began + self.wind_up;
+        // The command may have connected since the last wait.
+        self.listener_ready = true;
+        loop {
+            let now = Instant::now();
+            self.step(now);
+            let until = self.owed_until(began, deadline);
+            match until {
+                Some(until) if now < until => self.wait(Some(until))?,
+                _ => break,
+            };
+        }
+        let cut = self
+            .connecting
+            .iter()
+            .map(|connecting| connecting.owes_target())
+            .chain(self.carried.iter().map(Carried::owes_target))
+            .filter(|&owes| owes)
+            .count();
+        if cut > 0 {
+            self.report(format_args!(
+                "the run ended before the target took everything the command sent: \
+                 connections cut short: {cut}"
+            ));
+        }
+        for carried in &mut self.carried {
+            carried.release();
+        }
+        Ok(())
+    }
+
+    /// Until when a relay told to stop at `began` goes on, `deadline` at the
+    /// latest, where there is something the command sent that the target may have
+    /// yet to take; `None` where there is not.
+    fn owed_until(&self, began: Instant, deadline: Instant) -> Option<Instant> {
+        // More may wait on the listener, now or once its backoff is over.
+        let accepting = self.listener_ready || self.listener_resumes.is_some();
+        let connecting = self.connecting.iter().any(Connecting::owes_target);
+        if accepting || connecting {
+            return Some(deadline);
+        }
+        self.carried
+            .iter()
+            .filter_map(|carried| match carried.owes_target() {
+                true => Some(deadline),
+                false if carried.upstream.passed => None,
+                false => Some(carried.moved_at.unwrap_or(began).max(began) + QUIET),
+            })
+            .max()
+            .map(|until| until.min(deadline))
     }
 
     /// Waits until something the relay holds is ready, or its next deadline,
     /// and marks what is ready. Answers whether the stop pipe reported its
-    /// writer gone.
-    fn wait(&mut self) -> Result<bool, Errno> {
+    /// writer gone. A relay that is stopped already waits `until` a time at the
+    /// latest, and leaves the pipe out.
+    fn wait(&mut self, until: Option<Instant>) -> Result<bool, Errno> {
         // The library states a `poll` timeout with its own `poll::timeout`,
         // which is private to it. Over the public API, a remainder a
         // `Timespec` cannot hold is no timeout at all, as the agent-tools
@@ -584,10 +679,17 @@ impl Relay {
         // module's, so none comes near it.
         let timeout = self
             .next_deadline()
+            .into_iter()
+            .chain(until)
+            .min()
             .map(|at| at.saturating_duration_since(Instant::now()))
             .and_then(|left| Timespec::try_from(left).ok());
-        let mut slots = vec![Slot::Stop];
-        let mut fds = vec![PollFd::new(&self.stop, PollFlags::IN)];
+        let mut slots = Vec::new();
+        let mut fds = Vec::new();
+        if until.is_none() {
+            slots.push(Slot::Stop);
+            fds.push(PollFd::new(&self.stop, PollFlags::IN));
+        }
         if self.listener_resumes.is_none() {
             slots.push(Slot::Listener);
             fds.push(PollFd::new(&self.listener, PollFlags::IN));
@@ -682,7 +784,8 @@ impl Relay {
     }
 
     /// Accepts the connections waiting on the listener, each starting a
-    /// connection to the target, or reset at once past the budget.
+    /// connection to the target, or reset at once past the budget. Leaves the
+    /// listener marked as ready where it stops ahead of the last of them.
     fn accept(&mut self, now: Instant) {
         for _ in 0..ACCEPT_BATCH {
             let inbound = match rustix::net::accept_with(
@@ -716,6 +819,7 @@ impl Relay {
             }
             self.connect(inbound, now);
         }
+        self.listener_ready = true;
     }
 
     /// Starts the connection to the target for `inbound`. A target that
@@ -884,6 +988,14 @@ impl Connecting {
         }
     }
 
+    /// Whether the command sent something the target has yet to take, all of
+    /// which still waits on the command's side.
+    fn owes_target(&self) -> bool {
+        let mut first = [0u8; 1];
+        let peeked = rustix::net::recv(&self.sides.inbound, &mut first, RecvFlags::PEEK);
+        matches!(peeked, Ok((read, _)) if read > 0)
+    }
+
     /// Moves the connect along: answers how the connection stands once it is
     /// made, `None` while it is still being made, and the failure that ends it
     /// otherwise, its deadline passing included.
@@ -933,6 +1045,8 @@ struct Carried {
     /// when a byte of the connection last moved, or the side finished where
     /// none has since. [`DRAIN_DEADLINE`] runs from it.
     still_since: Option<Instant>,
+    /// When a byte of the connection last moved.
+    moved_at: Option<Instant>,
 }
 
 impl Carried {
@@ -948,7 +1062,39 @@ impl Carried {
             ready: false,
             gone: false,
             still_since: None,
+            moved_at: None,
         }
+    }
+
+    /// Whether the target has yet to take something the command sent, as far as
+    /// the relay has read: bytes it holds, or an end it has not passed on.
+    fn owes_target(&self) -> bool {
+        let upstream = &self.upstream;
+        upstream.holds() || ((upstream.ended || upstream.hung_up) && !upstream.passed)
+    }
+
+    /// Lets go of the target's side in order as the forward ends, where the
+    /// target has been told the end of what the command sent, and resets the
+    /// command's. Any other connection has both reset as it drops.
+    ///
+    /// What the target sent back has nobody left to read it, and is dropped
+    /// first: the kernel answers a close over unread bytes with a reset, which
+    /// would discard what the target has yet to receive.
+    fn release(&mut self) {
+        if !self.upstream.passed {
+            return;
+        }
+        let mut dropped = vec![0u8; BUFFER_SIZE];
+        let mut left = UNREAD_LIMIT;
+        while left > 0
+            && let Ok((read, _)) =
+                rustix::net::recv(&self.sides.outbound, &mut dropped, RecvFlags::empty())
+            && read > 0
+        {
+            left = left.saturating_sub(read);
+        }
+        reset_on_close(&self.sides.inbound);
+        self.sides.finished = true;
     }
 
     /// The direction from `side`, and the one to it.
@@ -1018,6 +1164,9 @@ impl Carried {
             return false;
         };
         let moved = upstream || downstream;
+        if moved {
+            self.moved_at = Some(now);
+        }
         if !self.upstream.drains() && !self.downstream.drains() {
             self.still_since = None;
         } else if moved || self.still_since.is_none() {
@@ -1349,7 +1498,7 @@ mod tests {
                 "waited ten seconds for this: {what}"
             );
             relay.listener_resumes = Instant::now().checked_add(Duration::from_millis(20));
-            relay.wait().expect("the relay waits");
+            relay.wait(None).expect("the relay waits");
             relay.step(Instant::now());
         }
     }
@@ -1583,7 +1732,8 @@ mod tests {
     #[test]
     fn a_stop_ends_the_relay_while_its_target_reads_nothing() {
         let target = TcpListener::bind("127.0.0.1:0").expect("the target binds");
-        let (relay, address, stop, _heard) = relay(&target);
+        let (mut relay, address, stop, heard) = relay(&target);
+        relay.wind_up = Duration::from_millis(200);
         let thread = std::thread::spawn(move || relay.run());
 
         // The command sends without end, and the target takes the connection
@@ -1611,6 +1761,73 @@ mod tests {
         flood.join().expect("the command's thread ends cleanly");
         let (_, ending) = read_to_end(connection);
         assert_eq!(ending, Ending::Reset, "the target read an end of stream");
+        assert_eq!(
+            heard.lines(),
+            [
+                "the run ended before the target took everything the command sent: connections cut \
+              short: 1"
+            ]
+        );
+    }
+
+    #[test]
+    fn what_a_command_sent_before_the_stop_reaches_the_target() {
+        // The command has connected, sent and gone, and the stop comes ahead of
+        // the relay's accepting the connection.
+        let target = TcpListener::bind("127.0.0.1:0").expect("the target binds");
+        let (relay, address, stop, heard) = relay(&target);
+        let mut command = TcpStream::connect(address).expect("the command connects");
+        command.write_all(b"the last of it").expect("it sends");
+        drop(command);
+        drop(stop);
+        let thread = std::thread::spawn(move || relay.run());
+        let (mut connection, _) = target.accept().expect("the relay connects to the target");
+        // Left unread, a reply would turn a plain close into a reset.
+        connection
+            .write_all(b"welcome")
+            .expect("the target replies");
+        joined_within(&thread, WIND_UP / 2, "the relay");
+        thread.join().expect("the relay ends cleanly");
+        assert_eq!(
+            read_to_end(connection),
+            (b"the last of it".to_vec(), Ending::Closed)
+        );
+        assert_eq!(heard.lines(), [""; 0]);
+    }
+
+    #[test]
+    fn a_stop_waits_for_a_target_that_is_slow_to_read() {
+        const SENT: usize = 1 << 20;
+        let target = TcpListener::bind("127.0.0.1:0").expect("the target binds");
+        sockopt::set_socket_recv_buffer_size(&target, 1024).expect("the target takes little");
+        let (relay, address, stop, heard) = relay(&target);
+        let thread = std::thread::spawn(move || relay.run());
+        let mut command = TcpStream::connect(address).expect("the command connects");
+        let (connection, _) = target.accept().expect("the relay connects to the target");
+        let reader = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(300));
+            read_to_end(connection)
+        });
+        command.write_all(&vec![0x5a; SENT]).expect("it sends");
+        drop(command);
+        drop(stop);
+        let (received, ending) = reader.join().expect("the target reads");
+        assert_eq!((received.len(), ending), (SENT, Ending::Closed));
+        thread.join().expect("the relay ends cleanly");
+        assert_eq!(heard.lines(), [""; 0]);
+    }
+
+    #[test]
+    fn a_stop_does_not_wait_for_a_connection_the_command_holds_open() {
+        let target = TcpListener::bind("127.0.0.1:0").expect("the target binds");
+        let (mut relay, address, stop, _heard) = relay(&target);
+        let (command, _connection) = carried_to(&mut relay, &target, address);
+        drop(stop);
+        let began = Instant::now();
+        relay.run();
+        let took = began.elapsed();
+        assert!(took < WIND_UP / 2, "the stop took {took:?}");
+        assert_eq!(read_to_end(command).1, Ending::Reset);
     }
 
     /// A relay toward a unix socket in a directory of `test`'s own, the
@@ -1784,7 +2001,7 @@ mod tests {
                 Err(error) => panic!("the command cannot send: {error}"),
             }
             relay.listener_resumes = Instant::now().checked_add(Duration::from_millis(20));
-            relay.wait().expect("the relay waits");
+            relay.wait(None).expect("the relay waits");
             relay.step(Instant::now());
         }
         command
@@ -1857,7 +2074,7 @@ mod tests {
 
         // Seen once: it wakes the relay no more, with nothing to be done of it.
         relay.listener_resumes = Instant::now().checked_add(Duration::from_millis(20));
-        relay.wait().expect("the relay waits");
+        relay.wait(None).expect("the relay waits");
         assert!(!only(&relay).ready, "the hangup wakes the relay again");
 
         let due = only(&relay).drained_by().expect("the connection drains");

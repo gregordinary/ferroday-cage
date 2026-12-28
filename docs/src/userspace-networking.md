@@ -117,8 +117,12 @@ after three checks with no answer.
 
 If one side fails, the other one gets a reset, so a stream that was cut off
 never looks complete. A unix socket can't be reset, so a unix target just sees
-the end of the stream. When the run ends, every connection that's still open is
-reset.
+the end of the stream.
+
+When the run ends, `fcage` first passes on what the command sent before it
+exited. It waits up to five seconds for the target to take that, and tells you on
+standard error if the target didn't. Then it resets every connection that's still
+open.
 
 `fcage` reports the first connection over the limit, and the first failed
 connection to a target, on standard error. After a failure, it reports the next
@@ -205,6 +209,11 @@ to stop it:
 1. Wait for the command to finish.
 2. Call [`stop`][`NetStackHandle::stop`]. It ends the thread, and returns any
    error that the stack stopped on.
+
+A command can send something and exit before the other side has read it. So the
+stack passes on what it still holds before it stops. That's usually immediate.
+If the other side is slow, the stack waits up to five seconds, then resets the
+connection and [reports](#reports) it as `FlowCut`.
 
 If you stop it while the command is still running, the command loses its
 network. Open connections are reset on the host's side. In the sandbox, they
@@ -909,6 +918,9 @@ A [`NetStackReport`] is one of these:
 - **A question to your program,** as
   [`DestinationAsked`][`NetStackReport::DestinationAsked`], if the stack
   [asks](asking-before-a-refusal.md).
+- **A TCP connection that was cut short** when the stack
+  [stopped](#stopping-the-stack), as [`FlowCut`][`NetStackReport::FlowCut`]. The
+  other side didn't take everything that the command sent.
 
 In a program, [`take_reports`][`NetStackHandle::take_reports`] gives you a
 [`Reports`]. Read it on a thread of its own:
@@ -1226,6 +1238,7 @@ own threads never change namespace.
 [`NetStackBuilder::deny`]: https://docs.rs/ferroday-cage/latest/ferroday_cage/struct.NetStackBuilder.html#method.deny
 [`NetStackBuilder::ask`]: https://docs.rs/ferroday-cage/latest/ferroday_cage/struct.NetStackBuilder.html#method.ask
 [`NetStackReport::DestinationAsked`]: https://docs.rs/ferroday-cage/latest/ferroday_cage/enum.NetStackReport.html#variant.DestinationAsked
+[`NetStackReport::FlowCut`]: https://docs.rs/ferroday-cage/latest/ferroday_cage/enum.NetStackReport.html#variant.FlowCut
 [`NetStackBuilder::get_allow`]: https://docs.rs/ferroday-cage/latest/ferroday_cage/struct.NetStackBuilder.html#method.get_allow
 [`DestinationRule`]: https://docs.rs/ferroday-cage/latest/ferroday_cage/struct.DestinationRule.html
 [`NetStackError::RuleInvalid`]: https://docs.rs/ferroday-cage/latest/ferroday_cage/enum.NetStackError.html#variant.RuleInvalid

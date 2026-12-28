@@ -156,13 +156,16 @@ What you get here depends on the flags:
 - With `--netstack-log`, you get every report.
 - With `--netstack-report-servers`, which needs `--netstack-log`, you also get
   the server that each connection or UDP flow asks for.
+- Every run with `--netstack` gets `flow-cut`. It means that the run ended before
+  the other side of a connection took everything that the command sent, so some
+  of it was lost.
 
 [Reports](userspace-networking.md#reports) explains what the stack reports and
 why. An event only has the members that its report has:
 
 | Member | Value |
 | --- | --- |
-| `report` | `flow-admitted`, `flow-refused`, `question-relayed`, `question-refused`, `question-withheld`, `server-asked`, or `other` |
+| `report` | `flow-admitted`, `flow-refused`, `flow-cut`, `question-relayed`, `question-refused`, `question-withheld`, `server-asked`, or `other` |
 | `transport` | `tcp` or `udp`, for a flow |
 | `guest` | The guest's address and port |
 | `destination` | The destination's address and port, for a flow |

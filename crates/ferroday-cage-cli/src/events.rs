@@ -1105,6 +1105,15 @@ pub fn network(report: &NetStackReport) -> Event {
             event.requested(destination);
             event.rule = Some(rule.to_string());
         }
+        NetStackReport::FlowCut {
+            guest,
+            destination,
+            name,
+            ..
+        } => {
+            event.report = "flow-cut";
+            event.flow(Transport::Tcp, *guest, *destination, name.as_deref());
+        }
         _ => {}
     }
     Event::Network(Box::new(event))

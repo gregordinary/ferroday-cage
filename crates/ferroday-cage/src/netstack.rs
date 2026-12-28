@@ -80,9 +80,10 @@
 //! shape). The returned [`NetStackHandle`] owns the pump thread. The pump's
 //! open tap descriptor pins the device and its namespace, so the handle
 //! outlives the sandbox gracefully: wait for the command first, then
-//! [`stop`](NetStackHandle::stop) the stack. Dropping the handle stops the
-//! pump the same way and leaves the sandbox running — a sandbox without its
-//! stack merely loses connectivity.
+//! [`stop`](NetStackHandle::stop) the stack, which goes on until the host has
+//! taken what the command sent. Dropping the handle stops the pump the same way
+//! and leaves the sandbox running — a sandbox without its stack merely loses
+//! connectivity.
 
 mod asked;
 mod builder;
@@ -531,7 +532,7 @@ enum PumpExit {
 /// is: wait for the sandbox's command, then [`stop`](Self::stop) the stack —
 /// the pump holds the sandbox's network namespace open, so it never observes
 /// the sandbox's death and does not stop by itself. Dropping the handle stops
-/// the pump the same way, discarding its outcome. Stopping or dropping never
+/// the pump the same way, discarding its outcome, and so can take as long. Stopping or dropping never
 /// affects the sandbox: a running command merely loses connectivity.
 #[derive(Debug)]
 pub struct NetStackHandle {
@@ -620,6 +621,14 @@ impl NetStackHandle {
     /// the pump stopped on, if any. A pump that failed earlier — leaving
     /// [`is_running`](Self::is_running) false — still has its outcome
     /// reported here.
+    ///
+    /// A command can send, close its connection and exit while the stack still
+    /// holds what it sent. The pump therefore goes on until the host has taken
+    /// that, for up to five seconds, and usually exits at once. A TCP flow the
+    /// host has not taken all of by then is reset, and reported as
+    /// [`NetStackReport::FlowCut`]. A command that still runs has what it sends
+    /// carried for a quarter of a second past the last of it, within the same
+    /// five seconds, and then its connections are reset on the host's side.
     pub fn stop(mut self) -> Result<(), NetStackError> {
         let pump = self
             .pump

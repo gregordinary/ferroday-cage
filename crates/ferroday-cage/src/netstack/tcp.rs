@@ -218,6 +218,11 @@ const _: () = assert!(KEEP_ALIVE_INTERVAL.as_secs() < IDLE_TIMEOUT.as_secs());
 /// tolerance across the module.
 pub(super) const DRAIN_DEADLINE: Duration = IDLE_TIMEOUT;
 
+/// The most a flow reads and drops of what its host sent, as the pump ends.
+/// Above the largest receive buffer the kernel grows a socket's to by default,
+/// 6 MiB (`tcp_rmem`), so it takes all that had arrived.
+const UNREAD_LIMIT: usize = 8 * 1024 * 1024;
+
 /// A guest-facing socket for a flow: [`BUFFER_SIZE`] buffers each way, the
 /// liveness watch every flow's guest side carries, and no delay of small
 /// segments.
@@ -973,6 +978,54 @@ impl TcpFlow {
         }
     }
 
+    /// Whether the host has yet to take something the guest sent, as far as the
+    /// stack has it: bytes that wait for the host, or an end of stream it has
+    /// not been told. `socket` is the flow's guest-facing one.
+    ///
+    /// Bytes held until the guest sends the rest of what it began are not among
+    /// them, since they wait on the guest. Neither is the end of a stream that
+    /// carried nothing while the host is still being connected.
+    pub(super) fn owes_host(&self, socket: &tcp::Socket) -> bool {
+        let ended = self.failed.is_some() || self.refused_at.is_some() || self.host_shutdown;
+        if self.dead || ended {
+            return false;
+        }
+        let waits = self.held.as_ref().is_some_and(|held| held.waits(socket));
+        (socket.can_recv() && !waits) || (guest_finished(socket) && self.connected)
+    }
+
+    /// Whether the guest can still send on the flow, whose guest-facing socket is
+    /// `socket`.
+    pub(super) fn is_open(&self, socket: &tcp::Socket) -> bool {
+        !self.dead && self.refused_at.is_none() && !guest_finished(socket)
+    }
+
+    /// Lets go of the host side as the pump ends. Where the host has been told
+    /// the end of what the guest sent, the stream is whole, and the kernel
+    /// delivers what of it is still on its way. Any other flow is reset as it
+    /// drops.
+    ///
+    /// What the host sent back has nobody left to read it, and is dropped first:
+    /// the kernel answers a close over unread bytes with a reset, which would
+    /// discard what the host has yet to receive. A host that sends faster than
+    /// that is read [`UNREAD_LIMIT`] at most, so it cannot hold the pump.
+    pub(super) fn release_host(&mut self) {
+        if !self.host_shutdown || self.failed.is_some() {
+            return;
+        }
+        if let Some(host) = self.host.take() {
+            let mut dropped = vec![0u8; BUFFER_SIZE];
+            let mut left = UNREAD_LIMIT;
+            while left > 0
+                && let Ok((read, _)) =
+                    retry_on_intr!(rustix::net::recv(&host, &mut dropped, RecvFlags::empty()))
+                && read > 0
+            {
+                left = left.saturating_sub(read);
+            }
+        }
+    }
+
     /// Whether both sides are past their handshakes.
     fn established(&self, socket: &tcp::Socket) -> bool {
         self.connected
@@ -1250,7 +1303,8 @@ impl Drop for TcpFlow {
     /// are through, before the guest socket finishes its own close. A flow
     /// that still holds the descriptor when it goes ended some other way: the
     /// guest reset it or went silent, a deadline reclaimed it, the host side
-    /// failed, or the pump stopped under it. Closing the descriptor plainly
+    /// failed, or the pump stopped ahead of the end of what the guest sent
+    /// ([`release_host`](TcpFlow::release_host)). Closing the descriptor plainly
     /// would hand the host peer an end of stream, and a peer reading to the end
     /// would take a truncated stream for a complete one. A zero linger makes
     /// the close a reset instead.

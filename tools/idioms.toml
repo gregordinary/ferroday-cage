@@ -59,6 +59,14 @@ a TCP flow's deadlines are: a constant of the stack's own that no clock is \
 near the end of. `SESSION_IDLE` is added the same way, under a name the \
 pattern does not match."""
 
+[[idiom.site]]
+path = "crates/ferroday-cage/src/netstack/pump.rs"
+count = 1
+why = """\
+When a pump told to stop ends at the latest: `WIND_UP` (5 seconds), or the \
+shorter time a test gives, added to a reading of the monotonic clock, as a TCP \
+flow's deadlines are."""
+
 [[idiom]]
 name = "the kernel's retry-the-walk answer"
 pattern = 'Errno::AGAIN\) => continue'

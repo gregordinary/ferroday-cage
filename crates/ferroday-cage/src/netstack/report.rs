@@ -60,6 +60,9 @@ use super::server_name::Host;
 /// once for each request it makes. The flow or the question that waits on the
 /// answer is reported as any other once it is decided.
 ///
+/// A stack that is stopped before the host has taken what the guest sent on a
+/// TCP flow it opened reports [the flow it cuts](Self::FlowCut).
+///
 /// The stack's own grants are not reported: the connections a published port
 /// accepts, and a connection or datagram to the nameserver, whose questions are
 /// what its reports name. Nor is a flow the stack admits and cannot open on the
@@ -218,6 +221,22 @@ pub enum NetStackReport {
         /// The rule it suggests, which would admit the destination.
         rule: DestinationRule,
     },
+    /// The stack stopped while the host had yet to take what the guest sent on a
+    /// TCP flow, so the end of it is lost, and the host's connection was reset.
+    ///
+    /// A stack told to stop goes on for up to five seconds first, for hosts that
+    /// are slow to take what a command sent before it exited; see
+    /// [`NetStackHandle::stop`](super::NetStackHandle::stop).
+    #[non_exhaustive]
+    FlowCut {
+        /// The guest's end of the flow.
+        guest: SocketAddr,
+        /// The destination the guest addressed.
+        destination: SocketAddr,
+        /// The name the flow's destination goes by, where the stack read the
+        /// flow for the server it asks for and resolved one.
+        name: Option<String>,
+    },
 }
 
 impl NetStackReport {
@@ -339,6 +358,21 @@ impl NetStackReport {
         }
     }
 
+    /// A report that the stack stopped while the host had yet to take what the
+    /// guest sent on the TCP flow from `guest` to `destination`, which goes by
+    /// `name`.
+    pub(super) fn cut(
+        guest: IpEndpoint,
+        destination: IpEndpoint,
+        name: Option<&str>,
+    ) -> NetStackReport {
+        NetStackReport::FlowCut {
+            guest: guest.into(),
+            destination: destination.into(),
+            name: name.map(str::to_owned),
+        }
+    }
+
     /// Whether the report is of something the stack refused.
     ///
     /// A caller that shows refusals alone, so the command's user learns why a
@@ -350,7 +384,8 @@ impl NetStackReport {
             | NetStackReport::QuestionRelayed { .. }
             | NetStackReport::QuestionWithheld { .. }
             | NetStackReport::ServerAsked { .. }
-            | NetStackReport::DestinationAsked { .. } => false,
+            | NetStackReport::DestinationAsked { .. }
+            | NetStackReport::FlowCut { .. } => false,
             NetStackReport::FlowRefused { .. } | NetStackReport::QuestionRefused { .. } => true,
         }
     }
@@ -459,6 +494,16 @@ impl fmt::Display for NetStackReport {
                 f,
                 "asked about {destination}, which waits for an answer: the rule {rule} would \
                  admit it"
+            ),
+            NetStackReport::FlowCut {
+                guest,
+                destination,
+                name,
+            } => write!(
+                f,
+                "cut tcp from {guest} to {}: the stack stopped before the host took everything \
+                 that was sent",
+                Destination(destination, name)
             ),
         }
     }

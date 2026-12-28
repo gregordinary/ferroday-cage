@@ -1195,7 +1195,7 @@ mod tests {
         };
         let launch = prepared(&["--profile", profile, "--netstack"]);
         assert!(launch.beside.stack.is_some());
-        assert_eq!(launch.beside.shown, Some(netstack::Shown::Refusals));
+        assert_eq!(launch.beside.shown, netstack::Shown::Refusals);
         assert_eq!(
             launch.beside.publications,
             [("127.0.0.1:0".parse::<SocketAddr>().unwrap(), 80)]

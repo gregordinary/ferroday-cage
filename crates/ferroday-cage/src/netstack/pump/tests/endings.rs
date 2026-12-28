@@ -889,3 +889,146 @@ fn a_finished_host_closes_first_exchange_releases_its_flow_at_once() {
     assert!(engine.flows.is_empty(), "the finished flow is still held");
     assert_eq!(published.host_reads(&mut engine, 13), b"the last word");
 }
+
+/// Has the guest send `bytes` and then the end of its stream on the connection
+/// [`guest_connects`] opened to the gateway's `port`, as frames on the tap that
+/// the engine has yet to read. `ack` is what [`guest_connects`] returned.
+fn guest_leaves(guest: &OwnedFd, port: u16, ack: u32, bytes: &[u8]) {
+    let mut seq = GUEST_ISN + 1;
+    let send = |control, seq, payload: &[u8]| {
+        let frame = segment_v4(GUEST, GATEWAY, port, control, seq, Some(ack), payload);
+        rustix::io::write(guest, &frame).expect("the tap takes the frame");
+    };
+    for piece in bytes.chunks(1400) {
+        send(TcpControl::None, seq, piece);
+        seq += u32::try_from(piece.len()).expect("a segment's length");
+    }
+    send(TcpControl::Fin, seq, &[]);
+}
+
+/// Stops `engine` and runs it until it ends, which it is to do in order.
+fn stopped(engine: &mut Engine) {
+    let (stop, polled) = Stop::new().expect("an eventfd");
+    stop.send();
+    assert!(matches!(engine.run(&polled), PumpExit::Clean));
+    engine.flows.clear();
+}
+
+/// The bytes a slow host is sent: more than its socket and the stack's take
+/// between them, once [`tighten`] has shrunk them, and less than the stack
+/// buffers of a flow.
+const LEFT: usize = 60_000;
+
+/// Shrinks what the kernel holds on the way to `listener`, and so to the host
+/// each connection to it reaches.
+fn tighten(listener: &TcpListener) {
+    rustix::net::sockopt::set_socket_recv_buffer_size(listener, 1024)
+        .expect("the receive buffer shrinks");
+}
+
+/// What a command sent before it exited is on the tap, or in the stack, when
+/// the caller stops the stack. The guest was told it arrived, so it goes on.
+#[test]
+fn what_the_guest_sent_before_a_stop_reaches_the_host() {
+    use std::io::Read as _;
+
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("a listener binds");
+    let port = listener.local_addr().expect("an address").port();
+    let (tap, guest) = tap_pair();
+    let (mut engine, reports) = reporting_engine(tap, mapping(port), Vec::new());
+    let ack = guest_connects(&mut engine, &guest, port);
+    guest_leaves(&guest, port, ack, b"the last of it");
+    reported(&reports);
+    // Accepted ahead of the stop, and answered: the reply is what a close would
+    // turn into a reset, unread as it is.
+    let (mut host, _) = listener.accept().expect("the stack's connect arrives");
+    std::io::Write::write_all(&mut host, b"welcome").expect("the host writes");
+    stopped(&mut engine);
+
+    let mut received = Vec::new();
+    host.read_to_end(&mut received)
+        .expect("the stream ends in order");
+    assert_eq!(received, b"the last of it");
+    assert_eq!(reported(&reports), []);
+}
+
+/// A host that takes the bytes slowly is waited for.
+#[test]
+fn a_stop_waits_for_a_host_that_is_slow_to_read() {
+    use std::io::Read as _;
+
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("a listener binds");
+    tighten(&listener);
+    let port = listener.local_addr().expect("an address").port();
+    let (tap, guest) = tap_pair();
+    let mut engine = engine(tap, mapping(port), Vec::new());
+    let ack = guest_connects(&mut engine, &guest, port);
+    rustix::net::sockopt::set_socket_send_buffer_size(
+        engine.flows[0].host().expect("a host socket"),
+        1024,
+    )
+    .expect("the send buffer shrinks");
+    let (mut host, _) = listener.accept().expect("the stack's connect arrives");
+    let reader = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(400));
+        let mut received = Vec::new();
+        host.read_to_end(&mut received).map(|_| received)
+    });
+    guest_leaves(&guest, port, ack, &[b'x'; LEFT]);
+    stopped(&mut engine);
+    let received = reader.join().expect("the reader ends");
+    assert_eq!(received.expect("the stream ends in order").len(), LEFT);
+}
+
+/// A host that never takes them is waited for only so long. The loss is said,
+/// and the host reads a reset rather than an end.
+#[test]
+fn a_stop_cuts_a_flow_whose_host_takes_nothing() {
+    use std::io::Read as _;
+
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("a listener binds");
+    tighten(&listener);
+    let port = listener.local_addr().expect("an address").port();
+    let (tap, guest) = tap_pair();
+    let (mut engine, reports) = reporting_engine(tap, mapping(port), Vec::new());
+    engine.wind_up = Duration::from_millis(100);
+    let ack = guest_connects(&mut engine, &guest, port);
+    rustix::net::sockopt::set_socket_send_buffer_size(
+        engine.flows[0].host().expect("a host socket"),
+        1024,
+    )
+    .expect("the send buffer shrinks");
+    let (mut host, _) = listener.accept().expect("the stack's connect arrives");
+    guest_leaves(&guest, port, ack, &[b'x'; LEFT]);
+    reported(&reports);
+    stopped(&mut engine);
+    assert_eq!(
+        reported(&reports),
+        [NetStackReport::cut(
+            from_guest(GUEST_PORT),
+            to(GATEWAY, port),
+            None
+        )]
+    );
+    let error = host
+        .read_to_end(&mut Vec::new())
+        .expect_err("the stream was cut");
+    assert_eq!(error.kind(), std::io::ErrorKind::ConnectionReset);
+}
+
+/// A flow the guest still has open, with nothing on its way, holds a stop only
+/// for as long as something could follow.
+#[test]
+fn a_stop_does_not_wait_for_a_guest_that_goes_on() {
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("a listener binds");
+    let port = listener.local_addr().expect("an address").port();
+    let (tap, guest) = tap_pair();
+    let (mut engine, reports) = reporting_engine(tap, mapping(port), Vec::new());
+    guest_connects(&mut engine, &guest, port);
+    reported(&reports);
+    let began = std::time::Instant::now();
+    stopped(&mut engine);
+    let took = began.elapsed();
+    assert!(took < WIND_UP / 2, "the stop took {took:?}");
+    assert_eq!(reported(&reports), []);
+}

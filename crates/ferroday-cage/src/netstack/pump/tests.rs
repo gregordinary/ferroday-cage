@@ -273,13 +273,16 @@ fn recv_retrying(
 
 /// Polls the engine's descriptors once and records what each reported, as an
 /// iteration of the pump begins. A stop sent ahead of the poll makes it return
-/// at once, with what is ready by then, and ends the iteration there.
+/// at once, with what is ready by then.
 fn poll_once(engine: &mut Engine) {
     let (stop, polled) = Stop::new().expect("an eventfd");
     stop.send();
     assert!(
-        matches!(engine.run(&polled), PumpExit::Clean),
-        "the stop ends the iteration"
+        matches!(
+            engine.wait(Some(&polled), None),
+            Ok(Some(Woken { stop: true, .. }))
+        ),
+        "the stop wakes the poll"
     );
 }
 

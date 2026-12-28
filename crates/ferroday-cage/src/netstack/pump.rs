@@ -57,12 +57,18 @@
 //! deadlines. They differ only in the budget they count against,
 //! [`MAX_PUBLISHED_FLOWS`](tcp::MAX_PUBLISHED_FLOWS) rather than
 //! [`MAX_FLOWS`](tcp::MAX_FLOWS), so neither kind can crowd out the other.
+//!
+//! A stop does not end the loop at once. The stack answers the guest's
+//! connections itself, so a command can send, close and exit while what it sent
+//! is still here, or on the tap. The loop goes on until the host has taken that,
+//! for [`WIND_UP`] at most ([`Engine::wound_up`]), and reports each flow it had
+//! to cut short.
 
 use std::net::{IpAddr, SocketAddr};
 use std::os::fd::OwnedFd;
 use std::time::Duration;
 
-use rustix::event::{PollFd, PollFlags, Timespec};
+use rustix::event::{PollFd, PollFlags};
 use rustix::io::Errno;
 use rustix::net::SocketFlags;
 use smoltcp::iface::{Config, Interface, SocketHandle, SocketSet};
@@ -99,8 +105,36 @@ const SERVICE_ROUNDS: usize = 4;
 /// for the reason [`READ_BATCH`] bounds the tap.
 const ACCEPT_BATCH: usize = 32;
 
+/// The longest the pump goes on past a stop, for the host to take what the
+/// guest sent. What a host still has not taken is lost, and reported.
+///
+/// Each write of the pump's lands in the host socket's own buffer, which the
+/// kernel goes on sending from once the socket is closed, so only a host that
+/// lets that fill, or takes this long to accept, reaches the bound.
+const WIND_UP: Duration = Duration::from_secs(5);
+
+/// Written out as five seconds in `NetStackHandle::stop`'s documentation and in
+/// the guide's userspace-networking chapter.
+const _: () = assert!(WIND_UP.as_secs() == 5);
+
+/// How long nothing has to come from the guest past a stop before a flow it has
+/// not finished is taken for one it still has open.
+///
+/// Each flow of a command that has exited finishes on its own: the guest's
+/// kernel sends what it holds as the window opens, and then the end of the
+/// stream. That passes over one tap, so it follows at once, or where the tap's
+/// queue was full and dropped it, when the kernel sends it again, a fifth of a
+/// second later. A flow with nothing coming belongs to a command that still
+/// runs, and is not waited for.
+const QUIET: Duration = Duration::from_millis(250);
+
+/// Written out as a quarter of a second in `NetStackHandle::stop`'s
+/// documentation.
+const _: () = assert!(QUIET.as_millis() == 250);
+
 /// Runs the pump until `stop`, the descriptor a [`Stop`](crate::poll::Stop)
-/// wakes, becomes readable. The tap's lifetime is the attachment's:
+/// wakes, becomes readable, and then until the host has what the guest sent,
+/// [`WIND_UP`] at most. The tap's lifetime is the attachment's:
 /// it closes when this returns, as [`Tap`] closes, and so do the published ports' listeners.
 ///
 /// `upstream` is the resolver the stack's nameserver asks, `None` where the
@@ -145,6 +179,35 @@ enum SlotOwner {
     /// A socket of the nameserver's toward its upstream, by its exchange's
     /// index.
     Nameserver(usize),
+}
+
+/// What a wait of the pump's found, beside what the flows record themselves.
+#[derive(Clone, Copy)]
+struct Woken {
+    /// The stop was sent.
+    stop: bool,
+    /// The tap has a frame to read.
+    tap: bool,
+}
+
+/// What one turn of the pump did.
+#[derive(Clone, Copy)]
+struct Turned {
+    /// It took frames from the tap, which may hold more.
+    ingested: bool,
+    /// It took frames, or a flow moved.
+    moved: bool,
+}
+
+/// Where the pump is with ending, once it was told to stop.
+#[derive(Clone, Copy)]
+struct WindingUp {
+    /// When it ends, whatever the host has yet to take.
+    deadline: std::time::Instant,
+    /// When anything last moved.
+    moved_at: std::time::Instant,
+    /// When there is something to do though no descriptor wakes the pump.
+    wake_at: std::time::Instant,
 }
 
 /// The engine state: the device, the interface terminating the guest's
@@ -192,6 +255,8 @@ struct Engine {
     events: Vec<PollFlags>,
     /// The published ports whose listeners are readable, by index.
     accepting: Vec<usize>,
+    /// How long the pump goes on past a stop: [`WIND_UP`], but for a test.
+    wind_up: Duration,
 }
 
 impl Engine {
@@ -259,6 +324,7 @@ impl Engine {
             owners: Vec::new(),
             events: Vec::new(),
             accepting: Vec::new(),
+            wind_up: WIND_UP,
         })
     }
 
@@ -267,146 +333,253 @@ impl Engine {
         Instant::from_micros(i64::try_from(self.epoch.elapsed().as_micros()).unwrap_or(i64::MAX))
     }
 
+    /// Serves the attachment until `stop` is sent, and then until the host has
+    /// what the guest sent ([`wound_up`](Self::wound_up)).
     fn run(&mut self, stop: &OwnedFd) -> PumpExit {
+        let mut winding_up: Option<WindingUp> = None;
         loop {
-            // A listener whose backoff has run out is polled again, and stops
-            // counting toward the timeout: an elapsed backoff left in place
-            // would make every poll return at once.
-            self.published.resume(std::time::Instant::now());
-
-            // Assemble the poll set: the stop, the tap, and every
-            // flow whose host socket has an interest right now. A flow
-            // with nothing to wait for is left out entirely — its hangup
-            // or error is discovered when it next has one.
-            let timeout = self.poll_timeout();
-            let slots = self.poll_slots();
-            self.owners.clear();
-            self.owners.reserve(slots);
-            let mut fds: Vec<PollFd<'_>> = Vec::with_capacity(slots);
-            self.owners.push(SlotOwner::Stop);
-            fds.push(PollFd::new(stop, PollFlags::IN));
-            self.owners.push(SlotOwner::Tap);
-            fds.push(PollFd::new(self.device.tap(), PollFlags::IN));
-            if let Some(requests) = &self.requests {
-                self.owners.push(SlotOwner::Answers);
-                fds.push(PollFd::new(requests.woken(), PollFlags::IN));
+            let waited = match &winding_up {
+                None => self.wait(Some(stop), None),
+                Some(winding_up) => self.wait(None, Some(winding_up.wake_at)),
+            };
+            let turned = waited.and_then(|woken| match woken {
+                // The iteration starts again, and takes its timeout afresh from
+                // the deadlines.
+                None => Ok(None),
+                Some(woken) => Ok(Some((woken, self.turn(woken.tap)?))),
+            });
+            let (woken, turned) = match turned {
+                Ok(Some(turned)) => turned,
+                Ok(None) => continue,
+                Err(exit) => return exit,
+            };
+            let now = std::time::Instant::now();
+            if woken.stop {
+                winding_up = Some(WindingUp {
+                    deadline: now + self.wind_up,
+                    moved_at: now,
+                    wake_at: now,
+                });
             }
-            for (index, flow) in self.flows.iter().enumerate() {
-                let socket = self.sockets.get::<tcp_socket::Socket>(flow.handle);
-                let interest = flow.interest(socket);
-                // A flow whose host descriptor has been released (both
-                // half-closes complete) has nothing left to poll; the guest
-                // socket finishes its close on the interface's own timers.
-                if let Some(host) = flow.host()
-                    && !interest.is_empty()
-                {
-                    self.owners.push(SlotOwner::Tcp(index));
-                    fds.push(PollFd::new(host, interest));
-                }
-            }
-            // A UDP host socket is waited on only for replies, and only while
-            // its port socket has room for one: a reply that cannot be queued
-            // stays on the host socket, which would otherwise stay readable and
-            // return every poll at once.
-            for (index, host) in self.udp.reply_interest(&self.sockets) {
-                self.owners.push(SlotOwner::Udp(index));
-                fds.push(PollFd::new(host, PollFlags::IN));
-            }
-            if let Some(nameserver) = &self.nameserver {
-                for (index, host, interest) in nameserver.interest() {
-                    self.owners.push(SlotOwner::Nameserver(index));
-                    fds.push(PollFd::new(host, interest));
-                }
-            }
-            // A listener sitting out its backoff is left out, which is what
-            // keeps a connection it cannot accept from waking the loop.
-            for (index, listener) in self.published.interest() {
-                self.owners.push(SlotOwner::Listener(index));
-                fds.push(PollFd::new(listener, PollFlags::IN));
-            }
-            debug_assert!(
-                fds.len() <= slots,
-                "the poll set holds a kind of slot `poll_slots` does not count",
-            );
-
-            match rustix::event::poll(&mut fds, timeout.as_ref()) {
-                Ok(_) => {}
-                // Not retried in place: the iteration starts again, and takes
-                // its timeout afresh from the deadlines.
-                Err(Errno::INTR) => continue,
-                Err(errno) => {
-                    return PumpExit::Failed {
-                        op: "waiting for the descriptors",
-                        source: Some(errno.into()),
-                    };
-                }
-            }
-
-            // Copy the results out before touching any flow: the poll
-            // entries borrow the descriptors they watch.
-            self.events.clear();
-            self.events.extend(fds.iter().map(|fd| fd.revents()));
-            drop(fds);
-            let mut stop_requested = false;
-            let mut tap_readable = false;
-            self.accepting.clear();
-            for flow in &mut self.flows {
-                flow.events = PollFlags::empty();
-            }
-            self.udp.presume_ready();
-            for (owner, &revents) in self.owners.iter().zip(&self.events) {
-                match owner {
-                    SlotOwner::Stop => stop_requested = !revents.is_empty(),
-                    SlotOwner::Tap => tap_readable = !revents.is_empty(),
-                    SlotOwner::Answers if !revents.is_empty() => {
-                        // Before the answers are taken; see `Woken::clear`.
-                        if let Some(requests) = &self.requests {
-                            requests.woken().clear();
-                        }
-                    }
-                    SlotOwner::Answers => {}
-                    SlotOwner::Tcp(index) => self.flows[*index].events = revents,
-                    SlotOwner::Udp(index) => self.udp.note_polled(*index, !revents.is_empty()),
-                    SlotOwner::Nameserver(index) => {
-                        if let Some(nameserver) = &mut self.nameserver {
-                            nameserver.note_polled(*index, !revents.is_empty());
-                        }
-                    }
-                    SlotOwner::Listener(index) if !revents.is_empty() => {
-                        self.accepting.push(*index);
-                    }
-                    SlotOwner::Listener(_) => {}
-                }
-            }
-            if stop_requested {
+            if let Some(winding_up) = &mut winding_up
+                && self.wound_up(winding_up, turned, now)
+            {
+                self.release_flows();
                 return PumpExit::Clean;
             }
-
-            // Ahead of the frames that have come since, which the answers decide.
-            self.settle_requests(std::time::Instant::now());
-            if tap_readable && let Err(exit) = self.ingest_tap() {
-                return exit;
-            }
-            // Accepting takes the whole engine, so the list is lent out for
-            // the walk and put back with its allocation.
-            let accepting = std::mem::take(&mut self.accepting);
-            for &index in &accepting {
-                self.accept(index);
-            }
-            self.accepting = accepting;
-
-            // Let the interface process what arrived, then alternate
-            // servicing and interface polls until nothing moves.
-            self.poll_interface();
-            for _ in 0..SERVICE_ROUNDS {
-                if !self.service() {
-                    break;
-                }
-                self.poll_interface();
-            }
-
-            self.reap(std::time::Instant::now());
         }
+    }
+
+    /// Whether the pump, told to stop, has nothing left to do for the guest as
+    /// of `now`, after a turn that did `turned`: the tap holds no frame, and the
+    /// host has all that each flow brought for it. Where it has, says in
+    /// `winding_up` when to look again.
+    ///
+    /// The guest may have more to send on a flow it has not finished, so one
+    /// leaves the pump waiting until nothing has moved for [`QUIET`].
+    fn wound_up(
+        &self,
+        winding_up: &mut WindingUp,
+        turned: Turned,
+        now: std::time::Instant,
+    ) -> bool {
+        if turned.moved {
+            winding_up.moved_at = now;
+        }
+        if now >= winding_up.deadline {
+            return true;
+        }
+        let socket = |flow: &TcpFlow| self.sockets.get::<tcp_socket::Socket>(flow.handle);
+        let next = if turned.ingested {
+            now
+        } else if self.flows.iter().any(|flow| flow.owes_host(socket(flow))) {
+            winding_up.deadline
+        } else if self.flows.iter().any(|flow| flow.is_open(socket(flow))) {
+            winding_up.moved_at + QUIET
+        } else {
+            return true;
+        };
+        winding_up.wake_at = next.min(winding_up.deadline);
+        !turned.ingested && now >= next
+    }
+
+    /// Lets go of every flow as the pump ends: one the host has all of ends in
+    /// order, any other is reset, and one the host has not taken all of is
+    /// reported.
+    fn release_flows(&mut self) {
+        for mut flow in std::mem::take(&mut self.flows) {
+            let socket = self.sockets.get::<tcp_socket::Socket>(flow.handle);
+            if flow.owes_host(socket) && !flow.published {
+                let name = flow.name.as_deref();
+                self.reports
+                    .offer(|| NetStackReport::cut(flow.guest, flow.destination, name));
+            }
+            flow.release_host();
+        }
+    }
+
+    /// Waits until something the engine serves is ready, or has fallen due, and
+    /// records what each descriptor reported where it belongs. `stop` is watched
+    /// where it is given, and the wait ends at `until` where that is.
+    ///
+    /// Answers `None` where a signal ended the wait, with nothing recorded.
+    fn wait(
+        &mut self,
+        stop: Option<&OwnedFd>,
+        until: Option<std::time::Instant>,
+    ) -> Result<Option<Woken>, PumpExit> {
+        // A listener whose backoff has run out is polled again, and stops
+        // counting toward the timeout: an elapsed backoff left in place
+        // would make every poll return at once.
+        self.published.resume(std::time::Instant::now());
+
+        // Assemble the poll set: the stop, the tap, and every
+        // flow whose host socket has an interest right now. A flow
+        // with nothing to wait for is left out entirely — its hangup
+        // or error is discovered when it next has one.
+        let mut timeout = self.poll_timeout();
+        if let Some(until) = until {
+            let left = until.saturating_duration_since(std::time::Instant::now());
+            timeout = Some(timeout.map_or(left, |timeout| timeout.min(left)));
+        }
+        let timeout = timeout.map(crate::poll::timeout);
+        let slots = self.poll_slots();
+        self.owners.clear();
+        self.owners.reserve(slots);
+        let mut fds: Vec<PollFd<'_>> = Vec::with_capacity(slots);
+        if let Some(stop) = stop {
+            self.owners.push(SlotOwner::Stop);
+            fds.push(PollFd::new(stop, PollFlags::IN));
+        }
+        self.owners.push(SlotOwner::Tap);
+        fds.push(PollFd::new(self.device.tap(), PollFlags::IN));
+        if let Some(requests) = &self.requests {
+            self.owners.push(SlotOwner::Answers);
+            fds.push(PollFd::new(requests.woken(), PollFlags::IN));
+        }
+        for (index, flow) in self.flows.iter().enumerate() {
+            let socket = self.sockets.get::<tcp_socket::Socket>(flow.handle);
+            let interest = flow.interest(socket);
+            // A flow whose host descriptor has been released (both
+            // half-closes complete) has nothing left to poll; the guest
+            // socket finishes its close on the interface's own timers.
+            if let Some(host) = flow.host()
+                && !interest.is_empty()
+            {
+                self.owners.push(SlotOwner::Tcp(index));
+                fds.push(PollFd::new(host, interest));
+            }
+        }
+        // A UDP host socket is waited on only for replies, and only while
+        // its port socket has room for one: a reply that cannot be queued
+        // stays on the host socket, which would otherwise stay readable and
+        // return every poll at once.
+        for (index, host) in self.udp.reply_interest(&self.sockets) {
+            self.owners.push(SlotOwner::Udp(index));
+            fds.push(PollFd::new(host, PollFlags::IN));
+        }
+        if let Some(nameserver) = &self.nameserver {
+            for (index, host, interest) in nameserver.interest() {
+                self.owners.push(SlotOwner::Nameserver(index));
+                fds.push(PollFd::new(host, interest));
+            }
+        }
+        // A listener sitting out its backoff is left out, which is what
+        // keeps a connection it cannot accept from waking the loop. A pump that
+        // was told to stop, which no longer watches for it, takes no more.
+        for (index, listener) in self.published.interest().filter(|_| stop.is_some()) {
+            self.owners.push(SlotOwner::Listener(index));
+            fds.push(PollFd::new(listener, PollFlags::IN));
+        }
+        debug_assert!(
+            fds.len() <= slots,
+            "the poll set holds a kind of slot `poll_slots` does not count",
+        );
+
+        match rustix::event::poll(&mut fds, timeout.as_ref()) {
+            Ok(_) => {}
+            // Not retried in place, since the deadlines have moved.
+            Err(Errno::INTR) => return Ok(None),
+            Err(errno) => {
+                return Err(PumpExit::Failed {
+                    op: "waiting for the descriptors",
+                    source: Some(errno.into()),
+                });
+            }
+        }
+
+        // Copy the results out before touching any flow: the poll
+        // entries borrow the descriptors they watch.
+        self.events.clear();
+        self.events.extend(fds.iter().map(|fd| fd.revents()));
+        drop(fds);
+        let mut woken = Woken {
+            stop: false,
+            tap: false,
+        };
+        self.accepting.clear();
+        for flow in &mut self.flows {
+            flow.events = PollFlags::empty();
+        }
+        self.udp.presume_ready();
+        for (owner, &revents) in self.owners.iter().zip(&self.events) {
+            match owner {
+                SlotOwner::Stop => woken.stop = !revents.is_empty(),
+                SlotOwner::Tap => woken.tap = !revents.is_empty(),
+                SlotOwner::Answers if !revents.is_empty() => {
+                    // Before the answers are taken; see `Woken::clear`.
+                    if let Some(requests) = &self.requests {
+                        requests.woken().clear();
+                    }
+                }
+                SlotOwner::Answers => {}
+                SlotOwner::Tcp(index) => self.flows[*index].events = revents,
+                SlotOwner::Udp(index) => self.udp.note_polled(*index, !revents.is_empty()),
+                SlotOwner::Nameserver(index) => {
+                    if let Some(nameserver) = &mut self.nameserver {
+                        nameserver.note_polled(*index, !revents.is_empty());
+                    }
+                }
+                SlotOwner::Listener(index) if !revents.is_empty() => {
+                    self.accepting.push(*index);
+                }
+                SlotOwner::Listener(_) => {}
+            }
+        }
+        Ok(Some(woken))
+    }
+
+    /// Acts on what the last wait found, `tap_readable` where the tap has a
+    /// frame, and on what has fallen due since. Answers what it did.
+    fn turn(&mut self, tap_readable: bool) -> Result<Turned, PumpExit> {
+        // Ahead of the frames that have come since, which the answers decide.
+        self.settle_requests(std::time::Instant::now());
+        let mut ingested = false;
+        if tap_readable {
+            ingested = self.ingest_tap()?;
+        }
+        // Accepting takes the whole engine, so the list is lent out for
+        // the walk and put back with its allocation.
+        let accepting = std::mem::take(&mut self.accepting);
+        for &index in &accepting {
+            self.accept(index);
+        }
+        self.accepting = accepting;
+
+        // Let the interface process what arrived, then alternate
+        // servicing and interface polls until nothing moves.
+        self.poll_interface();
+        let mut moved = ingested;
+        for _ in 0..SERVICE_ROUNDS {
+            if !self.service() {
+                break;
+            }
+            moved = true;
+            self.poll_interface();
+        }
+
+        self.reap(std::time::Instant::now());
+        Ok(Turned { ingested, moved })
     }
 
     /// Has the interface process the frames queued for it and send what is
@@ -478,7 +651,7 @@ impl Engine {
     /// checks wake the loop through that term; the UDP flows are a separate
     /// table the interface does not know about, so their idle expiry is folded
     /// in explicitly here rather than reaped only on the next unrelated wakeup.
-    fn poll_timeout(&mut self) -> Option<Timespec> {
+    fn poll_timeout(&mut self) -> Option<Duration> {
         let now = self.now();
         let mut limit: Option<Duration> = self
             .iface
@@ -527,14 +700,14 @@ impl Engine {
         {
             tighten(remaining);
         }
-        limit.map(crate::poll::timeout)
+        limit
     }
 
     /// Reads a batch of frames off the tap, classifying each ahead of the
     /// interface. A tap that fails to read — the device was deleted out
     /// from under the attachment — ends the pump; the sandbox itself is
-    /// not affected.
-    fn ingest_tap(&mut self) -> Result<(), PumpExit> {
+    /// not affected. Returns whether it read any.
+    fn ingest_tap(&mut self) -> Result<bool, PumpExit> {
         // Ingesting a frame takes the whole engine, so the buffer is lent out for
         // the batch and put back with its allocation.
         let mut buffer = std::mem::take(&mut self.read_buf);
@@ -544,7 +717,9 @@ impl Engine {
     }
 
     /// Reads a batch of frames off the tap through `buffer`, which holds one.
-    fn ingest_batch(&mut self, buffer: &mut [u8]) -> Result<(), PumpExit> {
+    /// Returns whether it read any.
+    fn ingest_batch(&mut self, buffer: &mut [u8]) -> Result<bool, PumpExit> {
+        let mut any = false;
         for _ in 0..READ_BATCH {
             match retry_on_intr!(self.device.read_frame(buffer)) {
                 Ok(0) => {
@@ -553,7 +728,10 @@ impl Engine {
                         source: None,
                     });
                 }
-                Ok(read) => self.ingest(&buffer[..read]),
+                Ok(read) => {
+                    any = true;
+                    self.ingest(&buffer[..read]);
+                }
                 Err(Errno::AGAIN) => break,
                 Err(errno) => {
                     return Err(PumpExit::Failed {
@@ -563,7 +741,7 @@ impl Engine {
                 }
             }
         }
-        Ok(())
+        Ok(any)
     }
 
     /// Acts on one classified frame before the interface sees it, and answers

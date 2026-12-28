@@ -297,6 +297,12 @@ consumer upgrading can skip it.
 - The network stack carries a burst of UDP datagrams to one port, and of DNS
   queries, whole. It read up to 32 from the sandbox at a time and kept the first
   eight for each port, so the rest of a burst was lost.
+- What a command sends just before it exits reaches the other side. The network
+  stack told the command its bytes had arrived, and dropped what the host had yet
+  to take as the stack stopped, and `--forward-loopback` did the same as the run
+  ended. Both now go on until it is taken, for up to five seconds. A connection
+  cut short after that is reported, as `NetStackReport::FlowCut` and as the
+  `network` event `flow-cut`, or on a line of the forward's.
 
 ### Internal
 

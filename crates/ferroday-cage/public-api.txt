@@ -2551,6 +2551,10 @@ pub ferroday_cage::NetStackReport::FlowAdmitted::destination: core::net::socket_
 pub ferroday_cage::NetStackReport::FlowAdmitted::guest: core::net::socket_addr::SocketAddr
 pub ferroday_cage::NetStackReport::FlowAdmitted::name: core::option::Option<alloc::string::String>
 pub ferroday_cage::NetStackReport::FlowAdmitted::transport: ferroday_cage::Transport
+#[non_exhaustive] pub ferroday_cage::NetStackReport::FlowCut
+pub ferroday_cage::NetStackReport::FlowCut::destination: core::net::socket_addr::SocketAddr
+pub ferroday_cage::NetStackReport::FlowCut::guest: core::net::socket_addr::SocketAddr
+pub ferroday_cage::NetStackReport::FlowCut::name: core::option::Option<alloc::string::String>
 #[non_exhaustive] pub ferroday_cage::NetStackReport::FlowRefused
 pub ferroday_cage::NetStackReport::FlowRefused::destination: core::net::socket_addr::SocketAddr
 pub ferroday_cage::NetStackReport::FlowRefused::guest: core::net::socket_addr::SocketAddr
