@@ -280,7 +280,9 @@ fn a_late_answer_counts_for_the_next_attempt() {
         "{connect} && exit 8; touch /mnt/refused; \
          while ! [ -e /mnt/again ]; do sleep 0.05; done; {connect}"
     );
-    let timeout = ["--netstack-ask-timeout", "1"];
+    // Up before the kernel repeats a SYN, after a second. One that came as the
+    // first was refused would be asked about as an attempt of its own.
+    let timeout = ["--netstack-ask-timeout", "0.5"];
     let Some(asker) = Asker::start("fcage-ask-late", &timeout, &script) else {
         return;
     };
