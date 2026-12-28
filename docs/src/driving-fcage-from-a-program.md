@@ -74,6 +74,22 @@ This is a launch whose seccomp filter refuses a system call:
 {"event":"exited","code":1,"core-dumped":false,"timed-out":false,"shell-code":1,"usage":{"user-time-us":0,"system-time-us":1623,"peak-rss-bytes":6840320}}
 ```
 
+### Reading the stream
+
+Read the stream for as long as `fcage` runs. If you stop, and the pipe fills up,
+`fcage` waits for you before it writes the next event. Whatever comes after that
+event waits too, such as starting the command, or the exit of `fcage`.
+`--timeout` doesn't end the wait, because it only limits the command.
+
+The reports that can come at any time during a run go through a queue, so the
+sandbox's traffic doesn't wait for you. These are the `network`, `asked` and
+`answered` events, and a `warning` about a forward or a session's connection. If
+the queue is full, they're [dropped and counted](#kinds). The `seccomp` events
+come from a queue too, so the command never waits for you to read one.
+
+When the command has ended, `fcage` writes what's left in the queues, and then
+the last events. It waits for you to read all of that.
+
 ### Byte strings
 
 On Linux, a path, an argument, an environment value and a command's output are
@@ -114,9 +130,10 @@ own PID namespace, this is the sandbox's init. Otherwise it's the command.
 the host's address and port that lead to it. The stream has one event for every
 published port. Standard error only has a line for a port that the kernel chose.
 
-**`dropped`.** `fcage` never waits for you to read a report. If a queue is full,
-a new report is dropped and counted, and `count` says how many. The `source`
-says which queue it was:
+**`dropped`.** `fcage` hands some events to a queue instead of waiting for you
+to read them, as [Reading the stream](#reading-the-stream) explains. If a queue
+is full, a new report is dropped and counted, and `count` says how many. The
+`source` says which queue it was:
 
 - `network`: the network stack's queue
 - `seccomp`: the seccomp filter's queue
