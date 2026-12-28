@@ -45,7 +45,7 @@ const MAX_MTU: u16 = 65_521;
 ///
 /// [[publish]]
 /// host = "127.0.0.1:8080"
-/// guest-port = 80
+/// guest-port = 8000
 /// ```
 #[derive(Debug, Clone)]
 #[cfg_attr(

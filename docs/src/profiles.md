@@ -389,7 +389,7 @@ seccomp and capability settings:
 ```toml
 [hardening]
 drop-caps = true                    # drop every capability...
-# keep-caps = ["net-bind-service"]  # ...or keep only these, dropping the rest
+# keep-caps = ["sys-chroot"]        # ...or keep only these, dropping the rest
 
 landlock-scope = ["signal"]         # no signals to processes outside the sandbox
 resolve-unix = true                 # no connections to unix sockets ungranted
@@ -420,7 +420,7 @@ restrictions can't be dropped without you noticing.
 ### Capabilities
 
 Use either `drop-caps` or `keep-caps`, not both. Names are in kebab-case, such
-as `net-bind-service`. An empty `keep-caps` is rejected. To drop everything, use
+as `sys-chroot`. An empty `keep-caps` is rejected. To drop everything, use
 `drop-caps = true`.
 
 ### Landlock

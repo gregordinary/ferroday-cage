@@ -2914,8 +2914,7 @@ pub(super) const FLAGS: &[Flag] = &[
         placeholder: "LIST",
         help: &[
             "Drop every capability except LIST (comma-separated,",
-            "e.g. net-bind-service,sys-chroot); --drop-caps drops",
-            "every one",
+            "e.g. sys-chroot,setuid); --drop-caps drops every one",
         ],
         take: Take::One(|options, flag, value| {
             options.caps = Some(CapsChoice::Keep(parse_caps(&into_string(flag, value)?)?));

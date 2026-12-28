@@ -361,12 +361,12 @@ host, and forwards each connection to a TCP port in the sandbox:
 # fn main() -> Result<(), Box<dyn std::error::Error>> {
 # let cage = Cage::builder().rootfs("/srv/rootfs").command("/usr/bin/server").build()?;
 let stack = NetStack::builder()
-    .publish("127.0.0.1:8080".parse()?, 80)
+    .publish("127.0.0.1:8080".parse()?, 8000)
     .build()?;
 let pending = cage.spawn_pending()?;
 let handle = stack.attach(&pending)?;
 let mut running = pending.proceed()?;
-// http://127.0.0.1:8080/ on the host reaches port 80 in the sandbox.
+// http://127.0.0.1:8080/ on the host reaches port 8000 in the sandbox.
 let status = running.wait()?;
 handle.stop()?;
 # let _ = status;
@@ -381,7 +381,9 @@ reach the host over the network. The stack doesn't check anything else.
 In the sandbox, these connections come from the gateway's address and go to the
 sandbox's own. That's `10.0.2.15` by default, or `fd00::15` if the host address
 is an IPv6 one. A server that only listens on `127.0.0.1` in the sandbox doesn't
-get them, so have it listen on `0.0.0.0` or `::`.
+get them, so have it listen on `0.0.0.0` or `::`. It also has to use port 1024 or
+above, because the command [can't listen on a lower
+one](how-the-sandbox-is-built.md#what-the-command-gives-up).
 
 If nothing is listening on the port, the connection is reset. After 128 open
 connections, the next one is reset too. This limit is separate from the one for

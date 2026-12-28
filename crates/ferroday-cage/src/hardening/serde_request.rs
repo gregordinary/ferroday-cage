@@ -14,7 +14,7 @@
 //!
 //! ```toml
 //! [hardening]
-//! drop-caps = true                 # or: keep-caps = ["net-bind-service"]
+//! drop-caps = true                 # or: keep-caps = ["sys-chroot"]
 //! landlock-scope = ["signal"]      # or: ["signal", "abstract-unix-socket"]
 //! seccomp-reports = true           # report each call the policy refuses
 //! seccomp = "curated"              # or a [hardening.seccomp] deny/allow table

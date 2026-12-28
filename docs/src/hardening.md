@@ -517,13 +517,17 @@ the sandbox. [`drop_all_capabilities`] removes all of them, and
 let status = Cage::builder()
     .rootfs("/srv/rootfs/alpine")
     .command("/usr/sbin/service")
-    .keep_capabilities([Capability::NetBindService])
+    .keep_capabilities([Capability::SysChroot])
     .build()?
     .run()?;
 # let _ = status;
 # Ok(())
 # }
 ```
+
+Some capabilities have no effect in a sandbox. Keeping `net-bind-service`, for
+example, doesn't let the command listen on a port below 1024. [What the command
+gives up](how-the-sandbox-is-built.md#what-the-command-gives-up) explains why.
 
 The command can't get a dropped capability back by running another program. All
 the capabilities that the running kernel has are dropped, even ones that are
@@ -1053,7 +1057,7 @@ With the `serde` feature, you can put all of these settings in a
 
 ```toml
 [hardening]
-keep-caps = ["net-bind-service"]
+keep-caps = ["sys-chroot"]
 seccomp = "curated"
 
 [[hardening.landlock-fs]]
