@@ -333,7 +333,7 @@ standard output:
 
 | Listing | Its document |
 | --- | --- |
-| `--host-report` | What the host can do for a sandbox. It has the same keys as the TOML version. See [How a blocked host surfaces](host-requirements.md#how-a-blocked-host-surfaces). |
+| `--host-report` | What the host can do for a sandbox. It has the same keys as the TOML version. See [Checking a host](host-requirements.md#checking-a-host). |
 | `--print-resolved` | The final inputs of a launch, without starting it. It has the same keys as the TOML version. See [Recording what a build ran under](embedding.md#recording-what-a-build-ran-under). |
 | `--print-profile` | `{"profile": {...}, "origins": {...}}`: the profile that the `--profile` files make together, and the file that each setting came from, in the same shape. See [Seeing the result](profiles.md#seeing-the-result). |
 | `--changes` | `{"changes": [...]}`, with an entry for each change that a run wrote through an overlay |

@@ -1,10 +1,10 @@
 # Profiles
 
-With the library's `serde` feature, the sandbox specification — the builder
-itself — serializes and deserializes. A profile is a sandbox described in a
-file: a versionable, reviewable artifact that any consumer can load, in any
-serde format. The `fcage` binary loads TOML and JSON profiles with
-`--profile`; a program does the same in three lines:
+A profile is a file that describes a sandbox. You can keep it in version
+control, review it, and load it from `fcage` or from your own program.
+
+`fcage --profile` loads TOML and JSON profiles. In a program, turn on the
+library's `serde` feature and load one like this:
 
 ```rust,no_run
 # fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -15,19 +15,14 @@ let status = builder.build()?.run()?;
 # }
 ```
 
-The library itself carries no TOML dependency; it implements the serde
-traits and leaves the format to the consumer.
+The library doesn't depend on a TOML crate. It implements the serde traits for
+the sandbox builder, so you can use any format that serde supports.
 
 ## The format
 
-Keys are kebab-case, and each sets what a builder method sets. Most share the
-method's name. `workdir` is set by `current_dir`, and `[[mount]]` entries by
-`bind`, `bind_ro`, `raw_mount`, `symlink`, `hide`, `read_only` and
-`overlay_at`. In `[hardening]`, `drop-caps` and `keep-caps` are set by
-`drop_all_capabilities` and `keep_capabilities`.
-Unknown keys are rejected — a typo in a profile is an error, not a silently
-ignored setting. Every key is optional; an omitted key keeps the library
-default.
+Every key is optional, and a missing one keeps the library's default. A key that
+the library doesn't know is an error, so a typo can't silently turn a setting
+off.
 
 ```toml
 rootfs = "/srv/rootfs/alpine"
@@ -103,9 +98,25 @@ fstype = "sysfs"
 flags = 14                  # raw MS_* bits: MS_NOSUID | MS_NODEV | MS_NOEXEC
 ```
 
-An `[overlay]` table roots the sandbox on an overlay instead of a plain
-`rootfs`; the two are alternatives, and a profile naming both is refused at
-build time rather than silently taking one:
+Keys use kebab-case, and each one corresponds to a builder method. Most have the
+same name as the method. These don't:
+
+| Key | Builder method |
+| --- | --- |
+| `workdir` | `current_dir` |
+| `[[mount]]` | `bind`, `bind_ro`, `raw_mount`, `symlink`, `hide`, `hide_matching`, `read_only`, `overlay_at` and `mount` |
+| `[cgroup]` | `cgroup_parent`, `cgroup_limit` and `cgroup_required` |
+| `drop-caps`, in `[hardening]` | `drop_all_capabilities` |
+| `keep-caps`, in `[hardening]` | `keep_capabilities` |
+| `resolve-unix`, in `[hardening]` | `landlock_resolve_unix` |
+
+### The root filesystem
+
+A profile can set the root filesystem in one of four ways: `rootfs`,
+`[overlay]`, `empty-rootfs` or `host-rootfs`. If it sets more than one, the
+build fails.
+
+An `[overlay]` table puts a writable layer over one or more read-only ones:
 
 ```toml
 command = "/usr/bin/make"
@@ -116,18 +127,17 @@ upper = "/srv/scratch/run-1"           # required; created if absent
 work = "/srv/scratch/run-1-work"       # optional; defaults beside the upper
 ```
 
-The first `lower` is the base the overlay mounts over and the rest stack on it,
-base first — the reverse of the kernel's own option order, so the array reads
-the way the layers were built. `upper` is where the sandbox's writes land, and
-discarding it reverts them. The upper and the work directory lie outside every
-lower, and no lower lies inside another. `build` refuses an overlap before it
-creates anything on the host. Note that a `RestrictedProfile` refuses an overlay
-root outright, as [Untrusted profiles](#untrusted-profiles) describes.
+The layers in `lower` are in the order you'd build them, with the base first.
+That's the opposite of the kernel's own option. Everything the sandbox writes
+goes to `upper`, so deleting that directory undoes the changes.
 
-`empty-rootfs = true` roots the sandbox on an [empty
-root](how-the-sandbox-is-built.md#an-empty-root) instead, which the `[[mount]]`
-entries compose. It is the third alternative, refused beside either of the
-others:
+The upper and work directories have to be outside every lower layer, and no
+lower layer can be inside another. `build` checks this before it creates
+anything.
+
+`empty-rootfs = true` starts from an [empty
+root](how-the-sandbox-is-built.md#an-empty-root), and the `[[mount]]` entries
+add everything:
 
 ```toml
 empty-rootfs = true
@@ -145,9 +155,9 @@ target = "usr/bin"   # what the link points at, as `ln -s` writes it
 path = "/bin"        # the link itself, inside the sandbox
 ```
 
-`host-rootfs = true` roots the sandbox on the [host's own
-root](how-the-sandbox-is-built.md#the-hosts-own-root), read-only, and is the
-fourth alternative. `reveal` takes back paths it hides by default:
+`host-rootfs = true` uses the [host's own
+root](how-the-sandbox-is-built.md#the-hosts-own-root), read-only. Some paths are
+hidden by default, and `reveal` brings them back:
 
 ```toml
 host-rootfs = true
@@ -165,82 +175,85 @@ kind = "read-only"
 target = "/home/user/project/.git"
 ```
 
-`[env]` is a table of environment variables, added on top of the
-deterministic base (`PATH`, and `HOME` for a command running as root inside) —
-or the whole environment, where `base-env = false`.
+### The environment and the managed mounts
 
-`managed-mounts = false` and `base-env = false` are opt-outs rather than
-toggles: each reduces the library's contribution to nothing, including
-anything it may contribute in a later release. Setting `managed-mounts =
-false` alongside an explicit `mount-dev = true` is a contradiction and is
-refused at build time.
+`[env]` adds variables to the default environment. The default has `PATH`, and
+also `HOME` if the command runs as root in the sandbox. With `base-env = false`,
+the command gets only what's in `[env]`.
 
-A profile that suppresses the managed `/proc` — with `managed-mounts = false`
-or `mount-proc = false` — normally has to mount a procfs of its own, as a
-`[[mount]]` entry. The nested user namespace the command enters establishes its
-identity map through one, by path, so a container that reads one and has none is
-refused at build time. See [The nested user
-namespace](how-the-sandbox-is-built.md#the-nested-user-namespace) and [Identity
-maps](identity-maps.md), which sets out the one configuration that reads none.
+`managed-mounts = false` turns off all the mounts that the library adds,
+including any that a later version might add. If you also turn one of them on,
+such as with `mount-dev = true`, the build fails because the two contradict each
+other.
 
-`[[mount]]` entries apply in the order they appear, after the managed mount
-profile. The `kind` selects which fields the entry carries:
+If you turn off the managed `/proc`, with either `managed-mounts = false` or
+`mount-proc = false`, you normally have to mount one yourself with a `[[mount]]`
+entry. The command runs in a [nested user
+namespace](how-the-sandbox-is-built.md#the-nested-user-namespace), and setting
+that up needs a procfs. If there isn't one, the build fails. [Identity
+maps](identity-maps.md) describes the one configuration that doesn't need it.
 
-- `kind = "bind"` presents a host path inside the sandbox: `source`, `target`,
-  and an optional `read-only` and `noexec`.
-- `kind = "raw"` is the escape hatch for mounts the typed specification does
-  not model: the target is validated and confined to the rootfs like every
-  mount target, and the `source`, `fstype`, `flags` — the kernel's raw `MS_*`
-  bits — and `data` string go to the kernel verbatim.
-- `kind = "symlink"` makes a symbolic link at `path`, pointing at `target`. The
-  link is not a mount, but it takes its place in the same order.
-- `kind = "hide"` leaves `target` empty: a directory holds nothing and a file
-  reads empty, and neither can be written. A `target` with nothing at it hides
-  nothing, except inside a directory bound into the sandbox that held an entry
-  there when the sandbox was built, where the launch fails instead.
-- `kind = "hide-matching"` hides each entry beneath `target` whose name matches
-  one of `names`, as `hide` hides a path. [Hiding files by
-  name](how-the-sandbox-is-built.md#hiding-files-by-name) sets out the patterns
-  and what they do not cover. A `RestrictedProfile` refuses it, since the build
-  reads the whole tree for it.
-- `kind = "read-only"` makes `target` read-only where it stands, mounts beneath
-  it included from Linux 5.12, and holds its name: the directories above it, up
-  to the nearest mount, cannot be renamed or removed. The `target` must exist.
-- `kind = "overlay"` mounts an overlay at `target`, with the keys an
-  `[overlay]` table takes beside it: `lower`, base first, `upper`, and an
-  optional `work`. The sandbox's writes beneath `target` land in the upper, and
-  the layers are held apart from every other overlay's as a root's are. A
-  `RestrictedProfile` refuses it, as it refuses an overlay root.
+### Mounts
 
-A path made read-only, one hidden in a writable tree, and any mount inside a
-writable bind also keep the command in the sandbox's mount namespace, where their
-names hold, unless `mount-filter = false`. A command under [the mount
-filter](how-the-sandbox-is-built.md#the-mount-filter) mounts nothing and builds no
-sandbox that needs a mount namespace.
+`[[mount]]` entries are applied in the order you write them, after the managed
+mounts. `kind` says what type of entry it is:
 
-Every kind shares one array so that their relative order is expressible. It
-matters whenever a mount covers a path an earlier one established: declaring a
-`raw` tmpfs on a directory and then the binds that populate it builds a
-directory whose contents the sandbox owns outright, and the reverse order
-leaves the binds hidden beneath the tmpfs.
+| `kind` | What it does | Its other keys |
+| --- | --- | --- |
+| `bind` | Shows a host path inside the sandbox | `source`, `target`, and optionally `read-only` and `noexec` |
+| `symlink` | Creates a symbolic link at `path` that points at `target` | `path`, `target` |
+| `hide` | Makes a directory or file look empty, and stops anything from writing to it | `target` |
+| `hide-matching` | Hides everything under `target` with a matching name | `target`, `names` |
+| `read-only` | Makes a path read-only where it is | `target` |
+| `overlay` | Mounts an overlay at `target` | `target`, `lower`, `upper`, and optionally `work` |
+| `raw` | Makes any other mount, by passing your values straight to the kernel | `target`, and optionally `source`, `fstype`, `flags` and `data` |
 
-`identity-map` and `[run-as]` select the sandbox's [identity
-map](identity-maps.md) and the identity the command runs as; explicit
-ranges are spelled as an `[identity-map.ranges]` table, shown in that
-chapter. Every identity form loads in every build, and `build` refuses one no
-delegate can establish: `subordinate` on a build without the `subid` feature
-needs a configured delegate that reports an allocation. The identity-map
-delegate itself is code, not configuration, and has no profile key. Under the
-single-identity map, `present-as` shows the caller to the command as another
-identity, `own` or `UID:GID`, as that chapter describes.
+Some kinds have details you might need:
+
+- **`hide`** does nothing if there's nothing at `target`. The exception is a
+  path inside a bound directory. If it existed when the sandbox was built and is
+  gone at launch, the launch fails.
+- **`hide-matching`** takes name patterns, which [Hiding files by
+  name](how-the-sandbox-is-built.md#hiding-files-by-name) describes along with
+  what they don't cover.
+- **`read-only`** needs `target` to exist. From Linux 5.12, it also covers the
+  mounts under it. The command can't rename or remove the directories above it,
+  up to the nearest mount.
+- **`overlay`** takes the same layers as an `[overlay]` table, and the same
+  rules apply to them.
+- **`raw`** takes the kernel's `MS_*` bits as `flags`. The library checks the
+  target and keeps it inside the root, as it does for every mount. It doesn't
+  check the other values.
+
+The order matters if one mount covers another. For example, you can mount a
+tmpfs on a directory with `raw` and then bind files into it. In the opposite
+order, the tmpfs would hide the binds.
+
+Some mounts depend on a name in a directory that the command can write to.
+That's true of a read-only path, a hidden path in a writable tree, and any mount
+inside a writable bind. To protect those, the sandbox gets [the mount
+filter](how-the-sandbox-is-built.md#the-mount-filter). The command then can't
+mount anything, or build a sandbox that needs its own mount namespace.
+`mount-filter = false` turns the filter off, unless `noexec-writable` needs it.
+
+### Identity
+
+`identity-map` chooses which user and group IDs exist in the sandbox, and
+`[run-as]` chooses the one the command runs as. To list the ranges yourself, use
+an `[identity-map.ranges]` table. With the single-identity map, `present-as`
+makes your user appear as another one, with `own` or `UID:GID`. [Identity
+maps](identity-maps.md) explains all of these.
+
+`subordinate` normally needs the library's `subid` feature. Without it, your
+program has to supply a delegate that reports an allocation, or the build fails.
+A delegate is code, so there's no key for it.
 
 ## Inspecting a loaded profile
 
-A consumer that loads configuration it did not write usually wants to look at
-it before running it — to log what a group binds, to refuse one that shares the
-host network, to show a user what a `RestrictedProfile` from an untrusted
-source actually asks for. Every setting has a `get_` accessor on the builder,
-so that is a read rather than a guess:
+If you didn't write a profile yourself, you might want to look at it before you
+run it. For example, your program can log what it binds, refuse one that shares
+the host's network, or show it to a user. Every setting has a method on the
+builder that starts with `get_`:
 
 ```rust,no_run
 # fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -269,14 +282,11 @@ for mount in builder.get_mounts() {
 # }
 ```
 
-The prefix is there because the setters own the bare names, the same
-arrangement `std::process::Command` uses for `get_program` and `get_args`.
+The `get_` prefix is there because the plain names belong to the methods that
+set the values. `std::process::Command` does the same with `get_program` and
+`get_args`.
 
-For a whole-configuration view rather than a field at a time, the builder
-serializes as well as deserializes, so it round-trips back to the format it
-came from. The rendering is the configuration, with the value of every
-environment variable in it, a credential's included. `Debug` names each variable
-and leaves its value out.
+To see the whole configuration, write the builder back out in any serde format:
 
 ```rust,no_run
 # fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -288,21 +298,21 @@ println!("{}", toml::to_string(&builder)?);
 # }
 ```
 
-One thing never appears there, because it is code rather than configuration:
-an `id_mapper` delegate, which is set on the builder in a consumer's own code,
-and which a profile naming the key is rejected for rather than silently
-ignored. `Debug` is derived on the builder too, which prints the delegate as
-well.
+The output includes the value of every environment variable, including any
+passwords or tokens. `Debug` output only has the variables' names.
 
-## Intent and effect
+An `id_mapper` delegate isn't included, because it's code. If a profile has that
+key, it's rejected. `Debug` does show the delegate.
 
-A profile records what its author asked for, not everything that will happen.
-A key left out stays out through a render-and-reload cycle, so `mount-dev`
-absent means "not stated" rather than "stated as `true`" — which is what lets
-`managed-mounts = false` coexist with an unstated `mount-dev` instead of
-contradicting it.
+## What a profile resolves to
 
-For what a configuration actually resolves to, build it and ask the cage:
+If a key such as `mount-dev` is missing, writing the profile out again leaves it
+missing. This is why you can set `managed-mounts = false` without a
+contradiction: a missing `mount-dev` isn't the same as `mount-dev = true`. A few
+keys, such as `network` and `stdin`, are always written, with their defaults if
+they were missing.
+
+To see what the sandbox will actually use, build it and call `resolved_inputs`:
 
 ```rust,no_run
 # fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -315,16 +325,15 @@ println!("{}", toml::to_string(&cage.resolved_inputs())?);
 # }
 ```
 
-The two answer different questions, and a consumer recording provenance wants
-the second — see [Recording what a build ran
-under](embedding.md#recording-what-a-build-ran-under).
+If you're recording how something was built, use this second form. [Recording
+what a build ran under](embedding.md#recording-what-a-build-ran-under) explains
+it.
 
 ## Resource limits in a profile
 
-An `[rlimit]` table sets the kernel's per-process limits on the command, keyed
-by resource name. One value sets the soft and hard limits alike; a
-`{ soft, hard }` table sets them apart. Either position takes an amount in the
-resource's own unit or `"unlimited"`.
+An `[rlimit]` table sets limits on each process that the command runs. A single
+value sets both the soft and the hard limit, and `{ soft, hard }` sets them
+separately. Use a number in the resource's own unit, or `"unlimited"`:
 
 ```toml
 [rlimit]
@@ -334,22 +343,13 @@ open-files = "unlimited"
 cpu-time = { soft = 10, hard = 11 }           # SIGXCPU at 10 s, SIGKILL at 11 s
 ```
 
-The resource names are the ones the [hardening
-chapter](hardening.md#resource-limits) lists, and the same ones `fcage
---rlimit` takes. A soft limit above its hard limit is rejected when the builder
-is built rather than when the profile is parsed, alongside every other
-configuration error.
+The [hardening chapter](hardening.md#resource-limits) lists the names, and
+`fcage --rlimit` takes the same ones. A soft limit above the hard one is an
+error when you build the sandbox, not when you load the profile.
 
-A limit is safe in an untrusted profile and `RestrictedProfile` permits it: it
-is set on the command process, and can only lower a hard limit or move a soft
-one within the hard limit the caller already had. Raising a hard limit takes
-`CAP_SYS_RESOURCE` in the initial user namespace, which a process inside the
-sandbox's does not hold, whoever launched it, so a profile that asks for it
-fails the launch.
-
-A `[cgroup]` table places each launch in a cgroup of its own and holds the whole
-process tree to its limits, as the [hardening
-chapter](hardening.md#limits-on-the-whole-tree) describes:
+A `[cgroup]` table gives each launch its own cgroup and limits all of its
+processes together, as [Limits on the whole
+tree](hardening.md#limits-on-the-whole-tree) describes:
 
 ```toml
 [cgroup]
@@ -359,27 +359,32 @@ pids-max = 64
 cpu-max = { quota = 50000, period = 100000 }  # half a processor
 ```
 
-`RestrictedProfile` refuses a `parent`. It names a host directory each launch
-creates a cgroup in, and whose controllers it enables for every cgroup beneath
-it. A trusted caller sets the parent after loading, with
-`CageBuilder::cgroup_parent`.
+If there's a limit but no `parent`, the build fails. With `required = false`,
+the command runs without the limits instead, and the resolved inputs say that
+they weren't applied. The hardening chapter shows how to add an `[rlimit]` table
+for that case.
 
-A limit with no parent is refused at build, unless the table sets `required =
-false`. The launch then runs without the limits where no parent is named, and
-the resolved inputs report them as not applied. The [hardening
-chapter](hardening.md#limits-on-the-whole-tree) shows the pairing with an
-`[rlimit]` table as the floor.
+### Limits in an untrusted profile
 
-`RestrictedProfile` refuses `required = false` too, since it waives the
-consumer's own limits as well as the profile's, and a `cpu-weight` above the
-kernel's default of 100. A weight is a share against the sandbox's siblings
-beneath the parent, so a higher one takes their processor time.
+[`RestrictedProfile`](#untrusted-profiles) accepts an `[rlimit]` table, because
+a profile can't use it to raise a hard limit. It can move a soft limit up to the
+hard one. Raising a hard limit takes `CAP_SYS_RESOURCE` in the host's own user
+namespace. No process in the sandbox has that, so the launch fails.
+
+It refuses three settings in a `[cgroup]` table:
+
+- **`parent`** is a directory on the host, and each launch creates a cgroup in
+  it and changes which controllers are on. Set it from your own code after
+  loading, with `CageBuilder::cgroup_parent`.
+- **`required = false`** would also turn off the limits that you set yourself,
+  if you don't set a `parent`.
+- **`cpu-weight` above 100** would take processor time from the other sandboxes
+  under the same parent. 100 is the kernel's default.
 
 ## Hardening in a profile
 
-With the `hardening` feature, a profile carries the sandbox's Landlock,
-seccomp, and capability posture in a `[hardening]` table, so the security
-configuration is versioned and reviewed alongside the rest of the sandbox.
+With the `hardening` feature, a `[hardening]` table has the sandbox's Landlock,
+seccomp and capability settings:
 
 ```toml
 [hardening]
@@ -409,40 +414,42 @@ access = "bc"                       # the b (bind) and c (connect) letters
 port = 8080
 ```
 
-`drop-caps` and `keep-caps` set the capability posture and are mutually
-exclusive. Capabilities are named in kebab-case (`net-bind-service`). An empty
-`keep-caps` is rejected, since `drop-caps = true` is how a profile drops every
-capability.
+If the library was built without that feature, it refuses the profile, so the
+restrictions can't be dropped without you noticing.
 
-An `[[hardening.landlock-fs]]` entry grants an `access` set beneath a `path`, in
-the `r`, `w`, and `x` letters, and `u` for connecting to the unix sockets there.
-An `[[hardening.landlock-net]]` entry grants an `access` set on a TCP `port`, in
-the `b` (bind) and `c` (connect) letters. Paths are sandbox paths, resolved
-after the pivot, and network rights require Landlock ABI 4.
+### Capabilities
 
-Each kind of grant restricts its own kind. A filesystem entry granting `r`, `w`
-or `x` denies every path not granted. A network entry denies every TCP bind and
-connect not granted. A filesystem entry alone leaves TCP as open as before, and
-a network entry alone leaves the filesystem open. A grant of `u` alone denies
-nothing else.
+Use either `drop-caps` or `keep-caps`, not both. Names are in kebab-case, such
+as `net-bind-service`. An empty `keep-caps` is rejected. To drop everything, use
+`drop-caps = true`.
 
-`landlock-scope` lists the scopes, `signal` and `abstract-unix-socket`, that
-confine those reaches to the sandbox's own processes. Scopes require Landlock
-ABI 6.
+### Landlock
 
-`resolve-unix = true` refuses the command a connection to a pathname unix socket
-it did not create, except beneath a path granted `u`, and needs Landlock ABI 9.
-The [hardening chapter](hardening.md#landlock-and-unix-sockets) describes it. A
-sandbox on the host's own root has it on unless `resolve-unix = false` turns it
-off.
+| Key | What it does | Landlock ABI |
+| --- | --- | --- |
+| `[[hardening.landlock-fs]]` | Grants access under a `path`, with the letters `r`, `w` and `x`. `u` allows connecting to unix sockets there | 1, or 9 for `u` |
+| `[[hardening.landlock-net]]` | Grants access to a TCP `port`, with `b` to bind and `c` to connect | 4 |
+| `landlock-scope` | Limits signals (`signal`) or abstract unix sockets (`abstract-unix-socket`) to the sandbox's own processes | 6 |
+| `resolve-unix = true` | Refuses connections to unix sockets that have a path and that the command didn't create, except under a path with `u` | 9 |
 
-`seccomp-reports = true` reports each call the seccomp policy refuses the
-command, as the [hardening chapter](hardening.md#reporting-the-filters-refusals)
-describes, and `fcage` writes each on standard error.
+Paths are the ones inside the sandbox.
 
-`seccomp` is either the string `"curated"` or a table naming syscalls to
-filter — a deny-list, or an allow-list that must name every syscall the command
-needs. A deny-list table with `curated = true` extends the curated roster:
+A grant only restricts its own kind of access. If there's a file grant with `r`,
+`w` or `x`, every other path is refused, but the network isn't affected. If
+there's a network grant, every TCP bind and connection that isn't granted is
+refused, but files aren't affected. A grant of only `u` doesn't restrict
+anything else.
+
+`resolve-unix` is on by default if you use the host's own root and the kernel
+supports it. Set it to `false` to turn it off. [Landlock and unix
+sockets](hardening.md#landlock-and-unix-sockets) has the details.
+
+### Seccomp
+
+`seccomp` is either `"curated"`, for the built-in deny-list, or a table. A table
+can list what to refuse or what to allow, but not both. An allow-list has to
+have every system call the command needs. With `curated = true`, the table
+starts from the built-in list:
 
 ```toml
 [hardening.seccomp]
@@ -463,13 +470,8 @@ curated = true
 relax = ["unshare", "clone"]          # the roster's entries for these left out
 ```
 
-A syscall may be narrowed by its arguments through an `allow-rule` or
-`deny-rule` array-of-tables, so the listed action applies only when the
-arguments match. Each entry names a syscall and a list of `arg` conditions,
-every one of which must hold; each condition sets an argument `index` (0 through
-5), a width `len` (`dword` for the low 32 bits, `qword` for all 64), an `op`,
-and a `value`. The `masked-eq` operator also takes a `mask` and tests
-`(arg & mask) == (value & mask)`:
+To match only some calls, use `allow-rule` or `deny-rule` entries with
+conditions on the arguments. All the conditions in an entry have to match:
 
 ```toml
 [hardening.seccomp]
@@ -484,36 +486,42 @@ op = "eq"
 value = 21523                         # TIOCGWINSZ; ioctl allowed only for this request
 ```
 
-The width has no safe default — comparing the wrong one lets a value hide in the
-bits that are not checked — so a condition must state it. An `allow` and a `deny`
-side are mutually exclusive within one table.
+Each condition has these keys:
 
-An `errno` table answers a syscall with an errno of its own, named as the C
-headers name it, ahead of either side. A table with `errno` alone is a deny-list
-of what it names:
+- **`index`** is the argument's position, from 0 to 5.
+- **`len`** is how much of it to compare: `dword` for the low 32 bits, or
+  `qword` for all 64. There's no default, because comparing too few bits lets a
+  value hide in the rest.
+- **`op`** is the comparison. `masked-eq` also takes a `mask`, and tests `(arg &
+  mask) == (value & mask)`.
+- **`value`** is what to compare with.
+
+An `errno` table chooses the error for a system call. It can replace an entry of
+the curated list. If your own lists name the same call, the build fails. By
+itself, it's a deny-list of the calls in it:
 
 ```toml
 [hardening.seccomp]
 errno = { clone3 = "ENOSYS" }         # the C library falls back to clone
 ```
 
-Syscalls are named as the kernel names them (`exit_group`), resolved for the
-host architecture. The precompiled-program escape hatch
-(`SeccompPolicy::Program`) has no place in a declarative profile and cannot be
-written to one.
+System calls have the kernel's names, such as `exit_group`, and are looked up
+for the host's architecture. A profile can't contain a precompiled filter
+(`SeccompPolicy::Program`).
 
-A profile that configures hardening requires a library built with the
-`hardening` feature; a build without it refuses such a profile rather than
-loading it with the restrictions silently dropped.
+`seccomp-reports = true` reports each call that the policy refuses, and `fcage`
+prints the reports to standard error. Calls that fail with `ENOSYS` aren't
+reported. See [Reporting the filter's
+refusals](hardening.md#reporting-the-filters-refusals).
 
 ## Untrusted profiles
 
-Deserializing a profile straight into a `CageBuilder` trusts it as
-code-equivalent configuration: it can bind any host path, issue raw mounts,
-share the host network, and share the host PID namespace. A profile from a
-source the consumer does not control — a repository, a download, a
-multi-tenant store — is loaded through `RestrictedProfile` instead, in the same
-serde format:
+If you load a profile straight into a `CageBuilder`, you trust it as much as
+code. It can bind any host path, make raw mounts, and share the host's network
+and processes.
+
+For a profile that you don't control, such as one from a repository or a
+download, load it as a `RestrictedProfile`:
 
 ```rust,no_run
 # fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -527,98 +535,55 @@ let builder = restricted
 # }
 ```
 
-The restricted policy refuses what would let a profile reach past the sandbox,
-or past what the consumer configures after loading: the operations that map
-host resources into the sandbox, write to the host outside it, or share a host
-namespace, and the parts of `[hardening]` a consumer's own calls add to rather
-than replace. It refuses `stop-with-caller` as well, since how long the sandbox
-outlives its caller is the caller's to decide. [`RestrictedProfile`] lists each,
-with the key that spells it and the reason it is refused.
+A restricted profile can choose the command, its environment, hidden and
+read-only paths, limits, and identity. It can also turn on hardening that only
+takes access away, such as a seccomp policy or `drop-caps`.
 
-Turning the managed mounts off is among them. A consumer can choose the host's
-own root after loading, and the paths hidden there by default are managed mounts.
-So is turning off the managed `/proc`, `/dev` or `/tmp` alone. The root's own
-directory then stands in its place, and what the command writes there outlives
-the sandbox. A `rootfs` is among them too: the root is the consumer's to give
-after loading, and a profile can ask only for an empty one. Everything else is
-admitted, so a restricted profile still names its command, environment, hidden
-paths, limits, identity, and the hardening that only removes.
+It's refused if it tries to do any of these:
 
-Deserializing a `RestrictedProfile` reports a refusal through the format's own
-error, as text. A consumer that matches on the refusal deserializes a
-`CageBuilder` and converts it with `RestrictedProfile::try_from` instead. The
-conversion applies the same policy and returns
-`ConfigError::ProfileOperationForbidden`, naming the operation.
+| What | Keys | Why |
+| --- | --- | --- |
+| Use host files | `rootfs`, `host-rootfs`, `reveal`, `[overlay]`, and mounts of the kinds `bind`, `raw` and `overlay` | You choose what the sandbox can see. `empty-rootfs` is allowed |
+| Create a link | Mounts of the kind `symlink` | The link stays in the root filesystem and can affect later sandboxes |
+| Hide files by pattern | Mounts of the kind `hide-matching` | The build has to read the whole tree |
+| Get past the sandbox's network | `network = "host"`, `allow-vsock = true` | The command could connect to services on the host |
+| Share the host's processes | `pid-namespace = false` | The command could see and signal them |
+| Turn off a protection | `managed-mounts`, `mount-proc`, `mount-dev`, `mount-tmp` or `mount-filter` set to `false` | See below |
+| Affect other sandboxes, or your own limits | `parent`, `required = false`, or `cpu-weight` above 100, in `[cgroup]` | See [Limits in an untrusted profile](#limits-in-an-untrusted-profile) |
+| Decide how long the sandbox runs | `stop-with-caller` | You decide whether it can outlive your program |
+| Weaken your own hardening | `landlock-fs`, `landlock-net`, `keep-caps` and `resolve-unix = false`, in `[hardening]` | The grants would be added to yours, and `resolve-unix = false` would override a default. Kept capabilities would survive a non-root `run_as` that you set |
 
-The policy bounds what the profile maps in, not the host authority the command
-wields, which remains the calling user's. The root filesystem the consumer
-gives is presented read-write, and the launch leaves the mount points of its
-managed mounts in it. The consumer therefore gives a directory it means the
-command to have. `build` refuses the host's own root, by its path and as the
-directory it is, a bind mount of `/` at another path included.
+The managed mounts matter in two ways. If you use the host's own root, they hide
+some of its paths. They also give the command a temporary `/tmp` and `/dev`.
+Without those, it would write to the root's own directories, and the files would
+still be there for the next sandbox. The mount filter also protects the mounts
+that you add yourself.
 
-A range `identity-map` and a `run-as` identity pass the filter too. The bundled
-delegates hold the outside ids a map names to the caller's own authority: its
-capabilities and its namespace's map, or its subordinate allocation. A custom
-delegate supplied with `id_mapper`, such as a privileged broker, must check them
-itself. Otherwise a profile can map host ids the caller does not hold into the
-sandbox, host root among them. [Identity maps](identity-maps.md#delegates)
-states the delegate's duty.
+[`RestrictedProfile`] has the full list, with the reason for each.
+
+The error for a refused key comes from the format you're loading, as text. If
+your program needs to know which operation was refused, load the profile as a
+`CageBuilder` and convert it with `RestrictedProfile::try_from`. The rules are
+the same, and the error is `ConfigError::ProfileOperationForbidden` with the
+operation in it.
+
+### What you still have to protect
+
+The command still runs as your user, and it can write to the root filesystem
+that you give it. The launch also leaves the mount points for the managed mounts
+there. So only give it a directory that you're happy for the command to change.
+`build` refuses the host's own root as a `rootfs`, even through a bind mount at
+another path.
+
+An untrusted profile can also set an `identity-map` with ranges, and a `run-as`
+identity. The library's own delegates only map IDs that your user is allowed to
+use. If you supply your own with `id_mapper`, it has to check that itself.
+Otherwise a profile could map host IDs that aren't yours, including the host's
+root. See [Delegates](identity-maps.md#delegates).
 
 ## Profiles at the command line
 
-`fcage --profile FILE` loads a profile. Given more than once, it lays each
-profile over the ones before it, as [Profiles over
-profiles](#profiles-over-profiles) describes. Flags given alongside compose
-with the result:
-
-- Scalar flags override the profile's value. Every toggle has both
-  directions for this purpose — `--share-net`/`--isolate-net`,
-  `--share-pid`/`--pid-ns`, `--proc`/`--no-proc`, and so on.
-- `--bind`, `--ro-bind`, `--bind-noexec`, `--ro-bind-noexec`, `--raw-mount`,
-  `--symlink`, `--hide`, `--hide-matching`, `--read-only`, `--reveal`, and `--setenv` extend the
-  profile's lists.
-- A command on the command line replaces the profile's `command` and
-  `args` as a unit.
-- `stop-with-caller` is the one key `fcage` defaults differently from the
-  library: `fcage` waits for the command and exits with it, so a sandbox that
-  outlived the process is never what a shell or a supervisor meant, and the tie
-  is on unless something says otherwise. A profile stating the key is that
-  something, so `stop-with-caller = false` holds — the flag still overrides
-  either way. A profile loaded with `--restricted-profile` cannot state the
-  key, which the restricted policy refuses. How long the command it confines
-  outlives `fcage` is the caller's to decide, so the tie is on unless the
-  command line turns it off.
-- Hardening flags compose with a profile's `[hardening]` table. `--landlock-ro`,
-  `--landlock-rw`, `--landlock-fs`, `--landlock-unix`, `--landlock-bind`, and
-  `--landlock-connect` add grants to it. `--landlock-fs` takes the letters of the
-  table's `access` key and a path, as in `--landlock-fs rw /work`. `--landlock-scope`, `--landlock-resolve-unix` and
-  `--no-landlock-resolve-unix`, `--drop-caps`, `--keep-caps`,
-  `--seccomp-reports` and `--no-seccomp-reports`, and the seccomp flags that
-  set a posture replace its scopes, unix-socket restriction, capability
-  posture, reports, or seccomp policy.
-  `--seccomp-errno` and `--seccomp-relax` join the policy that stands instead,
-  the flags' or else the profile's, and `--seccomp-relax` needs it to be the
-  curated roster. The seccomp flags mirror the profile's seccomp table.
-  `--seccomp-allow`, `--seccomp-deny` and `--seccomp-relax` take
-  comma-separated syscall names.
-  `--seccomp-allow-rule` and `--seccomp-deny-rule` take a syscall name with
-  conditions in the `len`, `op`, `value` and `mask` of the table's `arg`
-  entries, and the argument's `index` written `arg=`, as in `--seccomp-allow-rule
-  'ioctl arg=1 len=dword op=eq value=0x5413'`. `--seccomp-errno` takes
-  `SYSCALL=ERRNO`.
-- A `[netstack]` table configures the [native network
-  stack](userspace-networking.md#the-native-stack) that `--netstack` attaches,
-  in the stack's own format, which [`NetStackBuilder`] reads. Without
-  `--netstack` the table is unused, and `fcage` says so on standard error. The
-  table cannot have the stack [ask before it
-  refuses](asking-before-a-refusal.md), which is the command line's to turn on.
-  `--netstack-allow`, `--netstack-deny`, `--netstack-host-port` and
-  `--netstack-publish` extend its lists, and the other `--netstack-*` flags
-  replace its settings. `--netstack-learn` [sets its allow rules
-  aside](userspace-networking.md#learning-an-allowlist) for the run. The table is `fcage`'s. The library's sandbox format
-  has no `netstack` key, since a stack is attached to a launch rather than set
-  on its sandbox.
+`fcage --profile FILE` loads a profile:
 
 ```sh
 # The profile's sandbox, its command replaced for one run:
@@ -628,16 +593,77 @@ fcage --profile build.toml -- /bin/sh -c 'ls /build'
 fcage --profile build.toml --isolate-net
 ```
 
+You can combine it with other flags:
+
+- **Flags with one value** replace the profile's value. Most on/off settings
+  have a flag for each direction, such as `--share-net` and `--isolate-net`.
+  `--nameserver` replaces the whole list, while `--rlimit` and `--cgroup` only
+  replace the limit that they name.
+- **Flags that add to a list** add to the profile's list. These are `--setenv`,
+  `--reveal` and the mount flags, such as `--bind` and `--hide`.
+- **A command** replaces the profile's `command` and `args` together.
+- **Hardening flags** either add or replace, as [the table
+  below](#hardening-flags) shows.
+- **Network stack flags** add to the profile's `[netstack]` table or replace
+  values in it. See [The network stack's table](#the-network-stacks-table).
+
+One key has a different default from the library's. `fcage` turns
+`stop-with-caller` on, because it waits for the command, and a sandbox that
+keeps running after `fcage` is rarely what you want. A profile can set
+`stop-with-caller = false`, and the flag overrides the profile. A profile loaded
+with `--restricted-profile` can't set it.
+
+### Hardening flags
+
+| Flags | What they do to the profile's `[hardening]` table |
+| --- | --- |
+| `--landlock-ro`, `--landlock-rw`, `--landlock-fs`, `--landlock-unix`, `--landlock-bind`, `--landlock-connect` | Add grants |
+| `--landlock-scope` | Replaces the scopes |
+| `--landlock-resolve-unix`, `--no-landlock-resolve-unix` | Replace `resolve-unix` |
+| `--drop-caps`, `--keep-caps` | Replace the capability settings |
+| `--seccomp-reports`, `--no-seccomp-reports` | Replace `seccomp-reports` |
+| `--seccomp`, `--seccomp-allow`, `--seccomp-deny`, `--seccomp-allow-rule`, `--seccomp-deny-rule` | Replace the seccomp policy |
+| `--seccomp-errno`, `--seccomp-relax` | Add to the seccomp policy, whether it comes from the flags or the profile. `--seccomp-relax` needs the curated list |
+
+Their values look like the ones in a profile:
+
+- `--landlock-fs` takes the letters and then the path, as in `--landlock-fs rw
+  /work`.
+- `--seccomp-allow`, `--seccomp-deny` and `--seccomp-relax` take system call
+  names separated by commas.
+- `--seccomp-allow-rule` and `--seccomp-deny-rule` take a name and its
+  conditions, with `arg=` for the index: `--seccomp-allow-rule 'ioctl arg=1
+  len=dword op=eq value=0x5413'`.
+- `--seccomp-errno` takes `SYSCALL=ERRNO`.
+
+### The network stack's table
+
+A `[netstack]` table configures the [native network
+stack](userspace-networking.md#the-native-stack) that `--netstack` attaches. It
+has the format that [`NetStackBuilder`] reads. Without `--netstack`, the table
+isn't used, and `fcage` says so on standard error. If the table has `allow` or
+`deny` rules and the sandbox shares the host's network, `fcage` refuses to run.
+
+`--netstack-allow`, `--netstack-deny`, `--netstack-host-port` and
+`--netstack-publish` add to the table's lists. The other `--netstack-*` flags
+replace its settings. `--netstack-learn` [ignores its allow
+rules](userspace-networking.md#learning-an-allowlist) for that run.
+
+The table can't turn on [asking before the stack
+refuses](asking-before-a-refusal.md), which only the command line can do. The
+library's own profile format doesn't have a `netstack` key, because a stack is
+attached to a launch and isn't part of the sandbox.
+
 ### Profiles over profiles
 
-`fcage` composes several profiles into one, a setting at a time. A later profile
-states only what it adds or changes:
+You can give `--profile` more than once. Each profile is applied on top of the
+ones before it, so a later one only needs what it adds or changes:
 
 ```sh
 fcage --profile agent-tools.toml --profile local.toml -- cargo test
 ```
 
-A profile can name the one it builds on instead, with `extends`:
+A profile can also say which one it builds on, with `extends`:
 
 ```toml
 extends = "agent-tools.toml"
@@ -646,45 +672,46 @@ extends = "agent-tools.toml"
 RUST_LOG = "debug"
 ```
 
-The path is relative to the directory of the profile that names it. A profile
-extends one other, which can extend another in turn, up to eight in a chain. One
-that several profiles extend is laid once, where the first of them names it.
+The path is relative to the profile's own directory. A profile can extend one
+other, which can extend another, up to eight in a chain. If several profiles
+extend the same one, it's applied once, at the first place it's needed.
 
-Either way, what a later profile does to an earlier one depends on the key:
+What a later profile does depends on the key:
 
 | The key | A later profile |
 | --- | --- |
-| `[env]`, `[rlimit]`, `[cgroup]` | Adds its entries, each replacing the earlier one of its name |
+| `[env]`, `[rlimit]`, `[cgroup]` | Adds its entries. An entry with the same name replaces the earlier one |
 | `[[mount]]`, `reveal`, `[[hardening.landlock-fs]]`, `[[hardening.landlock-net]]`, and the stack's `allow`, `deny`, `publish` and `host-loopback-ports` | Adds its entries after the earlier ones |
-| `rootfs`, `empty-rootfs`, `host-rootfs`, `overlay` | Replaces the root, whichever of them named it. Another root takes the host root's `reveal` with it |
-| `command` | Replaces the command and its `args` together. `args` alone replaces the arguments |
-| `drop-caps`, `keep-caps` | Replaces the capability posture, whichever of them set it |
-| `hardening.seccomp` | Replaces the policy, unless it is a table of `errno` or `relax` alone, which joins the policy as `--seccomp-errno` and `--seccomp-relax` do |
-| Every other key | Replaces the value, a list such as `nameservers` as a whole |
+| `rootfs`, `empty-rootfs`, `host-rootfs`, `overlay` | Replaces the root, whichever key set it. If a different kind of root replaces the host's, the earlier `reveal` list goes too |
+| `command` | Replaces the command and its `args` together. `args` by itself only replaces the arguments |
+| `drop-caps`, `keep-caps` | Replaces the capability settings, whichever key set them |
+| `hardening.seccomp` | Replaces the policy. A table with only `errno` or `relax` is added to it instead, as `--seccomp-errno` and `--seccomp-relax` are |
+| Every other key | Replaces the value. A list such as `nameservers` is replaced as a whole |
 
-No profile takes an entry out of an earlier one's list, so a deny rule stays
-whatever is laid over it. To have less, start from a profile that states less.
+A later profile can't remove an entry from a list that it adds to, so the
+network stack's `deny` rules always stay. If you want fewer entries, start from
+a profile that has fewer.
 
-Each profile is checked by itself first, so an error names the file it is in.
-The result is then checked as one profile. TOML and JSON profiles compose with
-each other. `fcage` refuses a `--profile` that an earlier one already is or
-extends.
+`fcage` checks each profile separately first, so an error says which file it's
+in. Then it checks the combined result. You can mix TOML and JSON. If you give
+the same profile twice, or give one that an earlier profile already extends,
+`fcage` refuses it.
 
 #### Presets
 
-`fcage` holds two profiles of its own. `--profile` and `extends` name them with a
-leading colon:
+`fcage` has two profiles built in. Their names start with a colon, and they work
+with both `--profile` and `extends`:
 
-| The preset | The sandbox |
+| Preset | The sandbox |
 | --- | --- |
-| `:confined` | The host's own tree, read-only, with `/home`, `/root`, `/run`, `/var/run` and `/var/tmp` hidden. The command runs as the caller, with a `HOME` of its own in `/tmp`, an isolated network, the curated seccomp roster with its reports, and limits on memory and processes |
-| `:registries` | `:confined`, with a `[netstack]` table that admits crates.io, PyPI, npm and the Go module proxy to a run that gives `--netstack` |
+| `:confined` | The host's own files, read-only, with `/home`, `/root`, `/run`, `/var/run` and `/var/tmp` hidden. The command runs as you, with `HOME` set to `/tmp`. The network is isolated, the curated seccomp policy is on with its reports, and there are limits on memory and processes |
+| `:registries` | `:confined`, plus a `[netstack]` table that allows crates.io, PyPI, npm and the Go module proxy. It only applies if you also give `--netstack` |
 
 ```sh
 fcage --profile :confined --bind "$PWD" "$PWD" --chdir "$PWD" -- make test
 ```
 
-A project's own profile states what it adds:
+A project's own profile can extend one and add what it needs:
 
 ```toml
 extends = ":registries"
@@ -696,17 +723,17 @@ CARGO_HOME = "/tmp/cargo"
 allow = ["packages.example.com:443"]
 ```
 
-A home directory outside `/home` and `/root` is in view. Hide it with
-`--hide "$HOME"`, ahead of every other mount.
+If your home directory isn't under `/home` or `/root`, the presets don't hide
+it. Add `--hide "$HOME"` before every other mount flag.
 
-A preset can change with the version of `fcage`. `--print-profile` writes one
-out, and a file that holds the output stays as it is. A file whose name begins
-with a colon is named by a path that does not, as `./:name`.
+A preset can change when `fcage` is updated. To keep the current version, save
+the output of `--print-profile` to a file. If you have a file whose name starts
+with a colon, write it with a path, such as `./:name`.
 
 #### Seeing the result
 
-`fcage --print-profile` prints the one profile that the profiles given compose,
-and exits. Each setting is followed by the file or preset it came from:
+`fcage --print-profile` combines the profiles you give it, prints the result and
+exits. A comment after each setting says which file or preset it came from:
 
 ```sh
 fcage --print-profile --profile :confined --profile local.toml
@@ -720,49 +747,56 @@ HOME = "/tmp"  # :confined
 RUST_LOG = "debug"  # local.toml
 ```
 
-What it prints is a profile with no `extends` left in it, and loads as the files
-do. It takes no flag of a launch. `--print-resolved` prints what a launch's flags
-and profiles come to together, in the sandbox's own terms.
+The output is a complete profile, with no `extends`, and loading it gives the
+same sandbox. It doesn't take the flags of a launch. To see what your flags and
+profiles add up to together, use `--print-resolved`.
 
 #### Where a profile comes from
 
-A profile read from a descriptor, as `--profile /dev/fd/3`, has no directory, so
-it extends another by an absolute path alone. A `--restricted-profile` composes
-with nothing. A second one is refused, and so is a preset, which maps the host
-in. So is `extends` in one, which would let its author choose which of the
-caller's files `fcage` reads.
+A profile that you pass through a descriptor, such as `--profile /dev/fd/3`, has
+no directory. It can only extend a preset, or another profile by an absolute
+path.
 
-The composition is `fcage`'s, and `extends` its key. The library refuses it, and a
-program that uses the library composes with builder calls, as below.
+`--restricted-profile` can't be combined with other profiles or with a preset,
+and the profile it loads can't use `extends`. Otherwise its author could choose
+which of your files `fcage` reads.
+
+Combining profiles is a feature of `fcage`, not of the library. If you load a
+profile that has `extends` with the library, it's refused. In a program, use
+builder calls instead, as [Combining profiles in a
+program](#combining-profiles-in-a-program) explains.
 
 ### Formats and trust
 
-A profile whose first character past whitespace is `{` is JSON, in the same
-schema, and any other is TOML. A program can pass one through a descriptor, as
-`--profile /dev/fd/3`. A profile longer than 16 MiB is refused. A JSON profile
-holds only what a TOML one can: a key stated twice, a `null`, and an integer
-past TOML's range are refused. Its `[netstack]` table is a `netstack` member.
+`fcage` reads a profile as JSON if its first character, ignoring whitespace, is
+`{`. Otherwise it reads TOML. Both have the same keys. In JSON, `[netstack]` is
+a member called `netstack`.
 
-`--profile` trusts the file like a script: it can bind any host path, issue
-raw mounts, share the host network, and share the host PID namespace. Load only
-a profile you trust. `--restricted-profile FILE` loads under the restricted
-policy instead, refusing what [Untrusted profiles](#untrusted-profiles)
-describes for a profile from an untrusted source. It refuses a `[netstack]`
-table too, whose settings reach the host's loopback and listen on its
-addresses. Such a profile names no root but an empty one, so the command line
-gives the sandbox's root: `--rootfs`, `--empty-rootfs`, `--host-rootfs`, or
-`--overlay-lower`.
+A JSON profile can't have anything that TOML can't express, such as a repeated
+key, a `null`, or an integer that's too large for TOML. A profile can be up to
+16 MiB.
 
-A profile is plain data: loading one performs no filesystem access and
-grants nothing by itself. Validation happens at `build`, launch behavior is
-identical to the equivalent builder calls, and the profile's paths are
-interpreted exactly as if they had been passed to the builder.
+Only load a profile with `--profile` if you'd run a script from the same source.
+For anything else, use `--restricted-profile FILE`, which applies the rules in
+[Untrusted profiles](#untrusted-profiles). It also refuses a `[netstack]` table,
+because the stack can connect to services on the host and listen on its
+addresses.
 
-The same composition is available to any consumer, because a profile is a
-`CageBuilder`: scalar setters replace, `bind` and `env` extend, and
-`clear_args` before `command` replaces a profile's command as a unit.
-[Building an orchestrator](building-an-orchestrator.md) works this into a
-group-based launcher.
+A restricted profile can only choose an empty root. For any other, give the root
+on the command line, with `--rootfs`, `--host-rootfs` or `--overlay-lower`.
+`--empty-rootfs` works too.
+
+### Combining profiles in a program
+
+Loading a profile doesn't touch the filesystem or start anything. The checks run
+when you call `build`, and the sandbox behaves as if you'd made the same builder
+calls yourself.
+
+A loaded profile is a `CageBuilder`, so you can keep changing it. Methods for a
+single value replace it, and `bind` and `env` add to their lists. To replace the
+profile's command, call `clear_args` and then `command`. [Building an
+orchestrator](building-an-orchestrator.md) uses this to build a launcher that
+has groups of settings.
 
 [`RestrictedProfile`]: https://docs.rs/ferroday-cage/latest/ferroday_cage/struct.RestrictedProfile.html
 [`NetStackBuilder`]: https://docs.rs/ferroday-cage/latest/ferroday_cage/struct.NetStackBuilder.html

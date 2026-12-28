@@ -568,7 +568,7 @@ until it is dropped. The quota is
 default. Every other key the user holds counts against it too. A launch that
 finds the quota spent reports `Error::KeyQuotaExhausted`, which names both
 sysctls. `host::key_quota` reads what is left, as [Host
-requirements](host-requirements.md#how-a-blocked-host-surfaces) describes.
+requirements](host-requirements.md#too-many-keys) describes.
 
 ### When the join is refused
 

@@ -16,8 +16,8 @@ library](#a-program-that-links-the-library).
 The restriction is on when `kernel.apparmor_restrict_unprivileged_userns` is
 `1`. A program with no profile can then still create a user namespace, but gets
 no capabilities in it. A launch fails at the first step that needs one, with
-`Error::UsernsUnavailable`. [How a blocked host
-surfaces](host-requirements.md#how-a-blocked-host-surfaces) describes that
+`Error::UsernsUnavailable`. [When a host blocks
+a launch](host-requirements.md#when-a-host-blocks-a-launch) describes that
 error.
 
 `fcage` also tells you what to do:
@@ -247,7 +247,7 @@ A command at the path of `newuidmap` or `newgidmap` runs under
 This protection depends on how you launch. If a command can connect to a service
 that starts programs on request, it can have a program started outside the
 profile. Your user's service manager and session bus are services like that, as
-[the restriction fallback](restriction-fallback.md#configuring-a-restriction)
+[the restriction fallback](restriction-fallback.md#service-managers)
 describes. A default sandbox hides both. These options make them available
 again:
 

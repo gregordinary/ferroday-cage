@@ -62,7 +62,7 @@ The sandbox doesn't change these facts:
 ## Before the first launch
 
 Both launches need Linux 5.11 or later, for an
-[overlay](host-requirements.md#overlay-rooted-cages) that an ordinary user can
+[overlay](host-requirements.md#overlay-roots) that an ordinary user can
 mount. If you don't have that, use [a disposable
 checkout](#a-disposable-checkout), which needs no overlay.
 

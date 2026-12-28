@@ -1,85 +1,88 @@
 # Running inside a container
 
-A sandbox can run inside a container, such as a build step in a CI job. A
-harness deployed as a pod can confine the tools it runs the same way. A
-container runtime's defaults refuse what a sandbox is built from, in four
-places, and two more refuse what a sandbox can be given. This chapter says what
-each refuses and why, then gives the remedies for Docker, Podman, Kubernetes,
-gVisor and Incus.
+You can run a sandbox inside a container. A CI job might do this, or a pod whose
+program isolates the tools it runs. Container runtimes block some of what a
+sandbox needs by default, so you usually have to change a few settings first.
 
-Where none of them can be applied, [the restriction
-fallback](restriction-fallback.md) needs none. `fcage --restrict` confines a
-command with Landlock and seccomp in a container started with no options at all.
-gVisor is the exception: it offers Landlock only [when told to](#gvisor).
+The first half of this chapter explains what gets blocked and why. The second
+half has the settings for [Docker](#docker), [Podman](#podman),
+[Kubernetes](#kubernetes), [gVisor](#gvisor) and [Incus](#incus).
+
+If you can't change the settings, use [the restriction
+fallback](restriction-fallback.md). `fcage --restrict` limits a command with
+Landlock and seccomp, and it works in a container with no extra options. The
+only exception is gVisor, which has Landlock [turned off by default](#gvisor).
 
 [Where it runs](host-requirements.md#where-it-runs) has a table of the places
-that sandboxes were tested in, and what each one needs.
+where sandboxes were tested, and what each one needs.
 
 ## The seccomp profile
 
-A runtime's default seccomp profile allows creating namespaces and mounting only
-to a container that holds `CAP_SYS_ADMIN`, which a default container does not.
-Moby's default profile, the one Docker applies, refuses `pivot_root` and
-`keyctl` to every container. A launch then fails at its first namespace, and
-reports `Error::UsernsUnavailable`, since the kernel answered with `EPERM`.
+Every runtime has a default seccomp profile. Most only allow creating namespaces
+and mounting if the container has `CAP_SYS_ADMIN`, which it normally doesn't.
+Docker's default profile also refuses `pivot_root` and `keyctl` in every
+container. The launch then fails when it creates its first namespace, and
+reports `Error::UsernsUnavailable`.
 
-Podman's default profile allows every syscall a launch makes but one,
-`sethostname`. A sandbox under it needs no other profile unless it sets a
-hostname.
+Podman's default profile allows everything a launch needs except `sethostname`.
+You only need another profile if your sandbox sets a hostname.
 
-These are the syscalls a launch makes that such a profile refuses, with what the
-launch makes each one for:
+These are the system calls that a launch makes and that such a profile refuses,
+with the reason for each:
 
 ```toml
 {{#include ../../tools/seccomp-additions.toml}}
 ```
 
-`tools/seccomp-profile.py` adds them to whatever default profile the runtime
-uses, and leaves the rest of that profile as it is:
+`tools/seccomp-profile.py` adds them to your runtime's default profile and
+leaves the rest of it alone:
 
 ```sh
 python3 tools/seccomp-profile.py default.json > fcage-seccomp.json
 ```
 
-For Docker, `default.json` is moby's `default.json`, from the
-[moby/profiles](https://github.com/moby/profiles) repository. For Podman, it is
-the installed `/usr/share/containers/seccomp.json`. Docker, Podman and
-CRI-O read profiles in moby's format, which grants some syscalls only to a
-container holding a capability. The containerd runtime reads the OCI runtime
-specification's format, which has no such conditions, so give it a profile
-written in that format. The generator reads and writes either, since both keep their rules in
-one `syscalls` list.
+Where to get `default.json` depends on the runtime:
 
-A default profile answers `clone3` with `ENOSYS` rather than `EPERM`, which is
-harmless. The library forks with `clone`, without namespace flags, and a C
-library that creates a thread with `clone3` falls back to `clone` on `ENOSYS`.
+- **Docker:** use `default.json` from the
+  [moby/profiles](https://github.com/moby/profiles) repository.
+- **Podman:** use the installed `/usr/share/containers/seccomp.json`.
+- **The containerd runtime, which many Kubernetes nodes use:** use a profile in
+  the OCI runtime specification's format. Docker, Podman and CRI-O use a format
+  with rules that depend on the container's capabilities, and containerd doesn't
+  read those.
+
+The script can read and write both formats.
+
+Default profiles return `ENOSYS` for `clone3`, and that's fine. The library uses
+`clone`, and so do C libraries when `clone3` isn't available.
 
 ## The AppArmor profile
 
-Docker's `docker-default` profile denies `mount`, and so does containerd's
-`cri-containerd.apparmor.d`, which is built from the same template. Under either
-profile, the sandbox's first mount is refused. So it is under
-`containers-default`, with a version after the name, which Podman applies when
-root runs it. Rootless Podman applies no profile. The launch reports
-`Error::MountRefused`, which names the profile and its mode. Run the container
-unconfined, or under an AppArmor profile of your own that allows `mount`,
-`remount`, `umount` and `pivot_root`.
+If the host uses AppArmor, the runtime's default profile blocks `mount`, so the
+sandbox's first mount fails. This applies to Docker's `docker-default`,
+containerd's `cri-containerd.apparmor.d`, and the `containers-default` profile
+that Podman uses when root runs it. Rootless Podman doesn't use a profile.
+
+The launch reports `Error::MountRefused`, with the name of the profile and its
+mode. Run the container unconfined, or write a profile of your own with [the
+rules that a launch needs](host-requirements.md#an-apparmor-profile).
 
 ## The masked procfs
 
-A runtime masks entries of the container's procfs, such as `/proc/kcore` and
-`/proc/sys`, by mounting over them. The kernel then refuses the fresh procfs a
-sandbox with a PID namespace of its own mounts. The launch reports
-`Error::ProcfsRefused`, which names the mounts in the way and the two remedies:
-unmasking the procfs, or sharing the container's PID namespace. [A fresh
-procfs](host-requirements.md#a-fresh-procfs) states the kernel's rule, and
-[`host::procfs_blocker`](https://docs.rs/ferroday-cage/latest/ferroday_cage/host/fn.procfs_blocker.html)
-answers the same question before a launch.
+A runtime hides parts of the container's `/proc`, such as `/proc/kcore` and
+`/proc/sys`, by mounting over them. The kernel then refuses to let the sandbox
+mount a new procfs, which it needs if it has its own PID namespace.
 
-A launcher that runs both inside and outside containers can ask first, and share
-the PID namespace only where the procfs leaves no choice. That is a weaker
-sandbox, as [Sharing the PID namespace](#sharing-the-pid-namespace) says, so the
-choice belongs to the launcher:
+The launch reports `Error::ProcfsRefused`. The error lists the mounts that are
+in the way, and says what you can do: unmask the procfs, or share the
+container's PID namespace. [A fresh procfs](host-requirements.md#a-fresh-procfs)
+explains the kernel's rule. To check before launching, call
+[`host::procfs_blocker`](https://docs.rs/ferroday-cage/latest/ferroday_cage/host/fn.procfs_blocker.html).
+
+If your program runs both inside and outside containers, it can check first, and
+only share the PID namespace if it has to. This makes the sandbox weaker, as
+[Sharing the PID namespace](#sharing-the-pid-namespace) explains, so decide
+whether that's acceptable:
 
 ```rust,no_run
 use ferroday_cage::{Cage, host};
@@ -99,56 +102,56 @@ assert!(status.success());
 
 ## The host's sysctls
 
-A container cannot change a host sysctl, so two of them are the node's to set.
-`user.max_user_namespaces` has to admit two user namespaces for every running
-sandbox, as [Host requirements](host-requirements.md) says. On Ubuntu 23.10 and
-later, `kernel.apparmor_restrict_unprivileged_userns` refuses user namespaces to
-a process no AppArmor profile grants them to. That includes a container run
-unconfined. Set it to `0` on the node, or run the container under a profile
-that grants `userns`.
+Two settings can only be changed on the host, or on the node in a cluster:
 
-A rootless Podman container is not refused. Ubuntu ships a profile that grants
-`userns` to the program that starts it, and the container runs under that
-profile.
+- **`user.max_user_namespaces`** has to allow two user namespaces for each
+  running sandbox. See [Host requirements](host-requirements.md).
+- **`kernel.apparmor_restrict_unprivileged_userns`** exists on Ubuntu 23.10 and
+  later. It blocks user namespaces unless an AppArmor profile allows them, even
+  in an unconfined container. Set it to `0`, or run the container under a
+  profile that allows `userns`.
+
+The AppArmor setting doesn't block rootless Podman, because Ubuntu comes with a
+profile for it that allows `userns`.
 
 ## A read-only cgroup filesystem
 
-A runtime mounts the container's cgroup filesystem read-only, unless the
-container is privileged. A sandbox inside then has no directory to create a
-cgroup in, so the [cgroup limits](hardening.md#limits-on-the-whole-tree) do
-not apply inside a default container, and a launch that names a parent there
-is refused with `CgroupRefusal::ReadOnly`. Limit the container itself instead,
-through the runtime's own resource settings.
+In Docker, Podman and Kubernetes, a container's cgroup filesystem is read-only
+unless the container is privileged. A sandbox inside can't create a cgroup
+there, so you can't use [cgroup limits](hardening.md#limits-on-the-whole-tree).
+If you set a cgroup parent, the launch fails with `CgroupRefusal::ReadOnly`. Use
+the runtime's own resource settings to limit the whole container.
 
-Podman's `--security-opt unmask=ALL` makes the cgroup filesystem writable. A
-sandbox can then have a cgroup of its own. First move the container's processes
-into a child cgroup, and enable in its root cgroup the controllers the limits
-need.
+With Podman, `--security-opt unmask=ALL` makes the cgroup filesystem writable,
+so the sandbox can have its own cgroup. First, move the container's processes
+into a child cgroup. Then enable the controllers that your limits need in the
+container's root cgroup.
 
 ## The tun device
 
-The [native network stack](userspace-networking.md#the-native-stack) opens
-`/dev/net/tun`, which a runtime leaves out of a container's `/dev`. A launch
-with `fcage --netstack` then exits 125 with `could not open /dev/net/tun`, and
-`NetStack::attach` fails with `NetStackError::TapOpen`. The [install
-profiles](installing-dependencies.md) fetch through the stack, so they need the
+The [native network stack](userspace-networking.md#the-native-stack) needs
+`/dev/net/tun`, and most runtimes leave it out of the container. `fcage
+--netstack` then exits with 125 and says `could not open /dev/net/tun`. In the
+library, `NetStack::attach` fails with `NetStackError::TapOpen`. The [install
+profiles](installing-dependencies.md) use the network stack, so they need the
 device too.
 
-Give the container the device. It needs no capability: the stack creates its
-interface in the sandbox's own network namespace. `CAP_NET_ADMIN` without the
-device does not help. `fcage --host-report`, run in the container, says under
-`tun` whether it has the device.
+Add the device to the container. You don't need to add a capability, because the
+stack creates its interface in the sandbox's own network namespace. Adding
+`CAP_NET_ADMIN` without the device doesn't help.
+
+To check, run `fcage --host-report` in the container and look at `tun`.
 
 ## Ranges of ids
 
-A sandbox with [a range map](identity-maps.md) runs the `newuidmap` and
-`newgidmap` of the container's image. The image also holds the subordinate-id
-allocation, which has to lie inside the ids the container has.
+If your sandbox uses [a range map](identity-maps.md), the container's image has
+to include `newuidmap` and `newgidmap`. It also needs a subordinate ID
+allocation, within the IDs that the container has.
 
-Debian installs the helpers set-user-ID root. They then write the map only for a
-sandbox the container's root launches. For another user's they are refused,
-unless the container holds `CAP_SYS_ADMIN`. With file capabilities in place of
-the set-user-ID bit they write both:
+Debian installs the two helpers as set-user-ID root. In a container, that only
+works if the container's root starts the sandbox. For any other user, the
+helpers fail unless the container has `CAP_SYS_ADMIN`. To make them work for
+every user, use file capabilities instead:
 
 ```sh
 chmod u-s /usr/bin/newuidmap /usr/bin/newgidmap
@@ -158,7 +161,7 @@ setcap cap_setgid=ep /usr/bin/newgidmap
 
 ## Docker
 
-The generated seccomp profile, no AppArmor confinement, and an unmasked procfs:
+Use the generated seccomp profile, turn off AppArmor, and unmask the procfs:
 
 ```sh
 docker run \
@@ -168,14 +171,13 @@ docker run \
     IMAGE fcage --rootfs /srv/rootfs -- /bin/true
 ```
 
-`systempaths=unconfined` unmasks the container's whole procfs and lifts the
-read-only binds the runtime puts on `/proc/sys` and `/sys/firmware`. The
-container's own processes can then read and write what those masks covered, as
-far as the container's capabilities allow. Where that is too much, leave the
-procfs masked and share the PID namespace instead, with `fcage --share-pid` or
-`CageBuilder::pid_namespace(false)`.
+`systempaths=unconfined` unmasks all of the container's `/proc`, and makes
+`/proc/sys` writable. It also removes the mask from `/sys/firmware`. Everything
+else in the container can then use those paths too, as far as its capabilities
+allow. If that's too much, leave the procfs masked and share the PID namespace
+instead, with `fcage --share-pid` or `CageBuilder::pid_namespace(false)`.
 
-For a sandbox with a network stack, add the tun device:
+If the sandbox uses the network stack, add the tun device:
 
 ```sh
 docker run \
@@ -188,7 +190,7 @@ docker run \
 
 ## Podman
 
-Rootless Podman needs only an unmasked procfs:
+Rootless Podman only needs an unmasked procfs:
 
 ```sh
 podman run \
@@ -196,8 +198,7 @@ podman run \
     IMAGE fcage --rootfs /srv/rootfs -- /bin/true
 ```
 
-Run by root, Podman confines the container with an AppArmor profile as well,
-where the host has AppArmor:
+If root runs Podman on a host with AppArmor, turn off the AppArmor profile too:
 
 ```sh
 sudo podman run \
@@ -206,19 +207,20 @@ sudo podman run \
     IMAGE fcage --rootfs /srv/rootfs -- /bin/true
 ```
 
-`unmask=/proc/*` leaves the masks beneath `/sys` in place. Podman takes Docker's
-`systempaths=unconfined` too, and `unmask=ALL`, which unmask everything. To
-leave the procfs masked, share the PID namespace instead, as under Docker.
+`unmask=/proc/*` doesn't unmask anything under `/sys`. To unmask everything, use
+`unmask=ALL`, or Docker's `systempaths=unconfined`, which Podman also accepts.
+You can also leave the procfs masked and share the PID namespace, as with
+Docker.
 
-Both take `--device /dev/net/tun` for a sandbox with a network stack, and
-`--security-opt seccomp=fcage-seccomp.json` for one that sets a hostname.
+Two more options apply to both kinds of Podman:
+
+- If the sandbox uses the network stack, add `--device /dev/net/tun`.
+- If it sets a hostname, add `--security-opt seccomp=fcage-seccomp.json`.
 
 ## Kubernetes
 
-A `Localhost` seccomp profile is a file on every node, under the kubelet's
-seccomp directory, `/var/lib/kubelet/seccomp` by default. `procMount: Unmasked`
-is accepted only for a pod in a user namespace of its own, with `hostUsers:
-false`. That needs a cluster that supports user namespaces:
+Put the seccomp profile on every node, in the kubelet's seccomp directory. The
+default is `/var/lib/kubelet/seccomp`. Then refer to it from the pod:
 
 ```yaml
 apiVersion: v1
@@ -239,11 +241,12 @@ spec:
           type: Unconfined
 ```
 
-On a cluster without user namespaces, leave out `hostUsers` and `procMount`, and
-share the PID namespace in the sandbox instead.
+`procMount: Unmasked` only works if the pod has its own user namespace, which is
+what `hostUsers: false` gives it. If your cluster doesn't support that, leave
+out both settings, and share the PID namespace in the sandbox instead.
 
-A pod's specification has no counterpart of Docker's `--device`. For a sandbox
-with a network stack, mount the node's own device as a volume:
+Pods don't have an option like Docker's `--device`. If the sandbox uses the
+network stack, mount the node's device as a volume:
 
 ```yaml
       volumeMounts:
@@ -256,14 +259,17 @@ with a network stack, mount the node's own device as a volume:
         type: CharDevice
 ```
 
-This works where the node's runtime admits the tun device to every container, as
-runc 1.4 does. A policy can refuse `hostPath` volumes, and a runtime the device.
-A device plugin on the node then offers the device to the pods that request it.
+This works if the node's runtime lets every container use the tun device, as
+runc 1.4 does. Your runtime might not, and a cluster policy can refuse
+`hostPath` volumes. In that case, run a device plugin on the node, and have the
+pod request the device from it.
 
-The node of a [kind](https://kind.sigs.k8s.io/) cluster is a container itself,
-and kind mounts over the machine's product name and UUID in its `/sys`. A pod
-with `hostUsers: false` then stays in `ContainerCreating`, with `error mounting
-"sysfs"` among its events, whatever it runs. Unmount them on the node first:
+### Testing with kind
+
+A [kind](https://kind.sigs.k8s.io/) cluster needs an extra step. Its nodes are
+containers, and kind mounts over the machine's product name and UUID in `/sys`.
+Any pod with `hostUsers: false` then stays in `ContainerCreating`, with an
+`error mounting "sysfs"` event. Unmount them on the node first:
 
 ```sh
 docker exec kind-control-plane sh -c \
@@ -272,21 +278,24 @@ docker exec kind-control-plane sh -c \
 
 ## gVisor
 
-gVisor runs a container on a kernel of its own, which offers a sandbox what it
-needs once two options of its runtime are set. `--in-sandbox-cgroup=v2` gives
-the container a cgroup v2 hierarchy, without which gVisor refuses the cgroup
-namespace of every launch. `--landlock=enabled` offers Landlock, for
-`fcage --restrict` and for a sandbox with Landlock rules. Register the runtime
-with both:
+gVisor runs containers on a kernel of its own. A sandbox works on it if you set
+two options:
+
+- `--in-sandbox-cgroup=v2` gives the container a cgroup v2 filesystem. Without
+  it, gVisor refuses the cgroup namespace that every launch creates.
+- `--landlock=enabled` turns Landlock on. You need it for `fcage --restrict`,
+  and for a sandbox with Landlock rules.
+
+Register the runtime with both options:
 
 ```sh
 sudo runsc install --runtime=runsc-cage -- --in-sandbox-cgroup=v2 --landlock=enabled
 sudo systemctl restart docker
 ```
 
-A launch then needs the generated seccomp profile alone. gVisor applies no
-AppArmor profile. Its procfs is its own, so a fresh one mounts whatever the
-runtime masks:
+A launch then only needs the generated seccomp profile. gVisor doesn't use
+AppArmor. It also has a `/proc` of its own, so a sandbox can mount a new one
+even if the runtime's is masked:
 
 ```sh
 docker run --runtime=runsc-cage \
@@ -294,12 +303,12 @@ docker run --runtime=runsc-cage \
     IMAGE fcage --rootfs /srv/rootfs -- /bin/true
 ```
 
-Two things a sandbox can be given do not work under gVisor:
+Two features don't work under gVisor:
 
-- **Reports of the seccomp filter's refusals.** gVisor installs no filter with a
-  listener. `fcage --host-report` says so under `seccomp-listener`.
-- **The native network stack.** gVisor does not set a tap interface's hardware
-  address.
+- **Reports of seccomp refusals.** gVisor doesn't support them, and `fcage
+  --host-report` says so under `seccomp-listener`.
+- **The native network stack.** gVisor can't set the hardware address of the
+  stack's interface.
 
 ## Incus
 
@@ -309,70 +318,76 @@ An Incus system container needs `security.nesting`:
 incus launch images:debian/13 harness -c security.nesting=true
 ```
 
-Without it, the container's AppArmor profile refuses the sandbox's first mount,
-and the launch fails with `Permission denied` while mounting its root. The
-profile is not named, since the container sees itself unconfined. The option also
-gives the container a second procfs, with none of the mounts LXCFS lays over the
-first. A sandbox can then mount a fresh one.
+Without that option, the container's AppArmor profile refuses the sandbox's
+first mount. The launch fails with `Permission denied` while mounting its root.
+The error can't tell you which profile it was, because the container sees itself
+as unconfined.
 
-With it, a launch needs nothing more, and neither does a network stack, since
-the container has `/dev/net/tun`. The container's cgroup filesystem is writable,
-so [cgroup limits](hardening.md#limits-on-the-whole-tree) apply once its root
-cgroup holds no process and enables the controllers. Where the host restricts
-user namespaces with AppArmor, the container's root can launch a sandbox and its
-other users cannot.
+The option also gives the container a second procfs without the usual LXCFS
+mounts on it. That's what lets a sandbox mount a new one.
+
+You don't need any other settings. The network stack works too, because the
+container already has `/dev/net/tun`.
+
+The container's cgroup filesystem is writable, so you can use [cgroup
+limits](hardening.md#limits-on-the-whole-tree). First, move all processes out of
+the container's root cgroup and enable the controllers there.
+
+If the host restricts user namespaces with AppArmor, only the container's root
+can launch a sandbox.
 
 ## Sharing the PID namespace
 
-With `pid_namespace(false)`, the managed profile binds the container's `/proc`,
-masks included, and the sandbox needs no fresh procfs. The command then runs in
-the container's PID namespace. It can see the container's processes, the
-harness that launched it among them. It can signal those that run as the same
-user outside the sandbox.
+With `pid_namespace(false)`, the sandbox uses the container's own `/proc`,
+including its masks, so it doesn't have to mount a new one. In return, the
+command can see the container's other processes, including your program. It can
+also send signals to any of them that run as the same user.
 
-Two Landlock controls close that. A Landlock domain refuses `ptrace` of any
-process outside it, so a sandbox with any Landlock rule cannot trace the
-harness. `LandlockScope::Signal`, or `fcage --landlock-scope signal`, refuses
-signals to processes outside the domain. Both need the `hardening` feature. See
-[Hardening](hardening.md).
+Two Landlock settings protect your program from the command. Both need the
+`hardening` feature:
+
+- **Any Landlock rule** stops the command from tracing processes outside the
+  sandbox with `ptrace`.
+- **`LandlockScope::Signal`**, or `fcage --landlock-scope signal`, stops it from
+  sending them signals.
+
+See [Hardening](hardening.md) for the details.
 
 ## What CI checks
 
-The repository's CI runs `fcage` from a stock image inside Docker, inside Podman
-run by root, and inside rootless Podman, on every change. `tools/check-container.sh`
-asserts what this chapter says of each:
+The project's CI tests this chapter. On every change, `tools/check-container.sh`
+runs `fcage` from a stock image in Docker, in Podman run by root, and in
+rootless Podman. It checks that:
 
-- The restriction fallback works in a container started with no options, as root
-  and as another user. The command writes where it is granted, and is refused a
-  write elsewhere.
-- With the masked procfs, a default launch fails with `Error::ProcfsRefused`,
-  naming the remedies.
-- Sharing the PID namespace launches, and so does an unmasked procfs, as root
-  and as another user.
-- Docker's own seccomp profile refuses the sandbox's namespaces, and Podman's
-  refuses a hostname alone.
-- Docker's own AppArmor profile refuses the sandbox's mounts, as does Podman's
-  for root, and the launch names it.
-- A network stack is refused without `/dev/net/tun`, and attaches with
-  `--device /dev/net/tun`, as root and as another user.
+- The restriction fallback works in a container with no extra options, both as
+  root and as another user. The command can write where you allow it, and
+  nowhere else.
+- With the masked procfs, a default launch fails with `Error::ProcfsRefused` and
+  says what to do.
+- A launch works if it shares the PID namespace or if the procfs is unmasked, as
+  root and as another user.
+- Docker's default seccomp profile refuses the sandbox's namespaces, and
+  Podman's only refuses setting a hostname.
+- The default AppArmor profile of Docker, and of Podman run by root, refuses the
+  sandbox's mounts. The error names the profile.
+- The network stack fails without `/dev/net/tun`, and works with `--device
+  /dev/net/tun`, as root and as another user.
 - The container's cgroup filesystem is read-only.
 
-Rootless Podman is checked with
-`kernel.apparmor_restrict_unprivileged_userns` at 1, and the other two with it at
-0.
+Rootless Podman is tested with `kernel.apparmor_restrict_unprivileged_userns`
+set to 1. The other two are tested with it set to 0.
 
-Two more run weekly, against the current release of each. The same script checks
-gVisor, and `tools/check-kubernetes.py` checks Kubernetes, in a kind cluster:
+Every week, CI also tests the current release of gVisor, with the same script.
+It tests Kubernetes with `tools/check-kubernetes.py`, in a kind cluster. These
+tests check that:
 
-- The pod above, read from this chapter, launches a sandbox, as root and as
-  another user. A sandbox in it attaches a network stack with the device mounted,
-  and is refused one without.
-- With the procfs masked, or without user namespaces, only a sandbox that shares
-  the PID namespace launches.
-- Under the runtime's own seccomp profile no sandbox launches, and the
+- The pod shown above can launch a sandbox, as root and as another user. The
+  network stack works if the device is mounted, and fails if it isn't.
+- With a masked procfs, or without user namespaces, only a sandbox that shares
+  the PID namespace can launch.
+- With the runtime's default seccomp profile, no sandbox can launch, but the
   restriction fallback works.
-- Under gVisor, a sandbox launches with the two options, and is refused without
-  them. What the section above says does not work is refused.
+- Under gVisor, a sandbox needs the two options. The features listed as not
+  working are refused.
 
-What the chapter says of Incus was measured with Incus 6.0 on Ubuntu 24.04, and
-no job checks it.
+CI doesn't test Incus. That section describes Incus 6.0 on Ubuntu 24.04.

@@ -1640,8 +1640,8 @@ version is written beside it as `<path>.dpkg-dist`.
   `extract_only`.
 - **A foreign architecture needs a `qemu-user` binfmt handler**, as for a full
   bootstrap, because configuring runs programs from the packages.
-- **The host must support unprivileged overlays.** [Overlay-rooted
-  sandboxes](host-requirements.md#overlay-rooted-cages) has the details, and
+- **The host must support unprivileged overlays.** [Overlay
+  roots](host-requirements.md#overlay-roots) has the details, and
   [`host::overlay_blocker`] tells you what's missing. If the host can't do it,
   `stage_layer` refuses before it downloads anything.
 
