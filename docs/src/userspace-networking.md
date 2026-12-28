@@ -1086,7 +1086,7 @@ fcage --rootfs ./alpine --netstack --netstack-learn learned.toml -- ./fetch.sh
 allow = [
     "files.pythonhosted.org:443",
     # No server was read on a flow to it, which a name rule can refuse. This is
-    the name last resolved to the address, which others can share.
+    # the name last resolved to the address, which others can share.
     "git.example.org:22",
     "pypi.org:443",
 ]

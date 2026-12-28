@@ -635,6 +635,58 @@ mod tests {
         profiles
     }
 
+    /// The TOML blocks of the guide, beside this crate, each with the chapter and
+    /// the line it begins on. A block inside a list is indented with it.
+    fn guide_blocks() -> Vec<(String, String)> {
+        let guide = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/src");
+        let mut blocks = Vec::new();
+        for entry in std::fs::read_dir(&guide).expect("the guide is readable") {
+            let path = entry.expect("a chapter").path();
+            if path.extension() != Some(OsStr::new("md")) {
+                continue;
+            }
+            let chapter = path.file_name().expect("a name").to_string_lossy();
+            let text = std::fs::read_to_string(&path).expect("the chapter is readable");
+            let mut lines = text.lines().zip(1..);
+            while let Some((fence, number)) = lines.next() {
+                let Some(indent) = fence.strip_suffix("```toml") else {
+                    continue;
+                };
+                let block: String = lines
+                    .by_ref()
+                    .map(|(line, _)| line.strip_prefix(indent).unwrap_or(line))
+                    .take_while(|line| *line != "```")
+                    .flat_map(|line| [line, "\n"])
+                    .collect();
+                blocks.push((format!("{chapter}:{number}"), block));
+            }
+        }
+        blocks
+    }
+
+    #[test]
+    fn every_profile_the_guide_shows_loads() {
+        // The tables of a host report, which is TOML and no profile.
+        const REPORTED: [&str; 3] = ["confinement", "apparmor-profile", "key-quota"];
+        let blocks = guide_blocks();
+        assert!(blocks.len() >= 25, "the blocks are found: {}", blocks.len());
+        for (place, block) in blocks {
+            // A file the guide shows whole, which is checked where it is.
+            if block.starts_with("{{#include") {
+                continue;
+            }
+            let table: toml::Table = block
+                .parse()
+                .unwrap_or_else(|error| panic!("{place} is no TOML: {error}"));
+            if table.keys().any(|key| REPORTED.contains(&key.as_str())) {
+                continue;
+            }
+            if let Err(error) = parse_profile(Path::new(&place), &block, false) {
+                panic!("{error}");
+            }
+        }
+    }
+
     #[test]
     fn every_example_profile_loads_alike_as_toml_and_as_json() {
         // The JSON is the TOML document's own data, written by a serializer
