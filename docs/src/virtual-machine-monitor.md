@@ -1,14 +1,15 @@
 # Confining a virtual machine monitor
 
-A virtual machine monitor such as QEMU, Firecracker or a program built on
-libkrun runs a guest through the host's `/dev/kvm`, as an ordinary process of
-the calling user's. A guest that breaks out of its virtual machine lands in that
-process. A sandbox around the monitor bounds what it reaches from there.
+A virtual machine monitor, such as QEMU, Firecracker or a program built on
+libkrun, runs a guest through the host's `/dev/kvm`. It's an ordinary process
+that runs as your user. If a guest breaks out of its virtual machine, it has
+control of that process. Running the monitor in a sandbox limits what the guest
+can get at from there.
 
 ## The sandbox
 
 The monitor needs its own program and libraries, the guest's files, and
-`/dev/kvm`. The sandbox holds those and nothing else of the host:
+`/dev/kvm`. This sandbox gives it those and nothing else from the host:
 
 ```rust,no_run
 use ferroday_cage::{Cage, Network, SeccompPolicy, SeccompRules};
@@ -51,54 +52,55 @@ fcage --empty-rootfs \
         -kernel /vm/vmlinuz -append 'console=ttyS0 panic=-1'
 ```
 
-The links are those of a merged-`/usr` host. `/srv/vm` holds the guest's kernel,
-and is bound read-only. A disk image the guest writes to needs a writable bind
-of its own.
+The symbolic links match a host with a merged `/usr`. `/srv/vm` contains the
+guest's kernel and is read-only. If the guest writes to a disk image, add a
+writable bind for the image.
 
 ## The device
 
-The managed `/dev` holds no `/dev/kvm`, so the monitor has it only where a bind
-names it. Three things decide whether it opens:
+The sandbox's own `/dev` doesn't include `/dev/kvm`, so you have to bind it.
+Whether the monitor can then open it depends on three things:
 
-- **The calling user's access.** The node keeps the host's owner, mode and
-  access control list, and the sandbox adds no access to them. A user who opens
-  it on the host, by an access control list entry or as a member of the `kvm`
-  group, opens it in the sandbox.
-- **The command's identity.** A [run-as
-  identity](identity-maps.md#running-as-a-non-root-identity) other than the
-  calling user's is another user to the host, with none of the caller's access.
-  The monitor therefore runs as the sandbox's root, which is the calling user.
-- **Landlock.** Where a [filesystem
-  grant](hardening.md#landlock-filesystem-rules) applies, `/dev/kvm` needs one
-  for reading and writing: `--landlock-rw /dev/kvm`.
+- **Your own access.** The device keeps the host's owner, mode and access
+  control list, and the sandbox gives no extra access to it. If you can open it
+  on the host, you can open it in the sandbox. It doesn't matter whether that's
+  through the `kvm` group or an access control list entry.
+- **The command's identity.** Run the monitor as the sandbox's root, which is
+  your own user. If you switch to a [run-as
+  identity](identity-maps.md#running-as-a-non-root-identity) that isn't your own
+  user on the host, it doesn't have your access.
+- **Landlock.** If you use [filesystem
+  grants](hardening.md#landlock-filesystem-rules), `/dev/kvm` needs one for
+  reading and writing: `--landlock-rw /dev/kvm`.
 
-A read-only bind of the node opens it for writing all the same, and restricts
-nothing.
+Binding the device read-only doesn't restrict anything. It can still be opened
+for writing.
 
 ## What each restriction does here
 
-- **`--deny-net`** leaves the guest no network. A monitor that carries its
-  guest's connections through sockets of its own is held to the sandbox's
-  network, and so is the guest. The [network
-  filter](how-the-sandbox-is-built.md#the-network-filter) also refuses a guest's
-  vsock through a bound `/dev/vhost-vsock`.
-- **`--seccomp curated`** leaves KVM's requests alone. It refuses creating a
-  namespace. A monitor that builds a sandbox of its own runs with that sandbox
-  turned off, or under a [policy that allows
+- **`--deny-net`** gives the guest no network. If a monitor passes its guest's
+  connections through its own sockets, the sandbox's network limits both of
+  them. The [network filter](how-the-sandbox-is-built.md#the-network-filter)
+  also refuses a guest's vsock if you bind `/dev/vhost-vsock`.
+- **`--seccomp curated`** doesn't affect KVM requests, but it refuses new
+  namespaces. If the monitor builds a sandbox of its own, turn off the monitor's
+  sandbox, or use a [policy that allows
   it](hardening.md#seccomp-syscall-filters).
-- **`--drop-caps`** holds the monitor to the mode of each file in view. Without
-  it, the monitor holds every capability in the sandbox's user namespace, and
-  reads files of the calling user's whose mode refuses it. [Capability
-  drops](hardening.md#capability-drops) sets out which files those are.
+- **`--drop-caps`** makes the monitor obey the mode of every file it can see.
+  Without it, the monitor has every capability in the sandbox's user namespace,
+  and can read files of yours whose mode would refuse it. [Capability
+  drops](hardening.md#capability-drops) explains which files those are.
 
 ## What stays in view
 
-- `/dev/kvm` is an interface to the host's kernel. A sandboxed monitor can make
-  every request of it that the calling user can, and a flaw in the host's KVM is
-  within its reach.
-- The guest's memory is the monitor's. A cgroup's `memory-max` bounds the two
-  together, as [Limits on the whole
+The sandbox doesn't protect everything:
+
+- `/dev/kvm` is an interface to the host's kernel. The monitor can make every
+  request that you could make yourself, so it can still use a flaw in the host's
+  KVM.
+- The guest's memory is part of the monitor's. A cgroup's `memory-max` limits
+  the two together, as [Limits on the whole
   tree](hardening.md#limits-on-the-whole-tree) describes.
-- The files bound in are the monitor's to read, and so a guest's that takes it
-  over. The recipe binds the whole of `/usr`. A monitor linked statically needs
-  its own file alone.
+- The monitor can read every file you bind, and so can a guest that takes over
+  the monitor. This example binds all of `/usr`. A statically linked monitor
+  only needs its own file.
