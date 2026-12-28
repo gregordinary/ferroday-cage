@@ -292,6 +292,8 @@ consumer upgrading can skip it.
   repository's hold the name `.git` until the last of them ends. The first to end
   took the directory away, and the other's command could make a repository there.
   A `.git` that is no longer empty after a run is refused.
+- The `agent-tools` example no longer reports that it could not take in the
+  command's `HEAD` from a repository that has no commit.
 
 ### Internal
 

@@ -321,9 +321,7 @@ impl Drop for Placeholder {
         let alone = rustix::fs::FlockOperation::NonBlockingLockExclusive;
         #[expect(clippy::disallowed_methods)]
         let last = rustix::fs::flock(dir, alone).is_ok();
-        if last
-            && dir.metadata().ok().map(|meta| identity_of(&meta)) == identity(&self.path)
-        {
+        if last && dir.metadata().ok().map(|meta| identity_of(&meta)) == identity(&self.path) {
             let _ = fs::remove_dir(&self.path);
         }
     }
@@ -1364,8 +1362,6 @@ impl Session {
                 described(repository)
             ));
         }
-        // An unborn or missing `HEAD` has nothing to take, and is said rather
-        // than failing the rest.
         let (head, said) = self
             .fetch(
                 repository,
@@ -1374,11 +1370,10 @@ impl Session {
                 began,
             )?
             .ok_or_else(late)?;
-        if !head.success() {
-            eprintln!(
-                "agent-tools: the command's HEAD in {} was not taken in: {said}",
-                described(repository)
-            );
+        if !head.success()
+            && let Some(said) = head_left(repository, &said)?
+        {
+            eprintln!("agent-tools: {said}");
         }
         Ok(())
     }
@@ -1432,6 +1427,8 @@ impl Session {
         relay.push(b' ');
         relay.extend_from_slice(&quoted(requests.as_os_str()));
         let mut git = host_git(repository, None);
+        // In git's own words, which NO_HEAD is.
+        git.env("LC_ALL", "C");
         git.args(["-c", "transfer.fsckObjects=true", "fetch", "--quiet"])
             .args([
                 "--no-tags",
@@ -1655,6 +1652,35 @@ impl Session {
                 .run();
         }
     }
+}
+
+/// What git says where the repository it fetches `HEAD` from has none that names
+/// a commit.
+const NO_HEAD: &str = "fatal: couldn't find remote ref HEAD";
+
+/// What to say of the command's `HEAD` in `repository`, which git did not take
+/// in, saying `said`, or `None` where that is as it should be: a `HEAD` that
+/// names no commit has nothing to take, and a repository with no commit began
+/// with one.
+///
+/// It fails nothing. The command's branches and tags were taken in before it.
+fn head_left(repository: &Repository, said: &str) -> Result<Option<String>, String> {
+    if said != NO_HEAD {
+        return Ok(Some(format!(
+            "the command's HEAD in {} was not taken in: {said}",
+            described(repository)
+        )));
+    }
+    let own = run_allowing(
+        host_git(repository, None).args(["rev-parse", "--verify", "--quiet", "HEAD"]),
+        &[1],
+    )?;
+    Ok((!own.is_empty()).then(|| {
+        format!(
+            "the command's HEAD in {} names no commit, so there is none to take in from it",
+            described(repository)
+        )
+    }))
 }
 
 /// The top level's gitdir and main gitdir, where `worktree` is the top of a
@@ -2576,6 +2602,44 @@ mod tests {
         let session = open();
         session.check_held().expect("nothing changed");
         session.discard();
+    }
+
+    /// A repository with no commit has no `HEAD` to take in, and nothing is said
+    /// of it; one whose `HEAD` the command left naming none is said plainly.
+    #[test]
+    fn a_head_that_names_no_commit_is_not_a_failure() {
+        if !ferroday_cage_testkit::require::userns() {
+            return;
+        }
+        let said_of = |session: &Session, import: &Import| {
+            let repository = &session.repositories[0];
+            let refspec = [format!("+HEAD:{}/HEAD", session.namespace())];
+            let (taken, said) = session
+                .fetch(repository, &refspec, import, Instant::now())
+                .unwrap()
+                .expect("the fetch ends in time");
+            assert!(!taken.success());
+            head_left(repository, &said).unwrap()
+        };
+        let within = Duration::from_secs(60);
+
+        let (session, import) = importing("import-headless", &[], within);
+        run(private_git(&session.repositories[0]).args([
+            "symbolic-ref",
+            "HEAD",
+            "refs/heads/none",
+        ]))
+        .unwrap();
+        let said = said_of(&session, &import).expect("it is said");
+        assert!(said.contains("names no commit"), "{said}");
+
+        let tree = ferroday_cage_testkit::scratch::scratch_dir("agent-tools-import-unborn");
+        crate::fixture::host_git_in(&tree, &["init", "--quiet"]);
+        let dir = ferroday_cage_testkit::scratch::scratch_dir("agent-tools-unborn-session");
+        let unborn = Session::open(&canonical(&tree).unwrap(), Mode::Private, Some(&dir), false)
+            .expect("the session opens");
+        assert_eq!(said_of(&unborn, &import), None);
+        unborn.finish(&import).expect("the run settles");
     }
 
     /// A gitdir git never finishes reading, as one with a named pipe in place of
