@@ -81,10 +81,11 @@
 //!   governs them. It can open the user's POSIX message queues with
 //!   `mq_open` too, unless its Landlock domain governs files: a grant of
 //!   reading, writing or executing refuses that open, since a queue lies
-//!   beneath no path a grant names. The curated denylist refuses none of
-//!   these calls, since a sandbox's IPC namespace makes them its own; a
-//!   [`SeccompRules`](crate::SeccompRules) policy that lists them beside the
-//!   roster closes both, as the guide's [restriction
+//!   beneath no path a grant names. It leaves `mq_unlink`, which removes one.
+//!   The curated denylist refuses none of these calls, since a sandbox's IPC
+//!   namespace makes them its own; a [`SeccompRules`](crate::SeccompRules)
+//!   policy that lists them beside the roster closes both, as the guide's
+//!   [restriction
 //!   chapter](https://gregordinary.github.io/ferroday-cage/restriction-fallback.html#refusing-sysv-ipc-and-posix-message-queues)
 //!   shows.
 //! - **The user's keyrings.** The fresh session keyring every launch joins

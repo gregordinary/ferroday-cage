@@ -328,7 +328,8 @@ impl CageBuilder {
     ///   [`read_only_rootfs(true)`](Self::read_only_rootfs), or
     ///   [`mount_filter(false)`](Self::mount_filter), with
     ///   [`ConfigError::NoexecWritableContradiction`];
-    /// - a [raw mount](Self::raw_mount) that binds or moves a tree, or that is
+    /// - a [raw mount](Self::raw_mount) that binds or moves a tree, that
+    ///   remounts one without `MS_NOEXEC`, or that mounts a filesystem with
     ///   neither `MS_NOEXEC` nor `MS_RDONLY`, with
     ///   [`ConfigError::NoexecWritableRawMount`];
     /// - a host directory the command could write at one path and run programs
