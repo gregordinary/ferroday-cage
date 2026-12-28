@@ -571,8 +571,9 @@ impl fmt::Display for FlowAdmission {
 ///
 /// The caller's rules refuse with [`NotAllowed`](Self::NotAllowed),
 /// [`Denied`](Self::Denied), the three refusals of a flow its name rules leave
-/// out, and the five of the server a flow asks for. Most of the rest are
-/// the destinations the stack refuses under any configuration, which no rule
+/// out, and those of the server a flow asks for. Where the stack asks its caller
+/// first, a refusal is the caller's answer, or that none came. Most of the rest
+/// are the destinations the stack refuses under any configuration, which no rule
 /// admits, and an address under NAT64's well-known prefix, `64:ff9b::/96`, that
 /// the stack refuses for the IPv4 address it embeds is refused for that
 /// address's reason.
@@ -808,11 +809,11 @@ impl fmt::Display for FlowRefusal {
             ),
             FlowRefusal::PrivateBehindName { rule } => write!(
                 f,
-                "the allow rule {rule} admits the name but no address behind it on a private \
+                "the rule {rule} admits the name but no address behind it on a private \
                  range or the host's own network"
             ),
             FlowRefusal::NameOverUdp { rule } => {
-                write!(f, "the allow rule {rule} admits the name over TCP alone")
+                write!(f, "the rule {rule} admits the name over TCP alone")
             }
             FlowRefusal::ServerNameNotAllowed { name } => {
                 write!(f, "it asks for {name}, which no allow rule admits")
@@ -931,7 +932,7 @@ mod tests {
         );
         assert_eq!(
             refused.to_string(),
-            "refused udp from 10.0.2.15:41237 to 192.0.2.7:443 (example.com): the allow rule \
+            "refused udp from 10.0.2.15:41237 to 192.0.2.7:443 (example.com): the rule \
              example.com admits the name over TCP alone"
         );
     }

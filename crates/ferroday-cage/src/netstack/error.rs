@@ -172,14 +172,16 @@ pub enum NetStackError {
         /// What makes it unusable.
         reason: &'static str,
     },
-    /// A destination rule given to [`NetStackBuilder::allow`] or
-    /// [`NetStackBuilder::deny`] cannot be used as it was given.
+    /// A destination rule given to [`NetStackBuilder::allow`],
+    /// [`NetStackBuilder::deny`] or [`NetStackRequest::allow_rule`] cannot be
+    /// used as it was given.
     ///
+    /// [`NetStackRequest::allow_rule`]: crate::netstack::NetStackRequest::allow_rule
     /// [`NetStackBuilder::allow`]: crate::netstack::NetStackBuilder::allow
     /// [`NetStackBuilder::deny`]: crate::netstack::NetStackBuilder::deny
     #[non_exhaustive]
     RuleInvalid {
-        /// The rule as it was given to the builder.
+        /// The rule as it was given.
         rule: DestinationRule,
         /// What makes it unusable.
         reason: &'static str,

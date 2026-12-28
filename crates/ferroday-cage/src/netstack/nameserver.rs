@@ -111,8 +111,8 @@ use crate::mechanism::netns::socket_for;
 /// where `resolv.conf` names the upstream, which names no port.
 pub(super) const PORT: u16 = 53;
 
-/// The most queries the nameserver relays at once, over both transports. A
-/// query past it is dropped.
+/// The most queries the nameserver relays at once, over both transports. What
+/// becomes of one past it is [`relay`](Nameserver::relay)'s to say.
 pub(super) const MAX_EXCHANGES: usize = 64;
 
 /// The most questions held at once for the caller's answer, each of at most
