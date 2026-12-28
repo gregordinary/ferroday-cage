@@ -1052,7 +1052,7 @@ impl Plan<'_> {
     }
 
     /// Stages each chosen file and link into `staged`, a file shared by several
-    /// chosen names once.
+    /// chosen names once, and holds each chosen directory to what was read.
     fn stage_entries(&self, upper: &Path, staged: &mut Staged) -> Result<(), ProvisionError> {
         let mut linked: HashSet<(u64, u64)> = HashSet::new();
         for (index, change) in self.chosen.iter().enumerate() {
@@ -1126,6 +1126,35 @@ impl Plan<'_> {
                 }
             }
             staged.entries.insert(index, staged_name);
+        }
+        self.directories_unchanged(upper, staged)
+    }
+
+    /// Refuses the upper where a chosen directory of it changed since it was
+    /// read, while the target is as it was.
+    ///
+    /// Asked once everything is staged, which is what takes time, and again of
+    /// each directory as it is given its mode and attributes, which are read
+    /// only then.
+    fn directories_unchanged(&self, upper: &Path, staged: &Staged) -> Result<(), ProvisionError> {
+        for change in &self.chosen {
+            let (Some(EntryKind::Directory), Some(entry)) = (change.now(), change.upper) else {
+                continue;
+            };
+            let named = upper.join(change.path());
+            let io = |errno: Errno| ProvisionError::io("reading", &named, errno.into());
+            let dir = staged
+                .upper
+                .borrow_mut()
+                .open_dir(change.path(), OFlags::PATH)
+                .map_err(io)?;
+            let stat = fs::fstat(&dir).map_err(io)?;
+            if !entry.holds(&stat) {
+                return Err(ProvisionError::SourceChanged {
+                    path: named,
+                    recorded: stat.st_size as u64,
+                });
+            }
         }
         Ok(())
     }

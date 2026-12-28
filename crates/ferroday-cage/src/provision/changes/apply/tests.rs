@@ -991,6 +991,39 @@ fn an_upper_changed_since_it_was_read_is_refused() {
     assert!(names(&lower).is_empty(), "{:?}", names(&lower));
 }
 
+/// A directory of the upper changed since it was read, by an entry added in it
+/// or by its mode, is refused as a file is: before anything is written.
+#[test]
+fn an_upper_s_directory_changed_since_it_was_read_is_refused() {
+    for added in [true, false] {
+        let (_scratch, overlay, lower, upper) = layers("apply-upper-directory-changed");
+        write(lower.join("kept/f"), "lower\n");
+        let since = after_a_tick();
+        write(upper.join("added"), "run\n");
+        std::fs::create_dir(upper.join("made")).unwrap();
+        std::fs::create_dir(upper.join("kept")).unwrap();
+        std::fs::set_permissions(upper.join("kept"), PermissionsExt::from_mode(0o700)).unwrap();
+        let changes = ChangeSet::read(&overlay).unwrap();
+        std::thread::sleep(CLOCK_MARGIN);
+        let changed = match added {
+            true => {
+                write(upper.join("made/unread"), "written after the review\n");
+                upper.join("made")
+            }
+            false => {
+                let kept = upper.join("kept");
+                std::fs::set_permissions(&kept, PermissionsExt::from_mode(0o777)).unwrap();
+                kept
+            }
+        };
+        match changes.apply(&lower).since(since).run() {
+            Err(ProvisionError::SourceChanged { path, .. }) => assert_eq!(path, changed),
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(names(&lower), ["kept"]);
+    }
+}
+
 /// What an apply writes carries the access control lists the run left it and
 /// no other: not those a default list at the target's top, where everything
 /// is staged, or on a directory it is written in would give a new entry.
@@ -1970,10 +2003,14 @@ fn a_directory_that_cannot_be_settled_is_not_applied() {
         set_mode(upper.join(dir), 0o755);
     }
     let changes = ChangeSet::read(&overlay).unwrap();
-    // The run goes on, and moves the directory's change time.
+    let apply = changes.apply(&lower).since(later());
+    let plan = apply.plan().unwrap();
+    let staged = plan.stage(&upper).unwrap();
+    // The run goes on once everything is staged, and moves the directory's
+    // change time.
     std::thread::sleep(CLOCK_MARGIN);
     write(upper.join("changed/later"), "run\n");
-    let outcome = changes.apply(&lower).since(later()).run();
+    let outcome = plan.commit(staged, &upper);
     let modes = ["changed", "settled"].map(|dir| mode_of(lower.join(dir)));
     set_mode(lower.join("changed"), 0o755);
     match outcome {

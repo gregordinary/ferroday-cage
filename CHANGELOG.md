@@ -264,6 +264,9 @@ consumer upgrading can skip it.
   before it removes the directory. An edit saved there while the apply was staging
   was deleted with the directory, and the apply reported success. It now stops with
   `ProvisionError::ApplyIncomplete`, and the directory stays whole.
+- An apply refuses an upper whose directory changed after the change set was read
+  with `ProvisionError::SourceChanged`, before it writes anything. It wrote every
+  change first and then stopped with `ProvisionError::ApplyIncomplete`.
 
 ### Internal
 
