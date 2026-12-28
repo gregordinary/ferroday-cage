@@ -114,11 +114,13 @@ use crate::error::ConfigError;
 ///   it by default, should the consumer root the sandbox there.
 ///
 /// Everything else is admitted, so a restricted profile still shapes the
-/// sandbox: an empty root, a hidden path or one made read-only, the command,
-/// its arguments, environment, and working directory, path lookup, the
-/// hostname, the stream dispositions, the resource limits and the cgroup limits
-/// that only narrow, the identity map, the run-as and presented identities, the
-/// base environment, and the managed `resolv.conf` turned off. So is the
+/// sandbox: an empty root, a read-only root, writable mounts that run nothing
+/// (`noexec-writable`), the sizes of the managed `/tmp` and `/dev/shm`, a hidden
+/// path or one made read-only, the command, its arguments, environment, and
+/// working directory, path lookup, the hostname, the stream dispositions, the
+/// resource limits and the cgroup limits that only narrow, the identity map, the
+/// run-as and presented identities, the base environment, the nameservers and
+/// the wait of the managed `resolv.conf`, and that file turned off. So is the
 /// hardening that only removes: a seccomp policy, a full capability drop
 /// (`drop-caps`), the Landlock scopes, and the unix-socket restriction turned
 /// on, each of which a consumer's own call replaces.

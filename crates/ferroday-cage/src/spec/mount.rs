@@ -552,7 +552,8 @@ impl ReadOnly {
 }
 
 /// One mount a consumer adds to a sandbox: a bind, a raw mount, a symbolic
-/// link, a hidden path, a path made read-only, or an overlay.
+/// link, a hidden path, the entries a pattern names hidden, a path made
+/// read-only, or an overlay.
 ///
 /// The sandbox applies these in the order they are declared, after the
 /// managed mount profile. Holding every kind in one sequence is what makes
@@ -561,8 +562,8 @@ impl ReadOnly {
 ///
 /// Added with [`CageBuilder::bind`], [`CageBuilder::bind_ro`],
 /// [`CageBuilder::raw_mount`], [`CageBuilder::symlink`], [`CageBuilder::hide`],
-/// [`CageBuilder::read_only`], and [`CageBuilder::overlay_at`], whole with
-/// [`CageBuilder::mount`] and
+/// [`CageBuilder::hide_matching`], [`CageBuilder::read_only`], and
+/// [`CageBuilder::overlay_at`], whole with [`CageBuilder::mount`] and
 /// [`CageBuilder::mounts`], or as a `[[mount]]` table in a profile, and read
 /// back through [`CageBuilder::get_mounts`].
 ///
@@ -570,6 +571,7 @@ impl ReadOnly {
 /// [`CageBuilder::bind_ro`]: crate::spec::CageBuilder::bind_ro
 /// [`CageBuilder::get_mounts`]: crate::spec::CageBuilder::get_mounts
 /// [`CageBuilder::hide`]: crate::spec::CageBuilder::hide
+/// [`CageBuilder::hide_matching`]: crate::spec::CageBuilder::hide_matching
 /// [`CageBuilder::mount`]: crate::spec::CageBuilder::mount
 /// [`CageBuilder::mounts`]: crate::spec::CageBuilder::mounts
 /// [`CageBuilder::overlay_at`]: crate::spec::CageBuilder::overlay_at
