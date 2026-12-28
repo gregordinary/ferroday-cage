@@ -361,6 +361,7 @@ mod tests {
                 "shm-size",
                 "resolv-conf",
                 "nameservers",
+                "resolver-wait",
                 "mount-filter",
                 "base-env",
                 "stop-with-caller",

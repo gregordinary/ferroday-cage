@@ -176,6 +176,7 @@ tmp-size = 268435456
 shm-size = 67108864
 resolv-conf = false
 nameservers = ["10.0.2.3", "fd00::3"]
+resolver-wait = 60
 mount-filter = false
 base-env = false
 stop-with-caller = true
@@ -314,7 +315,7 @@ target = "/work/.git/hooks"
 
 /// The keys the profiles above render between them, in sorted order.
 #[cfg(all(feature = "serde", feature = "hardening"))]
-pub(super) const EXPECTED_PROFILE_KEYS: [&str; 118] = [
+pub(super) const EXPECTED_PROFILE_KEYS: [&str; 119] = [
     "args",
     "base-env",
     "cgroup",
@@ -407,6 +408,7 @@ pub(super) const EXPECTED_PROFILE_KEYS: [&str; 118] = [
     "present-as",
     "read-only-rootfs",
     "resolv-conf",
+    "resolver-wait",
     "reveal",
     "rlimit",
     "rlimit.address-space",

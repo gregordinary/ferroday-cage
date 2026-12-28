@@ -125,6 +125,7 @@ use std::panic::AssertUnwindSafe;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::JoinHandle;
+use std::time::Duration;
 
 use crate::poll;
 use crate::reports::Reports;
@@ -294,6 +295,16 @@ impl NetStack {
         let v4 = self.plan.v4.iter().map(|v4| IpAddr::V4(v4.nameserver));
         let v6 = self.plan.v6.iter().map(|v6| IpAddr::V6(v6.nameserver));
         v4.chain(v6).collect()
+    }
+
+    /// How long the sandbox's resolver is to wait for the stack's nameserver,
+    /// for [`CageBuilder::resolver_wait`](crate::CageBuilder::resolver_wait):
+    /// the time the stack gives its caller to [answer](NetStackBuilder::ask),
+    /// since it holds a question that long. `None` where the stack does not ask,
+    /// or [`nameserver(false)`](NetStackBuilder::nameserver) turns the
+    /// nameserver off.
+    pub fn resolver_wait(&self) -> Option<Duration> {
+        self.plan.ask.filter(|_| self.plan.nameserver)
     }
 
     /// Attaches the stack to a pending sandbox launch.
@@ -673,6 +684,19 @@ mod tests {
             .build()
             .expect("a stack without a nameserver");
         assert!(off.nameservers().is_empty());
+
+        // A resolver waits as long as the stack does, for a nameserver of its.
+        let window = Duration::from_secs(90);
+        let asking = NetStack::builder().ask(window);
+        assert_eq!(
+            asking.clone().build().unwrap().resolver_wait(),
+            Some(window)
+        );
+        assert_eq!(
+            asking.nameserver(false).build().unwrap().resolver_wait(),
+            None
+        );
+        assert_eq!(stack.resolver_wait(), None);
     }
 
     /// An attachment carries the guest's connections past a network grant

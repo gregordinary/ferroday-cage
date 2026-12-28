@@ -412,7 +412,8 @@ impl Stopped {
 }
 
 /// Names the native stack's nameserver in the sandbox's `resolv.conf`, so the
-/// sandbox resolves through the stack.
+/// sandbox resolves through the stack, and has its resolver wait for a stack
+/// that asks before it answers.
 ///
 /// Nothing is named where the run opts out of the managed `resolv.conf`, names
 /// nameservers of its own, or mounts something of its own at the file.
@@ -423,12 +424,17 @@ impl Stopped {
 /// governs this as the matching flag does; all of them are applied first. A
 /// stack whose nameserver is off names none, and the sandbox keeps the
 /// `resolv.conf` its root ships.
-pub(super) fn name_the_stacks_nameserver(builder: CageBuilder, stack: &NetStack) -> CageBuilder {
+///
+/// A wait the run states stands. The stack's goes to whichever nameservers are
+/// named, since a question for another's is held as any flow is.
+pub(super) fn resolve_through_the_stack(mut builder: CageBuilder, stack: &NetStack) -> CageBuilder {
     if builder.get_nameservers().is_empty() && builder.get_resolv_conf() {
-        builder.nameservers(stack.nameservers())
-    } else {
-        builder
+        builder = builder.nameservers(stack.nameservers());
     }
+    if builder.get_resolver_wait().is_none() && !builder.get_nameservers().is_empty() {
+        builder = builder.resolver_wait(stack.resolver_wait());
+    }
+    builder
 }
 
 /// The port a `resolv.conf` nameserver is queried on: `resolv.conf` names no
@@ -559,7 +565,7 @@ mod tests {
     fn netstack_names_the_stacks_nameserver_unless_the_run_says_otherwise() {
         let stack = NetStack::default();
         let named = |builder: CageBuilder| {
-            name_the_stacks_nameserver(builder, &stack)
+            resolve_through_the_stack(builder, &stack)
                 .get_nameservers()
                 .to_vec()
         };
@@ -580,9 +586,27 @@ mod tests {
             .build()
             .expect("a stack without a nameserver");
         assert!(
-            name_the_stacks_nameserver(base(), &off)
+            resolve_through_the_stack(base(), &off)
                 .get_nameservers()
                 .is_empty()
         );
+    }
+
+    #[test]
+    fn the_sandboxs_resolver_waits_for_a_stack_that_asks() {
+        let window = Duration::from_secs(120);
+        let asking = NetStack::builder().ask(window).build().expect("a stack");
+        let base = || Cage::builder().rootfs("/r").command("/bin/true");
+        let wait = |builder, stack: &NetStack| {
+            resolve_through_the_stack(builder, stack).get_resolver_wait()
+        };
+        assert_eq!(wait(base(), &NetStack::default()), None);
+        assert_eq!(wait(base(), &asking), Some(window));
+        let own = base().nameservers([IpAddr::from([192, 0, 2, 53])]);
+        assert_eq!(wait(own, &asking), Some(window), "held as any flow is");
+        let stated = Duration::from_secs(20);
+        assert_eq!(wait(base().resolver_wait(stated), &asking), Some(stated));
+        // With no file to state it in, none is asked for, and the run builds.
+        assert_eq!(wait(base().resolv_conf(false), &asking), None);
     }
 }

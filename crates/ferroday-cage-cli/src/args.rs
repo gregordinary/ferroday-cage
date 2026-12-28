@@ -210,6 +210,7 @@ pub(crate) struct Options {
     pub(crate) shm_size: Option<u64>,
     pub(crate) resolv_conf: Option<bool>,
     pub(crate) nameservers: Vec<IpAddr>,
+    pub(crate) resolver_wait: Option<Duration>,
     pub(crate) managed_mounts: Option<bool>,
     pub(crate) mount_filter: Option<bool>,
     pub(crate) seccomp: Option<SeccompPolicy>,
@@ -1122,6 +1123,7 @@ pub(crate) mod fixture {
             | "--alpine-source-date-epoch"
             | "--gentoo-max-pointer-age"
             | "--timeout"
+            | "--resolver-wait"
             | "--clamp-mtime"
             | "--since"
             | "--tmp-size"

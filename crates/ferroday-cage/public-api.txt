@@ -2136,6 +2136,7 @@ pub ferroday_cage::ConfigError::ProfileOperationForbidden::operation: &'static s
 pub ferroday_cage::ConfigError::ResolvConfContradiction
 #[non_exhaustive] pub ferroday_cage::ConfigError::ResolveUnixUnhandled
 pub ferroday_cage::ConfigError::ResolveUnixUnhandled::grant: alloc::string::String
+pub ferroday_cage::ConfigError::ResolverWaitWithoutNameservers
 #[non_exhaustive] pub ferroday_cage::ConfigError::RestrictionCgroupReachable
 pub ferroday_cage::ConfigError::RestrictionCgroupReachable::reach: ferroday_cage::CgroupReach
 pub ferroday_cage::ConfigError::RestrictionEmpty
@@ -3069,6 +3070,7 @@ pub fn ferroday_cage::CageBuilder::get_present_as(&self) -> core::option::Option
 pub fn ferroday_cage::CageBuilder::get_raw_mounts(&self) -> impl core::iter::traits::iterator::Iterator<Item = &ferroday_cage::RawMount>
 pub fn ferroday_cage::CageBuilder::get_read_only_rootfs(&self) -> bool
 pub fn ferroday_cage::CageBuilder::get_resolv_conf(&self) -> bool
+pub fn ferroday_cage::CageBuilder::get_resolver_wait(&self) -> core::option::Option<core::time::Duration>
 pub fn ferroday_cage::CageBuilder::get_reveal(&self) -> &[std::path::PathBuf]
 pub fn ferroday_cage::CageBuilder::get_rlimits(&self) -> impl core::iter::traits::iterator::Iterator<Item = (ferroday_cage::limits::Resource, ferroday_cage::limits::Limit, ferroday_cage::limits::Limit)>
 pub fn ferroday_cage::CageBuilder::get_rootfs(&self) -> core::option::Option<&std::path::Path>
@@ -3104,6 +3106,7 @@ pub fn ferroday_cage::CageBuilder::raw_mount(self, ferroday_cage::RawMount) -> S
 pub fn ferroday_cage::CageBuilder::read_only(self, impl core::convert::AsRef<std::path::Path>) -> Self
 pub fn ferroday_cage::CageBuilder::read_only_rootfs(self, bool) -> Self
 pub fn ferroday_cage::CageBuilder::resolv_conf(self, bool) -> Self
+pub fn ferroday_cage::CageBuilder::resolver_wait(self, impl core::convert::Into<core::option::Option<core::time::Duration>>) -> Self
 pub fn ferroday_cage::CageBuilder::reveal(self, impl core::convert::AsRef<std::path::Path>) -> Self
 pub fn ferroday_cage::CageBuilder::rlimit(self, ferroday_cage::limits::Resource, impl core::convert::Into<ferroday_cage::limits::Limit>, impl core::convert::Into<ferroday_cage::limits::Limit>) -> Self
 pub fn ferroday_cage::CageBuilder::rootfs(self, impl core::convert::AsRef<std::path::Path>) -> Self
@@ -3470,6 +3473,7 @@ pub fn ferroday_cage::NetStack::attach(&self, &ferroday_cage::Pending<'_>) -> co
 pub fn ferroday_cage::NetStack::builder() -> ferroday_cage::NetStackBuilder
 pub fn ferroday_cage::NetStack::forwards(&self, ferroday_cage::Transport, core::net::socket_addr::SocketAddr) -> bool
 pub fn ferroday_cage::NetStack::nameservers(&self) -> alloc::vec::Vec<core::net::ip_addr::IpAddr>
+pub fn ferroday_cage::NetStack::resolver_wait(&self) -> core::option::Option<core::time::Duration>
 pub fn ferroday_cage::NetStack::with_own_networks(self) -> core::result::Result<ferroday_cage::NetStack, ferroday_cage::NetStackError>
 impl core::default::Default for ferroday_cage::NetStack
 pub fn ferroday_cage::NetStack::default() -> Self

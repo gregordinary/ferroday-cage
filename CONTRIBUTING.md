@@ -861,6 +861,7 @@ subjects, so search all of them before concluding that a question is not asked.
 | Freeze a sandbox path as a mount target, or name a frozen target as the sandbox path it is | `spec::target::sandbox_target`, and `spec::sandbox_path` back |
 | Is the managed `resolv.conf` wanted, or has a mount of the caller's claimed it, or the file its link leads to? | `CageBuilder::get_resolv_conf`, over `spec::lowering::claims_resolv_conf` and `lowering::claims_target` |
 | Give a sandbox a `resolv.conf` naming chosen nameservers, where it reads one | `CageBuilder::nameservers`, lowered by `Lowering::push_nameservers` |
+| Have a sandbox's resolver wait longer than its own default for an answer | `CageBuilder::resolver_wait`, a line of the same file. `NetStack::resolver_wait` gives the wait a stack that asks its caller needs |
 | Make a file of the launch's own, empty or holding given bytes, to mount over a target | `mechanism::postfork::child::targets::own_file`, which a hidden file and a placed one share |
 | What process exit code does a launcher report? | `ExitStatus::shell_code`, `Error::shell_code`, and `ExitStatus::signaled` for an outcome of the caller's own, such as a reader gone |
 | What happens when a run's timeout runs out? | `relay::Escalation` |

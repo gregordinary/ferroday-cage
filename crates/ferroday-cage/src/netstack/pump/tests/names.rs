@@ -415,7 +415,7 @@ fn upstream_both() -> (UdpSocket, TcpListener, StdSocketAddr) {
 }
 
 /// The answer to `query`, with no records.
-fn empty_answer(query: &[u8]) -> Vec<u8> {
+pub(super) fn empty_answer(query: &[u8]) -> Vec<u8> {
     let mut answer = query.to_vec();
     answer[2] |= 0x80;
     answer

@@ -56,6 +56,9 @@ resolv-conf = true          # default true; binds the host resolv.conf with
                             # network = "host", or places the file below
 nameservers = ["10.0.2.3"]  # default none; the sandbox's resolv.conf names
                             # these, at most three, under any network
+resolver-wait = 60          # seconds; default the resolver's own time, often
+                            # ten or less. It waits this long for the
+                            # nameservers, where it can
 managed-mounts = true       # default true; false establishes none of the four
                             # above, nor any managed mount a later release adds
 mount-filter = true         # default true; false lets the command replace the

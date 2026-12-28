@@ -4,6 +4,7 @@
 
 use std::ffi::{CStr, CString, OsStr};
 use std::net::IpAddr;
+use std::ops::RangeInclusive;
 use std::os::unix::ffi::OsStrExt;
 use std::path::PathBuf;
 
@@ -53,6 +54,15 @@ const RESOLV_CONF: &str = "/etc/resolv.conf";
 
 /// [`RESOLV_CONF`] as the root-relative target the lowered ops carry.
 const RESOLV_CONF_TARGET: &CStr = c"etc/resolv.conf";
+
+/// The `timeout` the managed `resolv.conf` can state, in seconds: from the C
+/// libraries' own default, below which a caller asking for a wait would shorten
+/// it, to the most musl reads. glibc reads 30 at most.
+const RESOLVER_TIMEOUT: RangeInclusive<u64> = 5..=60;
+
+/// The `attempts` it states beside a `timeout`. glibc and Go wait the timeout for
+/// each, so four of glibc's most are two minutes, and musl spreads them over it.
+const RESOLVER_ATTEMPTS: u32 = 4;
 
 /// Whether a mount of the caller's claims the sandbox's [`RESOLV_CONF`], so
 /// the managed bind there yields to it.
@@ -635,10 +645,11 @@ impl Lowering {
     }
 
     /// The sandbox's `resolv.conf` as a file of the launch's own naming
-    /// `nameservers`, placed at the path the sandbox reads it through:
-    /// `/etc/resolv.conf`, or under the host's own root, the file the host's
-    /// leads to. Nothing is pushed where a mount of the caller's claims that
-    /// file.
+    /// `nameservers`, with the options that have a resolver wait at least
+    /// `wait` seconds for them where one is given, placed at the path the
+    /// sandbox reads it through: `/etc/resolv.conf`, or under the host's own
+    /// root, the file the host's leads to. Nothing is pushed where a mount of
+    /// the caller's claims that file.
     ///
     /// The target is created where the root ships nothing there, and removed
     /// once the sandbox is gone, as the host's bind's is; see
@@ -646,6 +657,7 @@ impl Lowering {
     pub(super) fn push_nameservers(
         &mut self,
         nameservers: &[IpAddr],
+        wait: Option<u64>,
         host_rootfs: bool,
         mounts: &[Mount],
     ) -> Result<(), Error> {
@@ -673,11 +685,14 @@ impl Lowering {
         if mounts.iter().any(|mount| claims_target(mount, &file)) {
             return Ok(());
         }
-        let contents = nameservers
+        let servers = nameservers
             .iter()
-            .map(|nameserver| format!("nameserver {nameserver}\n"))
-            .collect::<String>()
-            .into_bytes();
+            .map(|nameserver| format!("nameserver {nameserver}\n"));
+        let options = wait.map(|wait| {
+            let timeout = wait.clamp(*RESOLVER_TIMEOUT.start(), *RESOLVER_TIMEOUT.end());
+            format!("options timeout:{timeout} attempts:{RESOLVER_ATTEMPTS}\n")
+        });
+        let contents = servers.chain(options).collect::<String>().into_bytes();
         self.push_managed_file(
             &file,
             MountOp {
@@ -954,6 +969,7 @@ pub(super) fn dir_chain<S: AsRef<OsStr>>(
 #[cfg(test)]
 mod tests {
     use std::path::Path;
+    use std::time::Duration;
 
     use ferroday_cage_testkit::scratch::Scratch;
 
@@ -1009,6 +1025,17 @@ mod tests {
                         contents: "nameserver 10.0.2.3\nnameserver fd00::3\n".to_string(),
                     }),
                 "the provenance record names the file and what it holds",
+            );
+        }
+        // A wait is a line beside them, within what the resolvers read.
+        for (wait, timeout) in [(0, 5), (5, 5), (6, 6), (60, 60), (61, 60), (u64::MAX, 60)] {
+            let wait = Duration::from_secs(wait);
+            let cage = sh_in("/tmp").nameservers(servers).resolver_wait(wait);
+            let named = "nameserver 10.0.2.3\nnameserver fd00::3\n";
+            assert_eq!(
+                placed_file(&cage.build().unwrap(), "/etc/resolv.conf"),
+                Some(format!("{named}options timeout:{timeout} attempts:4\n")),
+                "{wait:?}",
             );
         }
         // An empty list names none, and the host's bind stays the default.

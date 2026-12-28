@@ -2145,6 +2145,14 @@ fn nameserver_takes_addresses_in_order() {
 }
 
 #[test]
+fn resolver_wait_takes_seconds() {
+    let options = run_options(&["--rootfs", "/r", "--resolver-wait", "90", "/bin/true"]);
+    assert_eq!(options.resolver_wait, Some(Duration::from_secs(90)));
+    let err = parse_error(&["--rootfs", "/r", "--resolver-wait", "0", "/bin/true"]);
+    assert!(err.contains("--resolver-wait"), "{err}");
+}
+
+#[test]
 fn the_log_flag_reaches_the_launch_and_needs_the_stack() {
     let options = run_options(&["--rootfs", "/r", "--netstack", "--netstack-log", "/x"]);
     assert!(options.netstack_log);

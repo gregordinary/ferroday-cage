@@ -29,7 +29,7 @@ use crate::profile::{Profile, load_profiles};
 use crate::provisioning::{provision, provisioner};
 use crate::{netstack, output, session, streams};
 use pending::{
-    Beside, Wanted, name_the_stacks_nameserver, netstack_builder, run_pending, unwritten_code,
+    Beside, Wanted, netstack_builder, resolve_through_the_stack, run_pending, unwritten_code,
 };
 use process::apply_process;
 use restricted::run_restricted;
@@ -478,6 +478,9 @@ impl Launch<CageBuilder> {
         if !options.nameservers.is_empty() {
             builder = builder.nameservers(options.nameservers.iter().copied());
         }
+        if let Some(wait) = options.resolver_wait {
+            builder = builder.resolver_wait(wait);
+        }
         if let Some(managed) = options.managed_mounts {
             builder = builder.managed_mounts(managed);
         }
@@ -491,7 +494,7 @@ impl Launch<CageBuilder> {
         }
 
         if let Some(stack) = &stack {
-            builder = name_the_stacks_nameserver(builder, stack);
+            builder = resolve_through_the_stack(builder, stack);
         }
 
         if let Some(made) = &made {

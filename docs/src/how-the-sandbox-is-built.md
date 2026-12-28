@@ -734,9 +734,12 @@ the rest of its tree. A mount of the caller's that covers it with another tree
 stays before it, so the file lands in that tree. Where
 [`nameservers`](https://docs.rs/ferroday-cage/latest/ferroday_cage/struct.CageBuilder.html#method.nameservers)
 names some, it is a file of the sandbox's own, under every network. The file
-holds a `nameserver` line for each, bound read-only from a tmpfs of its own as a
-hidden file is. Otherwise the host's `resolv.conf`, resolved to its real file,
-is bound read-only onto `/etc/resolv.conf` when the host network is shared.
+holds a `nameserver` line for each, and an `options` line where
+[`resolver_wait`](https://docs.rs/ferroday-cage/latest/ferroday_cage/struct.CageBuilder.html#method.resolver_wait)
+has the resolver wait longer for them. It is bound read-only from a tmpfs of its
+own as a hidden file is. Otherwise the host's `resolv.conf`, resolved to its
+real file, is bound read-only onto `/etc/resolv.conf` when the host network is
+shared.
 
 Neither is placed where the caller mounted that target themselves. A mount of
 their own there replaces this one rather than sitting under it. Applying it

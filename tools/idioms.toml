@@ -51,12 +51,13 @@ what it expresses."""
 
 [[idiom.site]]
 path = "crates/ferroday-cage/src/netstack/nameserver.rs"
-count = 1
+count = 2
 why = """\
 A relayed query's deadline, `EXCHANGE_DEADLINE` (5 seconds), added to a \
-reading of the monotonic clock, as a TCP flow's deadlines are: a constant of \
-the stack's own that no clock is near the end of. `SESSION_IDLE` is added the \
-same way, under a name the pattern does not match."""
+reading of the monotonic clock as it is relayed and as it is sent again, as \
+a TCP flow's deadlines are: a constant of the stack's own that no clock is \
+near the end of. `SESSION_IDLE` is added the same way, under a name the \
+pattern does not match."""
 
 [[idiom]]
 name = "the kernel's retry-the-walk answer"

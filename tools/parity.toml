@@ -147,6 +147,10 @@ name = "nameservers"
 flags = ["--nameserver"]
 
 [[builder.setting]]
+name = "resolver_wait"
+flags = ["--resolver-wait"]
+
+[[builder.setting]]
 name = "command"
 kind = "positional"
 why = "The command line after `--`, which is where a shell already writes one."

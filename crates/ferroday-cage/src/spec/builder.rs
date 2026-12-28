@@ -5,6 +5,7 @@ use std::ffi::{OsStr, OsString};
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
 
 use super::CageBuilder;
 use super::lowering::claims_resolv_conf;
@@ -1294,6 +1295,39 @@ impl CageBuilder {
         self
     }
 
+    /// Has the sandbox's resolver wait at least `wait` for the
+    /// [`nameservers`](Self::nameservers) to answer, or as long as it can where
+    /// that is less. `None`, the default, leaves each resolver its own time.
+    ///
+    /// The managed `/etc/resolv.conf` then carries an `options` line beside the
+    /// nameservers, with a `timeout` of `wait` in seconds, from 5 to 60, and four
+    /// `attempts`. Left alone, a resolver commonly gives up within ten seconds.
+    /// Each reads the two values its own way: with a `wait` of a minute or more,
+    /// glibc and Go go on for two minutes and longer, and musl for one. A program
+    /// can give up sooner than its resolver.
+    ///
+    /// `wait` is kept in whole seconds, rounded up. A mount of the caller's own
+    /// that replaces the managed file replaces the line with it. Otherwise
+    /// [`build`](Self::build) refuses a wait where no nameserver is named with
+    /// [`ConfigError::ResolverWaitWithoutNameservers`], since the line would have
+    /// no file to go in.
+    ///
+    /// [`ConfigError::ResolverWaitWithoutNameservers`]: crate::error::ConfigError::ResolverWaitWithoutNameservers
+    #[cfg_attr(
+        feature = "netstack",
+        doc = "",
+        doc = "A sandbox on a native network stack that asks its caller about a name before \
+               answering takes the wait \
+               [`NetStack::resolver_wait`](crate::NetStack::resolver_wait) returns."
+    )]
+    pub fn resolver_wait(mut self, wait: impl Into<Option<Duration>>) -> Self {
+        self.resolver_wait = wait.into().map(|wait| {
+            let partial = u64::from(wait.subsec_nanos() > 0);
+            wait.as_secs().saturating_add(partial)
+        });
+        self
+    }
+
     /// Controls whether the library contributes any mount of its own
     /// (default `true`).
     ///
@@ -1517,6 +1551,13 @@ impl CageBuilder {
     /// [`nameservers`](Self::nameservers).
     pub fn get_nameservers(&self) -> &[IpAddr] {
         &self.nameservers
+    }
+
+    /// How long the sandbox's resolver is to wait for an answer, in whole
+    /// seconds, or `None` where it keeps its own time; see
+    /// [`resolver_wait`](Self::resolver_wait).
+    pub fn get_resolver_wait(&self) -> Option<Duration> {
+        self.resolver_wait.map(Duration::from_secs)
     }
 
     /// Whether the sandbox gets its own PID namespace.

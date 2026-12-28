@@ -562,6 +562,10 @@ pub struct CageBuilder {
     resolv_conf: Option<bool>,
     #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Vec::is_empty"))]
     nameservers: Vec<IpAddr>,
+    // How long the sandbox's resolver is to wait for an answer, in seconds; its
+    // own default where unset.
+    #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
+    resolver_wait: Option<u64>,
     // Whether the launch installs the mount filter where its mounts rest on a
     // name. `Option` for the reason the mount toggles above carry one.
     #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
@@ -724,6 +728,7 @@ impl Default for CageBuilder {
             shm_size: None,
             resolv_conf: None,
             nameservers: Vec::new(),
+            resolver_wait: None,
             mount_filter: None,
             base_env: None,
             stop_with_caller: None,

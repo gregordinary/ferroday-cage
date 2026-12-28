@@ -2143,6 +2143,21 @@ pub(super) const FLAGS: &[Flag] = &[
         ..Flag::DEFAULTS
     },
     Flag {
+        long: "--resolver-wait",
+        section: Section::Networking,
+        placeholder: "SECONDS",
+        help: &[
+            "Have the sandbox's resolver wait at least SECONDS for",
+            "the nameservers to answer, or as long as it can where",
+            "that is less: a minute for musl, two for glibc",
+        ],
+        take: Take::One(|options, flag, value| {
+            options.resolver_wait = Some(parse_seconds(flag, &value)?);
+            Ok(())
+        }),
+        ..Flag::DEFAULTS
+    },
+    Flag {
         long: "--forward-loopback",
         section: Section::Networking,
         placeholder: "PORT TARGET",

@@ -930,7 +930,8 @@ pub enum ResolvedMount {
     },
     /// A read-only file of the sandbox's own, holding text the build composed:
     /// the `resolv.conf` naming
-    /// [`nameservers`](crate::CageBuilder::nameservers).
+    /// [`nameservers`](crate::CageBuilder::nameservers), with the wait for them
+    /// [`resolver_wait`](crate::CageBuilder::resolver_wait) sets.
     #[non_exhaustive]
     File {
         /// The path inside the sandbox it covers.

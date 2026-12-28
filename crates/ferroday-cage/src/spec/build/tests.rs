@@ -1,5 +1,6 @@
 use std::ffi::OsString;
 use std::net::IpAddr;
+use std::time::Duration;
 
 use ferroday_cage_testkit::scratch::Scratch;
 use rustix::fs::RawMode;
@@ -2631,6 +2632,38 @@ fn nameservers_the_build_cannot_place_are_refused() {
 }
 
 #[test]
+fn a_wait_for_nameservers_needs_a_file_that_names_them() {
+    let wait = Duration::from_millis(29_500);
+    let waiting = || sh_in("/tmp").resolver_wait(wait);
+    assert_eq!(
+        waiting().get_resolver_wait(),
+        Some(Duration::from_secs(30)),
+        "kept in whole seconds, rounded up"
+    );
+    for builder in [
+        waiting(),
+        waiting().network(Network::Host),
+        waiting().resolv_conf(false),
+    ] {
+        let err = builder.build().unwrap_err();
+        assert!(
+            matches!(
+                err,
+                Error::Config(ConfigError::ResolverWaitWithoutNameservers)
+            ),
+            "{err}"
+        );
+    }
+    // A file of the caller's own is theirs to write the wait in, and a wait
+    // taken back asks for nothing.
+    let claimed = waiting().bind_ro("/etc/hosts", "/etc/resolv.conf");
+    claimed.build().expect("the caller's file replaces it");
+    let unset = waiting().resolver_wait(None);
+    assert_eq!(unset.get_resolver_wait(), None);
+    unset.build().expect("no wait is asked for");
+}
+
+#[test]
 fn a_read_only_etc_takes_the_managed_resolv_conf_in() {
     // Making `/etc` read-only brings no tree of the caller's, so it claims
     // nothing in it, and the launch makes the file's target, which it could not
@@ -4159,6 +4192,11 @@ fn a_configuration_with_several_faults_reports_the_one_build_checks_first() {
             "the unspecified address as a nameserver",
             Box::new(|builder| builder.nameservers(servers().into_iter().take(1))),
             |err| matches!(err, ConfigError::NameserverInvalid { .. }),
+        ),
+        (
+            "a wait for nameservers that are not named",
+            Box::new(|builder| builder.resolver_wait(Duration::from_secs(60))),
+            |err| matches!(err, ConfigError::ResolverWaitWithoutNameservers),
         ),
         (
             "two roots named, as a profile can name them",

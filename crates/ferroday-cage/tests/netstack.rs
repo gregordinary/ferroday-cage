@@ -2148,6 +2148,7 @@ fn run_answering(
     let mut observer = Collect::default();
     let pending = cage
         .nameservers(stack.nameservers())
+        .resolver_wait(stack.resolver_wait())
         .command("/bin/sh")
         .args(["-c", script])
         .build()
@@ -2323,7 +2324,8 @@ fn a_command_waits_for_the_caller_to_answer_about_a_destination() {
         &stack,
         // Each asked about twice, the second time by an answer that stands.
         &format!(
-            "getent hosts admitted.example; getent hosts admitted.example; \
+            "cat /etc/resolv.conf; \
+             getent hosts admitted.example; getent hosts admitted.example; \
              getent hosts refused.example; getent hosts refused.example; echo refused=$?; \
              echo hello | /usr/bin/nc -w 5 {host} {port}; \
              /usr/bin/nc -w 5 {host} {refused_port} < /dev/null; echo reset=$?"
@@ -2350,6 +2352,10 @@ fn a_command_waits_for_the_caller_to_answer_about_a_destination() {
             format!("tcp:{host}:{refused_port}"),
         ],
         "each is asked about once"
+    );
+    assert!(
+        printed.contains("\noptions timeout:20 attempts:4\n"),
+        "{printed}"
     );
     assert_eq!(printed.matches("198.51.100.7").count(), 2, "{printed}");
     assert!(printed.contains("refused=2"), "{printed}");

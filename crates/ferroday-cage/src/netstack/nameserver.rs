@@ -34,11 +34,15 @@
 //! holding at most [`SESSION_HELD`] bytes of answers; and [`dns::MAX_QUERY`]
 //! bytes a query. A datagram past the queries in flight, or given up, is
 //! dropped, as a lossy network would drop it, and the guest's resolver asks
-//! again. A query on a TCP connection is answered with SERVFAIL instead, since
-//! its resolver waits on the connection rather than asking again. Over either
-//! transport, a query the resolver refuses, or one the stack cannot open a
-//! socket toward the resolver for, is answered with SERVFAIL, so the guest
-//! learns of it at once.
+//! again. Where the stack asks its caller, that resolver waits far longer
+//! before it does
+//! ([`CageBuilder::resolver_wait`](crate::CageBuilder::resolver_wait)), so the
+//! nameserver asks the upstream a second time in its place, and only then
+//! answers SERVFAIL. A query on a TCP connection is answered with SERVFAIL
+//! instead, since its resolver waits on the connection rather than asking
+//! again. Over either transport, a query the resolver refuses, or one the stack
+//! cannot open a socket toward the resolver for, is answered with SERVFAIL, so
+//! the guest learns of it at once.
 //!
 //! The destination rules decide each question before it is relayed
 //! ([`Policy::decide_question`]). A name they refuse is answered NXDOMAIN, with
@@ -119,8 +123,8 @@ pub(super) const MAX_HELD: usize = 64;
 /// `FlowRefusal::TooManyAsked`'s documentation.
 const _: () = assert!(MAX_HELD == 64);
 
-/// How long a relayed query waits for its answer before it is given up: a
-/// datagram dropped, and a query on a TCP connection answered with SERVFAIL.
+/// How long a relayed query waits for its answer before what [`Overdue`] says
+/// becomes of it.
 ///
 /// The guest's resolver has its own timeout and asks again past it: five
 /// seconds a try for glibc, with tries a second apart for musl. A query outlives
@@ -245,6 +249,23 @@ enum Origin {
     Session(u64),
 }
 
+/// What becomes of a query whose answer has not come by its deadline.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Overdue {
+    /// It is dropped, and the guest's resolver asks again in its own time.
+    Drop,
+    /// It goes upstream a second time, and fails where that brings no answer
+    /// either.
+    ///
+    /// A guest whose resolver is told to wait for the caller's answer waits as
+    /// long for one lost upstream. A failure at once is no substitute: a resolver
+    /// that asks for a name's IPv4 and IPv6 addresses together can take the
+    /// failure of one as the name having none.
+    Repeat,
+    /// It is answered SERVFAIL.
+    Fail,
+}
+
 /// One query relayed to the upstream, and its socket there.
 struct Exchange {
     origin: Origin,
@@ -264,14 +285,27 @@ struct Exchange {
     host: OwnedFd,
     /// The stream state of a query relayed over TCP; `None` for a datagram.
     stream: Option<Stream>,
-    /// When the query is given up.
+    /// When the query is overdue.
     deadline: Instant,
+    /// What becomes of it then.
+    overdue: Overdue,
     /// Whether the socket may take or hold something, as far as the pump's last
     /// poll and the sends and reads since say; see
     /// [`Nameserver::note_polled`].
     ready: bool,
     /// The exchange is over, answered or failed; it is reaped.
     done: bool,
+}
+
+impl Exchange {
+    /// Sends the query upstream again, under the id it went by, so an answer to
+    /// either is taken. Answers whether it went.
+    fn repeat(&self) -> bool {
+        dns::read_query(&self.query).is_ok_and(|query| {
+            let sent = dns::upstream_query(&query, self.id);
+            rustix::net::send(&self.host, &sent, SendFlags::NOSIGNAL).is_ok()
+        })
+    }
 }
 
 /// One query held for the caller's answer about its name.
@@ -421,7 +455,7 @@ impl Nameserver {
                     .offer(|| NetStackReport::withheld(guest, &name, record_type));
             }
             Ok(admission) => {
-                if self.relay(origin, guest, query, Arc::clone(&name), deciding.now) {
+                if self.relay(origin, guest, query, Arc::clone(&name), deciding) {
                     deciding
                         .reports
                         .offer(|| NetStackReport::relayed(guest, &name, record_type, admission));
@@ -636,9 +670,14 @@ impl Nameserver {
         guest: IpEndpoint,
         query: Query<'_>,
         name: Arc<str>,
-        now: Instant,
+        deciding: &Deciding<'_>,
     ) -> bool {
         let stream = matches!(origin, Origin::Session(_));
+        let overdue = match stream {
+            true => Overdue::Fail,
+            false if deciding.requests.is_some() => Overdue::Repeat,
+            false => Overdue::Drop,
+        };
         let full = self
             .exchanges
             .iter()
@@ -687,7 +726,8 @@ impl Nameserver {
             id: u16::from_be_bytes(id),
             host,
             stream,
-            deadline: now + EXCHANGE_DEADLINE,
+            deadline: deciding.now + EXCHANGE_DEADLINE,
+            overdue,
             ready: true,
             done: false,
         });
@@ -1058,8 +1098,8 @@ impl Nameserver {
         exchanges.chain(sessions).min()
     }
 
-    /// Gives up the exchanges past their deadline, answering a TCP
-    /// connection's with SERVFAIL, and resets the sessions idle past
+    /// Deals with the exchanges past their deadline as [`Overdue`] has it, and
+    /// resets the sessions idle past
     /// [`SESSION_IDLE`] or whose socket has ended. Returns whether any socket
     /// was written to or aborted, since what it sends then waits on the
     /// interface's next dispatch.
@@ -1070,13 +1110,21 @@ impl Nameserver {
     ) -> bool {
         let mut failed = Vec::new();
         for exchange in &mut self.exchanges {
-            if !exchange.done && now >= exchange.deadline {
-                exchange.done = true;
-                if matches!(exchange.origin, Origin::Session(_))
-                    && let Ok(query) = dns::read_query(&exchange.query)
-                {
-                    failed.push((exchange.origin, dns::failure(&query, Rcode::ServerFailure)));
+            if exchange.done || now < exchange.deadline {
+                continue;
+            }
+            if exchange.overdue == Overdue::Repeat {
+                exchange.overdue = Overdue::Fail;
+                if exchange.repeat() {
+                    exchange.deadline = now + EXCHANGE_DEADLINE;
+                    continue;
                 }
+            }
+            exchange.done = true;
+            if exchange.overdue == Overdue::Fail
+                && let Ok(query) = dns::read_query(&exchange.query)
+            {
+                failed.push((exchange.origin, dns::failure(&query, Rcode::ServerFailure)));
             }
         }
         let mut unsent = false;
@@ -1604,6 +1652,7 @@ mod tests {
             host,
             stream: None,
             deadline: Instant::now() + EXCHANGE_DEADLINE,
+            overdue: Overdue::Drop,
             ready,
             done: false,
         });
@@ -1851,6 +1900,7 @@ mod tests {
                 inbound: Vec::new(),
             }),
             deadline: now,
+            overdue: Overdue::Fail,
             ready: true,
             done: false,
         });
@@ -1953,6 +2003,7 @@ mod tests {
                 inbound: Vec::new(),
             }),
             deadline: now + std::time::Duration::from_secs(10),
+            overdue: Overdue::Fail,
             ready: true,
             done: false,
         });
@@ -2053,6 +2104,7 @@ mod tests {
                 inbound: Vec::new(),
             }),
             deadline: now + EXCHANGE_DEADLINE,
+            overdue: Overdue::Drop,
             ready: true,
             done: false,
         });
@@ -2302,6 +2354,7 @@ mod tests {
             host,
             stream: None,
             deadline: Instant::now() + EXCHANGE_DEADLINE,
+            overdue: Overdue::Drop,
             ready: true,
             done: false,
         });

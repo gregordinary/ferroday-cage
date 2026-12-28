@@ -1,6 +1,7 @@
 use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
+use std::time::Duration;
 
 use super::fixture::allocation;
 #[cfg(feature = "hardening")]
@@ -570,6 +571,7 @@ fn the_profile_key_set_is_pinned() {
         .shm_size(1 << 26)
         .resolv_conf(false)
         .nameservers([IpAddr::from([10, 0, 2, 3])])
+        .resolver_wait(Duration::from_secs(60))
         .managed_mounts(true)
         .mount_filter(false)
         .base_env(false)
@@ -642,6 +644,7 @@ fn the_profile_key_set_is_pinned() {
             "present-as",
             "read-only-rootfs",
             "resolv-conf",
+            "resolver-wait",
             "rlimit",
             "rootfs",
             "run-as",

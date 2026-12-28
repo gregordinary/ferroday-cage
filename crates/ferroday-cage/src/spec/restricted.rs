@@ -277,6 +277,9 @@ impl CageBuilder {
             // Addresses written into a file of the launch's own, which maps
             // nothing of the host in.
             nameservers: _,
+            // A line of the same file, which the command could wait out as well
+            // without it.
+            resolver_wait: _,
             // Examined below: it holds the consumer's own mounts as much as the
             // profile's.
             mount_filter,
@@ -716,7 +719,7 @@ landlock-scope = ["signal"]
 resolve-unix = true
 seccomp-reports = true
 "#,
-        "empty-rootfs = true\nnameservers = [\"10.0.2.3\"]\n",
+        "empty-rootfs = true\nnameservers = [\"10.0.2.3\"]\nresolver-wait = 60\n",
     ];
 
     /// Every key of the profile format is either one a profile the restricted

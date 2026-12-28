@@ -953,6 +953,10 @@ rendered as text.
         /// Where the sandbox shows it and runs programs from it.
         run_at: PathBuf,
     },
+    /// [`resolver_wait`](crate::CageBuilder::resolver_wait) sets how long the
+    /// sandbox's resolver waits for the servers
+    /// [`nameservers`](crate::CageBuilder::nameservers) names, and it names none.
+    ResolverWaitWithoutNameservers,
 }
 
 /// Names the overlay mounted at `target` in the sandbox, or an overlay root.
@@ -1444,6 +1448,10 @@ impl fmt::Display for ConfigError {
             ConfigError::NameserverInvalid { nameserver, reason } => {
                 write!(f, "cannot name {nameserver} as a nameserver: {reason}")
             }
+            ConfigError::ResolverWaitWithoutNameservers => f.write_str(
+                "resolver_wait sets how long the sandbox's resolver waits for the servers \
+                 nameservers names, but it names none; name them, or drop the wait",
+            ),
             ConfigError::TmpfsSizeContradiction { setting, toggle } => write!(
                 f,
                 "{toggle}(false) declines the tmpfs {setting} gives a size; drop one of the two",

@@ -4,7 +4,7 @@
 
 use super::super::super::requests::{MAX_OPEN, NetStackRequest, NetStackRequests};
 use super::names::{
-    framed, guest_connects_to_the_nameserver, guest_tells_the_nameserver, sessions,
+    empty_answer, framed, guest_connects_to_the_nameserver, guest_tells_the_nameserver, sessions,
 };
 use super::*;
 use std::time::Instant as StdInstant;
@@ -142,6 +142,7 @@ fn rcodes(messages: &[Vec<u8>]) -> Vec<u8> {
         .collect()
 }
 
+const SERVFAIL: u8 = 2;
 const NXDOMAIN: u8 = 3;
 
 /// The report that the stack asks about `destination`.
@@ -335,6 +336,89 @@ fn a_question_refused_on_a_connection_is_answered_there() {
         .collect();
     assert_eq!(rcodes(&[answer[2..].to_vec()]), [NXDOMAIN]);
     assert!(sent.iter().any(|segment| segment.fin), "{sent:?}");
+}
+
+/// The resolver of a guest that waits for the caller's answer waits as long for
+/// one lost upstream, so the nameserver asks again for it, once.
+#[test]
+fn a_question_whose_answer_is_lost_goes_upstream_again() {
+    let mut asking = Asking::new(asking(&["known.example"], &[], WINDOW));
+    let heard = |asking: &Asking| {
+        assert_arrived(&asking.upstream);
+        let mut query = [0; 512];
+        let (read, from) = asking.upstream.recv_from(&mut query).expect("a question");
+        (query[..read].to_vec(), from)
+    };
+    let start = StdInstant::now();
+    asking.ask(5353, "known.example", 1);
+    let (first, from) = heard(&asking);
+    asking
+        .engine
+        .reap(start + nameserver::EXCHANGE_DEADLINE / 2);
+    asking.assert_upstream_heard(0);
+
+    let lost = StdInstant::now() + nameserver::EXCHANGE_DEADLINE;
+    asking.engine.reap(lost);
+    asking.turn();
+    assert_eq!(
+        heard(&asking),
+        (first.clone(), from),
+        "an answer to either serves"
+    );
+    assert_eq!(datagrams_to_guest(&asking.guest), [b""; 0]);
+    asking
+        .upstream
+        .send_to(&empty_answer(&first), from)
+        .unwrap();
+    {
+        let nameserver = asking.engine.nameserver.as_ref().expect("a nameserver");
+        let (_, host, _) = nameserver.interest().next().expect("a query in flight");
+        assert_arrived(host);
+    }
+    poll_once(&mut asking.engine);
+    asking.turn();
+    assert_eq!(rcodes(&datagrams_to_guest(&asking.guest)), [0]);
+    asking.engine.reap(lost);
+
+    // Lost again, it has failed, and is not asked a third time.
+    asking.ask(5354, "known.example", 1);
+    heard(&asking);
+    let lost = StdInstant::now() + nameserver::EXCHANGE_DEADLINE;
+    asking.engine.reap(lost);
+    heard(&asking);
+    asking.engine.reap(lost + nameserver::EXCHANGE_DEADLINE / 2);
+    asking.turn();
+    assert_eq!(datagrams_to_guest(&asking.guest), [b""; 0]);
+    asking.engine.reap(lost + nameserver::EXCHANGE_DEADLINE);
+    asking.turn();
+    assert_eq!(rcodes(&datagrams_to_guest(&asking.guest)), [SERVFAIL]);
+    asking.assert_upstream_heard(0);
+}
+
+/// Where the stack does not ask, the guest's resolver keeps its own time and asks
+/// again itself.
+#[test]
+fn a_question_given_up_without_asking_is_dropped() {
+    let upstream = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).expect("a host socket binds");
+    upstream.set_nonblocking(true).expect("a nonblocking read");
+    let address = upstream.local_addr().expect("an address");
+    let (tap, guest) = tap_pair();
+    let (mut engine, _reports) = naming_engine(tap, NetStack::default().plan, address);
+    engine.ingest(&resolve_gateway());
+    engine.ingest(&query_frame(5353, &dns::query(5353, "lost.example", 1)));
+    engine.poll_interface();
+    engine.service();
+    let mut query = [0; 512];
+    assert_arrived(&upstream);
+    upstream.recv_from(&mut query).expect("the question");
+    engine.reap(StdInstant::now() + nameserver::EXCHANGE_DEADLINE);
+    engine.poll_interface();
+    engine.service();
+    engine.poll_interface();
+    assert_eq!(datagrams_to_guest(&guest), [b""; 0]);
+    assert!(recv_retrying(&upstream, &mut query).is_err(), "asked again");
+    let nameserver = engine.nameserver.as_ref().expect("a nameserver");
+    assert_eq!(nameserver.socket_count(), 0);
 }
 
 /// The bytes the stack has sent the guest over TCP since the last call.

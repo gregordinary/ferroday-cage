@@ -94,6 +94,14 @@ consumer upgrading can skip it.
   `NetStackReport::DestinationAsked` reports a request,
   `FlowAdmission::Granted` what an answer admitted, and `FlowRefusal::Declined`,
   `ServerNameDeclined`, `Unanswered` and `TooManyAsked` what was refused.
+- `CageBuilder::resolver_wait` has the sandbox's resolver wait longer for the
+  nameservers it is given, with the profile key `resolver-wait` and `fcage`'s
+  `--resolver-wait`. The managed `resolv.conf` states it as an `options` line. A
+  wait with no nameserver named is refused with
+  `ConfigError::ResolverWaitWithoutNameservers`. `NetStack::resolver_wait` returns
+  the wait a stack that asks its caller needs, without which a resolver often
+  gives up before the answer. While the stack asks, its nameserver asks the
+  host's resolver a second time where an answer is lost.
 
 ### Changed
 

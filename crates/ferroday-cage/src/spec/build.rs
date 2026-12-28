@@ -13,7 +13,8 @@ use rustix::thread::UnshareFlags;
 use super::host_root::{HOST_ROOT_HIDDEN, HOST_ROOT_REPLACED, settle_host_root_targets};
 use super::landing::Landings;
 use super::lowering::{
-    Lowering, ensure_tmpfs_size, refuse_own_entry_targets, require_found_hides, rests_on_a_name,
+    Lowering, claims_resolv_conf, ensure_tmpfs_size, refuse_own_entry_targets, require_found_hides,
+    rests_on_a_name,
 };
 use super::mount::{Hide, Mount};
 use super::nested::build_nested_plan;
@@ -212,9 +213,9 @@ impl CageBuilder {
     /// Refuses a configuration that contradicts itself, reading nothing from
     /// the host: a managed mount asked for with the profile declined, and
     /// nameservers with no `resolv.conf` to go in, more of them than are read,
-    /// or one that names no server, a tmpfs's size with no tmpfs or that is no
-    /// size, writable mounts that run no program beside a setting that leaves
-    /// one that does, and more mounts than a sandbox takes.
+    /// or one that names no server, a wait for none, a tmpfs's size with no
+    /// tmpfs or that is no size, writable mounts that run no program beside a
+    /// setting that leaves one that does, and more mounts than a sandbox takes.
     fn check_contradictions(&self) -> Result<(), ConfigError> {
         // Opting out of the managed mounts while explicitly asking for one of
         // them is a contradiction. Refuse it rather than let either side win
@@ -288,6 +289,14 @@ impl CageBuilder {
                 nameserver,
                 reason: "the unspecified address names no server",
             });
+        }
+        // The wait is a line of the file that names the servers. A file of the
+        // caller's in its place is theirs to write one in.
+        if self.resolver_wait.is_some()
+            && self.nameservers.is_empty()
+            && !self.mounts.iter().any(claims_resolv_conf)
+        {
+            return Err(ConfigError::ResolverWaitWithoutNameservers);
         }
         Ok(())
     }
@@ -441,7 +450,12 @@ impl CageBuilder {
         // beneath a hidden path is created in that path's tmpfs.
         if resolv_conf {
             if !self.nameservers.is_empty() {
-                lowering.push_nameservers(&self.nameservers, self.host_rootfs, &self.mounts)?;
+                lowering.push_nameservers(
+                    &self.nameservers,
+                    self.resolver_wait,
+                    self.host_rootfs,
+                    &self.mounts,
+                )?;
             } else if matches!(self.network, Network::Host) && !self.host_rootfs {
                 lowering.push_resolv_conf()?;
             }

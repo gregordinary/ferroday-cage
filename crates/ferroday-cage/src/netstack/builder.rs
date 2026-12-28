@@ -452,19 +452,28 @@ impl NetStackBuilder {
     /// that is refused as [`FlowRefusal::TooManyAsked`]. A window of zero refuses
     /// each attempt at once, and the answer then counts for the next.
     ///
-    /// A program may give up before the answer comes, a resolver often within ten
-    /// seconds. The answer then counts for its next attempt.
+    /// A program may give up before the answer comes, and the answer then counts
+    /// for its next attempt. A resolver often gives up within ten seconds. Give
+    /// the sandbox the wait [`NetStack::resolver_wait`] returns, beside the
+    /// stack's nameservers, and it waits for the caller. While the stack asks, its
+    /// nameserver asks the host's resolver a second time where an answer is lost,
+    /// since the sandbox's resolver no longer does so soon.
     ///
     /// ```no_run
     /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
-    /// # let cage = ferroday_cage::Cage::builder().rootfs("/r").command("/bin/x").build()?;
     /// use std::time::Duration;
     ///
-    /// use ferroday_cage::NetStack;
+    /// use ferroday_cage::{Cage, NetStack};
     ///
     /// let stack = NetStack::builder()
     ///     .allow("example.com".parse()?)
     ///     .ask(Duration::from_secs(120))
+    ///     .build()?;
+    /// let cage = Cage::builder()
+    ///     .rootfs("/srv/rootfs")
+    ///     .nameservers(stack.nameservers())
+    ///     .resolver_wait(stack.resolver_wait())
+    ///     .command("/usr/bin/job")
     ///     .build()?;
     /// let pending = cage.spawn_pending()?;
     /// let mut handle = stack.attach(&pending)?;
