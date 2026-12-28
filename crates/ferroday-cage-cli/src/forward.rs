@@ -1791,6 +1791,10 @@ mod tests {
         drop(command);
         drop(stop);
         let thread = std::thread::spawn(move || relay.run());
+        assert!(
+            ferroday_cage_testkit::fd::readable_by(&target, Instant::now() + WIND_UP),
+            "the relay never connected to the target"
+        );
         let (mut connection, _) = target.accept().expect("the relay connects to the target");
         // Left unread, a reply would turn a plain close into a reset.
         connection

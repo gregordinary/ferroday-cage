@@ -860,3 +860,30 @@ fn a_forward_carries_connections_while_nothing_reads_its_reports() {
         "the refused target is reported: {stderr}"
     );
 }
+
+/// What a command sent before it exited reaches a target that has yet to read
+/// it.
+#[test]
+fn what_a_command_sent_reaches_a_slow_target_past_the_run_s_end() {
+    let Some(rootfs) = common::fixture_rootfs() else {
+        return;
+    };
+    let target = TcpListener::bind("127.0.0.1:0").expect("a host listener binds");
+    let address = target.local_addr().expect("an address").to_string();
+    let reader = common::read_late(target);
+    let mut command = Command::new(fcage_path());
+    command
+        .args(["--rootfs", rootfs.to_str().expect("a UTF-8 fixture path")])
+        .args(["--forward-loopback", "4100", &address])
+        .args(["--", "/bin/sh", "-c"])
+        .arg(common::leave_bytes("127.0.0.1", "4100"))
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let output = common::run_bounded(&mut command, PATIENCE);
+    assert!(output.status.success(), "{}", output.status);
+    let received = reader.join().expect("the reader ends");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(received.expect("in order"), common::LEFT_BYTES, "{stderr}");
+    assert_eq!(stderr, "");
+}

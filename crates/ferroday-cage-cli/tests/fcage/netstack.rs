@@ -334,3 +334,26 @@ fn the_log_writes_the_server_a_flow_asks_for() {
         "{logged}"
     );
 }
+
+/// What a command sent before it exited reaches a host that has yet to read it.
+#[test]
+fn what_a_command_sent_reaches_a_slow_host_past_the_run_s_end() {
+    let Some(rootfs) = common::fixture_rootfs() else {
+        return;
+    };
+    if !common::require::tun() {
+        return;
+    }
+    let rootfs = rootfs.to_str().expect("a UTF-8 fixture path");
+    let host = std::net::TcpListener::bind("127.0.0.1:0").expect("a host listener binds");
+    let port = host.local_addr().expect("an address").port().to_string();
+    let reader = common::read_late(host);
+    let stderr = stderr_of(
+        rootfs,
+        &["--netstack-host-port", &port],
+        &common::leave_bytes("10.0.2.2", &port),
+    );
+    let received = reader.join().expect("the reader ends");
+    assert_eq!(received.expect("in order"), common::LEFT_BYTES, "{stderr}");
+    assert_eq!(stack_lines(&stderr), Vec::<String>::new(), "{stderr}");
+}

@@ -114,3 +114,28 @@ pub fn fixture_rootfs() -> Option<&'static std::path::Path> {
         )
     })
 }
+
+/// How many bytes [`leave_bytes`] sends.
+pub const LEFT_BYTES: usize = 300_000;
+
+/// A script that sends [`LEFT_BYTES`] to `port` on `address`, and exits without waiting for them to be read.
+///
+/// The sandbox ends with it, and `nc` with the sandbox.
+pub fn leave_bytes(address: &str, port: &str) -> String {
+    format!("head -c {LEFT_BYTES} /dev/zero | /usr/bin/nc {address} {port} & sleep 0.5; exit 0")
+}
+
+/// Takes one connection from `listener` on a thread of its own, and reads none
+/// of it for longer than [`leave_bytes`] runs. Returns how many bytes then
+/// arrived, once the stream has ended, or the error that ended it.
+pub fn read_late(
+    listener: std::net::TcpListener,
+) -> std::thread::JoinHandle<std::io::Result<usize>> {
+    std::thread::spawn(move || {
+        let (mut connection, _) = listener.accept()?;
+        std::thread::sleep(std::time::Duration::from_millis(1500));
+        let mut received = Vec::new();
+        std::io::Read::read_to_end(&mut connection, &mut received)?;
+        Ok(received.len())
+    })
+}
