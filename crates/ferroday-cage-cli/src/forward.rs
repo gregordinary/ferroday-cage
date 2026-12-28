@@ -859,9 +859,9 @@ impl Relay {
     /// has reset it since.
     fn carry(&mut self, sides: Sides, made: Made) {
         self.connect_failing = false;
-        probe_while_idle(&sides.inbound);
+        tune(&sides.inbound);
         if let Held::Tcp(_) = self.target {
-            probe_while_idle(&sides.outbound);
+            tune(&sides.outbound);
         }
         self.carried.push(Carried::new(sides, made));
     }
@@ -932,12 +932,22 @@ fn reset_on_close(socket: &OwnedFd) {
     let _ = sockopt::set_socket_linger(socket, Some(Duration::ZERO));
 }
 
-/// Has the kernel probe `socket`'s peer while the connection is idle, so a peer
+/// Sets up a TCP socket the forward carries, as the network stack does a
+/// flow's.
+///
+/// The kernel probes `socket`'s peer while the connection is idle, so a peer
 /// that is gone without saying so is reported as a hangup.
+///
+/// What is written goes out at once, without Nagle's algorithm. That is the
+/// sender's, whose own kernel has run it already where its program left it on.
+/// Run again here, it would hold the second of two small writes until the first
+/// is acknowledged, and the receiver delays that acknowledgement by up to 40
+/// milliseconds.
 ///
 /// Best-effort: every value is a constant the kernel accepts on a TCP socket,
 /// which is the one kind this is given.
-fn probe_while_idle(socket: &OwnedFd) {
+fn tune(socket: &OwnedFd) {
+    let _ = sockopt::set_tcp_nodelay(socket, true);
     let _ = sockopt::set_socket_keepalive(socket, true);
     let _ = sockopt::set_tcp_keepidle(socket, KEEP_ALIVE_INTERVAL);
     let _ = sockopt::set_tcp_keepintvl(socket, KEEP_ALIVE_INTERVAL);
@@ -1952,6 +1962,17 @@ mod tests {
                 Ok(KEEP_ALIVE_COUNT),
                 "{side:?}"
             );
+        }
+    }
+
+    #[test]
+    fn a_carried_connection_sends_small_writes_at_once() {
+        let target = TcpListener::bind("127.0.0.1:0").expect("the target binds");
+        let (mut relay, address, _stop, _heard) = relay(&target);
+        let _ends = carried_to(&mut relay, &target, address);
+        for side in [Side::Inbound, Side::Outbound] {
+            let socket = only(&relay).sides.of(side);
+            assert_eq!(sockopt::tcp_nodelay(socket), Ok(true), "{side:?}");
         }
     }
 

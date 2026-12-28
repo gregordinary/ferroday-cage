@@ -303,6 +303,9 @@ consumer upgrading can skip it.
   ended. Both now go on until it is taken, for up to five seconds. A connection
   cut short after that is reported, as `NetStackReport::FlowCut` and as the
   `network` event `flow-cut`, or on a line of the forward's.
+- `--forward-loopback` sends small writes on at once, as the network stack does.
+  It held the second of two until the first was acknowledged, which a receiver can
+  delay by 40 milliseconds.
 
 ### Internal
 
