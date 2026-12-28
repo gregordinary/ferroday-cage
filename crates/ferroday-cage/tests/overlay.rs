@@ -644,11 +644,11 @@ const FSCONFIG_SET_FD: u64 = 5;
 #[test]
 fn an_overlay_mounts_by_path_where_the_kernel_takes_no_layer_as_a_descriptor() {
     // A kernel that takes no layer as a descriptor answers the first one with
-    // EINVAL, or, as Ubuntu 24.04's 6.8 kernel does, with EBADF. A filter that
-    // answers the handoff so stands in for such a kernel on any host: the
-    // overlay launched under it names each layer by its /proc/self/fd path
-    // instead. Any other answer is the mount's own failure, which the launch
-    // reports rather than retries.
+    // EOPNOTSUPP before Linux 6.5 and with EINVAL after, or, as Ubuntu 24.04's
+    // 6.8 kernel does, with EBADF. A filter that answers the handoff so stands
+    // in for such a kernel on any host: the overlay launched under it names each
+    // layer by its /proc/self/fd path instead. Any other answer is the mount's
+    // own failure, which the launch reports rather than retries.
     let Some(lower) = common::fixture_rootfs() else {
         return;
     };
@@ -659,6 +659,7 @@ fn an_overlay_mounts_by_path_where_the_kernel_takes_no_layer_as_a_descriptor() {
     let exe = std::env::current_exe().expect("the test binary has a path");
     let fsconfig = ferroday_cage::SeccompRules::syscall("fsconfig").expect("the host has fsconfig");
     for (errno, mounts) in [
+        (libc::EOPNOTSUPP, true),
         (libc::EINVAL, true),
         (libc::EBADF, true),
         (libc::EPERM, false),

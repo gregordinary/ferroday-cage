@@ -179,6 +179,11 @@ consumer upgrading can skip it.
 
 ### Fixed
 
+- An overlay-rooted launch, and one with an overlay at a path, mount on Linux 5.11
+  to 6.4, whose overlay answers a layer handed to it as a descriptor with
+  `EOPNOTSUPP`. The launch fell back to naming the layers by path only on `EINVAL`
+  and `EBADF`, so on such a kernel, Debian 12's among them, every overlay failed
+  with `ConfigError::OverlayUnavailable`.
 - A handle dropped, or a wait ended, as a job of a shell inside the sandbox ended
   could leave the caller's terminal with the sandbox's process group. The caller's
   group takes it back then too.
