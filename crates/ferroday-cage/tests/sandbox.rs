@@ -917,6 +917,42 @@ fn a_hide_by_pattern_empties_what_matches_and_leaves_the_rest() {
     assert_eq!(std::fs::read(tree.join(".env")).unwrap(), b".env");
 }
 
+/// A link the command left leading back to itself reaches nothing, so it hides
+/// nothing and holds up no later launch.
+#[test]
+fn a_hide_by_pattern_passes_over_a_link_that_leads_back_to_itself() {
+    let Some(rootfs) = common::fixture_rootfs() else {
+        return;
+    };
+    let tree = common::scratch_dir("hide-matching-loop");
+    std::fs::create_dir(tree.join("real")).unwrap();
+    std::fs::write(tree.join("real/.env"), "secret").unwrap();
+    for (link, target) in [
+        (".envx", "/w/.envx"),
+        (".enva", ".envb"),
+        (".envb", "real/../.enva"),
+        (".envc", "real/.env"),
+    ] {
+        std::os::unix::fs::symlink(target, tree.join(link)).unwrap();
+    }
+    let output = Cage::builder()
+        .rootfs(rootfs)
+        .bind(&tree, "/w")
+        .hide_matching("/w", [".env*"])
+        .command("/bin/sh")
+        .args([
+            "-c",
+            "cat /w/.envc /w/real/.env; cat /w/.envx /w/.enva 2>&1",
+        ])
+        .build()
+        .expect("a valid sandbox configuration")
+        .output()
+        .expect("the sandbox launches");
+    let printed = String::from_utf8_lossy(&output.stdout);
+    assert!(!printed.contains("secret"), "{printed}");
+    assert_eq!(printed.matches("can't open").count(), 2, "{printed}");
+}
+
 #[test]
 fn a_target_a_link_leads_into_a_procfs_fails_the_launch() {
     // A procfs's `self` leads the sandbox's init, which lays the mounts out,

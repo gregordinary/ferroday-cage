@@ -313,17 +313,19 @@ impl Symlink {
 /// from the start. Reads find nothing there, and a write fails with `EROFS`
 /// wherever the file's permissions, `0644` to the sandbox's root, admit one.
 ///
-/// A path with nothing at it hides nothing and is not an error, so one list of
-/// paths serves hosts that hold different subsets of them. A mount declared
-/// after it, beneath that path, lands where it would with no hide: in the root,
-/// where a file target the launch creates is removed once the sandbox is gone,
-/// or, on the host's own root, at a target the host must already hold. A
-/// symbolic link at the path, or in a directory above it, is followed as the
-/// command follows it, out of the directory bound into the sandbox that holds it
-/// where it leads out, and what the command finds there is hidden. An `.env`
-/// that is a link to `/work/config/env` hides that file. A path through a
-/// procfs's `self`, which leads the sandbox's init and the command to different
-/// entries, is refused (see
+/// A path with nothing at it hides
+/// nothing and is not an error, so one list of paths serves hosts that hold
+/// different subsets of them. A mount declared after it, beneath that path,
+/// lands where it would with no hide: in the root, where a file target the
+/// launch creates is removed once the sandbox is gone, or, on the host's own
+/// root, at a target the host must already hold. A symbolic link at the path, or
+/// in a directory above it, is followed as the command follows it, out of the
+/// directory bound into the sandbox that holds it where it leads out, and what
+/// the command finds there is hidden. An `.env` that is a link to
+/// `/work/config/env` hides that file. One that leads back to itself fails the
+/// launch at [`SetupStep::OpenMountTarget`](crate::SetupStep::OpenMountTarget),
+/// naming the path. A path through a procfs's `self`, which leads the sandbox's
+/// init and the command to different entries, is refused (see
 /// [`ConfigError::MountTargetOwnProcess`](crate::ConfigError::MountTargetOwnProcess)).
 ///
 /// A path inside a directory bound into the sandbox is the exception. Where
@@ -391,7 +393,8 @@ impl Hide {
 ///
 /// - A directory that matches is hidden whole, and not read further.
 /// - A symbolic link that matches has what it leads to hidden, where that is in
-///   the sandbox. No other link is followed.
+///   the sandbox. One that leads nowhere, or back to itself, hides nothing. No
+///   other link is followed.
 ///
 /// An entry made after the build is not hidden, so a file the command creates,
 /// or one that appears in the tree while it runs, is in its view whatever its

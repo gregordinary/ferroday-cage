@@ -106,6 +106,16 @@ enum Leaf {
     Named,
 }
 
+/// Why a lookup ends at no path.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Lost {
+    /// The links on the path lead on past what the kernel follows, as those of
+    /// a loop do, so nothing is reached through it.
+    Loops,
+    /// The trees could not be read far enough to say.
+    Unread,
+}
+
 /// What one op of a profile brings to the sandbox's view.
 struct Placed {
     /// What the lookup of the op's target found when its turn came, with the
@@ -319,8 +329,13 @@ impl Landings {
     }
 
     /// What the command reaches at the root-relative `target` with `earlier`,
-    /// the first ops placed, in place, or `None` where the trees cannot be read
-    /// far enough to say.
+    /// the first ops placed, in place, or `None` where it cannot be told; see
+    /// [`look_up`](Self::look_up).
+    fn find(&self, earlier: &[MountOp], target: &CStr, leaf: Leaf) -> Option<Found> {
+        self.look_up(earlier, target, leaf).ok()
+    }
+
+    /// [`find`](Self::find), saying why where the lookup ends at no path.
     ///
     /// The launch's own walk is `Profile::reach`. A target beneath an earlier
     /// mount's by name is looked up from wherever that mount came to rest, and
@@ -335,13 +350,16 @@ impl Landings {
     /// Past a name that is missing the rest is what the launch creates, and
     /// past one the build cannot look at it is taken as it is written. A `..`
     /// left in it then is one the walk cannot follow.
-    fn find(&self, earlier: &[MountOp], target: &CStr, leaf: Leaf) -> Option<Found> {
+    fn look_up(&self, earlier: &[MountOp], target: &CStr, leaf: Leaf) -> Result<Found, Lost> {
         let before = earlier.len();
         let cover = latest_cover(earlier, target, |cover| {
             !matches!(self.placed[cover.at].landing, Landing::Nothing)
         });
         let (over, rest) = match &cover {
-            Some(cover) => (self.placed[cover.at].landing.path()?, cover.rest),
+            Some(cover) => {
+                let over = self.placed[cover.at].landing.path();
+                (over.ok_or(Lost::Unread)?, cover.rest)
+            }
             None => (c"", target),
         };
         // The names walked so far, with no link among them, and those to come.
@@ -354,11 +372,11 @@ impl Landings {
                 continue;
             }
             real.push(name);
-            match self.entry(before, &joined(&real)?) {
+            match self.entry(before, &joined(&real).ok_or(Lost::Unread)?) {
                 Entry::Link(link) if leaf == Leaf::Followed || !pending.is_empty() => {
                     follows += 1;
                     if follows > MAX_FOLLOWS {
-                        return None;
+                        return Err(Lost::Loops);
                     }
                     real.pop();
                     if link.first() == Some(&b'/') {
@@ -371,7 +389,7 @@ impl Landings {
                 Entry::Directory | Entry::Link(_) => {}
                 Entry::Missing { .. } | Entry::Unknown | Entry::Other => {
                     if pending.iter().any(|name| climbs(name)) {
-                        return None;
+                        return Err(Lost::Unread);
                     }
                     if !pending.is_empty() {
                         real.extend(pending);
@@ -380,14 +398,14 @@ impl Landings {
                 }
             }
         }
-        let path = joined(&real)?;
+        let path = joined(&real).ok_or(Lost::Unread)?;
         let entry = self.entry(before, &path);
         let within = self.top(before, &path);
         let rest = match within.and_then(|at| self.placed[at].landing.path()) {
-            Some(over) => beneath(over, &path)?.to_owned(),
+            Some(over) => beneath(over, &path).ok_or(Lost::Unread)?.to_owned(),
             None => path.clone(),
         };
-        Some(Found {
+        Ok(Found {
             path,
             within,
             rest,

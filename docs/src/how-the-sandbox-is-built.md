@@ -820,7 +820,8 @@ A pattern is compared with a single name, at any depth, by the rules of
 `fnmatch(3)`. `*` matches any characters, including a dot at the start. `?`
 matches any one byte, and `[a-z]` matches one in a set. Upper and lower case are
 different. A directory that matches is hidden completely. For a symbolic link,
-the file that it leads to is hidden.
+the file that it leads to is hidden. A link that leads nowhere, or back to
+itself, is skipped.
 
 The build looks for the files, and hides each one. `Cage::resolved_inputs` and
 `fcage --print-resolved` list them. These stay visible:

@@ -15,7 +15,7 @@ use std::path::Path;
 
 use rustix::io::Errno;
 
-use super::{Entry, Found, Landing, Landings, Leaf, Opened, Shows, names};
+use super::{Entry, Found, Landing, Landings, Leaf, Lost, Opened, Shows, names};
 use crate::glob::NamePattern;
 use crate::mechanism::{MountAction, MountOp};
 use crate::provision::rooted::Rooted;
@@ -63,7 +63,8 @@ impl Landings {
     /// takes, sorted, with all of `ops` in place, which are those placed.
     ///
     /// A path is where the entry is, with no link above it. An entry that is a
-    /// link is one where it leads to something, and two that lead to one entry
+    /// link is one where it leads to something, which one that is dangling or
+    /// leads round in a loop does not, and two that lead to one entry
     /// are one, as is one an earlier hide stands at. A directory that matches is
     /// an entry like any other, and what is beneath it is not looked at.
     pub(in crate::spec) fn matching(
@@ -111,12 +112,13 @@ impl Landings {
                     Entry::Directory | Entry::Other | Entry::Link(_) => {
                         // One the build cannot follow is hidden by its name,
                         // which the launch does or fails at.
-                        let hidden = match self.find(ops, &path, Leaf::Followed) {
-                            Some(led) if matches!(led.entry, Entry::Missing { .. }) => true,
-                            Some(led) => self.is_hidden(ops, &led) || !leads_to.insert(led.path),
-                            None => false,
+                        let shows_nothing = match self.look_up(ops, &path, Leaf::Followed) {
+                            Ok(led) if matches!(led.entry, Entry::Missing { .. }) => true,
+                            Ok(led) => self.is_hidden(ops, &led) || !leads_to.insert(led.path),
+                            Err(Lost::Loops) => true,
+                            Err(Lost::Unread) => false,
                         };
-                        if hidden {
+                        if shows_nothing {
                             continue;
                         }
                         if matched.len() == wanted.most {
