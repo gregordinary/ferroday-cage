@@ -302,8 +302,9 @@ pub(crate) fn allocation(kind: Kind) -> Result<Vec<(u32, u32)>, AllocationUnusab
     }
     keys.push(rustix::process::geteuid().as_raw().to_string());
 
+    let modules = || Ok(host_file(NSSWITCH)?.and_then(|text| non_files_subid_modules(&text)));
     match query_getsubids(kind, &keys) {
-        Ok(answer) => return judge(answer, non_files_subid_modules()),
+        Ok(answer) => return judge(answer, modules()),
         Err(GetsubidsUnusable::Absent) => {}
         Err(GetsubidsUnusable::Failed(detail)) => {
             return Err(AllocationUnusable::Unknown(format!(
@@ -312,7 +313,7 @@ pub(crate) fn allocation(kind: Kind) -> Result<Vec<(u32, u32)>, AllocationUnusab
         }
     }
 
-    if let Some(modules) = non_files_subid_modules() {
+    if let Some(modules) = modules()? {
         return Err(AllocationUnusable::Unknown(format!(
             "nsswitch.conf sources subordinate ids from `{modules}` and getsubids is \
                      not installed, so the allocation cannot be determined; install getsubids \
@@ -320,7 +321,28 @@ pub(crate) fn allocation(kind: Kind) -> Result<Vec<(u32, u32)>, AllocationUnusab
         )));
     }
 
-    finish(parse_subid_file(kind.file(), &keys))
+    finish(match host_file(kind.file())? {
+        Some(text) => parse_subid_file(&text, &keys),
+        None => Vec::new(),
+    })
+}
+
+/// The file that names the host's sources of subordinate ids.
+const NSSWITCH: &str = "/etc/nsswitch.conf";
+
+/// What the host's file at `path` holds, or `None` where there is none.
+///
+/// One that is there and cannot be read may hold an allocation, or name where
+/// it comes from, so what the caller holds is then not known. The file is read
+/// as bytes: a comment or another user's entry need not be UTF-8.
+fn host_file(path: &str) -> Result<Option<Vec<u8>>, AllocationUnusable> {
+    match std::fs::read(path) {
+        Ok(text) => Ok(Some(text)),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(err) => Err(AllocationUnusable::Unknown(format!(
+            "{path} cannot be read: {err}"
+        ))),
+    }
 }
 
 /// What `getsubids` answered, over every key it was asked of.
@@ -333,24 +355,29 @@ struct Answer {
 }
 
 /// The allocation an `answer` of `getsubids` states, `modules` naming the
-/// `subid` sources beyond the files that the host's `nsswitch.conf` lists.
+/// `subid` sources beyond the files that the host's `nsswitch.conf` lists, or
+/// why it could not be read, which matters only to an answer of nothing.
 ///
 /// `getsubids` exits alike for an owner with no allocation and for a source it
 /// could not ask. The files are always there to ask, so where they alone are
 /// the source a refusal is the first. Where a directory service is, either can
 /// be, and an administrator told to add entries to the files would be told
 /// wrong, so the answer is not known.
-fn judge(answer: Answer, modules: Option<String>) -> Result<Vec<(u32, u32)>, AllocationUnusable> {
-    match (answer.refused, modules) {
-        (Some(said), Some(modules)) if answer.ranges.is_empty() => {
-            Err(AllocationUnusable::Unknown(format!(
-                "getsubids reported no allocation for the calling user, from the subordinate-id \
-                 source `{modules}` that nsswitch.conf names, and it answers the same where that \
-                 source cannot be reached: {said}"
-            )))
-        }
-        _ => finish(answer.ranges),
+fn judge(
+    answer: Answer,
+    modules: Result<Option<String>, AllocationUnusable>,
+) -> Result<Vec<(u32, u32)>, AllocationUnusable> {
+    if answer.ranges.is_empty()
+        && let Some(said) = answer.refused
+        && let Some(modules) = modules?
+    {
+        return Err(AllocationUnusable::Unknown(format!(
+            "getsubids reported no allocation for the calling user, from the subordinate-id \
+             source `{modules}` that nsswitch.conf names, and it answers the same where that \
+             source cannot be reached: {said}"
+        )));
     }
+    finish(answer.ranges)
 }
 
 /// Wraps an allocation query result, turning an empty allocation into
@@ -418,32 +445,30 @@ fn query_getsubids(kind: Kind, keys: &[String]) -> Result<Answer, GetsubidsUnusa
     Ok(answer)
 }
 
-/// The `subid` modules `nsswitch.conf` names beyond `files`, joined, or
-/// `None` when the files are the authority (no `subid` line, or a line
-/// naming only `files`).
-fn non_files_subid_modules() -> Option<String> {
-    let text = std::fs::read_to_string("/etc/nsswitch.conf").ok()?;
-    for line in text.lines() {
-        let line = line.split('#').next().unwrap_or("").trim();
-        let Some((database, modules)) = line.split_once(':') else {
-            continue;
-        };
-        if database.trim() != "subid" {
-            continue;
-        }
-        let foreign: Vec<&str> = modules
-            .split_whitespace()
-            .filter(|module| *module != "files")
-            .collect();
-        if foreign.is_empty() {
-            return None;
-        }
-        return Some(foreign.join(" "));
-    }
-    None
+/// The `subid` modules the `nsswitch.conf` of this `text` names beyond `files`,
+/// joined, or `None` when the files are the authority (no `subid` line, or a
+/// line naming only `files`).
+fn non_files_subid_modules(text: &[u8]) -> Option<String> {
+    let modules = lines(text).find_map(|line| {
+        let line = line.split(|&byte| byte == b'#').next()?;
+        let mut parts = line.splitn(2, |&byte| byte == b':');
+        let database = parts.next()?;
+        parts.next().filter(|_| database.trim_ascii() == b"subid")
+    })?;
+    let foreign: Vec<_> = modules
+        .split(u8::is_ascii_whitespace)
+        .filter(|module| !module.is_empty() && *module != b"files")
+        .map(String::from_utf8_lossy)
+        .collect();
+    (!foreign.is_empty()).then(|| foreign.join(" "))
 }
 
-/// Reads a subordinate file directly, collecting the ranges of every
+/// The lines of a host file's `text`, without the space around them.
+fn lines(text: &[u8]) -> impl Iterator<Item = &[u8]> {
+    text.split(|&byte| byte == b'\n').map(<[u8]>::trim_ascii)
+}
+
+/// Reads the `text` of a subordinate file, collecting the ranges of every
 /// entry whose owner field matches one of the keys, in file order.
 ///
 /// Every key counts, as it does for the helpers: `newuidmap` accepts an
@@ -457,22 +482,16 @@ fn non_files_subid_modules() -> Option<String> {
 ///
 /// Only reached when the files are the host's authority; see
 /// [`subordinate_ranges`].
-fn parse_subid_file(path: &str, keys: &[String]) -> Vec<(u32, u32)> {
-    let Ok(text) = std::fs::read_to_string(path) else {
-        return Vec::new();
-    };
+fn parse_subid_file(text: &[u8], keys: &[String]) -> Vec<(u32, u32)> {
     let mut ranges = Vec::new();
-    for line in text.lines() {
-        let line = line.trim();
-        if line.is_empty() || line.starts_with('#') {
+    for line in lines(text).filter(|line| !line.starts_with(b"#")) {
+        let mut fields = line.split(|&byte| byte == b':');
+        let owner = fields.next();
+        if !keys.iter().any(|key| owner == Some(key.as_bytes())) {
             continue;
         }
-        let mut fields = line.split(':');
-        let Some(owner) = fields.next() else { continue };
-        if !keys.iter().any(|key| key == owner) {
-            continue;
-        }
-        ranges.extend(entry(fields.next(), fields.next()));
+        let mut number = || fields.next().and_then(|field| str::from_utf8(field).ok());
+        ranges.extend(entry(number(), number()));
     }
     ranges
 }
@@ -716,22 +735,47 @@ mod tests {
     /// in file order, and an entry of another owner is no part of it.
     #[test]
     fn every_entry_under_the_name_or_the_uid_is_the_allocation() {
-        let dir = ferroday_cage_testkit::scratch::Scratch::new("subid-owners");
-        let path = dir.join("subuid");
-        std::fs::write(
-            &path,
-            "alice:100000:65536\n\
+        // A comment and another owner's entry need not be UTF-8.
+        let text = b"alice:100000:65536\n\
                  bob:165536:65536\n\
-                 # a comment\n\
+                 # a comment of Andr\xe9's\n\
+                 andr\xe9:200000:65536\n\
                  1000:231072:65536\n\
-                 alice:300000:1000\n",
-        )
-        .unwrap();
+                 alice:300000:1000\n";
         let keys = ["alice".to_string(), "1000".to_string()];
         assert_eq!(
-            parse_subid_file(path.to_str().unwrap(), &keys),
+            parse_subid_file(text, &keys),
             [(100000, 65536), (231072, 65536), (300000, 1000)],
         );
+    }
+
+    #[test]
+    fn a_host_file_that_cannot_be_read_leaves_the_allocation_unknown() {
+        let dir = Scratch::new("subid-unread");
+        let path = |name: &str| dir.join(name).to_str().unwrap().to_string();
+        assert!(matches!(host_file(&path("absent")), Ok(None)));
+        std::fs::write(path("subuid"), b"\xe9").unwrap();
+        assert!(matches!(host_file(&path("subuid")), Ok(Some(text)) if text == b"\xe9"));
+        // A directory opens, for root as well, and does not read.
+        std::fs::create_dir(path("unread")).unwrap();
+        match host_file(&path("unread")) {
+            Err(AllocationUnusable::Unknown(reason)) => {
+                assert!(reason.contains(&path("unread")), "{reason}");
+            }
+            other => panic!("expected an unknown allocation, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn the_subid_line_names_the_sources_beyond_the_files() {
+        for (text, foreign) in [
+            (&b"passwd: files sss\n"[..], None),
+            (b"subid: files\n", None),
+            (b"# subid: sss\nsubid:files  # sss\n", None),
+            (b"# Andr\xe9\n subid :\tsss files ldap\n", Some("sss ldap")),
+        ] {
+            assert_eq!(non_files_subid_modules(text).as_deref(), foreign);
+        }
     }
 
     /// A block granted under both the name and the uid is one grant, and
@@ -865,19 +909,13 @@ mod tests {
     /// than the third field of a line.
     #[test]
     fn an_entry_is_read_as_shadow_reads_it() {
-        let dir = Scratch::new("subid-entries");
-        let path = dir.join("subuid");
-        std::fs::write(
-            &path,
-            "alice:100000:8589934592\n\
+        let text = b"alice:100000:8589934592\n\
              alice:8589934592:65536\n\
              alice:300000:10:more\n\
              alice:400000\n\
-             alice:500000:\n",
-        )
-        .unwrap();
+             alice:500000:\n";
         assert_eq!(
-            parse_subid_file(path.to_str().unwrap(), &["alice".to_string()]),
+            parse_subid_file(text, &["alice".to_string()]),
             [(100_000, u32::MAX), (300_000, 10)],
         );
     }
@@ -916,16 +954,16 @@ mod tests {
         // user's name and its uid ordinarily are.
         let granted = [(100_000, 65_536)];
         for modules in [None, service()] {
-            let allocation = judge(answer(&granted, Some("Error fetching ranges")), modules);
+            let allocation = judge(answer(&granted, Some("Error fetching ranges")), Ok(modules));
             assert!(matches!(allocation, Ok(ranges) if ranges == granted));
         }
         // Nothing for any key: no allocation where the files answered, and
         // unknown where a service was to.
         assert!(matches!(
-            judge(answer(&[], Some("Error fetching ranges")), None),
+            judge(answer(&[], Some("Error fetching ranges")), Ok(None)),
             Err(AllocationUnusable::Empty)
         ));
-        match judge(answer(&[], Some("Error fetching ranges")), service()) {
+        match judge(answer(&[], Some("Error fetching ranges")), Ok(service())) {
             Err(AllocationUnusable::Unknown(reason)) => {
                 assert!(reason.contains("`sss`"), "{reason}");
                 assert!(reason.ends_with("Error fetching ranges"), "{reason}");
@@ -934,8 +972,19 @@ mod tests {
         }
         // An answer of nothing at all is the service's word.
         assert!(matches!(
-            judge(answer(&[], None), service()),
+            judge(answer(&[], None), Ok(service())),
             Err(AllocationUnusable::Empty)
+        ));
+        // With no word on which it was, that is what is said. Ranges answered
+        // are the allocation all the same.
+        let unread = || Err(AllocationUnusable::Unknown("unread".to_string()));
+        assert!(matches!(
+            judge(answer(&[], Some("Error fetching ranges")), unread()),
+            Err(AllocationUnusable::Unknown(reason)) if reason == "unread"
+        ));
+        assert!(matches!(
+            judge(answer(&granted, None), unread()),
+            Ok(ranges) if ranges == granted
         ));
     }
 

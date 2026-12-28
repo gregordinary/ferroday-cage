@@ -220,6 +220,10 @@ consumer upgrading can skip it.
 - A launch given an observer while its thread unwinds from a panic, as a cleanup
   command run from a `Drop` is, runs. It was killed as if the observer had panicked,
   and failed with `Error::SupervisorLost`.
+- A comment or another user's entry in `/etc/subuid`, `/etc/subgid` or
+  `nsswitch.conf` that is not UTF-8 no longer hides the caller's subordinate
+  allocation. Such a file that cannot be read is reported as an allocation that is
+  not known, `RangeMapBlocker::SubordinateAllocationUnknown`, rather than as none.
 
 ### Internal
 

@@ -1202,11 +1202,12 @@ pub enum RangeMapBlocker {
     ///
     /// Distinct from [`NoSubordinateAllocation`](Self::NoSubordinateAllocation),
     /// which is the query answering that there is none. This is the query
-    /// failing to answer: `getsubids` exists but did not report, or
-    /// `nsswitch.conf` sources subordinate ids from a module beyond `files` and
-    /// `getsubids` — the only tool that consults it — is not installed. On such
-    /// a host the subordinate files are not the authority, so the remedy is to
-    /// install `getsubids`, not to add entries to them.
+    /// failing to answer: `getsubids` exists but did not report, a file that
+    /// says what the caller holds cannot be read, or `nsswitch.conf` sources
+    /// subordinate ids from a module beyond `files` and `getsubids`, the only
+    /// tool that consults it, is not installed. On that last host the
+    /// subordinate files are not the authority, so the remedy is to install
+    /// `getsubids`, not to add entries to them.
     #[non_exhaustive]
     SubordinateAllocationUnknown {
         /// What the query could not do, and what would let it.
