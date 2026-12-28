@@ -348,9 +348,22 @@ fn provision(config: &Config, control: &Path) -> Result<(), ExitCode> {
     // The bootstrap below names no architecture, so it targets the host's, and
     // the restrictions in the control file are evaluated against that.
     let architecture = provision::debian::host_architecture();
-    let declared = std::fs::read_to_string(control)
-        .map(|text| provision::debian::build_depend_names(&text, &architecture))
-        .unwrap_or_default();
+    // Read as bytes, since a name in the file can be in an older encoding than
+    // UTF-8, and a package name in it is ASCII.
+    let declared = match std::fs::read(control) {
+        Ok(text) => {
+            let text = String::from_utf8_lossy(&text);
+            provision::debian::build_depend_names(&text, &architecture)
+        }
+        // A tree with no control file declares nothing.
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+        Err(error) => {
+            return Err(failure(
+                "deb-build",
+                &format!("cannot read {}: {error}", control.display()),
+            ));
+        }
+    };
 
     let mut builder = Debian::builder(&config.suite)
         .include(BASE_TOOLING)
