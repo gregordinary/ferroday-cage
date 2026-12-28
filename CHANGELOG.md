@@ -249,6 +249,8 @@ consumer upgrading can skip it.
 - A Gentoo layer merges a package again whose entry in the base the upper hides, as
   portage leaves it after it removed the package in the sandbox. The merge failed
   as it registered the package.
+- An Alpine index fetched as `edge` is refused where it describes itself as
+  v3.24.0, since v3.25 is out.
 
 ### Internal
 

@@ -701,8 +701,8 @@ signature covers. Alpine writes the output of `git describe` there, such as
 `v3.23.8-18-g133b733e65d`:
 
 - **`vX.Y`** must describe a release of `X.Y`.
-- **`edge`** must describe a snapshot, a pre-release, or the `.0` of v3.24 or
-  later. Later point releases are only tagged on their stable branch. v3.24 is
+- **`edge`** must describe a snapshot, a pre-release, or the `.0` of v3.25 or
+  later. Later point releases are only tagged on their stable branch. v3.25 is
   the newest release that this version of the library knows.
 - **`latest-stable`** must describe a stable release. Any one is accepted.
 - **Any other name** is refused, because Alpine doesn't publish one.
@@ -717,7 +717,7 @@ The description can't catch everything:
 - After a release, `edge` describes itself with the `.0` tag of that release,
   until the next tag. This can take months. The release's own index has the same
   description until its first point release. The two can be exchanged during
-  that time. The library doesn't know about releases after v3.24, so it also
+  that time. The library doesn't know about releases after v3.25, so it also
   accepts the `.0` of each later one as `edge`.
 - `latest-stable` can be any stable release.
 - postmarketOS describes its index only with the time it was built. Nothing

@@ -557,9 +557,13 @@ to the protocol fails there. They need a `python3` of 3.9 or later on the host.
    whether to upgrade into a design record. A **Security** entry and a
    **Breaking.** one get the room to say what a consumer must act on, and
    nothing else needs more.
-2. Bump the version. The library and `fcage` version independently, so bump
+2. Check Alpine's newest stable release, which `NEWEST_RELEASE` in
+   `provision/alpine/release.rs` names. If Alpine has published a newer one,
+   raise it, and update the tests beside it and the release that
+   `docs/src/alpine.md` gives.
+3. Bump the version. The library and `fcage` version independently, so bump
    only what changed.
-3. Tag the release and publish, **library first**:
+4. Tag the release and publish, **library first**:
 
    ```sh
    cargo publish -p ferroday-cage
@@ -570,7 +574,7 @@ to the protocol fails there. They need a `python3` of 3.9 or later on the host.
    it cannot even be packaged until that version is on crates.io. A
    workspace-wide publish fails with `no matching package named
    ferroday-cage`. Allow a moment between the two for the index to catch up.
-4. Confirm the guide published. The `pages` job runs on a push to `main`. The
+5. Confirm the guide published. The `pages` job runs on a push to `main`. The
    site it serves is what `homepage` in `Cargo.toml` names, and what every
    documentation link in `README.md`, `SECURITY.md`, `CONTRIBUTING.md`, and
    `CHANGELOG.md` points at. Publishing requires the repository's Pages source

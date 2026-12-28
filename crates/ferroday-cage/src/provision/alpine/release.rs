@@ -22,7 +22,7 @@
 //! A stable branch forks from the development branch at its release's `.0`
 //! tag, and its point releases are tagged on that branch alone. So an index of
 //! a stable release describes itself by one of that release's tags, and an
-//! `edge` index by a snapshot, a pre-release (`v3.25.0_rc1`), or the newest
+//! `edge` index by a snapshot, a pre-release (`v3.26.0_rc1`), or the newest
 //! release's `.0`, never by a point release. Which release is the newest is a
 //! fact about the archive at the moment of the fetch, which nothing signed
 //! states; [`NEWEST_RELEASE`] is the newest this version knows of, and an
@@ -77,7 +77,7 @@ const LATEST_STABLE: &str = "latest-stable";
 /// `edge`. Raising it with each release narrows that window back to the newest
 /// release's; left as it is, it refuses nothing an `edge` index describes
 /// itself by.
-const NEWEST_RELEASE: (u32, u32) = (3, 24);
+const NEWEST_RELEASE: (u32, u32) = (3, 25);
 
 /// Requires an index fetched as `release` and verified by the key named
 /// `signed_by` to describe itself as that release, where Alpine signed it.
@@ -321,9 +321,9 @@ mod tests {
             "v3.25.0_rc1-12-gabc",
             "v3.23.0_alpha20250612-3-g9794cca5e08",
             // The window after a release, before the next snapshot.
-            "v3.24.0-1200-gabc",
+            "v3.25.0-1200-gabc",
             // And after a release this version cannot know of.
-            "v3.25.0-31-gabc",
+            "v3.26.0-31-gabc",
             "v4.0.0",
         ] {
             assert!(binds("edge", description), "{description}");
@@ -331,10 +331,10 @@ mod tests {
         for description in [
             // A point release is tagged on its stable branch alone.
             "v3.23.8-18-g133b733e65d",
-            "v3.24.1-2-gabc",
+            "v3.25.1-2-gabc",
             // A release older than the newest is not the newest's window: its
             // index before its first point release is a stable index.
-            "v3.23.0-40-gabc",
+            "v3.24.0-40-gabc",
             "v3.10.0-43-g3feb769ea3",
             // A series past what a number holds is no release.
             "v3.99999999999.0",
