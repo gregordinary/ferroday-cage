@@ -119,10 +119,8 @@ impl Composition {
                 Some(value) => names_one(value),
                 None => self.settings.contains_key(HOST_ROOT),
             };
-            // What is taken back from the host's root goes with it: another
-            // root hides nothing, and a build refuses a `reveal` over one.
             if !hosted {
-                self.settings.remove("reveal");
+                self.leave_the_hosts_root();
             }
         }
         // A command's arguments are its own. Arguments alone are given to the
@@ -136,6 +134,13 @@ impl Composition {
             replace_alternatives(hardening, CAPABILITIES, over);
         }
         merge(&mut self.settings, KEYS, layer, table);
+    }
+
+    /// Drops what is said of the host's own root, for a sandbox that has
+    /// another. What `reveal` takes back is that root's default hides: another
+    /// root hides nothing, and a build refuses a `reveal` over one.
+    pub(super) fn leave_the_hosts_root(&mut self) {
+        self.settings.remove("reveal");
     }
 
     pub(super) fn settings(&self) -> &Settings {

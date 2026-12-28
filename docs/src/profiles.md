@@ -610,6 +610,8 @@ You can combine it with other flags:
   replace the limit that they name.
 - **Flags that add to a list** add to the profile's list. These are `--setenv`,
   `--reveal` and the mount flags, such as `--bind` and `--hide`.
+- **A flag for the root** replaces the profile's root. If a different kind of
+  root replaces the host's, the profile's `reveal` list goes too.
 - **A command** replaces the profile's `command` and `args` together.
 - **Hardening flags** either add or replace, as [the table
   below](#hardening-flags) shows.

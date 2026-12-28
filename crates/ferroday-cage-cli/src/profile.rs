@@ -127,6 +127,17 @@ pub(crate) fn load_profiles<P: AsRef<Path>>(
     compose_profiles(paths, restricted).map(|composed| composed.profile)
 }
 
+/// [`load_profiles`], for a run whose flags name a root other than the host's
+/// own. It replaces the profiles' root as a later profile's does, so what they
+/// `reveal` of the host's goes too.
+pub(crate) fn load_profiles_for_another_root<P: AsRef<Path>>(
+    paths: &[P],
+    restricted: bool,
+) -> Result<Profile, Fault> {
+    compose_with(paths, restricted, Composition::leave_the_hosts_root)
+        .map(|composed| composed.profile)
+}
+
 /// Several profiles composed into one.
 pub(crate) struct Composed {
     /// The one they come to, as a launch loads it.
@@ -153,6 +164,16 @@ pub(crate) fn compose_profiles<P: AsRef<Path>>(
     paths: &[P],
     restricted: bool,
 ) -> Result<Composed, Fault> {
+    compose_with(paths, restricted, |_| {})
+}
+
+/// [`compose_profiles`], with `over` applied to the composition before it is
+/// checked: what the run's flags do to it as a later profile would.
+fn compose_with<P: AsRef<Path>>(
+    paths: &[P],
+    restricted: bool,
+    over: impl FnOnce(&mut Composition),
+) -> Result<Composed, Fault> {
     let mut composition = Composition::default();
     let mut names = Vec::new();
     // What a diagnostic calls the stack's table is what the last profile that
@@ -166,6 +187,7 @@ pub(crate) fn compose_profiles<P: AsRef<Path>>(
         composition.lay(at, document.table);
         names.push(layer.name.display().to_string());
     }
+    over(&mut composition);
     let profile = admit(composition.table(), restricted, format).map_err(|refusal| {
         let named = match &names[..] {
             [name] => format!("profile {name}"),

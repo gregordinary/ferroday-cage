@@ -230,6 +230,9 @@ consumer upgrading can skip it.
 - `CageBuilder::hide` of a path that goes on past a file, such as
   `/etc/hostname/x`, hides nothing, as one of a path with nothing at it does. The
   launch failed at `SetupStep::OpenMountTarget` with `ENOTDIR`.
+- A flag that names another root than the host's, `--rootfs`, `--empty-rootfs` or
+  `--overlay-lower`, takes a profile's `reveal` with the host's root it replaces.
+  The launch was refused, since only the host's own root has anything to reveal.
 
 ### Internal
 

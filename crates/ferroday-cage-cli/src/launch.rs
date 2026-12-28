@@ -25,7 +25,7 @@ use crate::args::{CapsChoice, Joining, KILL_AFTER, Options, compose_seccomp};
 use crate::events::{EndReason, Event, Fault};
 use crate::exit::{Diagnostic, Failure, fail, usage_error};
 use crate::netstack::{LearnFile, Learner, unbounded};
-use crate::profile::{Profile, load_profiles};
+use crate::profile::{Profile, load_profiles, load_profiles_for_another_root};
 use crate::provisioning::{provision, provisioner};
 use crate::{netstack, output, session, streams};
 use pending::{
@@ -263,11 +263,18 @@ impl Launch<CageBuilder> {
     /// [`settle_without_root`] finds of the rest.
     fn prepare(options: Options) -> Result<Launch<CageBuilder>, ExitCode> {
         let made = made_by_provisioning(&options);
+        let another_root =
+            options.rootfs.is_some() || options.empty_rootfs || !options.overlay_lowers.is_empty();
+        let loaded = if another_root {
+            load_profiles_for_another_root(&options.profiles, options.profile_restricted)
+        } else {
+            load_profiles(&options.profiles, options.profile_restricted)
+        };
         let Profile {
             mut builder,
             stack: profile_stack,
             format: profile_format,
-        } = load_profiles(&options.profiles, options.profile_restricted).map_err(fail)?;
+        } = loaded.map_err(fail)?;
         let stated = builder.get_stop_with_caller();
 
         // The stack is built before the sandbox is, so a configuration it
@@ -395,10 +402,7 @@ impl Launch<CageBuilder> {
         // A restricted profile names no root but an empty one, which the
         // restricted policy admits: a directory of the host's is the caller's
         // to give, on the command line.
-        let rooted_by_flags = options.rootfs.is_some()
-            || options.empty_rootfs
-            || options.host_rootfs
-            || !options.overlay_lowers.is_empty();
+        let rooted_by_flags = another_root || options.host_rootfs;
         if options.profile_restricted && !rooted_by_flags && !builder.get_empty_rootfs() {
             return Err(usage_error(format_args!(
                 "--restricted-profile takes the sandbox's root from the command line, since a \
@@ -938,6 +942,51 @@ mod tests {
         let given = ["--rootfs", "/tmp", "--read-only-rootfs", "/bin/true"];
         assert!(read_only(&given));
         assert!(!read_only(&["--rootfs", "/tmp", "/bin/true"]));
+    }
+
+    #[test]
+    fn a_flags_root_takes_a_profiles_reveal_with_the_hosts_root() {
+        let dir = ferroday_cage_testkit::scratch::scratch_dir("fcage-reveal-another-root");
+        let profile = dir.join("host.toml");
+        std::fs::write(
+            &profile,
+            "command = \"/bin/true\"\nhost-rootfs = true\nreveal = [\"/run\"]\n",
+        )
+        .expect("the profile is written");
+        let profile = profile.to_str().expect("a UTF-8 scratch path");
+        let [lower, upper, work] = ["lower", "upper", "work"].map(|name| {
+            let made = dir.join(name);
+            std::fs::create_dir(&made).expect("the directory is made");
+            made.to_str().expect("a UTF-8 scratch path").to_string()
+        });
+        let built = |args: &[&str]| {
+            Launch::prepare(*run_options(&[&["--profile", profile], args].concat()))
+                .unwrap_or_else(|_| panic!("{args:?} composes"))
+                .builder
+                .build()
+        };
+        let another: [&[&str]; 3] = [
+            &["--rootfs", "/tmp"],
+            &["--empty-rootfs"],
+            &[
+                "--overlay-lower",
+                &lower,
+                "--overlay-upper",
+                &upper,
+                "--overlay-work",
+                &work,
+            ],
+        ];
+        for root in another {
+            built(root).unwrap_or_else(|err| panic!("{root:?}: {err}"));
+        }
+        // The host's root, named again, keeps it.
+        for root in [&["--host-rootfs"] as &[&str], &[]] {
+            let kept = Launch::prepare(*run_options(&[&["--profile", profile], root].concat()))
+                .unwrap_or_else(|_| panic!("{root:?} composes"))
+                .builder;
+            assert_eq!(kept.get_reveal(), [Path::new("/run")], "{root:?}");
+        }
     }
 
     #[test]
