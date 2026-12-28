@@ -52,7 +52,8 @@ enum Source {
 ///
 /// The archive may be uncompressed or compressed with gzip, xz, or zstd;
 /// the format is detected from the stream's content, never a file name. The
-/// supported archive dialects are POSIX ustar, GNU, and pax.
+/// supported archive dialects are POSIX ustar, GNU, pax, and the v7 format
+/// they grew from.
 ///
 /// The archive comes either from a path ([`new`](Self::new)) or from any
 /// reader ([`from_reader`](Self::from_reader)), so a rootfs fetched over the

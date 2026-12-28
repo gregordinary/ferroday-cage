@@ -412,8 +412,8 @@ impl Base {
         let mut subjects = Vec::with_capacity(watching.len());
         // A package whose lines name no path watches nothing, and `apk` lists it
         // among no trigger's subjects; nor does this.
-        // Each record's name and version passed `index::unusable` when the base
-        // was read, so each is the text it is written as.
+        // Each record's name and version passed `index::unrecordable` when the
+        // base was read, so each is the text it is written as.
         for (record, patterns) in watching
             .into_iter()
             .filter(|(_, patterns)| !patterns.is_empty())
@@ -429,8 +429,8 @@ impl Base {
                 })
                 .ok_or_else(|| {
                     // The patterns are the triggers file's, which the base's own
-                    // scripts can write, so they are quoted; the name is one
-                    // the database's records are held to an alphabet for.
+                    // scripts can write, so they are quoted; the name holds no
+                    // space and no control character, by the same check.
                     self.refusal(format!(
                         "{} watches {:?} and its archived trigger script is not in \
                          {DB_DIR}/{SCRIPTS}",
