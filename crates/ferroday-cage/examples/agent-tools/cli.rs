@@ -83,6 +83,13 @@ The network:
   --allow RULE          Admit RULE beside the registries (repeatable), a
                         destination rule such as github.com:443 or
                         192.0.2.0/24
+  --ask PROGRAM         Ask before refusing anything else: run PROGRAM on the
+                        host with the rule that would admit it, and what the
+                        command attempted, as its arguments. Exit status 0
+                        allows the rule until the command exits, and any other
+                        refuses it. PROGRAM is a path outside the working tree,
+                        and its question belongs somewhere the command cannot
+                        write, such as a dialog
 
 The restrictions:
   --relax SYSCALL       Leave the curated seccomp roster's entries for SYSCALL
@@ -129,6 +136,9 @@ pub(crate) struct Config {
     pub(crate) registries: bool,
     /// Destination rules admitted beside the registries.
     pub(crate) allow: Vec<DestinationRule>,
+    /// The program that answers for a destination no rule admits, as given;
+    /// `run` resolves it.
+    pub(crate) ask: Option<PathBuf>,
     /// The syscalls whose curated entries are left out.
     relax: Vec<i64>,
     /// When the command is asked to stop.
@@ -180,6 +190,7 @@ pub(crate) fn parse(mut args: impl Iterator<Item = OsString>) -> Result<Invocati
         port: DEFAULT_PORT,
         registries: false,
         allow: Vec::new(),
+        ask: None,
         relax: Vec::new(),
         timeout: None,
         env: Vec::new(),
@@ -268,6 +279,10 @@ pub(crate) fn parse(mut args: impl Iterator<Item = OsString>) -> Result<Invocati
                 .push(rule(string_value("--allow", &mut args)?)?);
         } else if let Some(value) = flag_value(&arg, b"--allow=") {
             config.allow.push(rule(into_string("--allow", value)?)?);
+        } else if arg == "--ask" {
+            config.ask = Some(PathBuf::from(value_for("--ask", &mut args)?));
+        } else if let Some(value) = flag_value(&arg, b"--ask=") {
+            config.ask = Some(PathBuf::from(value));
         } else if arg == "--relax" {
             config
                 .relax
@@ -311,6 +326,9 @@ pub(crate) fn parse(mut args: impl Iterator<Item = OsString>) -> Result<Invocati
     }
     if !config.allow.is_empty() && !config.registries {
         return Err("--allow requires --registries".to_string());
+    }
+    if config.ask.is_some() && !config.registries {
+        return Err("--ask requires --registries".to_string());
     }
     // The empty root binds the host's /etc, which claims its resolv.conf, so
     // the library places no file naming the stack's nameserver there, and
@@ -375,6 +393,8 @@ mod tests {
             "--allow",
             "github.com:443",
             "--allow=192.0.2.0/24",
+            "--ask",
+            "/usr/local/bin/ask",
             "--",
             "cargo",
             "fetch",
@@ -387,6 +407,7 @@ mod tests {
                 "192.0.2.0/24".parse().unwrap(),
             ]
         );
+        assert_eq!(config.ask, Some(PathBuf::from("/usr/local/bin/ask")));
 
         let config = parse_run(&["--relax", "unshare", "--relax=clone", "bwrap"]);
         // `libc`'s syscall numbers are a C `long`, 32 bits on some targets, and
@@ -472,6 +493,8 @@ mod tests {
             // A rule needs the stack that holds it, and a rule must parse.
             &["--allow", "github.com:443", "true"],
             &["--registries", "--allow", "github.com:0", "true"],
+            // So does asking about what the rules leave out.
+            &["--ask", "/usr/local/bin/ask", "true"],
             // The empty root's /etc keeps the stack's nameserver unnamed.
             &["--registries", "--empty-root", "true"],
             // A relaxation names a syscall.

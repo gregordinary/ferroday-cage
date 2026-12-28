@@ -127,8 +127,11 @@ pub(crate) fn posture(
 
     if let Some(stack) = stack {
         // The name rules admit the addresses the stack's nameserver resolved,
-        // so the command asks that nameserver.
-        builder = builder.nameservers(stack.nameservers());
+        // so the command asks that nameserver, and waits for it as long as the
+        // stack waits for an answer of the caller's.
+        builder = builder
+            .nameservers(stack.nameservers())
+            .resolver_wait(stack.resolver_wait());
     }
     builder
 }
@@ -372,6 +375,20 @@ mod tests {
         if let Err(error) = built.command("cargo").arg("fetch").build() {
             panic!("{}", ErrorChain::new(&error));
         }
+    }
+
+    /// A lookup held for an answer outlasts a resolver's own patience, so the
+    /// sandbox's is told to wait where the stack asks.
+    #[test]
+    fn a_stack_that_asks_has_the_sandbox_s_resolver_wait() {
+        let tree = worktree("asking");
+        let config = parse_run(&["--registries", "cargo", "fetch"]);
+        let waits = |builder: NetStackBuilder| {
+            let stack = builder.build().expect("the registries build a stack");
+            posture(&config.posture(), &tree, None, None, false, Some(&stack)).get_resolver_wait()
+        };
+        assert!(waits(registries(&[]).ask(crate::ask::WINDOW)) >= Some(crate::ask::WINDOW));
+        assert_eq!(waits(registries(&[])), None);
     }
 
     /// `fcage` reads `agent-tools.toml` with what it extends, and the guide's

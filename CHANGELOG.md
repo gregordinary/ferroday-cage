@@ -122,6 +122,8 @@ consumer upgrading can skip it.
 - The guide's "Asking before a refusal" sets out what the network stack asks about,
   what an answer does and who can give one. "Driving fcage from a program" gives the
   protocol, with a program in Python that answers a run.
+- The `agent-tools` example's `--ask PROGRAM` has a program of the caller's answer
+  before its network stack refuses a destination.
 
 ### Changed
 

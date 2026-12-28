@@ -29,7 +29,9 @@
 //!   a runtime offers its tool commands. With `--registries`, the library's
 //!   network stack also carries the command's connections to the package
 //!   registries a build fetches from, and to nothing else, and the example
-//!   prints each connection and lookup the stack refuses.
+//!   prints each connection and lookup the stack refuses. With `--ask`, the
+//!   stack asks before it refuses, and a program of the caller's answers
+//!   ([`ask`]).
 //! - **The restrictions** are the curated seccomp roster, and Landlock's refusal
 //!   of the pathname sockets the mounts leave in view, where the kernel enforces
 //!   it. The example prints each call the roster refuses, naming the `--relax`
@@ -44,7 +46,8 @@
 //! It exists to exercise the library from the vantage of an agent runtime: the
 //! host root with `hide` and `read_only`, an overlay at the working tree's path
 //! and the change set read from it, a presented identity, a listener on
-//! the sandbox's loopback, the network stack's destination rules and reports,
+//! the sandbox's loopback, the network stack's destination rules, its reports
+//! and the requests it makes before it refuses,
 //! the unix-socket restriction, the seccomp filter's reports and the roster's
 //! relaxation, cgroup limits, and a wait driven through the handle's readiness
 //! descriptor. Everything it does is public API, and
@@ -71,6 +74,7 @@ use ferroday_cage::{
     ResourceUsage, Running, SeccompReport, host,
 };
 
+mod ask;
 mod changes;
 mod cli;
 #[path = "../common/mod.rs"]
@@ -206,6 +210,9 @@ fn run(mut config: Config) -> Result<ExitCode, Failure> {
         })?;
         config.overlay = Some(absolute);
     }
+    if let Some(given) = &config.ask {
+        config.ask = Some(ask::program(given, &worktree)?);
+    }
     let mut session = git::Session::open(
         &worktree,
         config.git,
@@ -315,7 +322,11 @@ fn launch(
 
     // Built before the sandbox, whose resolv.conf names the stack's nameserver.
     let stack = if config.registries {
-        Some(registries(&config.allow).build()?)
+        let rules = registries(&config.allow);
+        Some(match config.ask {
+            Some(_) => rules.ask(ask::WINDOW).build()?,
+            None => rules.build()?,
+        })
     } else {
         None
     };
@@ -335,7 +346,7 @@ fn launch(
     // Attached and listening before the command starts, so its first lookup
     // and its first connection find them.
     let attached = match &stack {
-        Some(stack) => Some(Attached::start(stack, &pending)?),
+        Some(stack) => Some(Attached::start(stack, config.ask.clone(), &pending)?),
         None => None,
     };
     let listener = pending.listen(SocketAddr::from((Ipv4Addr::LOCALHOST, config.port)))?;
@@ -368,13 +379,15 @@ fn launch(
     })
 }
 
-/// The network stack attached to a run's sandbox, and the thread printing what
-/// it refuses.
+/// The network stack attached to a run's sandbox, the thread printing what it
+/// refuses, and the one that has what it asks about answered.
 struct Attached {
     handle: NetStackHandle,
     /// Prints each refusal the stack reports until the stack has stopped, and
     /// answers how many reports the stack had no room for.
     printer: JoinHandle<u64>,
+    /// The answers to what the stack asks about, where it asks.
+    answers: Option<ask::Answers>,
 }
 
 /// The thread that prints the seccomp filter's refusals.
@@ -429,12 +442,17 @@ impl Refusals {
 
 impl Attached {
     /// Attaches `stack` to the sandbox `pending` holds, and starts printing
-    /// the refusals it reports.
+    /// the refusals it reports, and having `ask` answer its requests where it
+    /// makes any.
     ///
     /// The stack never waits on a reader: a report it has no room for is
     /// dropped and counted. So the refusals are read on a thread of their own,
     /// and the wait for the command goes on beside it.
-    fn start(stack: &NetStack, pending: &Pending<'_>) -> Result<Attached, Failure> {
+    fn start(
+        stack: &NetStack,
+        ask: Option<PathBuf>,
+        pending: &Pending<'_>,
+    ) -> Result<Attached, Failure> {
         let mut handle = stack.attach(pending)?;
         let reports = handle
             .take_reports()
@@ -452,12 +470,22 @@ impl Attached {
                 reports.dropped()
             })
             .map_err(|err| Failure::Own(format!("cannot start the reports' thread: {err}")))?;
-        Ok(Attached { handle, printer })
+        let answers = match (ask, handle.take_requests()) {
+            (Some(program), Some(requests)) => Some(ask::Answers::start(requests, program)?),
+            _ => None,
+        };
+        Ok(Attached {
+            handle,
+            printer,
+            answers,
+        })
     }
 
-    /// Stops the stack once the command has exited, and waits for the last of
-    /// its refusals to be printed.
+    /// Stops the stack once the command has exited, waits for the last of its
+    /// refusals to be printed, and prints the `--allow` that states each rule
+    /// allowed meanwhile.
     fn stop(self) {
+        let answers = self.answers.map(ask::Answers::end);
         if let Err(error) = self.handle.stop() {
             eprintln!(
                 "agent-tools: the network stack did not stop cleanly: {}",
@@ -473,6 +501,11 @@ impl Attached {
                      had no room for"
                 );
             }
+        }
+        // The requests ended with the stack.
+        let allowed = answers.and_then(|answers| answers.join().ok());
+        for rule in allowed.into_iter().flatten() {
+            eprintln!("agent-tools: allowed while the command ran (--allow {rule} states it)");
         }
     }
 }
@@ -647,6 +680,39 @@ mod tests {
             "export SAFE=1\n"
         );
         assert!(!upper.exists(), "the upper is discarded");
+    }
+
+    /// A destination no rule admits is the program's to decide: the command's
+    /// connection waits for the answer, and is made or refused by it.
+    #[test]
+    fn a_program_decides_what_no_rule_admits() {
+        if !ferroday_cage_testkit::require::userns() || !ferroday_cage_testkit::require::tun() {
+            return;
+        }
+        let Some(address) = ferroday_cage_testkit::require::routable_v4() else {
+            return;
+        };
+        if !Path::new("/bin/bash").exists() {
+            ferroday_cage_testkit::require::premise_unmet("the host has no bash to connect with");
+            return;
+        }
+        let listener = std::net::TcpListener::bind((address, 0)).expect("a host listener binds");
+        let port = listener.local_addr().expect("an address").port();
+        std::thread::spawn(move || {
+            for mut stream in listener.incoming().flatten() {
+                let _ = std::io::Write::write_all(&mut stream, b"served\n");
+            }
+        });
+        let tree = identified("ask");
+        let script = format!(
+            "exec /bin/bash -c 'exec 3<>/dev/tcp/{address}/{port} && read -r line <&3 \
+             && [ \"$line\" = served ]'"
+        );
+        for (program, reached) in [("/bin/true", true), ("/bin/false", false)] {
+            let asking = ["--registries", "--ask", program];
+            let code = run_script(&tree, "read-only", &asking, &script).expect("the command runs");
+            assert_eq!(code == ExitCode::SUCCESS, reached, "{program}");
+        }
     }
 
     #[test]

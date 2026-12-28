@@ -518,6 +518,42 @@ that admit what one run of a build reached, for review.
 then places no file naming the stack's nameserver, and the command resolves no
 name.
 
+### Asking for more
+
+A build that needs one host more is refused, and runs again with a wider rule.
+`--ask PROGRAM` has the stack [ask before it
+refuses](asking-before-a-refusal.md) instead. The example runs `PROGRAM` on the
+host for each request, one at a time. Its arguments are the rule that would admit
+the attempt, and what the command attempted. Exit status 0 allows the rule until
+the command exits, and any other status refuses it.
+
+A desktop's dialog makes a short one:
+
+```sh
+#!/bin/sh
+exec zenity --question --no-markup --default-cancel \
+    --title "agent-tools" --text "The command asks for $2. Allow $1?"
+```
+
+```sh
+agent-tools --worktree ~/project --registries --ask ~/bin/ask-me -- npm ci
+```
+
+The command waits up to 120 seconds for an answer, and a later one counts for its
+next attempt. Once the command has exited, the example prints the flag that states
+each rule allowed:
+
+```text
+agent-tools: allowed while the command ran (--allow example.com states it)
+```
+
+The answer is [the user's to give](asking-before-a-refusal.md#who-can-answer),
+and the command must have no part in it. Its output shares the example's
+terminal, where it could imitate a prompt, so the question goes to a dialog. The
+example refuses a program inside the working tree, which the command could
+rewrite. A runtime that links the library answers from its own interface, as [In
+the library](asking-before-a-refusal.md#in-the-library) shows.
+
 ## The limits
 
 A command can fork without end and allocate without end, so the example bounds
@@ -654,7 +690,11 @@ fcage --profile crates/ferroday-cage/examples/agent-tools.toml --netstack \
 
 `--netstack-allow RULE` admits more, as `--allow` does. A project that needs more
 at every run states it in a profile of its own, which
-[extends](profiles.md#profiles-over-profiles) this one.
+[extends](profiles.md#profiles-over-profiles) this one. `--netstack-ask SOCKET`
+asks before a refusal, as `--ask` does. `fcage --approve SOCKET` answers from
+another terminal, and so does [a program of the
+runtime's](driving-fcage-from-a-program.md#answering-a-runs-requests). Keep the
+socket outside the working tree and every other writable bind.
 
 The profile turns the seccomp filter's reports on, so `fcage` writes each call
 the roster refuses on standard error, and `--seccomp-relax SYSCALL` relaxes the
@@ -699,6 +739,7 @@ sets out the protocol, and each step of a task has a place in it:
 | Bound a command | State the request's `timeout` |
 | Cancel a command | Send a `signal` request, or close the connection |
 | Learn why a command failed | Read the exec's `seccomp` events and the session's `network` events |
+| Ask the user about a new destination | Start the session with `--netstack-ask`, and [answer each request](driving-fcage-from-a-program.md#answering-a-runs-requests) on that socket |
 | End the task | Send a `stop` request |
 
 The command writes straight into the pipe the request passed. The runtime
@@ -760,7 +801,7 @@ systemd-run --user --scope -p Delegate=yes \
 
 ## What stays in view
 
-The sandbox confines what the command writes and whom it talks to. Five things
+The sandbox confines what the command writes and whom it talks to. Six things
 remain the caller's to decide:
 
 - The rest of the host's tree stays readable, `/etc`, `/opt` and `/sys` among
@@ -772,6 +813,7 @@ remain the caller's to decide:
   commit runs.
 - The service is as narrow as its policy. A proxy that admits every
   destination gives the command the network.
+- What `--ask` allows is as wide as the rule it shows, until the command exits.
 - The registries are as narrow as a name rule. Each sits behind a content
   network, where a client can name an admitted server and ask it for another
   site. A registry that takes uploads where it serves downloads, as npm's does,
