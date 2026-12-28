@@ -10,7 +10,7 @@ use common::{Collect, sleeper, wait_gone};
 
 use std::fs::File;
 use std::io::{Read, Write};
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener, UdpSocket};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener, TcpStream, UdpSocket};
 use std::os::fd::AsRawFd;
 use std::path::Path;
 use std::process::Command;
@@ -2477,11 +2477,14 @@ const LONG_HELLO: &[u8] = include_bytes!("fixtures/client-hello/node-24.18.bin")
 /// in TLS with, as `od` writes it.
 const ALERT: &str = "15 03 03 00 02 02 70";
 
-/// A host TCP listener on `address` that records what each of `connections`
-/// connections sends, until its peer finishes, resets, or falls silent for a
-/// second, and then closes it. Returns its port and a receiver that yields
-/// each connection's bytes in the order the connections end.
-fn recording_listener_on(address: Ipv4Addr, connections: usize) -> (u16, mpsc::Receiver<Vec<u8>>) {
+/// What [`carried_to`] sends a recording listener to end its record.
+const END_OF_RECORD: &[u8] = b"end of record";
+
+/// A host TCP listener on `address` that records what each connection sends,
+/// until its peer finishes, resets, or falls silent for a second, and then
+/// closes it. Returns its port and the receiver [`carried_to`] reads the
+/// record from.
+fn recording_listener_on(address: Ipv4Addr) -> (u16, mpsc::Receiver<Vec<u8>>) {
     let listener = TcpListener::bind((address, 0)).expect("a host listener binds");
     let port = listener
         .local_addr()
@@ -2489,10 +2492,7 @@ fn recording_listener_on(address: Ipv4Addr, connections: usize) -> (u16, mpsc::R
         .port();
     let (send, recv) = mpsc::channel();
     std::thread::spawn(move || {
-        for _ in 0..connections {
-            let Ok((mut stream, _)) = listener.accept() else {
-                return;
-            };
+        while let Ok((mut stream, _)) = listener.accept() {
             stream
                 .set_read_timeout(Some(Duration::from_secs(1)))
                 .expect("the read timeout is set");
@@ -2504,10 +2504,28 @@ fn recording_listener_on(address: Ipv4Addr, connections: usize) -> (u16, mpsc::R
                 }
                 received.extend_from_slice(&buf[..read]);
             }
-            let _ = send.send(received);
+            if received == END_OF_RECORD || send.send(received).is_err() {
+                return;
+            }
         }
     });
     (port, recv)
+}
+
+/// What the connections to the recording listener on `port` of `address`
+/// carried, in the order they arrived, once the stack that made them has
+/// stopped.
+///
+/// A connection that carried nothing is left out. The stack reads a flow's
+/// first bytes while its host connect proceeds, so a flow refused for them can
+/// end before the listener has a connection of it, or after.
+fn carried_to(address: Ipv4Addr, port: u16, received: &mpsc::Receiver<Vec<u8>>) -> Vec<Vec<u8>> {
+    // The listener takes connections in turn, so this one comes after all of
+    // the stack's.
+    TcpStream::connect((address, port))
+        .and_then(|mut last| last.write_all(END_OF_RECORD))
+        .expect("the listener takes the end of the record");
+    received.iter().filter(|bytes| !bytes.is_empty()).collect()
 }
 
 /// A shell command sending `bytes` to `port` of `address` with busybox `nc`
@@ -2656,7 +2674,7 @@ fn a_flow_an_address_rule_admits_is_held_to_the_deny_name_rules() {
         &[address.to_string()],
         &["other.example".to_string()],
     );
-    let (port, received) = recording_listener_on(address, 3);
+    let (port, received) = recording_listener_on(address);
     let carried = b"GET / HTTP/1.1\r\nHost: www.example.net\r\n\r\n";
     let script = [
         exchange(address, port, LONG_HELLO),
@@ -2677,15 +2695,11 @@ fn a_flow_an_address_rule_admits_is_held_to_the_deny_name_rules() {
         "it asks for other.example, which the deny rule other.example refuses",
     );
     // The ClientHello reaches the server whole, both its segments, and so
-    // does the admitted request; the refused one's connection carries nothing.
-    let seen: Vec<Vec<u8>> = (0..3)
-        .map(|_| {
-            received
-                .recv_timeout(Duration::from_secs(5))
-                .expect("each connection reached the host")
-        })
-        .collect();
-    assert_eq!(seen, [LONG_HELLO.to_vec(), Vec::new(), carried.to_vec()]);
+    // does the admitted request; nothing of the refused one does.
+    assert_eq!(
+        carried_to(address, port, &received),
+        [LONG_HELLO.to_vec(), carried.to_vec()]
+    );
     let allowed = format!("allowed by {address}");
     assert_eq!(
         reports,
@@ -2723,7 +2737,7 @@ fn a_deny_name_rule_holds_the_server_name_without_the_nameserver() {
             &[],
             &["*.example.org".to_string(), "example.com".to_string()],
         );
-        let (port, received) = recording_listener_on(address, 2);
+        let (port, received) = recording_listener_on(address);
         let script = [
             exchange(address, port, HELLO),
             exchange(
@@ -2736,16 +2750,8 @@ fn a_deny_name_rule_holds_the_server_name_without_the_nameserver() {
         let (_, printed, reports) = run_reporting(rootfs, &stack, &script);
         let lines: Vec<&str> = printed.lines().map(str::trim).collect();
         assert_eq!(lines.first().copied(), Some(ALERT), "{printed}");
-        let mut seen: Vec<Vec<u8>> = (0..2)
-            .map(|_| {
-                received
-                    .recv_timeout(Duration::from_secs(5))
-                    .expect("each connection reached the host")
-            })
-            .collect();
-        seen.retain(|bytes| !bytes.is_empty());
         assert_eq!(
-            seen,
+            carried_to(address, port, &received),
             [b"GET / HTTP/1.1\r\nHost: www.example.net\r\n\r\n".to_vec()],
             "nameserver {nameserver}"
         );
@@ -2774,7 +2780,7 @@ fn each_request_of_a_connection_is_held_to_the_name_rules() {
         return;
     };
     let stack = ruled(NetStack::builder(), &[], &["other.example".to_string()]);
-    let (port, received) = recording_listener_on(address, 2);
+    let (port, received) = recording_listener_on(address);
     let admitted = b"GET /1 HTTP/1.1\r\nHost: www.example.net\r\n\r\n";
     let posted = b"POST /2 HTTP/1.1\r\nHost: www.example.net\r\nContent-Length: 39\r\n\r\n\
                    GET / HTTP/1.1\r\nHost: other.example\r\n\r\n";
@@ -2790,14 +2796,7 @@ fn each_request_of_a_connection_is_held_to_the_name_rules() {
     .join("; ");
     let (_, printed, reports) = run_reporting(rootfs, &stack, &script);
     assert_eq!(printed.trim(), "", "nothing was answered");
-    let seen: Vec<Vec<u8>> = (0..2)
-        .map(|_| {
-            received
-                .recv_timeout(Duration::from_secs(5))
-                .expect("each connection reached the host")
-        })
-        .collect();
-    assert_eq!(seen, [carried, Vec::new()]);
+    assert_eq!(carried_to(address, port, &received), [carried]);
     assert_eq!(
         reports,
         [
