@@ -34,10 +34,12 @@ The restriction fallback carries the same knob as
 //! `i64::MAX`. Nothing a real resource is counted in reaches that; a limit
 //! meant to be absent is `"unlimited"` rather than a very large number.
 //!
-//! Resource *governance* is a different thing and remains outside this
-//! library: cgroup controllers, disk quotas, and I/O throttling are the host's
-//! to configure. What is here is the per-process axis, which needs no
-//! privilege and no host configuration.
+//! What is here is the per-process axis, which needs no privilege and no host
+//! configuration. A limit on the whole tree of processes is a cgroup's, which a
+//! sandbox has beneath a parent the host delegates: see
+//! [`cgroup_limit`](crate::CageBuilder::cgroup_limit) and
+//! [`cgroup_parent`](crate::CageBuilder::cgroup_parent). Disk quotas and I/O
+//! throttling remain outside this library, as the host's to configure.
 
 use std::fmt;
 use std::str::FromStr;
