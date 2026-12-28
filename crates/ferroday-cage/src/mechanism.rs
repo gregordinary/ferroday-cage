@@ -41,7 +41,7 @@
 //!
 //! A launch forks a short-lived stage that creates the namespaces and forks
 //! the sandbox's long-lived processes (see [`child`](postfork::child) for the full process
-//! tree). Four channels connect the caller to them, all above the standard
+//! tree). Channels connect the caller to them, all above the standard
 //! streams' numbers (see [`above_stdio`]). The two pipes, and those that carry
 //! captured output, are made by that stage, which hands the caller their read
 //! ends: no write end is ever in the caller, where a fork on another thread
@@ -65,10 +65,17 @@
 //!   for [`stop_with_caller`].
 //! - the supervisor's **pidfd** is the kill handle.
 //!
-//! A terminal launch adds a fifth, the **terminal channel** (a seqpacket pair):
-//! the first process of the sandbox proper allocates the pseudoterminal from
-//! the sandbox's own `/dev/ptmx` and sends its primary back over it, as one
-//! message with the descriptor attached.
+//! Some launches add to them:
+//!
+//! - the **terminal channel** (a seqpacket pair), for a launch on a
+//!   pseudoterminal: the first process of the sandbox proper allocates it from
+//!   the sandbox's own `/dev/ptmx` and sends its primary back over the channel,
+//!   as one message with the descriptor attached.
+//! - the **listener channel**, where a seccomp filter's refusals are reported:
+//!   the command's stage sends the filter's listener over it.
+//! - the **proceed gate**, which holds the command of a launch the caller
+//!   releases itself until it does, and the **map gate**, which holds a sandbox
+//!   until a delegate has written its identity map.
 //!
 //! [`stop_with_caller`]: crate::CageBuilder::stop_with_caller
 //! [`read_report`]: protocol::read_report
