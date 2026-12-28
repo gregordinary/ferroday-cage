@@ -404,8 +404,6 @@ impl Request {
             },
             landlock_scoped: self.scope,
             landlock_labels,
-            // A sandbox's grants refuse a link on their way, and the
-            // restriction's build, whose paths are the host's, lets them follow.
             seccomp,
             reported,
             keep_caps,
