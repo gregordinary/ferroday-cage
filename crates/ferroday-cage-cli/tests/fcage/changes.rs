@@ -6,7 +6,7 @@
 //! unprivileged process make one, and a test skips where it cannot.
 
 use std::path::Path;
-use std::process::Output;
+use std::process::{Command, Output, Stdio};
 use std::time::Duration;
 
 use crate::common::{self, fcage};
@@ -89,6 +89,44 @@ fn apply_changes_refuses_a_protected_path_and_writes_the_rest_without_it() {
     );
     assert!(!lower.join("gone").exists());
     assert!(!lower.join(".envrc").exists());
+}
+
+/// An apply over the caller's home directory reads the caller's own git
+/// configuration, and refuses a change to a program it names.
+#[test]
+fn apply_changes_protects_what_the_callers_git_configuration_runs() {
+    let dir = common::scratch_dir("fcage-apply-changes-home");
+    let (home, upper) = (dir.join("home"), dir.join("upper"));
+    std::fs::create_dir(&home).unwrap();
+    std::fs::write(home.join(".gitconfig"), "[core]\n\tpager = ~/page\n").unwrap();
+    std::fs::write(home.join("page"), "lower\n").unwrap();
+    std::thread::sleep(Duration::from_millis(50));
+    std::fs::create_dir(&upper).unwrap();
+    std::fs::write(upper.join("page"), "upper\n").unwrap();
+    let apply = |caller: &Path| {
+        common::run_bounded(
+            Command::new(common::fcage_path())
+                .arg("--apply-changes")
+                .arg(&upper)
+                .arg("--overlay-lower")
+                .arg(&home)
+                .arg("--to")
+                .arg(&home)
+                .env("HOME", caller)
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped()),
+            common::PATIENCE,
+        )
+    };
+
+    let refused = apply(&home);
+    assert_eq!(refused.status.code(), Some(125), "{refused:?}");
+    let stderr = String::from_utf8_lossy(&refused.stderr);
+    assert!(stderr.contains("refused \"page\""), "{stderr}");
+    // Another user's configuration is an ordinary file of the target's.
+    let applied = apply(&dir.join("elsewhere"));
+    assert!(applied.status.success(), "{applied:?}");
 }
 
 #[test]

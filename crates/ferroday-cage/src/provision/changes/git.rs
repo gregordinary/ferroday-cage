@@ -5,7 +5,9 @@
 //! its configuration has git run. An apply that protects `.git`
 //! protects each of these too, with what a link among them leads to, and a
 //! directory the changes themselves would make one git takes for a repository's
-//! ([`Git::directory`], [`completed`]).
+//! ([`Git::directory`], [`completed`]). In a target that holds the caller's home
+//! directory, what the caller's own configuration names is read as a
+//! repository's is ([`Git::user`]).
 //!
 //! A run's changes are read from its upper, where the overlay resolved every
 //! link the run wrote through, so a hook the run wrote through a `.git` link
@@ -171,7 +173,44 @@ impl Git {
     ) -> Result<(), Errno> {
         Reader { places, git: self }.directory(dir, path)
     }
+
+    /// Asks each file of the caller's own configuration the target holds, where
+    /// it holds the caller's home directory and `protected` answers for the
+    /// file, what git reads and runs by it, and records it in `places`: each
+    /// file it includes, each hooks directory, and each file a word of a program
+    /// names, as a repository's configuration is read.
+    ///
+    /// Every repository of the caller's reads this configuration, so a path in
+    /// it that is relative to a work tree names a file in each, and none here:
+    /// only an absolute path, and one under `~/`, is protected, but for an
+    /// include, which is relative to the file.
+    pub(super) fn user(
+        &mut self,
+        places: &mut Places,
+        protected: impl Fn(&Path) -> bool,
+    ) -> Result<(), (PathBuf, Errno)> {
+        let Some(home) = self.home.as_ref().and_then(|home| places.inside(home)) else {
+            return Ok(());
+        };
+        let mut reader = Reader { places, git: self };
+        let mut settings = Settings::default();
+        let mut read = HashSet::new();
+        let mut work = |reader: &mut Reader<'_>| {
+            for config in USER_CONFIGURATION {
+                let config = home.join(config);
+                if protected(&config) {
+                    reader.config(&config, 0, &mut read, &mut settings)?;
+                }
+            }
+            reader.obeyed(Vec::new(), &[], &settings)
+        };
+        work(&mut reader).map_err(|errno| (home.clone(), errno))
+    }
 }
+
+/// The files, from the caller's home directory, git reads the caller's own
+/// configuration from.
+const USER_CONFIGURATION: [&str; 2] = [".gitconfig", ".config/git/config"];
 
 /// What one search of a target reads it through: the places it records, and
 /// what it has read so far.
@@ -239,11 +278,21 @@ impl Reader<'_> {
         for value in &settings.work_trees {
             work_trees.extend(self.from(&git_dir, value));
         }
-        let mut hooks: Vec<PathBuf> = directories.iter().map(|dir| dir.join("hooks")).collect();
+        let hooks = directories.iter().map(|dir| dir.join("hooks")).collect();
+        self.obeyed(hooks, &work_trees, &settings)
+    }
+
+    /// Protects each of the directories `hooks` and each hooks directory
+    /// `settings` name, with what the hooks lead to, and each file a program they
+    /// have git run names, a relative path read from each of `work_trees`.
+    fn obeyed(
+        &mut self,
+        mut hooks: Vec<PathBuf>,
+        work_trees: &[PathBuf],
+        settings: &Settings,
+    ) -> Result<(), Errno> {
         for value in &settings.hooks_paths {
-            for work_tree in &work_trees {
-                hooks.extend(self.setting(work_tree, value));
-            }
+            hooks.extend(self.named(work_trees, value));
         }
         for hooks in hooks {
             // A hook is commonly a link to a script the tree holds.
@@ -255,10 +304,8 @@ impl Reader<'_> {
         // of its command names there.
         for value in &settings.programs {
             for word in program_words(value) {
-                for work_tree in &work_trees {
-                    if let Some(path) = self.setting(work_tree, &word) {
-                        self.places.place(&path)?;
-                    }
+                for path in self.named(work_trees, &word) {
+                    self.places.place(&path)?;
                 }
             }
         }
@@ -333,6 +380,19 @@ impl Reader<'_> {
                 .raw_os_error()
                 .map_or(Errno::IO, Errno::from_raw_os_error)),
         }
+    }
+
+    /// The paths `value`, a path a setting gives, names, as
+    /// [`setting`](Self::setting) reads it: one from each of `work_trees` where
+    /// it is relative.
+    fn named(&self, work_trees: &[PathBuf], value: &[u8]) -> Vec<PathBuf> {
+        if value.starts_with(b"/") || value.starts_with(b"~/") {
+            return self.setting(Path::new(""), value).into_iter().collect();
+        }
+        work_trees
+            .iter()
+            .filter_map(|work_tree| self.setting(work_tree, value))
+            .collect()
     }
 
     /// `value`, a path a gitfile or a repository's own file at `base` names, as
@@ -1062,6 +1122,74 @@ mod tests {
             refused(&overlay, &lower, since, |_| true),
             ["bin/conv", "bin/st", "scripts/clean.sh", "tools/fsmonitor"]
         );
+    }
+
+    /// In a target that holds the caller's home directory, at its top or below
+    /// it, what the caller's own configuration includes, takes hooks from and
+    /// runs is protected where it is named absolutely or under `~/`. A relative
+    /// program is each repository's own, and a file nothing protects is not read.
+    #[test]
+    fn what_the_caller_s_own_configuration_names_is_protected() {
+        for (top, below) in [("home", ""), ("", "home")] {
+            let scratch = Scratch::new("git-user");
+            let home = scratch.join("home");
+            write(
+                home.join(".gitconfig"),
+                &format!(
+                    "[include]\n\tpath = more.inc\n[core]\n\thooksPath = ~/githooks\n\
+                     \teditor = tools/edit\n\tpager = {}/bin/page --flag\n",
+                    home.display()
+                ),
+            );
+            write(home.join("more.inc"), "[alias]\n\tst = !~/bin/st\n");
+            write(
+                home.join(".config/git/config"),
+                "[core]\n\tsshCommand = ~/bin/ssh\n",
+            );
+            std::fs::create_dir(home.join("githooks")).unwrap();
+            symlink("../scripts/check", home.join("githooks/pre-commit")).unwrap();
+            let target_path = scratch.join(top);
+            let target = std::fs::File::open(&target_path).unwrap();
+            let named = |home_dir: &Path, protected: fn(&Path) -> bool| -> Vec<String> {
+                let mut places = Places::new(target.as_fd(), &target_path).unwrap();
+                let mut git = Git {
+                    home: Some(home_dir.to_path_buf()),
+                    read: HashSet::new(),
+                };
+                git.user(&mut places, protected).unwrap();
+                places
+                    .into_protected()
+                    .into_iter()
+                    .map(|one| match one {
+                        Protected::Path(path) => path.display().to_string(),
+                        other => panic!("{other}"),
+                    })
+                    .collect()
+            };
+            let at = |paths: &[&str]| -> Vec<String> {
+                let at = |path: &&str| Path::new(below).join(path).display().to_string();
+                paths.iter().map(at).collect()
+            };
+            assert_eq!(
+                named(&home, |_| true),
+                at(&[
+                    ".config/git/config",
+                    ".gitconfig",
+                    "bin/page",
+                    "bin/ssh",
+                    "bin/st",
+                    "githooks",
+                    "more.inc",
+                    "scripts/check",
+                ])
+            );
+            assert_eq!(
+                named(&home, |path| path.ends_with(".config/git/config")),
+                at(&[".config/git/config", "bin/ssh"])
+            );
+            assert!(named(&home, |_| false).is_empty());
+            assert!(named(Path::new("/nonexistent/home"), |_| true).is_empty());
+        }
     }
 
     /// The settings of every shape that name a program each protect the script

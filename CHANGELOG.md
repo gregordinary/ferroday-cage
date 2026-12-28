@@ -149,6 +149,10 @@ consumer upgrading can skip it.
   `--mode=skip-build` in the fetch, pnpm 10 needs
   `--ignore-scripts --ignore-pnpmfile`, and Bun needs `bun pm fetch`. The guide's
   "Installing dependencies" has the steps for each.
+- An apply to a tree that holds the caller's home directory protects what the
+  caller's own git configuration includes, takes hooks from and has git run, where it
+  is named by an absolute path or under `~/`, as it protects what a repository's
+  configuration names.
 
 ### Changed
 

@@ -1243,9 +1243,15 @@ target and along each change's path:
 A path is resolved the way git does it: relative to where it's named, and
 through the target's own links. Each link on the way is protected too. An
 absolute path, one under `~/`, or one that climbs out of the target, counts if
-it leads back inside the target. If a git
-directory is outside the target, the apply doesn't read it, so whatever its
-configuration names isn't protected.
+it leads back inside the target. If a git directory is outside the target, the
+apply doesn't read it, so whatever its configuration names isn't protected.
+
+If the target holds your own home directory, the apply also reads your
+`.gitconfig` and `.config/git/config`, as long as they're protected. It protects
+what they include, their hooks directory and the programs they name, if the path
+is absolute or starts with `~/`. A relative program or hooks path isn't
+protected, because it means a different file in each of your repositories. A
+program that git finds on your `PATH` isn't protected either.
 
 #### Settings that name a program
 

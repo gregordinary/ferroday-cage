@@ -176,7 +176,10 @@ impl Protected {
     ///   `.config/autostart`; and the environment every session is given,
     ///   `.config/environment.d` and `.pam_environment`;
     /// - git's user configuration there, `.gitconfig` and `.config/git`, which
-    ///   every git command reads.
+    ///   every git command reads. Where the target holds the caller's own home
+    ///   directory, `HOME`, an apply protects what that configuration includes,
+    ///   takes hooks from and has git run too, as it does for a repository's,
+    ///   where it is named by an absolute path or under `~/`.
     pub fn defaults() -> Vec<Protected> {
         let names = [
             ".git",
@@ -293,6 +296,8 @@ impl Protected {
 /// - each protected name is looked up where git's own names are, in the
 ///   target's top and in each directory of the target on a change's path, and
 ///   where an entry of that name is found, what it leads to is protected;
+/// - where git's configuration of the caller's own is protected, what it
+///   includes and has git run is protected ([`Git::user`]);
 /// - in each directory those lead to, each link is followed in turn, and what
 ///   it leads to is protected ([`Places::links_within`]).
 ///
@@ -324,6 +329,9 @@ pub(super) fn through_target(
             Protected::Path(_) => None,
         })
         .collect();
+    Git::new().user(&mut places, |path| {
+        protected.iter().any(|one| one.holds(path))
+    })?;
     let mut git = protected.iter().any(Protected::is_git).then(Git::new);
     if git.is_some() {
         git::completed(&mut places, changes)?;
