@@ -80,10 +80,11 @@
 //!
 //! Two calls hold the thread up. A pause returns once every process of the
 //! sandbox has stopped, and the library undoes one that has not finished within
-//! five seconds. Starting an exec returns once the command is executing. A process of the sandbox can stop the command before
-//! its exec, where the signal scope does not keep it from signaling, and the
-//! library then fails the start after ten seconds. That is the longest a
-//! deadline, a signal that ends the session, or another client waits.
+//! five seconds. Starting an exec returns once the command is executing. A
+//! process of the sandbox can stop the command before its exec, where the signal
+//! scope does not keep it from signaling, and the library then fails the start
+//! after ten seconds. That is the longest a deadline, a signal that ends the
+//! session, or another client waits.
 //!
 //! # Bounds
 //!

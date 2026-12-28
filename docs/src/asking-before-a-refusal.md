@@ -288,8 +288,6 @@ doesn't control who can.
 
 Any process of your user can answer, so asking doesn't fit every situation:
 
-
-
 **An agent that also runs commands outside a sandbox.** Those commands run as
 your user and can connect to the socket, so they can approve what the sandboxed
 ones ask for. `fcage --approve` only reads from a terminal, but that only
@@ -304,8 +302,6 @@ to hold whatever the service does, put it in the network's own firewall.
 
 **A destination that must never be allowed.** Add a deny rule instead. The stack
 doesn't ask about it, and no answer can override it.
-
-
 
 ## Reading a request
 

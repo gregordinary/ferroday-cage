@@ -348,7 +348,6 @@ These rules also apply:
   have one of them, with the same version and bytes, you get `AlpineError::Pin`.
   It lists them all, even ones that you don't need.
 
-
 - A pin doesn't install anything by itself. If nothing needs a pinned package
   any more, you don't get it.
 - In a layered build, a package in the base keeps its version, because a layer

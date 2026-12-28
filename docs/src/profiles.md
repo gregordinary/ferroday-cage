@@ -454,20 +454,29 @@ starts from the built-in list:
 ```toml
 [hardening.seccomp]
 deny = ["mount", "ptrace", "bpf"]     # these fail with EPERM, the rest allowed
+```
 
-# ...or an allow-list:
+Or an allow-list:
+
+```toml
 [hardening.seccomp]
 allow = ["read", "write", "execve"]   # only these allowed, the rest fail EPERM
+```
 
-# ...or the curated roster and more:
+Or the built-in list and more:
+
+```toml
 [hardening.seccomp]
 curated = true
 deny = ["sethostname"]
+```
 
-# ...or the curated roster less what a command needs:
+Or the built-in list without what a command needs:
+
+```toml
 [hardening.seccomp]
 curated = true
-relax = ["unshare", "clone"]          # the roster's entries for these left out
+relax = ["unshare", "clone"]          # the list's entries for these left out
 ```
 
 To match only some calls, use `allow-rule` or `deny-rule` entries with

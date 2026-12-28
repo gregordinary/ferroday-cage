@@ -154,10 +154,10 @@ Build dependencies:
 With no trailing command the sandbox runs 'dpkg-buildpackage -us -uc -b' over a
 copy of the source and collects the built packages into --output; with a
 command after --, it runs that instead. What either writes into the root is
-discarded with the sandbox. The command's exit code is the sandbox's exit code, or 128 plus the signal number when it is terminated by a
-signal; 125 announces a sandbox that could not be provisioned, built, or
-launched, 126 a command that cannot be executed, 127 a command that does not
-exist, and 2 a usage error.
+discarded with the sandbox. The command's exit code is the sandbox's exit code,
+or 128 plus the signal number when it is terminated by a signal; 125 announces a
+sandbox that could not be provisioned, built, or launched, 126 a command that
+cannot be executed, 127 a command that does not exist, and 2 a usage error.
 ";
 
 /// A parsed command line.

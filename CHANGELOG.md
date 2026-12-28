@@ -5982,8 +5982,7 @@ change where a reader looks.
   taking them from the process umask: `0755` for a directory it creates, `0644`
   for a file, and the mode already stated for a script or a shadow file.
 - The guide gains [what the sandbox does not
-  hide](https://gregordinary.github.io/ferroday-cage/how-the-sandbox-is-
-  built.html#what-the-sandbox-does-not-hide).
+  hide](https://gregordinary.github.io/ferroday-cage/how-the-sandbox-is-built.html#what-the-sandbox-does-not-hide).
 - **Breaking.** `ResolvedArchive::signed_by`, and a plan document's `Signed-
   By`, name the verifying certificate's primary key rather than the subkey that
   made the signature. It is the identity a keyring entry is named by and the

@@ -1634,8 +1634,9 @@ pub(crate) struct ShadowHelpers {
 ///
 /// The conditions are the caller's own `no_new_privs`, a helper absent from
 /// `PATH`, holding no privilege, or on a filesystem mounted `nosuid`, which
-/// honours none, and a subordinate file the helpers refuse to open. Each one fails every map the helpers are asked to write, whatever the
-/// request and whatever the allocation.
+/// honours none, and a subordinate file the helpers refuse to open. Each one
+/// fails every map the helpers are asked to write, whatever the request and
+/// whatever the allocation.
 ///
 /// The one answer to whether the helpers can work here.
 /// [`SubidMapper`](crate::SubidMapper)'s `resolve` asks it before it reports a
