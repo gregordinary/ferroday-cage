@@ -174,8 +174,10 @@ consumer upgrading can skip it.
   container's procfs beside Docker's and Kubernetes'.
 - The guide's "Running inside a container" covers Podman, as root and rootless,
   the restriction fallback in a container started with no options, and the map
-  helpers a range map needs in the image. CI checks both, and Docker, with
-  `tools/check-container.sh`.
+  helpers a range map needs in the image. "Host requirements" says what a virtual
+  machine's guest needs. CI checks Docker and Podman with
+  `tools/check-container.sh`, and a Firecracker microVM with
+  `tools/check-microvm.sh`.
 - **Breaking.** `host::seccomp_listener_blocker` replaces
   `host::seccomp_listener_available`, and answers why a process can hold no
   seccomp listener, as a `host::SeccompListenerBlocker`. The host report said that

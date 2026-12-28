@@ -618,6 +618,50 @@ jobs:
         if: ${{ !cancelled() && steps.image.outcome == 'success' }}
         run: tools/check-container.sh podman "$FCAGE" "$RUNNER_TEMP/podman-seccomp.json" "$IMAGE"
 
+  microvm:
+    name: Inside a microVM
+    # A guest's kernel is built with less than a distribution's, its init is
+    # often a script that makes no process group of its own, and this one's
+    # overlay is older than the runner's. tools/check-microvm.sh launches
+    # sandboxes in a Firecracker guest and asserts what the guide's "In a virtual
+    # machine" section says.
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      FIRECRACKER: https://github.com/firecracker-microvm/firecracker/releases/download/v1.19.0/firecracker-v1.19.0-x86_64.tgz
+      FIRECRACKER_SHA256: 400ed33374acad0ab938d0462bfcc4b86a972ea0ae36c8caaab2cf9dc9df5d4a
+      # A guest kernel Firecracker's own CI builds, with the tun driver and
+      # Landlock, which the kernels under its releases' names lack.
+      GUEST_KERNEL: https://s3.amazonaws.com/spec.ccfc.min/firecracker-ci/20261223-b7cee793f541-0/x86_64/vmlinux-6.1.188
+      GUEST_KERNEL_SHA256: 9cb9fd35172f639bbdf0ccde6274e0a13175efb8278117fc5d1b0db1f039afef
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Rust (pinned, plus the static target)
+        uses: ./.github/actions/rust
+        with:
+          targets: x86_64-unknown-linux-musl
+      - name: Build fcage
+        run: cargo build --release --locked -p ferroday-cage-cli --target x86_64-unknown-linux-musl
+      - name: Fetch Firecracker, its guest kernel and the guest's root
+        run: |
+          curl -sSLf -o "$RUNNER_TEMP/firecracker.tgz" "$FIRECRACKER"
+          curl -sSLf -o "$RUNNER_TEMP/vmlinux" "$GUEST_KERNEL"
+          sha256sum --check --strict << EOF
+          $FIRECRACKER_SHA256  $RUNNER_TEMP/firecracker.tgz
+          $GUEST_KERNEL_SHA256  $RUNNER_TEMP/vmlinux
+          EOF
+          tar -xzf "$RUNNER_TEMP/firecracker.tgz" -C "$RUNNER_TEMP" --strip-components=1
+          rootfs=$(sh crates/ferroday-cage/tests/fixtures/alpine-minirootfs.sh "$RUNNER_TEMP/fixtures")
+          echo "ROOTFS=$rootfs" >> "$GITHUB_ENV"
+      - name: Launch in the guest
+        # The runners have /dev/kvm and leave it to the kvm group.
+        run: |
+          sudo chmod 0666 /dev/kvm
+          tools/check-microvm.sh target/x86_64-unknown-linux-musl/release/fcage \
+            "$RUNNER_TEMP/firecracker-v1.19.0-x86_64" "$RUNNER_TEMP/vmlinux" "$ROOTFS"
+
   installed:
     name: Installed, under the AppArmor profile
     # `fcage` ships an AppArmor profile, which attaches to a program by its

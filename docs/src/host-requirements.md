@@ -164,6 +164,30 @@ available = true
 install, which [Checking the install](apparmor-profile.md#checking-the-install)
 describes.
 
+## In a virtual machine
+
+A guest, a microVM's included, needs what any host does, and two things about it
+often differ.
+
+**Its kernel's configuration.** A guest kernel built for a small machine can
+leave out what a sandbox uses. A launch needs the user, mount, PID, network, UTS,
+IPC and cgroup namespaces, `CONFIG_SECCOMP_FILTER` and `CONFIG_TMPFS`. An overlay
+root needs `CONFIG_OVERLAY_FS`, the [native network
+stack](userspace-networking.md#the-native-stack) `CONFIG_TUN`, and Landlock rules
+and the [restriction fallback](restriction-fallback.md)
+`CONFIG_SECURITY_LANDLOCK`. `fcage --host-report`, run in the guest, says which
+are there.
+
+**Its root filesystem.** The kernel refuses `pivot_root` to a process whose root
+is the initramfs. A launch from there fails with `Invalid argument` at the step
+that changes the root. Have the guest's init mount a filesystem and make it
+the root with `switch_root` first. The restriction fallback launches from an
+initramfs too.
+
+CI launches a hardened sandbox with a network stack, an overlay root and a cgroup
+limit inside a [Firecracker](https://firecracker-microvm.github.io/) microVM,
+with `tools/check-microvm.sh`.
+
 ## A fresh procfs
 
 A sandbox with a PID namespace of its own, the default, mounts a procfs for
