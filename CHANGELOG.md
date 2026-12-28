@@ -243,6 +243,9 @@ consumer upgrading can skip it.
   provider, where the one before it can't be installed, because something it needs
   is excluded, missing or in conflict. `apt` does the same. The resolution failed
   there, though another choice would have served.
+- `Debian::stage_layer` and `resolve_layer` install a package listed in `include`
+  where the base only has another that provides its name, as `apt` does. The entry
+  was taken as met, and nothing was installed.
 
 ### Internal
 

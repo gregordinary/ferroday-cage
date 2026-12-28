@@ -182,13 +182,14 @@ pub(crate) fn resolve(
 /// packages depends on. A name in that set is skipped as a seed, satisfies any
 /// dependency group naming it at a version the group accepts, and is otherwise
 /// re-selected only as an upgrade, so the resolution closes only over what the
-/// base does not already carry. A caller `include` the base already supplies is
+/// base does not already carry. A caller `include` the base has installed is
 /// likewise satisfied by the base rather than pulled again, unless it names a
-/// release whose version the base does not hold. [`resolve`] passes an empty
-/// set, so a full bootstrap is unaffected. Because a configured base is
-/// dependency-complete, the transitive dependencies of a package the base keeps
-/// are themselves kept, so declining to walk them omits nothing the increment
-/// needs.
+/// release whose version the base does not hold. One the base only provides is
+/// satisfied by it where the index has no package of that name. [`resolve`]
+/// passes an empty set, so a full bootstrap is unaffected. Because a configured
+/// base is dependency-complete, the transitive dependencies of a package the
+/// base keeps are themselves kept, so declining to walk them omits nothing the
+/// increment needs.
 ///
 /// # The merged set
 ///
@@ -397,10 +398,14 @@ fn attempt(
         let Some(name) = name else {
             continue;
         };
-        // A requested package the base already supplies is satisfied by the
-        // base and needs no re-selection into the increment, unless the entry
-        // switched it to a version the base does not hold.
-        if assume_installed.contains(name) && !closure.candidates.is_targeted(name) {
+        // A requested package the base already holds is satisfied by the base
+        // and needs no re-selection into the increment, unless the entry
+        // switched it to a version the base does not hold. One of its packages
+        // that only provides the name satisfies the entry where no package has
+        // the name: apt installs `vim` where `vim-nox` provides it.
+        let held = assume_installed.package(name).is_some()
+            || (assume_installed.contains(name) && closure.candidates.of(name).is_none());
+        if held && !closure.candidates.is_targeted(name) {
             closure.answered.push(name.to_string());
             continue;
         }

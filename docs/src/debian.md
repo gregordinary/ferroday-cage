@@ -1578,6 +1578,11 @@ package counts as satisfied, and so do the virtual packages it provides. Most
 components share most of their build dependencies with the base, so the
 increment is usually small.
 
+A package that you list in `include` by its own name is different. If the base
+only has another package that provides the name, the one you listed is installed.
+For example, `include(["vim"])` installs `vim` on a base with `vim-nox`, like
+`apt install vim`.
+
 Use [`resolve_layer`] to see the increment without installing it, for example as
 the key for a cache. It's to a layer what [`resolve`] is to a whole root. Both
 layer methods take the base as an argument, so you can use one provisioner for a

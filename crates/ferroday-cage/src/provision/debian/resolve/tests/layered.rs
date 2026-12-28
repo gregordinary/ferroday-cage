@@ -84,6 +84,32 @@ fn an_assumed_include_selects_nothing() {
 }
 
 #[test]
+fn a_package_the_base_only_provides_is_installed_when_it_is_included() {
+    // `apt-get install vim` over a root holding `vim-nox` installs `vim`: the
+    // name is a package's, and the root does not hold that package.
+    let mut base = InstalledSet::default();
+    base.install("vim-nox", Some("1.0"), Vec::new());
+    let provided = |name: &str| crate::provision::debian::index::Provided {
+        name: name.to_string(),
+        version: None,
+    };
+    base.provide("vim-nox", &provided("vim"));
+    base.provide("vim-nox", &provided("editor"));
+    let text = format!(
+        "{}{}",
+        stanza("vim", "", ""),
+        stanza("vim-nox", "", "Provides: vim, editor"),
+    );
+    let selected = resolve_seeded(&index(&text), &[], &["vim".into()], &[], &base).into_packages();
+    assert_eq!(names(&selected), ["vim"]);
+
+    // A name that is no package's is answered by what provides it.
+    let selected =
+        resolve_seeded(&index(&text), &[], &["editor".into()], &[], &base).into_packages();
+    assert_eq!(names(&selected), Vec::<String>::new());
+}
+
+#[test]
 fn only_the_assumed_dependency_is_omitted() {
     // `aa` depends on `bb` and `cc`; the base carries `bb` but not `cc`, so the
     // increment is `aa` and `cc` — the assume-installed set omits exactly what
