@@ -170,6 +170,8 @@ consumer upgrading can skip it.
   sooner. A sandbox on a terminal is charged until its `Pty` is dropped.
 - The guide's "Installing dependencies" says that pnpm, Yarn and Bun have no
   profile, and why `install-npm.toml` does not stand in for one.
+- `Error::ProcfsRefused` and `ProcfsBlocker` name Podman's way to unmask a
+  container's procfs beside Docker's and Kubernetes'.
 
 ### Fixed
 

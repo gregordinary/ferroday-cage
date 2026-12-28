@@ -558,9 +558,9 @@ fn root_is_the_hosts() -> bool {
 /// reports as [`Error::ProcfsRefused`](crate::Error::ProcfsRefused).
 ///
 /// Two remedies exist, in the order to consider them. The first is unmasking
-/// the runtime's procfs: Docker's `--security-opt systempaths=unconfined`, or
-/// Kubernetes' `procMount: Unmasked`, which needs `hostUsers: false`. The
-/// second is sharing the caller's PID namespace, with
+/// the runtime's procfs: Docker's `--security-opt systempaths=unconfined`,
+/// Podman's `--security-opt 'unmask=/proc/*'`, or Kubernetes' `procMount:
+/// Unmasked`, which needs `hostUsers: false`. The second is sharing the caller's PID namespace, with
 /// [`CageBuilder::pid_namespace(false)`](crate::CageBuilder::pid_namespace). The managed
 /// profile then binds the existing procfs, masks included, and needs no fresh
 /// one; the command can then see and signal the processes of the caller's PID
@@ -599,9 +599,9 @@ impl fmt::Display for ProcfsBlocker {
                     write!(f, "{lead}{}", mount.display())?;
                 }
                 f.write_str(
-                    "; unmask the procfs, with Docker's --security-opt systempaths=unconfined or \
-                     Kubernetes' procMount: Unmasked, or share the caller's PID namespace with \
-                     pid_namespace(false)",
+                    "; unmask the procfs, with Docker's --security-opt systempaths=unconfined, \
+                     Podman's --security-opt 'unmask=/proc/*' or Kubernetes' procMount: Unmasked, \
+                     or share the caller's PID namespace with pid_namespace(false)",
                 )
             }
             ProcfsBlocker::Refused => f.write_str(
@@ -2013,8 +2013,14 @@ mod tests {
             rendered.contains(": /proc/kcore, /proc/acpi;"),
             "{rendered}"
         );
-        assert!(rendered.contains("systempaths=unconfined"), "{rendered}");
-        assert!(rendered.contains("pid_namespace(false)"), "{rendered}");
+        for remedy in [
+            "systempaths=unconfined",
+            "'unmask=/proc/*'",
+            "procMount: Unmasked",
+            "pid_namespace(false)",
+        ] {
+            assert!(rendered.contains(remedy), "{remedy}: {rendered}");
+        }
     }
 
     #[test]

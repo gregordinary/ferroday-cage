@@ -181,8 +181,9 @@ The launch reports this as `Error::ProcfsRefused`, which names the mounts lying
 on the procfs and the remedies, rather than a bare `EPERM`:
 
 1. **Unmask the runtime's procfs.** Docker's `--security-opt
-   systempaths=unconfined` does, and so does Kubernetes' `procMount: Unmasked`,
-   which needs `hostUsers: false`.
+   systempaths=unconfined` does, and so do Podman's `--security-opt
+   'unmask=/proc/*'` and Kubernetes' `procMount: Unmasked`, which needs
+   `hostUsers: false`.
 2. **Share the caller's PID namespace**, with
    [`CageBuilder::pid_namespace(false)`](https://docs.rs/ferroday-cage/latest/ferroday_cage/struct.CageBuilder.html#method.pid_namespace)
    or `fcage --share-pid`. The managed profile then binds the existing `/proc`,
