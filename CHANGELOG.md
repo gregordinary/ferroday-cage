@@ -102,6 +102,8 @@ consumer upgrading can skip it.
   the wait a stack that asks its caller needs, without which a resolver often
   gives up before the answer. While the stack asks, its nameserver asks the
   host's resolver a second time where an answer is lost.
+- `host::peer_pid` answers the pid of the process at the other end of a unix
+  socket, for a record of who asked for something.
 
 ### Changed
 

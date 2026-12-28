@@ -837,6 +837,7 @@ subjects, so search all of them before concluding that a question is not asked.
 | Which cgroup does this process run in? | `host::own_cgroup`, over `host::MountEntry::parse` |
 | Does the process at the other end of a unix socket run in this process's own user namespace, as no sandbox's process does? | `host::peer_in_own_user_namespace`, over `mechanism::peer::of_peer`, which reads the peer the newest way the kernel offers |
 | Which user runs the process at the other end of a unix socket? | `host::peer_uid`, over `mechanism::sys::socket_peer_uid`, which places the peer only beside `host::peer_in_own_user_namespace` |
+| Which process is at the other end of a unix socket, for a record of who asked? | `host::peer_pid`, over `mechanism::sys::socket_peer_pid`. It places no peer |
 | Which cgroup limit does `NAME=VALUE` spell? | `CgroupLimit`'s `FromStr`, whose names are the keys of a profile's `[cgroup]` table |
 | Where does a mount table mount the cgroup v2 hierarchy? | `host::cgroup2_mounts`, over `host::MountEntry::parse` |
 | Can a restriction's command write its cgroup's files or start a process in another cgroup? | `restrict::ensure_cgroup_held`, which names the `CgroupReach` left open |

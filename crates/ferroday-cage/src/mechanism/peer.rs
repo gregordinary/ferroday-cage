@@ -291,11 +291,19 @@ mod tests {
             sys::socket_peer_uid(socket.as_fd()),
             Ok(rustix::process::geteuid().as_raw())
         );
+        assert_eq!(
+            crate::host::peer_pid(&socket).expect("the peer's pid reads"),
+            Some(std::process::id())
+        );
         // A socket that nothing connected names no one.
         let unconnected =
             rustix::net::socket(AddressFamily::UNIX, SocketType::STREAM, None).expect("a socket");
         assert!(of_peer(unconnected.as_fd()).is_err());
         assert_eq!(sys::socket_peer_uid(unconnected.as_fd()), Ok(u32::MAX));
+        assert_eq!(
+            crate::host::peer_pid(&unconnected).expect("the socket is asked"),
+            None
+        );
     }
 
     #[test]

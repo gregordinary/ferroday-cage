@@ -891,6 +891,29 @@ pub fn peer_uid(socket: impl AsFd) -> std::io::Result<u32> {
     Ok(crate::mechanism::sys::socket_peer_uid(socket.as_fd())?)
 }
 
+/// The pid of the process at the other end of `socket`, a connected unix
+/// socket, as `SO_PEERCRED` reports it, or `None` where this process's PID
+/// namespace has no pid for it.
+///
+/// For a record of who asked for something, such as a log line. It is the
+/// process that called `connect`, or, where `socket` is the end that did, the
+/// one that called `listen`. That process can have exited since, or have handed
+/// its end to another, and once it has exited its pid can be another
+/// process's. So a pid places no peer and authorizes nothing:
+/// [`peer_in_own_user_namespace`] and [`peer_uid`] are what a server admits a
+/// client by.
+///
+/// A socket with no such peer, one that is not connected or not a unix one, has
+/// no pid either.
+///
+/// # Errors
+///
+/// The OS error where `socket` is not a socket.
+pub fn peer_pid(socket: impl AsFd) -> std::io::Result<Option<u32>> {
+    let pid = crate::mechanism::sys::socket_peer_pid(socket.as_fd())?;
+    Ok(pid.map(|pid| pid.as_raw_nonzero().get().unsigned_abs()))
+}
+
 /// The procfs entries the kernel keeps as permanently empty directories for
 /// other filesystems to mount on, relative to the procfs's root. A mount on
 /// one leaves the procfs fully visible.
