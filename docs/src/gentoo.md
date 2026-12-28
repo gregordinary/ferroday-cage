@@ -1,10 +1,10 @@
 # A Gentoo userland
 
-The `gentoo` feature provisions a Gentoo root filesystem from a stage3. It
-resolves which build the archive currently publishes for a variant, verifies the
-signed documents that vouch for it, and extracts the tarball. It speaks to the
-archive directly, and verifies what it fetches against a keyring the crate
-vendors.
+With the `gentoo` feature, the library can create a Gentoo root filesystem from
+a stage3, which is a prebuilt base system. You choose a variant. The library
+finds the current build of it, checks the signed documents for it, and unpacks
+the tarball. It reads the archive itself, and checks the signatures against keys
+that come with the library.
 
 ```rust,no_run
 use ferroday_cage::provision::{self, gentoo::Gentoo};
@@ -19,50 +19,45 @@ provision::ensure("/var/lib/machines/gentoo", &mut gentoo)?;
 # }
 ```
 
-`Gentoo` implements [`Provisioner`](provisioning.md), so `provision::ensure`
-publishes the result atomically: the destination directory either does not exist
-or holds a complete root.
+`Gentoo` is a [`Provisioner`](provisioning.md). `provision::ensure` publishes
+the result in one step, so the directory either doesn't exist, or has a complete
+root.
 
-It also installs prebuilt packages from the archive's binary-package host into
-the root it bootstrapped, which is [the second half of this
-chapter](#binary-packages). A run that asks for no package is exactly a stage3
-bootstrap, byte for byte.
+It can also install [prebuilt packages](#binary-packages) on top of the stage3.
+If you ask for none, you get the stage3 exactly as Gentoo built it.
 
-Two examples work it into consumers. `ebuild-sandbox` provisions a stage3, binds
-a portage tree into it read-only, and runs `emerge` in a sandbox.
-`gentoo-binhost` provisions one and installs prebuilt packages into it
-instead.
+There are two examples. `ebuild-sandbox` creates a stage3, mounts a portage tree
+in it read-only, and runs `emerge` in a sandbox. `gentoo-binhost` creates a
+stage3 and installs prebuilt packages into it.
 
 ## How it works
 
-A bootstrap runs in three steps:
+A bootstrap has three steps:
 
-1. **The signed enumeration.** It fetches
-   `releases/<arch>/autobuilds/latest-stage3.txt` and verifies it against the
-   vendored keyring. That document is cleartext-signed. It lists every stage3
-   the architecture currently offers, with the build each points at and the
-   exact size of its tarball.
-2. **The signed digest.** It matches the configured variant against that list.
-   Then it reads the `.DIGESTS` document beside the chosen build, from the
-   archive or from [the cache](#the-cache), cleartext-signed by the same key.
-   From it the layer reads the SHA-512 recorded for the tarball.
-3. **Download and verify.** It downloads the tarball into a cache, bounded by the
-   size the enumeration recorded, checks it against that SHA-512, and only then
-   extracts it. The bytes are never streamed into the extractor unverified. An
-   archive that turned out not to be the one the document named would otherwise
-   already have written most of a root filesystem.
+1. **Find the current build.** The library downloads
+   `releases/<arch>/autobuilds/latest-stage3.txt` and checks its signature. This
+   document lists every stage3 of the architecture, with its current build and
+   the exact size of its tarball.
+2. **Get the digest.** Next to the build, there's a `.DIGESTS` document, signed
+   with the same key. The library reads it from the archive or from [the
+   cache](#the-cache), and takes the SHA-512 of the tarball from it.
+3. **Download and check.** The library downloads the tarball to a file, up to
+   the size from step 1. It compares the whole file with the SHA-512, and only
+   then unpacks it. If it unpacked while downloading, a wrong tarball could
+   write most of a root before anyone noticed.
 
-The finished root is the stage3 as Gentoo built it: portage, its configuration,
-a toolchain and a base system. It is ready for a sandbox to run `emerge` in.
+The finished root is the stage3 as Gentoo built it, with portage, its
+configuration, a toolchain and a base system. You can run `emerge` in it in a
+sandbox straight away.
 
 ## Naming a variant
 
-Gentoo publishes far more than one stage3 per architecture: amd64 alone offers
-twenty-one, from a desktop root to hardened, musl, LLVM and `nomultilib` builds.
-There is no default among them, so a variant must be named.
+Gentoo publishes many stage3s for each architecture. For amd64 alone there are
+twenty-one, such as desktop, hardened, musl, LLVM and `nomultilib` builds. There
+is no default, so you have to choose one.
 
-The spelling is the whole compound the archive publishes, not a name relative to
-the architecture:
+Use the whole name that the archive uses, including the architecture. This lists
+them:
 
 ```rust,no_run
 use ferroday_cage::provision::gentoo::Gentoo;
@@ -78,23 +73,20 @@ for variant in gentoo.variants()?.names() {
 # }
 ```
 
-`x32-openrc` appears in amd64's own document, as a sibling of `amd64-openrc`.
-What sits between `stage3-` and the build id is a sub-architecture and variant
-compound rather than a variant of a fixed architecture. A name relative to the
-architecture could not reach the `x32` entries at all.
+The name needs the first part because it can differ from the architecture.
+`x32-openrc` is in amd64's own list, next to `amd64-openrc`.
 
-The match is exact rather than by prefix, because `amd64-openrc-splitusr` sits
-beside `amd64-openrc` in that same document. A variant the architecture does not
-publish is refused once that document is read, before a tarball or its digests
-are fetched. The refusal names what is on offer: what Gentoo publishes now
-rather than a list compiled into this crate.
+The name has to match exactly, because one name can be the start of another,
+such as `amd64-openrc` and `amd64-openrc-splitusr`. If the architecture has no
+such variant, you get an error before anything else is downloaded. It lists what
+Gentoo publishes at the moment.
 
-Each entry keeps its own build id: a sub-architecture is built on its own
-cadence, so one document routinely points different variants at different builds.
+Variants are built at different times, so their build ids in one list are often
+different.
 
 ## Pinning a build
 
-`build_id` provisions a named build instead of the current one:
+Use `build_id` to get a certain build instead of the current one:
 
 ```rust,no_run
 use ferroday_cage::provision::gentoo::Gentoo;
@@ -110,28 +102,30 @@ let mut gentoo = Gentoo::builder("amd64")
 # }
 ```
 
-A pin skips the enumeration entirely. It is the caller saying which build they
-want, and asking the archive which is current would not change the answer. The
-digest document beside that build is what vouches for the tarball. The variant
-is not matched against anything, so one the build does not hold fails as a
-digest document no mirror serves.
+The library then doesn't download the list of current builds. The digest
+document next to the build is what vouches for the tarball. The variant isn't
+checked against a list either. If the build doesn't have it, the error is that
+no mirror has the digest document. The exact size isn't known either, so the
+download is limited to 4 GiB, or 2 GiB with the library's own HTTP client.
 
-**A pin is not indefinite.** The autobuilds tree holds about five weeks of
-builds and Gentoo publishes no equivalent of `snapshot.debian.org`. A build id
-therefore resolves against the archive for roughly a month, and the archive
-answers a 404 after that. A provision keeps the build's digest document beside
-its tarball in `cache_dir`. A pin resolves from that copy once the archive has
-dropped the build, for as long as the cache keeps it.
+**A pinned build doesn't stay available.** Gentoo keeps builds for about five
+weeks, and has nothing like Debian's `snapshot.debian.org`. After that, the
+archive returns a 404. If you create a root with `cache_dir`, the library keeps
+the digest document next to the tarball. You can then use that build for as long
+as both are in the cache.
 
-Neither outlives the key that signed the document. The copy is verified at
-every use, against the keyring and at the current time, as a fetched document
-is. A pin therefore stops resolving when the signing key lapses, which for the
-subkey Gentoo signs with today is 2028-07-01. The Debian and Alpine layers
-differ here, because their plan documents replay against a snapshot service or
-a repository that keeps old versions. That is a property of the archive rather
-than of this layer.
+Calling `resolve` doesn't store anything in the cache. A root that you make from
+a `Stage3` doesn't add the digest document either.
 
-Within one process, a resolution carries over whole:
+A build in the cache also stops working when the signing key expires. The
+library checks the signature every time, at the current date. Gentoo's current
+signing key expires on 2028-07-01.
+
+[Debian](debian.md) and [Alpine](alpine.md) are different here. Their plans can
+be used for longer, because a snapshot service or the repository keeps old
+versions.
+
+In one program, you can use the same result for several roots:
 
 ```rust,no_run
 use ferroday_cage::provision::{self, gentoo::Gentoo};
@@ -148,21 +142,19 @@ provision::ensure("/var/lib/machines/gentoo-2", &mut again)?;
 # }
 ```
 
-The builder has to agree with the answer it carries. `build()` refuses a
-`Stage3` resolved for another architecture, and one whose variant or build id
-differs from the one the builder names.
+The builder has to agree with the `Stage3` that you give it. `build()` refuses
+one for another architecture. It also refuses one with a different variant or
+build id, if you set those.
 
-There is no plan document to write. A single tarball does not need a versioned
-serialization. One would name a build the archive deletes in about five weeks,
-outliving what it describes. A caller who wants to provision the same
-root again records the build id and variant however they already record
-configuration.
+You can't save a stage3 as a plan document. The archive deletes the build after
+about five weeks, so the document wouldn't be useful for long. To create the
+same root again, keep the variant and the build id in your own configuration.
 
 ## Binary packages
 
-Gentoo publishes prebuilt packages beside the stage3 tarballs, under
-`releases/<arch>/binpackages/`, and this layer installs them. Name the
-sub-architecture tree and the atoms to install:
+Gentoo also publishes prebuilt packages, under `releases/<arch>/binpackages/`.
+This place is called a *binhost*. To install packages from it, name the binhost
+and the packages:
 
 ```rust,no_run
 use ferroday_cage::provision::{self, gentoo::Gentoo};
@@ -179,35 +171,29 @@ provision::ensure("/var/lib/machines/gentoo", &mut gentoo)?;
 # }
 ```
 
-A run is then two waves. The stage3 is fetched, verified and extracted. The
-packages are then resolved against the root that produced, fetched, verified and
-merged into it. A builder that names no package does exactly the first, byte for
-byte.
+The library first creates the stage3. It then works out which packages that root
+still needs, and downloads, checks and installs them.
 
-There is no default sub-architecture. amd64 publishes trees such as `x86-64`,
-`x86-64-v3` and `x86-64_hardened`, and the set changes over time. The only thing
-that enumerates it is an unsigned directory listing.
-Reading that as discovery would put an unauthenticated document at the head of
-the trust chain, which is the reason the keyring is vendored. So the
-sub-architecture is yours to name, and a wrong one is a 404 rather than a
-silently different userland.
+There is no default binhost. amd64 has several, such as `x86-64`, `x86-64-v3`
+and `x86-64_hardened`, and the list changes over time. The only list of them is
+a directory page that isn't signed, so the library doesn't use it. If you name
+one that doesn't exist, you get a 404.
 
 ### Resolution starts from the root
 
-This is the shape neither [the Debian](debian.md) nor [the Alpine](alpine.md)
-layer has. Both bootstrap from nothing, so their resolvers start with an empty
-root and ask what is *needed*. A Gentoo stage3 unpacks with some three hundred
-packages already installed and a database describing them. Resolution here
-therefore starts from a populated root and asks what is *missing*.
+The [Debian](debian.md) and [Alpine](alpine.md) provisioners start with an empty
+root, and work out everything it needs. A stage3 already has about three hundred
+packages, and a database that lists them. Here, the library starts with those,
+and works out what's missing.
 
-That is load-bearing rather than an efficiency. The binhost publishes one of
-those, `dev-lang/python-exec`, in no version at all, and it sits in
-`dev-vcs/git`'s runtime closure. Resolving git against an empty root does not
-merely produce a larger plan. It *fails*, on an atom the real root answers. The
-general case is the same one, less dramatically: the median closure over four
-hundred sampled packages is three, because everything else is already there.
+This isn't only to save time. Some packages that you need are in the stage3 but
+not on the binhost at all. `dev-lang/python-exec` is one, and `dev-vcs/git`
+needs it. With an empty root, you couldn't install git.
 
-So `resolve_packages` takes the root it would install into:
+It also keeps installs small. In a sample of four hundred packages, half needed
+three packages or fewer.
+
+`resolve_packages` therefore takes the root that you want to install into:
 
 ```rust,no_run
 use ferroday_cage::provision::gentoo::Gentoo;
@@ -225,8 +211,8 @@ for package in &plan.packages {
 # }
 ```
 
-`gentoo::installed` answers the same question on its own, for any Gentoo root
-including one this crate never built:
+To see only what's installed in a root, use `gentoo::installed`. It works for
+any Gentoo root, even one that this library didn't create:
 
 ```rust,no_run
 use ferroday_cage::provision::gentoo;
@@ -238,58 +224,55 @@ println!("{} packages", installed.len());
 # }
 ```
 
-An entry directory whose names spell no package, such as one with no version
-or with a character the package manager specification does not permit in a
-name, describes nothing a resolution could ask about. portage passes such an
-entry over and reads on, and so does this layer. `Installed::skipped` counts
-them, and a resolution reports the count in `GentooEvent::Database`. An entry
-that names a package and does not describe one, such as one carrying no `SLOT`,
-still fails the read with `GentooError::Database`.
+Sometimes a directory in the database has a name that isn't a valid package,
+such as one without a version. The library skips it, as portage does.
+`Installed::skipped` says how many there were, and so does
+`GentooEvent::Database`. If the name is valid but the entry isn't complete, such
+as one with no `SLOT`, you get `GentooError::Database`.
 
 ### Which build
 
-The archive publishes a version more than once. `binpkg-multi-instance` gives
-3,388 of the index's versions between two and thirty-six builds. Those builds
-differ only in the USE flags they were compiled with, and therefore in what they
-depend on. `dev-vcs/git` is the clean illustration: the build without `keyring`
-pulls twelve packages, and the build with it pulls ninety through the GTK
-stack.
+The archive often has several builds of the same version. In its index, 3,388
+versions have between two and thirty-six builds. They differ in their USE flags,
+and so in what they depend on. For example, `dev-vcs/git` without the `keyring`
+flag needs twelve packages. With it, git needs ninety, because it brings in GTK.
 
-Choosing among them therefore decides whether resolution succeeds at all. Each
-atom takes the highest version that satisfies it and then the build of that
-version with the fewest USE flags, which asks least of the rest of the root.
-Among builds with as many flags as each other, it takes the one whose flags more
-of the root's packages carry, and then the newest. The archive builds a version
-once for each Python it supports, and this takes the build for the Python the
-root has.
+The library chooses in this order:
 
-That is a first choice, and it gives way where the rest of the closure needs
-another. If a later package needs a flag the chosen build lacks, the resolution
-is made again with a build that answers both. If a chosen build requires
-something the root or the archive cannot give, and another build of the same
-version does not, that one is taken instead. The version stays the highest that
-answers what is asked of the package.
+1. The highest version that fits
+2. The build that meets the most of your `prefer_use` flags, if you set any
+3. The build with the fewest USE flags, because it needs the least
+4. The build whose flags more of the root's packages have
+5. The newest build
 
-Portage makes the same choice from a profile's computed USE, and this layer has
-no profile, so the flags a build was compiled with stand in for one.
+Step 4 matters for Python. The archive builds a package once for each Python
+version, and this picks the one for the Python in your root.
+
+This is only the first choice. The library can change it when it knows more:
+
+- If another package needs a flag, a slot or a version that this build doesn't
+  have, it chooses a build that works for both. That can be a lower version.
+- If the build needs something that neither the root nor the archive has, it
+  tries another build of the same version.
+
+Portage uses the USE settings of a profile for this. The library has no profile,
+so it compares the flags of the builds instead.
 
 ### A constraint fails loudly; a preference cannot
 
-Two ways to reach a build the default rule would not choose, and they differ in
-kind rather than in spelling.
+You can ask for a different build in two ways:
 
-**A USE dependency in the atom is a constraint.** `dev-vcs/git[keyring]` removes
-every build without the flag from consideration, and if the archive publishes
-none the atom is unsatisfiable and the run says so. It costs no extra API: the
-atom grammar the resolver already speaks parses it.
+- **In the package name, as a requirement.** With `dev-vcs/git[keyring]`, only
+  builds with that flag are used. If there are none, the install fails and says
+  so.
+- **With `prefer_use`, as a preference.** This only changes the order. It never
+  excludes a build, and never picks a lower version.
 
-**`prefer_use` is a preference.** It reorders the candidates and removes none,
-so an atom some build satisfies stays satisfiable. The build it picks can still
-refuse a request the default pick resolves. Its own dependencies can name a
-package the binhost does not publish, or meet a blocker. Over the same four
-hundred sampled packages:
+A preference can still make an install fail in another way. The preferred build
+can need a package that the binhost doesn't have, or one that conflicts with
+something else. These are the results for the same four hundred packages:
 
-| Preference | Resolves cleanly | Blockers met | p90 closure |
+| Preference | Can be installed | Conflicts found | Packages needed (90th percentile) |
 | --- | --- | --- | --- |
 | none | 322/400 | 78 | 75 |
 | `keyring` | 322/400 | 78 | 118 |
@@ -297,9 +280,8 @@ hundred sampled packages:
 | `X` | 320/400 | 91 | 129 |
 | `X`, `gtk`, `qt6`, `systemd` | 266/400 | 252 | 172 |
 
-What a *broad* preference costs is a larger closure. A larger closure meets more
-of the archive's own conflicts, so fewer requests resolve cleanly. A narrow one
-costs nothing measurable.
+A narrow preference doesn't stop any more installs. A broad one brings in many
+more packages, and more of those conflict with each other.
 
 ```rust,no_run
 use ferroday_cage::provision::gentoo::Gentoo;
@@ -317,86 +299,80 @@ let mut gentoo = Gentoo::builder("amd64")
 # }
 ```
 
-State a flag the install must have in the atom. State a flag you would rather it
-had as a preference.
+If you must have a flag, put it in the package name. If you would only like to
+have it, use a preference.
 
 ### Conflicts are reported
 
-A blocker atom that matches something the root has or the resolution chose is a
-conflict, and the run fails naming both sides. The root's own packages state
-blockers too, in their database entries. One that matches a chosen build is the
-same conflict from the other side. A weak blocker, `!`, does not count against
-the package version that states it, as the package manager specification
-exempts it. A strong one, `!!`, does.
+Gentoo packages can block each other. If a package that you install blocks one
+that's in the root or in the same install, the install fails and names both. The
+same is true if a package in the root blocks a new one. A weak blocker, `!`,
+doesn't apply to the version of the package that has it. A strong one, `!!`,
+does.
 
-A blocker can also be one alternative of an any-of group. `|| ( !a b )` is
-matched where `a` is not installed, or where `b` is. The resolution takes `b`
-where the root or the resolution has `a`, and nothing where neither has.
+A blocker can also be one of several alternatives. `|| ( !a b )` means that `a`
+isn't installed, or that `b` is. If `a` is there, the library installs `b`. If
+it isn't, nothing is needed.
 
-Such a group is settled after the rest of the install list and its closure, so
-it sees the set the other choices made. A group a later choice still unmatches
-is a conflict naming the group and the build. So is a group a root package
-states that this install unmatches.
+The library decides these groups last, when it knows all the other packages. If
+a later choice breaks such a group again, that's a conflict, and the error names
+the group and the build. This also applies to groups of packages that are in the
+root.
 
-A blocker is not resolved around: no other build is tried to avoid one. Almost
-all are a desktop stack asked for in a root built against the other init system,
-the commonest being `!sys-apps/sysvinit` meeting the openrc stage3's own
-`sys-apps/sysvinit`.
+The library doesn't try other builds to avoid a blocker. Almost all of these
+conflicts have the same cause: you ask for desktop packages in a root with the
+other init system. The most common one is `!sys-apps/sysvinit`, with the
+`sys-apps/sysvinit` of an openrc stage3.
 
-Every refusal is reported before the run fails, so a caller fixing an install
-list sees the whole list rather than its first entry. Each names which wall it
-hit: the package the binhost does not publish, the version, the slot, or the USE
-flag. Where the binhost publishes the package in no version and the root has it
-anyway, the refusal names the version the root has. That is the
-`dev-lang/python-exec` shape again, and the version is the half a caller can act
-on.
+The error lists every problem that the library found, not only the first. For
+each package, it says what the binhost doesn't have: the package, the version,
+the slot or the USE flag. If the binhost doesn't have the package at all but
+your root does, it shows the version in your root.
 
 ### One instance per slot
 
-Portage keeps one instance of each `(package, slot)` and reports a root holding
-two as a conflict. A resolution that would produce one is therefore refused with
-both builds named, rather than merged. Merging both would lay two images down
-with the second overwriting the first's shared paths, and report success.
+Portage allows one version of a package in each slot. If your install would need
+two, the library refuses it and names both builds. Otherwise the second one
+would overwrite the files of the first, and the install would still seem to
+work.
 
-It is reached by an ordinary install list rather than by a contrived one. Two
-atoms constraining one package from opposite directions both select:
+Two requirements that can't both be met lead to this:
 
 ```text
 --gentoo-install '<dev-libs/foo-2' --gentoo-install '>=dev-libs/foo-2'
 ```
 
-A closure does the same where one package is constrained upward and another
-downward on the same dependency, or where one needs a flag another needs left
-off. No caller writes that pair by hand.
+You wouldn't write that yourself, but the dependencies of two packages can do
+it. One can need a newer version than another allows, or a flag that another
+forbids.
 
-Two atoms one build answers are not such a pair. Ask for `dev-vcs/git` and for
-something that needs `dev-vcs/git[keyring]`, and the build with the flag answers
-both, whichever is asked for first. The refusal is for atoms no build answers
-together. It names the one that could not join the others, and the same install
-list is refused the same way every time.
+If one build fits both requirements, there's no problem. Suppose you ask for
+`dev-vcs/git`, and another package needs `dev-vcs/git[keyring]`. The library
+then uses the build with the flag for both, in whatever order you name them.
 
-An any-of group is the one place a collision is passed over rather than
-refused, because the group offers a choice. An alternative whose build would
-take an occupied slot gives way to the group's next alternative. The group is
-refused only when no alternative is left. An alternative is what the group lists
-together: `|| ( a ( b c ) )` takes `a`, or `b` and `c` both.
+When no build fits, the error names the requirement that didn't fit with the
+others. You always get the same error for the same list.
 
-The root holds a slot as firmly as the resolution does. Merging registers a
-database entry beside what is already installed and unmerges nothing. So an atom
-answered only by a version later than the root's own in that slot is refused the
-same way. The refusal names the installed version rather than a second build.
-Bootstrap a root whose version the atom admits, or constrain the atom to the
-version the root already has.
+If a dependency has alternatives, the library tries the next one before it
+refuses. In `|| ( a ( b c ) )`, the alternatives are `a` alone, or `b` and `c`
+together.
 
-Two *slots* of one package are a different thing and are not a conflict. The
-archive publishes `dev-lang/python` in `3.11` and `3.12`, `llvm`, `gcc`, `ruby`,
-`postgresql` and `qt` in several each, and Gentoo installs them side by side.
-The install order carries an edge to each of them, so a package depending on two
-slots merges after both.
+A package in the root counts in the same way, because the library never removes
+or upgrades one. Something can need a newer version than the root has in that
+slot, or a USE flag that the installed build doesn't have. It's then refused,
+and the error names the installed version. You have two options: start from a
+root with a build that fits, or ask for something that works with the installed
+one.
+
+Different *slots* of a package don't conflict. Gentoo installs them side by
+side, such as `dev-lang/python` 3.11 and 3.12. Others with several slots are
+`llvm`, `gcc`, `ruby`, `postgresql` and `qt`. A package that needs two slots at
+run time is installed after both.
 
 ### The plan is the reproducibility story
 
-Unlike the stage3 half, the binhost half has a plan document:
+You can save the choice of packages as a plan document, and install exactly the
+same ones later:
 
 ```rust,no_run
 use ferroday_cage::provision::gentoo::{Gentoo, Plan};
@@ -415,151 +391,132 @@ let mut replay = Gentoo::builder("amd64").binhost("x86-64").plan(kept).build()?;
 # }
 ```
 
-A plan names each package's build id, path, size and MD5, and the order they
-merge in. It also records what the index stated about each build: its slot, USE
-flags, dependencies and build time. Nothing signs the index, and those fields
-are what the resolution decided from. Each container's signed metadata is held
-to them when the plan is installed. A replay therefore installs the resolution
-the plan records, or refuses.
+For each package, the plan records:
 
-A plan is worth serializing where a `Stage3` is not, and for the opposite
-reason. The autobuilds tree keeps about five weeks of stage3 builds, while the
-binhost keeps a published version far longer. A plan replays for as long as the
-archive carries what it names and the key that signs its containers is in
-force. Each `Manifest` is verified at the time of the install, so a plan stops
-replaying when that key lapses.
+- The build id, path, size and MD5
+- What the index said about the build: slot, USE flags, dependencies and build
+  time
+- Its place in the install order
 
-A plan also names the architecture and the binhost it was resolved for, and
-`build()` refuses one that does not agree with the builder. The builder above
-names both and they match. Without that refusal, a builder naming a different
-architecture would compose its own with the plan's binhost. It would fetch a
-directory neither of them names, and report a 404 against a correctly spelled
-mirror. A builder that names no binhost takes the plan's, which is what it
-resolved against.
+The index isn't signed. When you install a plan, the library therefore compares
+these details with the signed metadata in each package. You get the packages in
+the plan, or an error.
 
-A plan is a resolution already made, so `build()` also refuses one given with
-`install` or `prefer_use`. Both describe a resolution, and neither has anything
-to shape beside a plan.
+A plan works for much longer than a build id for a stage3, because the binhost
+keeps its packages longer. It stops working when the archive removes a package,
+or when the signing key expires. The library checks each package's signature
+when you install it.
 
-A plan is normally replayed over a newer root than it was resolved against,
-since a stage3 build leaves the archive in five weeks. So the replay is held to
-the root it installs into:
+`build()` refuses a plan in these cases:
 
-- A package the root already holds as the build the plan names is skipped, as a
-  resolution would skip it. That is the same version, slot and sub-slot, and
-  USE flags, and the same container where the root's entry records one. Another
-  build of the same version is refused below as occupying the slot.
-- The rest are verified before anything is merged. Each one's own signed
-  metadata, which its plan entry is held to, is what the checks below read.
-- A package whose slot the root or an earlier entry already holds is refused, as
-  is a blocker either side states against the other. So is a package with a
-  dependency that neither the root nor the plan answers. Nothing is merged.
+- It's for another architecture, or for another binhost than the one you set. If
+  you set none, the plan's binhost is used.
+- You also use `install` or `prefer_use`. Those choose packages, and a plan has
+  already done that.
+- It isn't valid, such as after a change to one of its fields.
 
-A plan resolved against a stage3 with no `dev-libs/foo`, replayed over one that
-ships `foo-1.1`, therefore refuses rather than registering `foo-1.0` beside it.
-One resolved against a stage3 that supplied a dependency, replayed over one that
-no longer does, refuses rather than installing without it. Resolve the plan
-again against the newer root.
+#### Using a plan with a newer root
 
-The stanza order *is* the install order, which is where this format departs from
-the other two layers' plans. That order is a resolution's own output, a
-topological sort over runtime dependencies, each package after what answers
-its atoms and the alternative chosen for each of its any-of groups. A plan that
-lost it would have to
-derive it again from the index the plan exists to avoid needing.
+The stage3 that you made the plan with is gone after about five weeks, so you
+often use a plan with a newer one. The library therefore checks the plan against
+the root:
+
+- **It skips a package that's already installed.** It must be the same build:
+  the same version, slot, sub-slot and USE flags. If the root's database records
+  the container, that must be the same too. Another build of the same version
+  isn't skipped. It takes the same slot, so the plan is refused.
+- **It downloads and checks the others before it installs any of them.**
+- **It refuses the whole plan if something doesn't fit.** This happens if a slot
+  is already taken, if a package blocks another, or if a dependency is in
+  neither the root nor the plan. Nothing is installed then.
+
+For example, suppose the plan has `foo-1.0`, and the new stage3 comes with
+`foo-1.1`. The plan is refused. It's also refused if the old stage3 had a
+dependency that the new one doesn't. In both cases, make a new plan with the new
+root.
+
+The packages in the document are in install order, unlike in the plans of the
+other two provisioners. Each one comes after the packages that it needs at run
+time, except when packages depend on each other in a circle. Don't sort them.
 
 ### What a merge writes, and what it does not run
 
-Each package's files are laid into the root and a `/var/db/pkg` entry is
-registered. A stage3 arrives with a populated database, so a root this layer
-installed into without registering would have a database that lies about it.
-Portage would rebuild what is present, and `--depclean` would remove it.
+To install a package, the library unpacks its files into the root, and adds it
+to portage's database in `/var/db/pkg`. Without that entry, portage would build
+the package again, or `--depclean` would remove its files.
 
-An entry is the container's own metadata directory plus the three files portage
-computes at merge, `CONTENTS`, `COUNTER` and `BINPKGMD5`. That is exactly what a
-stage3's own entries turn out to be. The merge ordinal continues the root's
-sequence rather than starting again. It continues from the greater of the root's
-counter file and every ordinal its database records, as portage does. A counter
-file that was removed then reissues no ordinal an entry already carries.
+The entry has the package's own metadata, and three files that portage also
+writes: `CONTENTS`, `COUNTER` and `BINPKGMD5`. The counter continues from the
+highest number in the root's counter file or its database, as in portage. Even
+if the counter file is missing, no number is used twice.
 
 `CONTENTS` uses portage's own line types:
 
 | Line type | What it records |
 | --- | --- |
 | `dir` | A directory |
-| `obj` | A file, with a digest and an mtime |
+| `obj` | A file, with its digest and modification time |
 | `sym` | A symbolic link, with its target |
-| `fif` | A named pipe |
+| `fif` | A named pipe, without a digest |
 
-A fifo has no contents to digest and is recorded without one. Opening it to look for some would block until something opened the write
-end, and inside a provisioning run nothing does. Character and block devices
-never appear: laying one down needs privilege the layer does not have, and the
-sandbox provides its own `/dev`.
+Device files are never installed. They need privileges that the library doesn't
+have, and a sandbox has its own `/dev`.
 
-A container whose path or link target holds a line ending is refused, as
-portage's own merge refuses one. What follows the line ending would read back as
-a `CONTENTS` line of its own, claiming a file the package never shipped.
+If a path or a link target has a line break in it, the package is refused, as in
+portage. The rest of the name could otherwise look like another line in
+`CONTENTS`.
 
-**Phase functions are not run.** Around 30% of packages define a `pkg_postinst`
-or a `pkg_preinst`. They live in the container's `environment.bz2` as a
-serialized bash environment. Running one therefore means running portage's own
-`ebuild.sh` with the eclasses it was built against.
+There are four things that portage does and the library doesn't:
 
-Three consequences are the ones callers meet. An `acct-user` or `acct-group`
-package ships a `sysusers.d` fragment and does not create the account.
-`ca-certificates` does not regenerate its bundle. Icon and font caches are not
-rebuilt.
+#### Phase functions
 
-This is the same seam [the Debian layer](debian.md) has and the opposite
-decision. Debian's maintainer scripts are executables that layer can run inside
-the sandbox, so it runs them. Gentoo's are bash functions that need the guest's
-package manager. What this layer gives you instead is a root portage can act on,
-which is the strongest argument for registering the entry properly. Run the
-phases with `emerge` inside the sandbox if you need them.
+**The library doesn't run a package's own install functions.** About 30% of
+packages have a `pkg_postinst` or `pkg_preinst`. These are bash functions that
+only work with portage's own `ebuild.sh`. On [Debian](debian.md), the install
+scripts are ordinary programs, so the library can run them there.
 
-Each merged package that defines `pkg_setup`, `pkg_preinst` or `pkg_postinst`
-is reported with `GentooEvent::PhasesNotRun`, which names the ones it defines.
-The names come from the package's own `DEFINED_PHASES`, and `fcage` prints a
-line for each. The common consequences each have a command of their own, run in
-a sandbox over the finished root:
+`GentooEvent::PhasesNotRun` reports each package that has a `pkg_setup`,
+`pkg_preinst` or `pkg_postinst`, and which of them it has. `fcage` prints a line
+for each. If you need them, run the phases with `emerge` in a sandbox. For the
+most common ones, a single command in the finished root is enough:
 
-| What the phases would have done | What does it instead |
+| What's missing | What to run instead |
 | --- | --- |
-| Create an `acct-user` or `acct-group` package's account | `systemd-sysusers`, where the root has it, from the fragment under `/usr/lib/sysusers.d` |
-| Regenerate the CA bundle | `update-ca-certificates` |
-| Rebuild the font cache | `fc-cache` |
+| The account of an `acct-user` or `acct-group` package | `systemd-sysusers`, if the root has it. It uses the package's file in `/usr/lib/sysusers.d` |
+| A new CA bundle, for `ca-certificates` | `update-ca-certificates` |
+| The font cache | `fc-cache` |
 
-**`env-update` is not run.** Portage runs it after a merge that changed
-`/etc/env.d`. It regenerates `/etc/ld.so.conf` and `/etc/profile.env` from the
-fragments there, and runs `ldconfig`. Here neither file is regenerated and the
-linker cache is not rebuilt. A library in a directory that only an `env.d`
-`LDPATH` names, as LLVM's and GCC's are, is not found by the dynamic linker
-until `env-update` runs in a sandbox over the finished root.
+#### Environment files
 
-**`CONFIG_PROTECT` is not honored.** An existing file under `/etc` is
-overwritten rather than given portage's `._cfg0000_` treatment. The layer builds
-roots rather than upgrading live systems, and a root whose configuration depends
-on merge order is not reproducible.
+**The library doesn't run `env-update`.** Portage runs it when a package changes
+`/etc/env.d`. It updates `/etc/ld.so.conf` and `/etc/profile.env`, and runs
+`ldconfig`. Some libraries are in a directory that only an `LDPATH` in
+`/etc/env.d` names, such as LLVM's and GCC's. Programs can't find those until
+you run `env-update` in a sandbox with the finished root.
 
-**Collisions are replaced, not refused.** Where the root already holds a file,
-a link or a pipe at a path the image ships, the merge replaces it, as a tar
-extraction does. Portage's default `protect-owned` refuses the merge when
-another package owns that path. The entry that owned it keeps its `CONTENTS`
-line, so two entries claim the path, and the file is the later package's. Each
-merge that replaced something is reported with `GentooEvent::Replaced`, which
-names the paths, and `fcage` prints a line for it.
+#### Protected configuration
+
+**The library ignores `CONFIG_PROTECT`.** It overwrites an existing file under
+`/etc`. Portage would write a `._cfg0000_` file next to it. The library is for
+new roots and not for upgrading a system that's in use.
+
+#### Files that already exist
+
+**The library replaces a file that already exists.** This also applies to links
+and pipes. By default, portage refuses if the file belongs to another package.
+Here, the file is the new package's, but the old package's entry still lists it
+too. `GentooEvent::Replaced` reports the paths, and `fcage` prints a line for
+them.
 
 ### Coverage is a property of the archive
 
-The binhost publishes about seven thousand distinct package names across nineteen
-thousand builds. That is most of the tree and not all of it: `dev-build/cmake` is
-there, and `www-client/google-chrome`, whose license bars redistribution, is not,
-in any version. Around 90% of sampled packages resolve cleanly. So the
-binhost installs most things and cannot install everything. The failures are the
-archive's shape rather than the resolver's, and the layer says which atom it
-could not satisfy and why.
+The binhost has most of Gentoo's packages, but not all: about seven thousand
+names in nineteen thousand builds. For example, it has `dev-build/cmake`. It
+doesn't have `www-client/google-chrome`, because the license doesn't allow it.
+If a package can't be installed, the error says which requirement couldn't be
+met, and why.
 
-`packages` lists what is on offer before you commit to a resolution:
+`packages` lists what's there, before you try to install anything:
 
 ```rust,no_run
 use ferroday_cage::provision::gentoo::Gentoo;
@@ -577,19 +534,10 @@ for version in catalogue.versions("dev-vcs/git") {
 
 ### Adding packages to a root that already exists
 
-`provision::ensure` reports a directory that already exists as `Existing` and
-does not touch it. So the way to add packages to a root you already have is a
-layered build: `stage_layer` takes the base and an overlay upper, and
-`resolve_packages` reads what an increment over the base would install. The
-base stays pristine, and the increment lives in an overlay
-upper that the returned handle removes when dropped.
-
-A call that fails removes an upper it created. An upper that already existed is
-yours, and a failure leaves it in place. It is taken only where it is a
-directory you own, as a launch takes an overlay layer. The base is a root that
-holds packages, and the upper a directory apart from it: `stage_layer` refuses a
-base that holds none, and an upper that is the base, lies inside it or holds it,
-before it makes anything.
+`provision::ensure` doesn't change a directory that already exists. It returns
+`Existing`. To add packages to a root, use `stage_layer`. It installs them into
+an overlay upper, and the base stays as it is. To see what would be installed,
+use `resolve_packages`.
 
 ```rust,no_run
 use ferroday_cage::provision::gentoo::Gentoo;
@@ -607,25 +555,32 @@ let layer = increment.stage_layer("/var/lib/machines/gentoo", "/var/cache/build/
 # }
 ```
 
-Resolution reads the *merged* view: the base's database and whatever the upper
-already holds. That is what a package manager inside the finished sandbox sees.
-An increment resolving against its own empty upper would ask the archive for
-everything the base already has. It would then fail on the packages the binhost
-does not publish.
+Dropping the returned handle removes the upper, **even if the directory existed
+before the call**. If the call fails, you don't get a handle. The library then
+removes the upper only if it created it. An upper that already existed stays,
+with anything that was already installed into it.
 
-Each entry is read file by file as the overlay shows it. An entry the upper
-removed is gone. An entry with one file rewritten inside the sandbox holds that
-file in the upper, and the rest are read from the base.
+These rules apply:
 
-The merge writes the merged view too. A stage3 is merged-usr: `lib64` and
-`sbin` are links into `usr`. A package that still ships `lib64/` or `sbin/`
-lands in the upper's `usr`, beside a copy of the base's link. The merged
-`/lib64` stays a link, and the loader stays reachable through it. `CONTENTS`
-records each path as the package ships it, as portage does.
+- The base must be a root that has packages in it.
+- An existing upper must be a directory that you own.
+- The upper and the base must be separate directories, and neither can be inside
+  the other.
+
+The library looks at the base and the upper together, as a package manager in
+the finished sandbox would. If the upper removed a database entry, it's gone. If
+the sandbox changed one file of an entry, that file comes from the upper, and
+the others from the base.
+
+New files go where the combined view puts them. In a stage3, `lib64` and `sbin`
+are links into `usr`. If a package has files in `lib64/`, they go to the upper's
+`usr`, and the upper gets a copy of the link. `/lib64` is then still a link in
+the sandbox, and programs still find their loader. As in portage, `CONTENTS`
+records the paths as the package has them.
 
 ## Trust
 
-The stage3 chain has three links, and the first is not fetched at all:
+For a stage3, the chain of trust starts with keys that come with the library:
 
 ```text
 vendored release certificates
@@ -634,37 +589,33 @@ vendored release certificates
   -> <tarball>              (bytes)             verified, then extracted
 ```
 
-Both documents are cleartext-signed OpenPGP messages, verified by the same
-machinery the [Debian layer](debian.md#trust) uses for an `InRelease`. Three
-things must hold:
+Both documents are signed OpenPGP messages. The library checks them in the same
+way as a [Debian `InRelease`](debian.md#trust):
 
-- The signature verifies against one of Gentoo's release certificates in the
-  keyring, which [the keyring](#the-keyring) names.
-- The key that made it is in force now. A key that has since expired or been
-  revoked vouches for nothing, whenever it signed.
-- The algorithms involved are ones this crate rests a trust decision on.
+- The signature must be from one of Gentoo's release keys in [the
+  keyring](#the-keyring).
+- The key must be valid now. A key that has expired or been revoked isn't
+  accepted, even for something that it signed earlier.
+- The algorithms must be strong enough.
 
-Verification runs at the current time, so every signed document this layer
-reads stops verifying when its signing key lapses. That includes a pointer from
-an archived mirror, a digest document the cache kept, and every cached or
-planned container's `Manifest`.
+Because the check uses the current date, every signed document stops working
+when its key expires. That includes an old list from an archived mirror and a
+digest document in your cache. It also includes the `Manifest` of a package in
+the cache or in a plan.
 
-Gentoo signs with a dedicated signing subkey of its Automated Weekly Release
-Key. The subkey's binding is verified back to the primary before the signature
-it made counts.
+Gentoo signs with a subkey of its Automated Weekly Release Key. The library also
+checks that the subkey really belongs to that key.
 
-The digest document records SHA-512 and BLAKE2B for the tarball *and* for its
-`.CONTENTS.gz` sidecar. The layer reads the SHA-512 for the tarball, keyed on
-the algorithm and the file name together. Keying on the algorithm alone would
-take whichever line came first and hold the tarball to the sidecar's digest.
+The digest document has digests for two files, the tarball and its
+`.CONTENTS.gz`, each as SHA-512 and BLAKE2B. The library looks for the SHA-512
+line with the tarball's name.
 
-**The `.sha256` sidecar is never read.** One sits beside every tarball, and it is
-a trap: nothing signs it, and it is not named in the signed digest document.
-Reading it would leave the chain resting on an unauthenticated file.
+**The library never reads the `.sha256` file** next to each tarball. It isn't
+signed, and the signed digest document doesn't mention it.
 
 ### What a binary package's chain proves, and what it does not
 
-A binary package's chain is shorter and it is anchored to the same key:
+For a binary package, the chain is shorter and starts with the same keys:
 
 ```text
 vendored release certificates
@@ -672,123 +623,103 @@ vendored release certificates
   -> the members                   (bytes)             verified, then read
 ```
 
-The subkey that signs a `Manifest` is the same one that signs
-`latest-stage3.txt` and the `.DIGESTS` documents. The binary-package half
-therefore adds no trust anchor, no keyring and no verification path. The same
-verification runs over one more document.
+The `Manifest` is signed with the same subkey as the documents for a stage3, so
+you don't have to trust any other key.
 
-**The index is not signed, and nothing about that is fixable.** No
-`Packages.gpg`, `.asc`, `.sig`, `Manifest` or `.DIGESTS` is published beside it
-in any form, and its own per-package digests are MD5 and SHA-1. So a hostile
-mirror can decide *which* package a resolution asks for, even though it cannot
-forge the package it then serves.
+**The index of the binhost isn't signed.** Gentoo publishes no signature for it
+in any form, and its digests are MD5 and SHA-1. A hostile mirror can't fake a
+package, but it can change what the index says. It can therefore affect *which*
+package you get. The library protects you in three ways.
 
-The index is therefore read as a document a mirror composed. The archive
-publishes it as gzip and as plain text, and a body in any other compression is
-refused before a decoder runs. Decompressed, it is held to 64 MiB, three times
-the largest index published. A larger one is refused rather than read as far as
-the limit. A stanza this layer cannot read is left out and counted rather than
-failing the whole index.
+#### Limits on the index
 
-Reading it costs time and memory in proportion to its length, however a mirror
-lays it out. Stanzas are read one at a time, and a record keeps only the fields
-the layer reads. Each field has a length far past the longest the archive
-publishes. A `CPV` runs to 512 bytes, a slot to 256, a flag list to 16 KiB and a
-path to 1 KiB. A dependency class is checked as it is read, up to 64 KiB long
-and 16 groups deep. Each atom in it names a package and version no longer than
-a `CPV`, with at most 64 USE dependencies, each flag no longer than 128 bytes,
-and a slot no longer than a record's.
+The library treats the index as something that an attacker could have written.
+It accepts it as gzip or plain text, and refuses any other compression. The size
+limit is 64 MiB unpacked, three times the largest real one. If the library can't
+read an entry, it leaves it out and counts it.
 
-A resolution against it is bounded as well, each bound far past what resolving
-the whole archive needs. It chooses at most 16,384 builds and reads at most
-262,144 dependency atoms from them. It holds atoms against at most 4,194,304
-candidate builds, reading at most 128 MiB of their versions, slots and flags.
-Each comparison is charged what it reads before it is made, since one atom can
-cost thousands of times another. It records at most 16,384 refusals, naming at
-most 4 MiB of text between them, since a blocker that matches a thousand builds
-is a thousand refusals that each name it.
+These limits apply to each entry:
 
-Reaching a bound stops the resolution, which refuses. What the index offers for
-an atom is worked out once per spelling. A dependency class is parsed again only
-for a build a resolution chooses.
-
-It also decides each download's declared size, which is why the layer keeps a
-ceiling of its own beside it. The index's `SIZE` bounds a fetch, and an
-understated one fails closed. The body runs past the size, and the download is
-refused as a transport failure. Nothing is written short or digested first. An
-overstated one only relaxes the bound, since a transport caps at
-the smaller of the declared size and its own ceiling. A hundred packages each
-declaring `SIZE: 18446744073709551615` would therefore buy that ceiling a
-hundred times over before anything was verified.
-
-The layer's own bound is 1 GiB per package. That is above the 796 MB a whole
-stage3 weighs and below the bundled client's own 2 GiB, so it binds where the
-transport does not. The smaller of the two always wins.
-
-**And a Manifest proves authorship, not identity.** Its lines are `DATA <member>
-<size> SHA512 <hex> BLAKE2B <hex>` and there is no field naming the package.
-GLEP 78 is explicit that the container's directory prefix cannot supply the
-identity either. Matching the file name is only a recommendation there, while
-"the implementation must be able to process an archive where the directory name
-is mismatched". A conforming reader therefore cannot treat the prefix as a
-claim.
-
-Put together, that is a real substitution. A mirror answering a request for one
-package with a genuine, correctly signed *other* package passes every signature
-check there is. So once the `Manifest` verifies, the container's signed metadata
-is held to the plan entry the resolution chose:
-
-| Signed field | Held to |
+| Field | Limit |
 | --- | --- |
-| `CATEGORY`, `PF`, `BUILD_ID` | The package and the build the entry names |
-| `CHOST` | A target the root's own packages were built for |
-| `SLOT`, `USE`, `IUSE`, `RDEPEND`, `PDEPEND`, `BUILD_TIME` | What the index stated, which the resolution acted on |
+| `CPV`, the package's name and version | 512 bytes |
+| Slot | 256 bytes |
+| List of flags | 16 KiB |
+| Path | 1 KiB |
+| Each kind of dependency | 64 KiB, and groups nested 16 deep |
+| One dependency in it | The same limits for its name, version and slot, and 64 USE flags of up to 128 bytes |
 
-The container's MD5 must also be the one the index stated, as portage requires
-of a binary package it downloads. A disagreement is a refusal, not a warning. A
-root whose database states no `CHOST` takes the first package's. That is what
-its database states once that package is registered.
+Choosing the packages has limits too. If one is reached, the install is refused.
+They're all far above what the whole archive needs:
 
-**One substitution stays open, and it is the archive's.** Nothing Gentoo signs
-names the binhost. Binhosts of one architecture that share a target differ only
-in compiler flags, and in no uniform way. `x86-64` builds with `-march=x86-64`
-and `x86-64-v3` with `-march=x86-64-v3`, while `x86-64_hardened` and
-`x86-64_llvm` name no level at all. A mirror serving one such binhost's index
-and containers in place of another's passes every check a live resolution
-makes. A plan resolved from the right binhost is not open to it, because the
-MD5s it records are that binhost's.
+| What | Limit |
+| --- | --- |
+| Builds that are chosen | 16,384 |
+| Dependencies that are read from them | 262,144 |
+| Comparisons with a build | 4,194,304 |
+| Text that is read for those comparisons | 128 MiB |
+| Errors that are recorded | 16,384, with 4 MiB of text |
 
-The `Manifest` is the container's last member, so the digests arrive after the
-bytes they cover and a single forward pass cannot verify before extracting. The
-container is already in a cache, so this costs a second pass over a local file
-rather than a second fetch. Nothing is decompressed before its digest matches.
-The first pass refuses a container of more than 16 entries as they arrive, since
-nothing yet vouches for any of them. GLEP 78 defines six and leaves room for
-more.
+#### Limits on the size of a download
 
-The two detached `.sig` members go unread for the reason the stage3's `.asc`
-does: the cleartext-signed `Manifest` binds the same bytes. They are digested by
-it like every other member, so they are verified *as data* even though they are
-not used as signatures.
+The index also says how large each package is. If that's too small, the download
+is refused when it goes past that size. If it's too large, a mirror could make
+you download a lot of data for nothing. The library therefore never downloads
+more than 1 GiB for a package. The largest complete stage3 has 796 MB. If your
+HTTP client has a lower limit, that one applies.
+
+#### Checking that it's the right package
+
+A signed `Manifest` proves who made the package, but not which package it is. It
+has only the names, sizes and digests of the files in the container. The
+container has a directory name, but Gentoo's format (GLEP 78) says that it can
+be wrong. So a mirror could give you a different package that is also correctly
+signed.
+
+After the signature, the library therefore compares the signed metadata in the
+container with what it chose:
+
+| Signed field | What it must match |
+| --- | --- |
+| `CATEGORY`, `PF`, `BUILD_ID` | The package and the build that were chosen |
+| `CHOST` | A target that the root's own packages were built for |
+| `SLOT`, `USE`, `IUSE`, `RDEPEND`, `PDEPEND`, `BUILD_TIME` | What the index said |
+
+The MD5 of the container must also match the index, as in portage. If anything
+is different, the package is refused. If the root's database has no `CHOST` yet,
+the library takes it from the first package.
+
+**One gap is left.** Nothing that Gentoo signs says which binhost a package is
+from. Some binhosts of an architecture have the same target and differ only in
+compiler flags, such as `x86-64` and `x86-64-v3`. A mirror could give you the
+index and packages of one instead of the other, and every check would pass. A
+plan that you made with the right binhost protects you, because it has the MD5
+of each package.
+
+#### Reading a container
+
+The `Manifest` is the last file in a container, so the library reads the
+container twice. It first gets the digests, and then checks each part before it
+unpacks it. The container is already on your disk, so there's no second
+download. A container with more than 16 entries is refused. GLEP 78 defines six.
+
+A container also has two separate `.sig` files. The library doesn't use them as
+signatures, because the `Manifest` covers the same data.
 
 ### The keyring
 
-The crate vendors Gentoo's service keys — the same
-`qa-reports.gentoo.org/output/service-keys.gpg` the distribution publishes,
-mirrored whole. Vendoring is the security property rather than a saved round
-trip. An anchor fetched over the same channel as the artifact authenticates
-nothing: whoever can serve a forged stage3 can serve the key that signs it.
+The library comes with Gentoo's own set of keys, a complete copy of
+`qa-reports.gentoo.org/output/service-keys.gpg`. It has to come with the library
+to be of any use. If it were downloaded together with the stage3, whoever faked
+the stage3 could fake the keys too.
 
-It is mirrored mechanically, certificates this layer never meets included, so a
-drift check can compare it byte for byte with what Gentoo publishes. Of those,
-the layer trusts the four Gentoo's own tooling trusts for what it reads. They
-are the certificates `sec-keys/openpgp-keys-gentoo-release` installs as
-`gentoo-release.asc`. `getuto` sets portage up to verify binary packages against
-them, and the handbook verifies a stage3 against them. The rest of the bundle
-signs security advisories and infrastructure. A signature by one of those on a
-stage3 or a package is refused, as Gentoo's own tools refuse it.
+The copy has everything in Gentoo's file, so that an automatic check can compare
+the two. The library only trusts four of the keys. They are the ones that
+Gentoo's own tools trust for stage3s and packages, from
+`sec-keys/openpgp-keys-gentoo-release`. The others are for security advisories
+and infrastructure. A stage3 or a package signed with one of those is refused.
 
-A vendored anchor has a shelf life:
+Keys expire. This shows when:
 
 ```rust
 use ferroday_cage::provision::gentoo::Gentoo;
@@ -807,64 +738,50 @@ for held in gentoo.keyring_horizon() {
 # }
 ```
 
-The report is per certificate, and there is no single date it reduces to. Every
-certificate it reports is an equally trusted anchor, and the layer accepts a
-signature from any of them that can sign. Which one signs a given document is
-therefore the archive's choice, and not something the keyring records. A
-short-dated certificate the archive happens not to use would pull any
-earliest-expiry number down to itself. That is the reading the per-certificate
-report exists to avoid.
+You get one line per key, because no single date would tell you enough. The
+library accepts a signature from any key that can sign, and Gentoo decides which
+one it uses.
 
-`signs` separates a second case. One of the four can sign nothing: a DSA-1024
-release key from 2004, which the public-key floor refuses. This crate cannot
-read its expiry or its user id either. Its `expires` is `Expiry::Unknown`, which
-`fcage --gentoo-keyring-horizon` prints as `unknown`. A primary signs a document
-only where its own self-signatures grant it the signing flag, as GnuPG and
-Sequoia require.
+One of the four can't sign anything. It's a DSA-1024 key from 2004, which is too
+weak to be accepted. The library can't read its expiry date or its user id
+either. Its `expires` is `Expiry::Unknown`, and `fcage --gentoo-keyring-horizon`
+prints `unknown`. A main key can only sign a document if it's marked for
+signing, as in GnuPG and Sequoia.
 
-The date your own provisioning depends on is the one on the certificate that
-verified a document you actually read. This layer reads three kinds: the stage3
-pointer, its digest document, and a binary package's Manifest. All are signed
-today by a subkey of the Release Engineering automated weekly key, which runs to
-2028-07-01. That is an observation about the archive rather than a rule. Gentoo
-can sign with another of its release certificates without telling anyone, and
-the layer will still verify it.
+The date that matters to you is the one for the key that signed what you use. At
+the moment, one key signs everything: the list of stage3s, the digest documents
+and the packages. It's the Release Engineering weekly key, and it's valid until
+2028-07-01. Gentoo can change to another of its release keys at any time, and
+the library accepts that too.
 
-Nothing refreshes the keyring at run time, and nothing is meant to. Fetching a
-trust anchor at provisioning time would hand the network the power to replace
-the very thing vendoring exists to protect. A newer keyring arrives in a release
-of this crate.
+The library never updates its keys over the network, because an attacker there
+could then replace them. You get newer keys with a new version of the library.
 
 ### Staleness, and what bounds it
 
-Gentoo publishes no deadline of any kind. There is no `Valid-Until` above the
-documents and no expiration on the signatures themselves, which leaves a gap the
-first two layers do not have. A mirror serving a genuinely signed but months-old
-pointer, with its matching digest document, passes every other check there is.
-The signature verifies, the key that made it is still in force, and the digest
-matches the bytes. That is a rollback, and it is the standard attack on a chain with no
-deadline.
+Gentoo's documents and signatures have no expiry date. A mirror could therefore
+give you a list that's months old, with an old stage3, and every signature would
+still be correct. That way, an attacker could give you a version with known
+bugs.
 
-The pointer closes it itself. Inside its signed body, above the entries:
+The list of stage3s has a date in its signed part, and the library uses that:
 
 ```text
 # Latest as of Mon, 10 Aug 2026 23:30:01 +0000
 # ts=1786404601
 ```
 
-Every architecture carries the line, and the documents are regenerated on a
-common schedule whether or not new builds landed in them. So amd64's `x32`
-entries can be two months old while the document's own timestamp is minutes old.
-The value measures the pointer's currency rather than the age of what it points
-at.
+Gentoo writes this list again regularly, even if there are no new builds. The
+date therefore says how old the list is, and not how old a build is. For
+example, amd64's `x32` entries can be two months old in a list from today.
 
-A pointer older than thirty days is refused. That is about four regeneration
-cycles, so a live archive never approaches it. A pointer stating no timestamp is
-refused on the same terms. It is the only bound there is. Reading its absence as
-permission would let whoever serves the document disable the check by deleting a
-line. The bound is the clock's: no cache records the newest pointer a mirror
-served, as the Debian layer's records the newest release, and the binhost's
-index states no date of its own.
+The library refuses a list that's older than thirty days, or that has no date.
+Gentoo normally updates it about four times in that period. The limit depends on
+your clock. Unlike the Debian provisioner, the library doesn't record the newest
+list that it has seen. The index of the binhost has no signed date at all, so
+nothing like this protects it.
+
+For an archived mirror, you can turn the limit off:
 
 ```rust,no_run
 use ferroday_cage::provision::gentoo::Gentoo;
@@ -881,90 +798,77 @@ let gentoo = Gentoo::builder("amd64")
 # }
 ```
 
-Clearing the bound gives up the only defense against a replayed pointer, and it
-accepts an undated one too. It is the right answer for an archived mirror and
-the wrong one for a live network. It does not relax the signature: the key that
-signed an archived pointer must still be in force when the pointer is read.
+Only do this for an archive. The library then accepts any old list, even without
+a date, and nothing else protects you from one. The key that signed the list
+must still be valid.
 
 ## The cache
 
-`cache_dir` names a directory downloads are kept in across runs. It holds the
-stage3 tarball and the digest document that vouches for it, and the binary
-packages an install merges. A stage3 is hundreds of
-megabytes, so a caller provisioning more than one root from the same build wants
-one. Without it the downloads land beside the tree being built and are removed
-with it.
+With `cache_dir`, downloads are kept for later. That includes the stage3 tarball
+with its digest document, and the binary packages. A stage3 is hundreds of
+megabytes, so use this if you create more than one root from it. Without it,
+downloads go next to the new root, and are removed afterwards.
 
-An entry that another user could write, by owning it or through its mode, is
-downloaded again rather than read. The layer reads an entry twice, to check it
-and then to extract or merge it, and a write between the two would go
-unchecked. A download is published writable by its owner alone.
+The tarball keeps its file name, which includes the variant and the build. The
+digest document has the same name with `.DIGESTS` at the end. The library reads
+that copy instead of downloading the document again. That's why [a pinned
+build](#pinning-a-build) still works after the archive has deleted it.
 
-The tarball is kept under its file name, which names the variant and the build.
-Its digest document sits beside it under the same name with `.DIGESTS` added. A
-resolution reads that copy rather than fetching the document again, which is
-what lets [a pin](#pinning-a-build) outlive the archive's five weeks. A binary
-package is kept under the path the archive publishes it at:
+A binary package is stored under its path in the archive:
 
 ```text
 <cache_dir>/releases/amd64/binpackages/23.0/x86-64/dev-vcs/git/git-2.54.0-5.gpkg.tar
 ```
 
-That path names the architecture, the generation and the binhost as well as the
-package, and it has to. Two binhosts publish builds of one package under one
-relative path. The same key signs every `Manifest`, and each binhost numbers its
-builds on its own. An `x86-64-v3` container therefore passes the signature,
-identity and target checks under the `x86-64` name. Only the MD5 and build time a
-plan records tell the two apart.
+The path includes the architecture and the binhost, because two binhosts can
+have a package with the same name and build id. Only the MD5 and the build time
+tell those two apart. With a shorter path, every switch between the binhosts
+would download the package again.
 
-A cache keyed by the relative path alone would hold one binhost's build where
-the other's is asked for. Every switch between the two would discard it and
-fetch again. Keyed this way, one directory serves several architectures and
-binhosts.
+You can use one cache for several architectures and binhosts.
 
-A cached entry is verified on the read, not trusted for having been verified
-once. What sits at a cache path is bytes on a disk this crate does not own. A
-cache hit and a fresh download therefore go through the same check. An entry
-that does not verify is not the file asked for, whatever it is, and the run
-downloads it again. A fresh download is checked before it is renamed over the
-entry, so one that does not verify fails the run without ever being published,
-and leaves the entry as it was.
+### What is checked
 
-What is verified is what is extracted. The tarball is extracted through the
-descriptor its digest was taken through, and a container's image through the
-descriptor its `Manifest` was checked against. Another run sharing the cache
-publishes its downloads by renaming them over these names. A rename leaves an
-open descriptor on the file it held.
+A file from the cache gets the same checks as a new download, every time. If it
+doesn't pass, it's downloaded again. A new download is checked before it gets
+its name in the cache. If it doesn't pass, the run fails, and the old file
+stays.
 
-**The cache directory is inside the trust boundary all the same.** A held
-descriptor cannot answer a write *into* the file between the check and the
-extraction. Nothing in this crate writes a cache entry in place, but anything
-else with write access to the files can. Pointing `cache_dir` at a shared or
-world-writable location extends the boundary to whoever can write there.
+The library checks a file and then unpacks it through the same open file.
+Another run can replace the cached file in the meantime, and that doesn't affect
+yours.
+
+**Only you should be able to write to the cache.** Somebody who can change a
+file in place could do it between the check and the unpacking. The library helps
+in two ways. It downloads a file again if another user can write to it, or owns
+it. Files that root owns are fine. Its own files can only be written by their
+owner.
+
+Don't put the cache in a directory that others can write to.
 
 ## Mirrors
 
-`mirror` replaces the default `http://distfiles.gentoo.org`, and
-`mirror_fallback` adds URLs tried after it. The two are separate settings, as
-they are on the [Debian](debian.md) and [Alpine](alpine.md) builders. The walk
-list is the primary followed by its backstops whichever order the calls are
-written in. Repeating `mirror` takes the last value, and a backstop on its own
-backs the default archive rather than replacing it.
+`mirror` replaces the default, `http://distfiles.gentoo.org`. `mirror_fallback`
+adds more URLs to try after it, as on [Debian](debian.md) and
+[Alpine](alpine.md). The main mirror is always first, whatever order you call
+them in. If you call `mirror` twice, the second one counts. If you only add
+fallbacks, the default is still the first.
 
-The list is walked in order, advancing past a mirror that could not serve a
-document. A mirror that serves one that does not *verify* is fatal rather than a
-reason to try the next. What it served was answered for by the URL that was
-asked for. The answer to a refused signature is never to ask somewhere else.
+If a mirror can't give the library a document, it tries the next one. If a
+mirror gives it one that doesn't pass the checks, the run fails. The library
+doesn't try another mirror then.
 
-The archive serves plain HTTP with no redirect to HTTPS, and the bundled client
-speaks it. Every byte it brings back is verified against the vendored keyring,
-so the transport is not what the trust rests on. A caller who wants TLS, a
-proxy, or a private mirror protocol supplies their own `Fetch`.
+Gentoo's archive uses plain HTTP. That's fine for a stage3, because the library
+checks it against its own keys. A binhost's index isn't signed, so somebody on
+the network can change it. [What a binary package's chain
+proves](#what-a-binary-packages-chain-proves-and-what-it-does-not) explains what
+they can do with that. If you want TLS, a proxy or something else, supply your
+own `Fetch`.
 
 ## Progress
 
-A bootstrap reports its events to a `GentooObserver` bound with
-`Gentoo::observe`, and what that returns is the provisioner a run takes:
+To follow a bootstrap, give `Gentoo::observe` a `GentooObserver`. It returns the
+provisioner for the run:
 
 ```rust,no_run
 use ferroday_cage::provision::Provision;
@@ -983,11 +887,12 @@ Provision::new("/var/lib/machines/gentoo").run(&mut gentoo.observe(&mut sink))?;
 # }
 ```
 
-A [`Provision::observe`](provisioning.md#progress-and-cancellation) observer
-hears none of these events, and can still stop the run.
+An observer from
+[`Provision::observe`](provisioning.md#progress-and-cancellation) doesn't get
+these events, but it can still stop the run.
 
-A read-half call drives no run, and binds its sink the same way. That is how a
-caller previewing an install sees what the resolution refused:
+You can also observe a call that only reads, such as `resolve_packages`. This is
+useful for a preview:
 
 ```rust,no_run
 use ferroday_cage::provision::gentoo::{Gentoo, GentooEvent};
@@ -1015,26 +920,40 @@ println!("{} packages", plan.packages.len());
 # }
 ```
 
-`Conflict`, `DependencyCycle` and `Occupied` describe how a resolution reached
-its answer, which is the half a preview is for. `resolve_packages` returns the
-plan, and the sink says which atom blocked which, whether the blocker is already
-installed, and which packages form a cycle. An observed call reports the same
-events a bootstrap does, because both go through one code path.
+If the install is refused, you get an error and no plan. These events come
+before the error, and give you the details:
 
-The same observer stops the run. `ProvisionObserver::cancelled` is consulted at
-each step boundary: before a document is fetched, once the resolution is in
-hand, and before a cached tarball's digest pass. It is also consulted while the
-tarball is arriving, as every layer consults it during a download. A stage3 has
-no package boundary to break the work up. A check that ran only around the
-download would answer a caller who asked to stop once all of it had arrived. A
-run stopped this way fails with `ProvisionError::Cancelled`, leaves no root
-behind, and leaves no partial tarball in the cache. A run killed outright
-removes nothing, and leaves what it had downloaded as a hidden staging file
-beside the tarball's name. The next run that uses the cache removes it.
+- `Unsatisfiable`: which requirement the binhost can't meet, and why
+- `Conflict`: which requirement blocks which package, and if that one is already
+  installed
+- `Occupied`: which slot was already taken
+
+`DependencyCycle` says which packages depend on each other in a circle. That
+isn't an error, so you can get it together with a plan.
+
+A bootstrap reports the same events.
+
+### Stopping a run
+
+Both observers can stop the run: `GentooObserver` for `Gentoo::observe`, and
+`ProvisionObserver` for `Provision::observe`. Implement the trait, and return
+`true` from its `cancelled` method. A closure can't stop a run. The library
+calls the method at these points:
+
+- Before it downloads a document
+- After it has chosen the stage3 or the packages
+- Before it checks a file from the cache
+- While a tarball is downloading
+- Before each batch of up to 16 packages, but not while one is downloading
+- Before it installs a package, and while it unpacks one
+
+The run fails with `ProvisionError::Cancelled`. It leaves no root and no partial
+tarball in the cache. If the process is killed instead, a hidden partial file
+stays next to the tarball. The next run that uses the cache removes it.
 
 ## The command line
 
-`fcage --provision-gentoo ARCH` provisions the `--rootfs` directory:
+`fcage --provision-gentoo ARCH` creates the root in the `--rootfs` directory:
 
 ```console
 $ fcage --provision-gentoo amd64 --gentoo-variant amd64-openrc \
@@ -1043,12 +962,14 @@ $ fcage --provision-gentoo amd64 --gentoo-variant amd64-openrc \
 Gentoo Base System release 2.18
 ```
 
-The architecture is the coordinate rather than a release, since Gentoo publishes
-one autobuilds tree per architecture and no suite. `--gentoo-build-id`,
-`--gentoo-mirror`, `--gentoo-mirror-fallback` and `--gentoo-max-pointer-age`
-mirror the builder setters above. The last takes a count of days or `none`.
+You give an architecture and not a release, because Gentoo has no releases.
+These flags do the same as the builder's methods:
 
-Two listings answer without provisioning anything:
+- `--gentoo-build-id`
+- `--gentoo-mirror`, and `--gentoo-mirror-fallback`, which you can repeat
+- `--gentoo-max-pointer-age`, which takes a number of days, or `none`
+
+Two flags only print a list:
 
 ```console
 $ fcage --gentoo-variants amd64
@@ -1063,13 +984,11 @@ $ fcage --gentoo-keyring-horizon
 4 certificates, 3 can sign	all expiring 1846022400
 ```
 
-`--gentoo-variants` reads the signed enumeration. It takes `--gentoo-mirror`,
-`--gentoo-mirror-fallback` and `--gentoo-max-pointer-age` with the meanings they
-have on a provisioning command line. The archive a listing reads is therefore
-the archive an install would. `--gentoo-keyring-horizon` reaches no network at
-all.
+`--gentoo-variants` reads the signed list of stage3s. You can use the two mirror
+flags and `--gentoo-max-pointer-age` with it. `--gentoo-keyring-horizon` doesn't
+use the network.
 
-Binary packages are installed by naming the tree and the atoms:
+To install binary packages, name the binhost and the packages:
 
 ```console
 $ fcage --provision-gentoo amd64 --gentoo-variant amd64-openrc \
@@ -1088,8 +1007,8 @@ fcage: merging acct-group/lpadmin-0-r3
 git version 2.56.1
 ```
 
-`--gentoo-install` is repeatable and `--gentoo-plan` installs a plan document
-instead of resolving. Two further listings answer without provisioning:
+You can repeat `--gentoo-install` and `--gentoo-prefer-use`. To install from a
+plan document, use `--gentoo-plan`. Two more flags only print a list:
 
 ```console
 $ fcage --gentoo-packages amd64 --gentoo-binhost x86-64
@@ -1102,52 +1021,40 @@ acct-group/audio-0-r3	0	abi_x86_64 amd64 elibc_glibc kernel_linux
 ...
 ```
 
-`--gentoo-packages` reads the binhost index. `--gentoo-installed` reads a root's
-own package database and reaches no network.
+`--gentoo-packages` reads the index of the binhost, and also takes the two
+mirror flags. `--gentoo-installed` reads the database of a root, and doesn't use
+the network.
 
 ## Where this layer differs from the other two
 
-Every difference is one the archive itself makes.
+These differences all come from the archives themselves:
 
 | | Debian and Alpine | Gentoo |
 | --- | --- | --- |
-| What is installed | a package closure this crate resolves | a prebuilt tarball, and prebuilt packages over it |
-| The coordinate | a suite or release, plus an architecture | an architecture, plus a variant |
-| Where resolution starts | an empty root | a root with some three hundred packages already in it |
-| Replay | a plan document, versioned and portable | the build id and variant for the stage3, a plan document for the packages |
-| How long a pin lasts | as long as the archive or a snapshot service keeps the versions | about five weeks against the archive, then from a populated cache while the signing key is in force |
-| Freshness | `Valid-Until`, or an index refetched every run | the pointer's own signed regeneration timestamp |
-| What runs during a bootstrap | maintainer or install scripts, in a sandbox | nothing, since phase functions are not run |
-
-Building packages *inside* a provisioned stage3 is `emerge`'s job rather than
-this library's, and [the ebuild sandbox](ebuild-sandbox.md) is the worked example
-of driving it.
+| What is installed | Packages that the library chooses | A prebuilt tarball, and prebuilt packages on top |
+| What you name | A suite or release, and an architecture | An architecture and a variant |
+| Where the choice of packages starts | An empty root | A root with about three hundred packages |
+| Installing the same again | A plan document | The build id and variant for the stage3, and a plan document for the packages |
+| How long a pin works | As long as the archive or a snapshot service has the versions | A stage3: about five weeks from the archive, and after that from your cache. A plan: as long as the archive has the packages. Both stop when the signing key expires |
+| Out-of-date indexes | `Valid-Until` on Debian. Alpine's index is downloaded every time | The signed date in the list of stage3s |
+| What runs during a bootstrap | The packages' scripts, in a sandbox | Nothing |
 
 ## What is not here
 
-**Building from source.** `emerge` inside a provisioned stage3 is what [the
-ebuild sandbox](ebuild-sandbox.md) shows, and it stays that example's job.
-
-**Phase functions.** Named above, with what their absence costs.
-
-**The ebuild tree, and EAPI evaluation.** Neither is needed, because the binhost
-index is USE-evaluated. Its dependency strings are the ones that survived the
-conditionals at build time, and no `flag? ( ... )` group appears in any of them.
-That is the finding the whole binary-package half rests on.
-
-**Unmerging, upgrading and `--depclean`.** The layer installs into a root it is
-building. Removing and replacing packages in a root that exists is portage's job,
-and the database this layer writes is one portage can do it with.
-
-**Detached signatures.** Gentoo publishes an `.asc` beside every tarball and a
-`.sig` beside each container member. They are an alternative path for someone
-verifying a download by hand, not the only one. The cleartext-signed digest
-document and `Manifest` bind the same bytes, and that is what this layer
-reads.
-
-**BLAKE2B.** It sits beside SHA-512 on every `Manifest` line. A second algorithm
-agreeing with the first buys nothing the first does not already give.
-
-**A binhost of your own.** The mirror is configurable, so you can point this at
-one. What is not here is a second trust configuration for a keyring that is not
-Gentoo's.
+- **Building from source.** Use `emerge` in a sandbox. [An ebuild development
+  sandbox](ebuild-sandbox.md) shows how.
+- **Phase functions.** See [Phase functions](#phase-functions) for what that
+  means.
+- **The ebuild tree.** The library doesn't need it. The dependencies in the
+  binhost's index are already worked out for the USE flags of each build, so
+  there are no `flag? ( ... )` conditions left.
+- **Removing or upgrading packages.** The library only adds packages to a root.
+  For anything else, use portage in the root. It can work with the database that
+  the library writes.
+- **Separate signature files.** Gentoo also publishes an `.asc` for each tarball
+  and `.sig` files in each package, for checking by hand. The library reads the
+  signed digest document and the `Manifest`, which cover the same data.
+- **BLAKE2B.** The documents have it as well as SHA-512. Checking both wouldn't
+  make you any safer.
+- **A binhost with your own keys.** You can use another mirror, but the packages
+  have to be signed with Gentoo's keys.

@@ -1735,7 +1735,7 @@ for held in debian.repositories()[0].keyring_horizon().unwrap_or_default() {
 
 For an unsigned repository, there's no keyring and you get `None`. The report
 can't be reduced to a single date, for the reason that the [Gentoo
-chapter](gentoo.md) explains. On the command line, `fcage
+chapter](gentoo.md#the-keyring) explains. On the command line, `fcage
 --debian-keyring-horizon` prints one line per certificate for the primary, like
 `fcage --gentoo-keyring-horizon` for Gentoo. It uses the embedded keyring, or
 the one that you give to `--debian-keyring`. It doesn't use the network.

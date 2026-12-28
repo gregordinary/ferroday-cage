@@ -1,10 +1,10 @@
 # An Alpine userland
 
-The `alpine` feature provisions an Alpine Linux root filesystem: it resolves a
-package set from an apk repository and installs it, so a sandbox can build or run
-software from a userland the library assembles for it. It speaks to the archive
-directly — a pure-Rust replacement for `apk add --root` — and runs each package's
-install scripts inside a cage of its own.
+With the `alpine` feature, the library can create an Alpine Linux root
+filesystem. You say which packages you want. The library finds them and their
+dependencies in an apk repository, and installs them. It does this without
+`apk`, using Rust code to read the archive. Each package's install scripts run
+in a sandbox.
 
 ```rust,no_run
 use ferroday_cage::provision::{self, alpine::Alpine};
@@ -19,60 +19,58 @@ provision::ensure("/var/lib/machines/alpine", &mut alpine)?;
 # }
 ```
 
-`Alpine` implements [`Provisioner`](provisioning.md), so `provision::ensure`
-publishes the result atomically: the destination directory either does not exist
-or holds a complete, configured rootfs.
+`Alpine` is a [`Provisioner`](provisioning.md). `provision::ensure` publishes
+the result in one step, so the directory either doesn't exist, or has a
+complete, configured root.
 
-The surface mirrors [the Debian layer's](debian.md) closely enough that a
-consumer of one recognizes the other — the same builder setters, the same
-`resolve`/`available`/`plan`/`pin` pair of read and replay modes, the same
-layered build, and an `observe()` sink over `AlpineEvent` carrying the same
-progress. What differs is listed under [Where the two layers
-differ](#where-the-two-layers-differ), and every difference is one the archives
-themselves make.
+It works very much like [the Debian provisioner](debian.md). The builder has
+most of the same setters. You can use `resolve`, `available`, `plan` and `pin`,
+and build layers, in the same way. `observe()` reports the same kind of
+progress, as `AlpineEvent`. [Where the two layers
+differ](#where-the-two-layers-differ) lists the differences, which mostly come
+from how the two archives work.
 
-The `musl-build` example works this into a consumer: it provisions a root with
-the toolchain and links a C project statically against musl, which is the thing
-an Alpine root is most often reached for.
+People often use an Alpine root to build static programs. The `musl-build`
+example creates a root with a toolchain and links a C project statically against
+musl.
 
 ## How it works
 
-A bootstrap runs in stages:
+A bootstrap has four stages:
 
-1. **The signed index.** It fetches each repository's `APKINDEX.tar.gz`, verifies
-   the RSA signature against the repository's keys, and parses the records. There
-   is no release document above the index: the index *is* the signed thing.
-2. **The package set.** It resolves what `include` names as `apk add` would —
-   dependencies, virtual providers, `install_if` conditions and conflicts —
-   against every record of every configured repository, and orders it as
-   `apk` installs it.
-3. **Download and verify.** It downloads each package and binds it to the index
-   that named it before anything is unpacked. See [Trust](#trust).
-4. **Extraction and scripts.** It lays every package's files down in one wave and
-   runs the install scripts in a second, both in the order `apk` installs the
-   packages in, then fires the triggers whose watched directories the install
-   changed. The scripts run inside a cage rooted at the staging tree, so they
-   need no privilege on the host. When they have run, the bootstrap clears
-   [what the run leaves behind](#what-a-bootstrap-does-not-keep) and publishes
-   the root filesystem.
+1. **Read the signed index.** It downloads `APKINDEX.tar.gz` from each
+   repository, checks its RSA signature against the repository's keys, and reads
+   the records. There is no release file above the index. The index itself is
+   what's signed.
+2. **Choose the packages.** It works out what `apk add` would install for the
+   names in `include`. That covers dependencies, virtual providers, `install_if`
+   conditions and conflicts, from every record of every repository. It also puts
+   the packages in the order that `apk` installs them.
+3. **Download and check.** Before it unpacks a package, it checks that the
+   package is the one that the index lists. See [Trust](#trust).
+4. **Unpack and run the scripts.** It first unpacks the files of all the
+   packages, and then runs the install scripts, both in `apk`'s order. After
+   that, it fires the triggers for the directories that the install changed. The
+   scripts run in a sandbox with the new root as its root, so they need no
+   privileges on the host. At the end, the bootstrap removes [what it doesn't
+   keep](#what-a-bootstrap-does-not-keep) and publishes the root.
 
-The finished root carries `/lib/apk/db/installed`, `/etc/apk/world`,
-`/etc/apk/repositories`, `/etc/apk/arch` and the repositories' trusted keys, so
-an `apk` inside it reads back the state this bootstrap wrote and can go on
-installing. `world` is what `include` named, which is what a later `apk` treats
-as wanted; a bootstrap installing a `plan` writes every package the plan names,
-since a plan is the whole closure and records no seeds.
+The finished root has the files that `apk` expects: `/lib/apk/db/installed`,
+`/etc/apk/world`, `/etc/apk/repositories`, `/etc/apk/arch` and the trusted keys.
+You can therefore use `apk` in it to install more. `world` lists the packages
+that you want, and it has the names from `include`. If you install from a
+`plan`, it has every package in the plan, because a plan doesn't record which
+ones you asked for.
 
 ## Selecting packages
 
-The install set is exactly what `include` names, closed over its dependencies,
-minus what `exclude` removes. There is no base system underneath it.
+You get exactly what you name in `include`, plus everything it depends on, minus
+what you `exclude`. There is no base system underneath.
 
-That is the sharpest practical difference from the Debian layer, and it follows
-from the archive: apk records no priority for a package, so there is no band to
-seed from and nothing corresponds to `base_priority`. A root that names only a
-compiler has only a compiler and its dependencies — no shell, no `apk` binary, no
-`/etc/passwd` — because nothing in that closure happens to require one.
+This is the biggest practical difference from Debian. Alpine's packages have no
+priority, so there's nothing like Debian's `base_priority` to start from. If you
+only name a compiler, you only get the compiler and its dependencies. You get no
+`apk`, no shell and no `/etc/passwd`, because the compiler doesn't need them.
 
 ```rust,no_run
 use ferroday_cage::provision::alpine::Alpine;
@@ -90,58 +88,64 @@ let _build = Alpine::builder("v3.23")
 # }
 ```
 
-`alpine-base` is the package Alpine's own minimal images are built from, and
-naming it gives the familiar system: `busybox`, `apk-tools`, the layout packages,
-and the signing keys. Naming nothing at all is refused rather than resolving an
-empty root.
+`alpine-base` is what Alpine's own minimal images are built from. It gives you
+the usual system: `busybox`, `apk-tools`, the basic directory layout and the
+signing keys. If you name no packages at all, the library refuses instead of
+creating an empty root.
 
-`exclude` removes a package from the closure. An excluded package that something
-in the closure genuinely requires fails the resolve rather than producing a
-broken root.
+`exclude` removes a package from the set. If something else really needs that
+package, the bootstrap fails, so you don't get a broken root.
 
-`include` names a set. The order it names packages in changes neither the
-closure nor `/etc/apk/world`, which lists them sorted, as `apk` writes it.
+The order of the names in `include` doesn't affect which packages you get, or
+`/etc/apk/world`, which is sorted just as `apk` sorts it.
 
 ### How a package set is resolved
 
-The resolution is the `ferrata` crate's, a resolver that answers as `apk`
-answers: its rules are apk-tools 3.0's, measured against `apk.static` rule by
-rule and over every package of Alpine's `main` and `community`. It decides
-which package answers each name and which order they are installed in, and
-this layer holds its answer to what a provisioner promises. The rules worth
-knowing when reading a plan:
+The library uses the `ferrata` crate to choose the packages. It follows the
+rules of apk-tools 3.0. These were measured against the real `apk.static`, rule
+by rule, and over every package in Alpine's `main` and `community`. In a few
+unusual cases, its answer is still different, and `ferrata`'s documentation
+lists them. These rules help when you read a plan:
 
-- Every version a repository offers is a candidate, not only the latest. A
-  dependency on `lib<2` installs `lib` 1.5 where 1.5 and 2.1 are both offered.
-- Of the candidates every requirement admits, `apk` installs the one providing
-  the name at a version over one providing it at none, then the later version,
-  then the higher provider priority (`k:`), then the record listed first, with
-  the repositories in the order they are configured.
-- A root holds one package for a name that is a package's own, or that a
-  package provides at a version. `icu-data-en` and `icu-data-full` both provide
-  `icu-data=78.1-r0`, so a request that needs `icu-data` and `icu-data-full`
-  by name installs `icu-data-full` alone.
-- A package whose `install_if` condition holds joins the root, unless a `!`
-  entry forbids it.
-- A name provided only at no version, by packages none of which states a
-  priority, is refused as `apk` refuses it: name the provider to install.
+- **Every version in a repository can be chosen, not only the newest.** If
+  versions 1.5 and 2.1 of `lib` are both there, a dependency on `lib<2` installs
+  1.5.
+- **If several packages fit, `apk` compares them in this order.** A package that
+  provides the name with a version goes before one that provides it without.
+  Next comes the newer version, and then the higher provider priority (`k:`). If
+  they're still equal, the first one listed wins, in the order of your
+  repositories.
+- **A root has only one package for each name.** This applies to a package's own
+  name, and to a name that it provides with a version. For example,
+  `icu-data-en` and `icu-data-full` both provide `icu-data=78.1-r0`. If you ask
+  for `icu-data` and `icu-data-full`, you only get `icu-data-full`.
+- **A package with an `install_if` condition is added when the condition is
+  true**, unless a `!` entry forbids it.
+- **Some names need a choice from you.** If a name is only provided without a
+  version, by packages with no priority, `apk` refuses it. So does the library.
+  Name the package that you want.
 
-A request `apk` refuses fails with `AlpineError::Resolve`, quoting the
-requirement it could not meet and how that requirement came about.
+If `apk` would refuse the request, you get `AlpineError::Resolve`. It says which
+requirement couldn't be met, and where that requirement came from.
 
-Every release is resolved by apk-tools 3.0's rules, which Alpine ships from
-v3.23. A release before v3.23 ships apk-tools 2.14, and 3.0 changed both the
-version syntax (`~` matches a prefix, a version may carry a commit hash, and
-fewer strings are versions) and a few of the solver's choices: it decides the
-names packages carry before the names they only provide, settles conflicting
-names before an `install_if` condition counts as met, weighs a conflict
-against an `install_if` package, and lets a package conflict with a name it
-provides. A root of such a release is resolved by 3.0's rules all the same,
-and the release's own `apk` may resolve the same request differently.
+#### Releases before v3.23
 
-Each resolution reports the `apk-tools` its repositories offer, beside the
-release the rules were measured against, as `AlpineEvent::Rules`, once the
-indexes are verified. `fcage` prints it where the two differ:
+The library uses the rules of apk-tools 3.0 for every release. Alpine has
+shipped that version since v3.23. Earlier releases have apk-tools 2.14, and
+their own `apk` can choose differently. Version 3.0 changed these things:
+
+- **The syntax of versions.** `~` matches the start of a version, a version can
+  have a commit hash, and fewer strings count as versions.
+- **The order of decisions.** The packages' own names are decided before the
+  names that they only provide. Conflicts are decided before an `install_if`
+  condition counts as true.
+- **Conflicts.** A conflict is weighed against an `install_if` package. A
+  package can also conflict with a name that it provides itself.
+
+Once the indexes are checked, `AlpineEvent::Rules` reports the version of
+`apk-tools` in your repositories, and the version that the rules were measured
+against. `fcage` prints a line if the two are different, or if no repository has
+`apk-tools`:
 
 ```text
 fcage: the repositories offer apk-tools 2.14.13-r0, and the package set follows apk-tools 3.0.13's rules
@@ -149,33 +153,33 @@ fcage: the repositories offer apk-tools 2.14.13-r0, and the package set follows 
 
 ## Repositories
 
-A bootstrap resolves against one or more repositories. The builder's `mirror`,
-`components` and `keys` setters configure the primary — a single-mirror bootstrap
-needs no repository at all — and [`repository`] merges in additional sources,
-each with its own [`KeySet`], so multiplying repositories repeats the
-authenticity check per source rather than weakening it.
+A bootstrap can use one repository or several. The builder's own `mirror`,
+`components` and `keys` are for the main one. If that's all you need, you don't
+have to set up anything else. Add others with [`repository`]. Each one has its
+own [`KeySet`], and its index is checked against those keys only.
 
-A mirror URL is one line of the finished root's `/etc/apk/repositories`, so one
-carrying whitespace or a control character is refused at `build`, whether it is
-the primary, a fallback, or an additional repository's. A local path that holds
-either takes a percent escape, which [`file_url`] writes.
+The first mirror of each repository goes into the root's
+`/etc/apk/repositories`, with one line for each component. Fallback mirrors
+aren't written there. `build` refuses any mirror URL with a space or a control
+character in it, including a fallback. If a local path has one of these, use
+[`file_url`], which writes it as a percent escape.
 
-The order the repositories are configured in is the order `/etc/apk/repositories`
-lists them in, the primary first, and it decides a tie as `apk` decides one: of
-two candidates that rank equal, such as two builds of one version, the root takes
-the one the repository configured first offers. A later version wins wherever it
-is offered.
+The order of your repositories matters when two packages are otherwise equal,
+such as two builds of the same version. The root then gets the one from the
+repository that comes first, as with `apk`. A newer version always wins,
+whichever repository it's in. `/etc/apk/repositories` lists the repositories in
+the same order, with the main one first.
 
-A repository here carries no tag, so apk's `name@tag` pinning has no equivalent.
-`include` and `exclude` refuse a name carrying one at `build`, rather than
-resolving it as a package nothing offers.
+The library doesn't support apk's `name@tag` syntax, because its repositories
+have no tags. `build` refuses such a name in `include` or `exclude`.
 
 ### Two layouts, one type
 
-Alpine publishes `<release>/<component>/<architecture>`; postmarketOS publishes
-`<release>/<architecture>`, with no component level at all. A repository that
-names no components takes the second layout, and that is the whole of the
-difference between them:
+Alpine's repositories have the path `<release>/<component>/<architecture>`.
+postmarketOS uses `<release>/<architecture>`, without components. A repository
+that you add with [`repository`] has the second layout unless you name its
+components. The main one is different. Its default component is `main`, so give
+it an empty list to get the second layout. There's no other difference:
 
 ```rust,no_run
 use ferroday_cage::provision::{self, alpine::{Alpine, KeySet, Repository}};
@@ -195,32 +199,36 @@ provision::ensure("/var/lib/machines/pmos", &mut alpine)?;
 # }
 ```
 
-postmarketOS is an overlay rather than a distribution — a postmarketOS root is
-Alpine's repositories plus its own. Its release cycle is its own: `v26.06`
-against Alpine's `v3.24`.
+postmarketOS builds on Alpine, so its root uses Alpine's repositories and its
+own. The two have separate release numbers, such as `v26.06` for postmarketOS
+and `v3.24` for Alpine.
 
-The examples name `mirror.nura.eco`, the host that postmarketOS's own
-`mirror.postmarketos.org` redirects every request to. The bundled HTTP client
-follows a redirect to another host only where
-[`HttpFetch::cross_host_redirects`] allows it, and `fcage` has no flag for that.
-So a repository names the host that serves it.
+These examples use the mirror `mirror.nura.eco`. postmarketOS's own
+`mirror.postmarketos.org` redirects every request there. By default, the
+library's HTTP client doesn't follow a redirect to another host. You can allow
+it with [`HttpFetch::cross_host_redirects`], but `fcage` has no flag for it. So
+use the host that really serves the files.
 
-Its ways of overriding an Alpine package fall out of the resolution rather than
-needing anything of their own. It republishes `akms` at `99990.3.0-r1`, a
-version no Alpine release will reach, so the later version wins wherever the
-repository sits in the order; and `postmarketos-base` *provides*
-`alpine-base=1000-r0`, so asking for `alpine-base` with the overlay configured
-resolves postmarketOS's base system instead of Alpine's. Both are what `apk`
-does with the same two repositories configured.
+#### When both have a package
 
-A package it republishes at the version Alpine publishes is a tie, and goes to
-the repository configured first. postmarketOS `v26.06` republishes eight of
-Alpine `v3.24`'s packages that way, each another build of the same version
-(`shelli` and two of its subpackages, `fbkeyboard`, `fbdebug`, `update-sysfs`,
-`beebzzr` and its documentation). Configured after Alpine's repository, as
-above, a root takes Alpine's builds of these; configured as the primary, with
-Alpine's repository added after it, it takes postmarketOS's own, as a device
-whose `/etc/apk/repositories` lists postmarketOS first does:
+postmarketOS replaces some of Alpine's packages. The normal rules cover this:
+
+- **It publishes a higher version.** Its `akms` is `99990.3.0-r1`, which no
+  Alpine release will ever reach. This one always wins, whatever the order of
+  the repositories.
+- **It provides the name.** `postmarketos-base` provides `alpine-base=1000-r0`.
+  That version is higher than Alpine's own. If you ask for `alpine-base`, you
+  get postmarketOS's base system.
+- **It publishes the same version.** This is a tie, so the repository that comes
+  first wins. postmarketOS `v26.06` has eight packages like this from Alpine
+  `v3.24`: `shelli` and two of its subpackages, `fbkeyboard`, `fbdebug`,
+  `update-sysfs`, and `beebzzr` with its documentation.
+
+In the example above, Alpine comes first, so you get Alpine's builds of those
+eight. A postmarketOS device usually lists postmarketOS first. To do the same,
+make it the main repository and add Alpine's. You can only do this in the
+library, because `fcage` can't give the main repository an empty list of
+components:
 
 ```rust,no_run
 use ferroday_cage::provision::alpine::{Alpine, KeySet, Repository};
@@ -246,12 +254,11 @@ let _pmos = Alpine::builder("v26.06")
 
 ### Where a package's bytes come from
 
-An apk repository publishes one index per component, and a package is addressed
-relative to the directory its own index sits in. So the unit a resolution
-attributes a package to is the *index*, not the repository: a repository
-configured with `main` and `community` contributes two, and `plan.indexes`
-records each one's mirror, component, digest, and the key whose signature over it
-verified.
+An apk repository has one index for each component, and each package is in the
+same directory as its index. A plan therefore records an *index* for each
+package. A repository with `main` and `community` has two of them.
+`plan.indexes` records each one's mirror, component and digest, and the key
+whose signature was checked.
 
 ```rust,no_run
 use ferroday_cage::provision::alpine::Alpine;
@@ -275,87 +282,108 @@ for package in &plan.packages {
 
 ## The package cache
 
-`cache_dir` keeps downloaded packages for reuse across bootstraps. Every entry is
-re-verified in full on every read: the control segment's identity against the
-plan, and `datahash` over the file tree. Its own signature is read and not
-verified, exactly as for a fresh download (see [Trust](#trust)). An entry that
-does not read back as the package the plan names is downloaded again rather
-than refused.
+With `cache_dir`, downloaded packages are kept, and later bootstraps can use
+them again. A cached package gets the same full check as a new download, every
+time it's read. The library compares its control segment with the plan, and its
+files with `datahash`. If the package doesn't match, it's downloaded again. As
+with a new download, the package's own signature isn't checked. [Trust](#trust)
+explains why.
 
-An entry that another user could write, by owning it or through its mode, is
-downloaded again rather than read. The layer reads an entry twice, to check it
-and then to lay it down, and a write between the two would go unchecked. A
-download is published writable by its owner alone.
+A cached file is also downloaded again if another user could write to it,
+because they own it or because of its mode. A file that belongs to root is fine.
+The library reads the file twice, first to check it and then to unpack it.
+Somebody else could change it in between. New files in the cache can only be
+written by their owner.
 
-It has to work that way, and the reason is a real difference from the Debian
-pool: an apk index publishes no digest of the whole `.apk` file, so there is no
-content address to name a cache entry by. An entry is named for the package's
-published file name and the control identity the index records for it, as
-`musl-1.2.5-r23.1b6c50426d3c0656e9c5a567a5a59601c7f4307a.apk`, and the full
-re-verification is what makes a name that is not a digest of the whole file
-safe. The identity covers `.PKGINFO`, which states the architecture and the
-digest of the file tree, so packages that share a file name and differ in
-either keep an entry each: an x86_64 and an aarch64 build of one version, or
-an Alpine package and the postmarketOS republish of it.
+An apk index has no digest of the whole `.apk` file, so the cache can't use one
+as the name. It uses the package's file name together with its control identity
+from the index, such as
+`musl-1.2.5-r23.1b6c50426d3c0656e9c5a567a5a59601c7f4307a.apk`. This keeps
+different packages apart even if they have the same file name. Examples are the
+x86_64 and aarch64 builds of a version, or an Alpine package and postmarketOS's
+build of it. It isn't a digest of the whole file, and that's why each read has
+to check everything.
 
-A package is never held in memory: the bytes are written to a staging file as
-they arrive. That file is read back and checked as a cache entry is. It is
-renamed into the cache only once it reads as the package the plan names. Nothing
-unverified is ever visible at a cache path.
+Packages are never loaded into memory whole. A download goes to a temporary
+file, which is then read back and checked. Only a package that passes gets its
+name in the cache.
 
-Installing opens each entry again and checks it again, in full, before it
-extracts anything, and extracts through the descriptor that check read. What is
-laid down is therefore what was verified, whatever another run sharing the
-cache did in between. The files a bootstrap holds open do not grow with its
-closure, so a closure of any size fits within the open-file limit a process
-commonly starts with.
+To install a package, the library opens it, checks all of it again, and unpacks
+it through the same open file. You therefore get exactly what was checked, even
+if another run uses the same cache. The number of open files doesn't grow with
+the number of packages.
 
 ## Resolving, replaying, and pinning
 
-[`resolve`] reports what a bootstrap would install without installing it, and a
-full bootstrap emits the same plan through `AlpineEvent::Resolved` before the
-first download. [`plan`] hands a resolved `Plan` back to the bootstrap, which
-then fetches exactly what it records and never reads an index; [`pin`] instead
-*constrains* a fresh resolution to the versions a plan recorded. The three behave
-exactly as [their Debian counterparts](debian.md#the-resolved-plan) do, including
-what a plan refuses to compose with and the trust model a plan carries, so that
-chapter is the reference for all of it.
+You have three ways to work with a plan:
 
-The layers differ in how a pin holds a version. A Debian pin holds a name on
-each of several routes. An Alpine pin withholds records instead.
+- [`resolve`] tells you what a bootstrap would install, without installing it. A
+  bootstrap also reports its plan before the first download, as
+  `AlpineEvent::Resolved`.
+- [`plan`] installs exactly what a plan records, and doesn't read an index.
+- [`pin`] chooses the packages again, but keeps each package in the plan at its
+  recorded version. Other packages are chosen as usual.
 
-A pinned name is offered to the resolution at its pinned version and with its
-pinned bytes alone. A package of another name that provides it is withheld
-unless the pin holds that package too. So a dependency, a provided name and an
-`install_if` condition all reach the pinned package or nothing. A package
-published since the pin was taken cannot answer for a pinned one.
+The Debian chapter explains all three, and Alpine works the same way apart from
+the details below:
 
-A pin does not install what it names, so a package the resolution no longer
-selects stays out. A name a base layer carries
-keeps the base's version, since a layered build never changes its base. A
-dependency the pinned version does not meet, where a record the pin withholds
-would, fails the resolution with `AlpineError::Pin`, naming the requirement.
+- [The resolved plan](debian.md#the-resolved-plan)
+- [Installing a plan without resolving
+  again](debian.md#installing-a-plan-without-resolving-again), including what
+  you can combine with a plan and how far you can trust one
+- [Holding a resolution to a plan's
+  versions](debian.md#holding-a-resolution-to-a-plans-versions)
 
-A bootstrap installs a plan's packages in the order `apk add` installs them for
-the plan's names, which are the world the finished root records. A bootstrap
-that resolves installs them in its resolution's order, which follows the names
-`include` gave, so the two can install one package set in different orders.
+### How a pin works
 
-One refusal is this layer's own, and it follows from where an apk package lives.
-A package is fetched from the directory of the index that named it, so the
-correspondence between a plan's indexes and the configured repositories is
-positional: index *i* of the plan is served by whichever repository publishes the
-*i*th index. `build` therefore refuses a plan that records more indexes than the
-configuration publishes, and one whose index *i* is not the release and component
-the configured repository publishes there — both of which would otherwise compose
-URLs no mirror serves and fail as an exhausted mirror walk. The mirror a plan
-records is deliberately *not* compared: a plan carried to another configuration
-fetches over that configuration's mirrors, which is what makes it portable.
+A pinned name can only be installed at its pinned version, with the same bytes.
+Another package that provides that name is ignored, unless it's pinned too. A
+dependency, a provided name and an `install_if` condition can therefore only
+lead to the pinned package. A package published after you made the pin can't
+take its place.
 
-A plan is written and read as a document with `to_document` and
-`parse_document`. The syntax is the same field-and-stanza form the Debian plan
-uses — it reads in a terminal and diffs in a review — but the vocabulary and the
-format version are this layer's, and the two are separate formats:
+These rules also apply:
+
+- The library first checks every pinned package. If your repositories no longer
+  have one of them, with the same version and bytes, you get `AlpineError::Pin`.
+  It lists them all, even ones that you don't need.
+
+
+- A pin doesn't install anything by itself. If nothing needs a pinned package
+  any more, you don't get it.
+- In a layered build, a package in the base keeps its version, because a layer
+  never changes its base.
+- If the pinned version doesn't meet a dependency, and a package that the pin
+  ignores would, you get `AlpineError::Pin`. It names the requirement.
+
+### Install order
+
+A bootstrap from a plan installs the packages in the order that `apk add` would
+use for the names in the plan. A bootstrap that resolves the packages itself
+uses an order that depends on the names in `include`. The same set of packages
+can therefore be installed in two different orders.
+
+### Plans and repositories
+
+A package is downloaded from the directory of its index, so the indexes in a
+plan have to match your repositories. The order has to be the same too. `build`
+checks this as well as [everything it checks on
+Debian](debian.md#what-a-plan-fixes-and-what-it-does-not). It refuses a plan in
+two cases:
+
+- The plan has more indexes than your repositories do.
+- An index in the plan has a different release or component from the one at the
+  same position in your configuration.
+
+Either one would lead to URLs that don't exist. The mirror isn't compared. You
+can use a plan with other mirrors, and it downloads from the ones you
+configured.
+
+### The plan document
+
+`to_document` writes a plan as text, and `parse_document` reads it. It has the
+same kind of fields as a Debian plan, and is just as easy to read and compare.
+It's a separate format, with its own fields and its own version:
 
 ```text
 Format: ferroday-cage-alpine-plan 2
@@ -380,42 +408,42 @@ Size: 405504
 Installed-Size: 622592
 ```
 
-An index's stanza records what an apk repository can be pinned to and no more.
-There is no `Date` and no `Valid-Until`, because the format carries neither.
-`Description` is the archive's own build string. For an index Alpine signed, it
-is what binds the index to its release, as [What binds an index to its
-release](#what-binds-an-index-to-its-release) describes. Another publisher's is
-recorded and not read. `Component` is absent rather than empty for the componentless
-layout, a repository that publishes no component and one that publishes an
-unnamed one not being the same repository.
+These fields need some explanation:
 
-`Size`, `Installed-Size` and `Origin` are optional. `Origin` names the source
-package a package was split from and is absent for the common case of a source
-that shares its name, which is how the index itself says it — the same reading
-the Debian document's `Source` takes.
+- **`Kind`** is the same as in a Debian plan. `resolve` makes a `whole-root`
+  plan, and `resolve_layer` makes an `increment` on top of a base. You can only
+  install each kind with the calls for that kind.
+- **`Description`** is the archive's own text about the build. For an index that
+  Alpine signed, it shows which release the index belongs to. [What binds an
+  index to its release](#what-binds-an-index-to-its-release) explains how. For
+  other publishers, it's only recorded.
+- **`Component`** is missing if the repository has no components.
+- **`Size`, `Installed-Size` and `Origin`** are optional. `Origin` is the source
+  package. It's missing if the source has the same name as the package.
 
-The rest behaves as the Debian document does, and for the same reasons: a field a
-reader does not know is carried and re-emitted after the ones it does, both lists
-are already ordered so two renderings are byte-identical, and no line ends in
-whitespace. `Kind` is the Debian document's too: `whole-root` for a plan
-`resolve` made, `increment` for one `resolve_layer` made over a base, each
-installed only by the calls that install its kind.
+An index has no `Date` or `Valid-Until`, because apk's format doesn't have them.
+
+If a plan has a field that the library doesn't know, it's kept and written out
+again after the known ones. The lists are always in the same order and no line
+ends in a space, so writing the same plan twice gives the same bytes.
 
 ## A reproducible root
 
-A plan fixes which packages a bootstrap installs. What the install scripts write
-is a second input, because the accounts they create are dated. Alpine's scripts
-create them with busybox's `adduser`. It records the day it ran as each new
-account's last password change in `/etc/shadow`, and it reads no
+A plan makes sure that you get the same packages. The install scripts can still
+write something different each time, because they create accounts with a date.
+Alpine's scripts use busybox's `adduser`, which writes the current day to
+`/etc/shadow` as the day of the last password change. It ignores
 `SOURCE_DATE_EPOCH`.
 
-[`source_date_epoch`] states that date instead. Every script receives it as
-`SOURCE_DATE_EPOCH`, for the tools that read it. Once the scripts have run,
-every day the run wrote into `/etc/shadow` becomes the epoch's day. So does every
-such day in `/etc/shadow-`, the previous version busybox keeps beside it. The
-days a package shipped are kept. An epoch in the first day of 1970 records an
-empty field instead, as `useradd` does, because `/etc/shadow` reads a day of
-zero as a demand for a new password.
+With [`source_date_epoch`], you choose that date:
+
+- Every script gets it as `SOURCE_DATE_EPOCH`, for the tools that do use it.
+- After the scripts, the library looks for the password dates that this run
+  wrote to `/etc/shadow`, and replaces them with your date. It does the same in
+  `/etc/shadow-`, busybox's copy of the previous version. Dates that came from a
+  package stay as they are.
+- If your date is the first day of 1970, the field is left empty, as `useradd`
+  does. A zero there would mean that the user has to change the password.
 
 ```rust,no_run
 use ferroday_cage::provision::{self, Export, alpine::{Alpine, Plan}};
@@ -438,69 +466,65 @@ Export::new("/srv/images/alpine")
 # }
 ```
 
-The epoch dates what the scripts write, and [`Export::clamp_mtime`] caps the
-modification times the archive records. With both, two bootstraps of one plan
-export byte-identical archives, even on different days at different paths. A
-package that generates a secret of its own is the exception. A layered build
-dates the accounts its increment creates in its upper.
+You also need [`Export::clamp_mtime`], which limits the modification times in
+the archive. With both, two bootstraps of the same plan export exactly the same
+bytes, even on different days and at different paths. The exception is a package
+that generates a secret of its own. In a layered build, the date applies to the
+accounts that the layer creates.
 
 ### What a bootstrap does not keep
 
-A bootstrap keeps no machine id its scripts generated. `dbus`'s install script
-writes a random `/etc/machine-id`, which every machine deployed from the root
-would share. The bootstrap removes it once the scripts and triggers have run,
-and a layered build removes it from its upper.
+The install script of `dbus` writes a random `/etc/machine-id`. Every machine
+that you make from the root would then have the same id. The bootstrap therefore
+removes the file after the scripts and triggers have run. A layered build
+removes it from its upper.
 
-The [Debian layer](debian.md#what-a-bootstrap-does-not-keep) empties the same
-file instead, and the init system is the reason. `systemd` generates an id from
-an empty file. On Alpine the id comes from `dbus`'s service, which runs
-`dbus-uuidgen --ensure=/etc/machine-id` before it starts, and from OpenRC's
-`machine-id` service. Both generate an id where the file is missing. An empty
-file makes `dbus-uuidgen` fail, and the system bus with it.
+[On Debian](debian.md#what-a-bootstrap-does-not-keep), the file is emptied
+instead, because `systemd` creates an id when the file is empty. On Alpine, the
+services of `dbus` and OpenRC do it, and they need the file to be missing. With
+an empty file, `dbus-uuidgen` fails, and the system bus doesn't start.
 
-A sandbox has no boot, so a program that asks for the machine id inside one finds
-none until `dbus-uuidgen --ensure=/etc/machine-id` runs in the root.
+A sandbox doesn't boot, so nothing creates an id. If a program needs one, run
+`dbus-uuidgen --ensure=/etc/machine-id` in the root.
 
 ## Two packages, one path
 
-A path two packages both ship is settled as `apk` settles it. Where both ship a
-file:
+Sometimes two packages have the same path. If it's a file in both, these rules
+decide, as in `apk`:
 
-- The later package takes it where both were built from one source package.
-- The earlier package keeps it where its `replaces` names the later one more
-  strongly than the later names it back.
-- Otherwise the later package takes it where its `replaces` names the earlier
-  one.
-- Anything else fails the bootstrap with `AlpineError::Collision`. `apk` warns
-  and marks the package broken instead, which leaves a root whose contents
-  depend on the install order.
+- If both packages come from the same source package, the later one wins.
+- If only the earlier package's `replaces` names the other one, the earlier one
+  wins. If both name each other, it wins only with a higher `replaces_priority`.
+- Otherwise, if the later package's `replaces` names the earlier one, the later
+  one wins.
+- In any other case, the bootstrap fails with `AlpineError::Collision`. Here
+  `apk` only warns and marks the package as broken. The contents of the root
+  then depend on the order of the installation.
 
-A directory and an entry that is not one never share a path. That holds
-whichever is laid down first and whatever either package's `replaces` says,
-since `apk` cannot lay the second of them down either. The exception is a link
-that resolves to a directory, which a later directory entry passes through.
-`alpine-baselayout` ships `var/run` as a link to `../run`, so a package that
-ships `var/run/` lays its files in `run`.
+A directory and something that isn't a directory can't share a path. This always
+fails, whatever the order or `replaces` says, because `apk` can't install the
+second one either. The exception is an earlier package's link to a directory, if
+a later package has a real directory there. `alpine-baselayout` has `var/run` as
+a link to `../run`, for example. If another package has files in `var/run/`,
+they go to `run`.
 
-A directory several packages ship has the owner and the mode one of them states:
-the package with the highest `replaces_priority`, and among packages with one
-priority, the one whose name sorts first. The order they are installed in has no
-say, so `foo-plugin`, which ships `/var/lib/foo` only to hold a file in it, does
-not open the directory `foo` keeps to itself. Each package's record states the
-owner and the mode the package does.
+If several packages have the same directory, its owner and mode come from the
+package with the highest `replaces_priority`. If that's equal, the package whose
+name sorts first decides. The order of installation doesn't matter. Suppose
+`foo` keeps `/var/lib/foo` private, and `foo-plugin` has the directory only
+because it puts a file there. The plugin then can't make the directory public.
+The database records what each package says.
 
-A package whose path holds a newline is refused with
-`ProvisionError::EntryRefused` before the entry is written. The installed
-database is read a line at a time, so what follows the newline would read back
-as fields of the record, or as a record of a package the root does not hold.
+A path with a line break in it is refused with `ProvisionError::EntryRefused`
+before it's written. The database has one entry per line, so the rest of the
+name could look like another entry, or even another package.
 
 ## Layered build roots
 
-`resolve_layer` and `stage_layer` work as [the Debian layer's
-do](debian.md#layered-build-roots), each taking the base as an argument:
-provision a shared base once, then stage each
-increment over it into a disposable overlay upper, and root a cage on
-[`overlay_rootfs`] with the base as the lower.
+As on [Debian](debian.md#layered-build-roots), you can create a base once and
+add packages on top without changing it. `stage_layer` puts the extra packages
+in an overlay upper that you can throw away. You then use the two together with
+[`overlay_rootfs`]. `resolve_layer` shows what would be installed.
 
 ```rust,no_run
 use ferroday_cage::Cage;
@@ -531,210 +555,208 @@ drop(layer);
 # }
 ```
 
-Two things this layer has to do for itself that `dpkg` does for the Debian one,
-because nothing here runs a package manager inside the root:
+The result has the same files and database records as if you had run `apk add`
+in the base. On Debian, `dpkg` takes care of this. Here, the library does it
+all:
 
-**The database in the upper describes the merged root.** An overlay unions files,
-so the `installed` an increment writes shadows the base's outright rather than
-adding to it. The base's records are read and carried through byte for byte —
-they may be records `apk` wrote — less the lines of a file the increment takes
-over, with the increment's sorted in among them. `/etc/apk/world`,
-`/etc/apk/repositories`, `triggers` and the script archive are merged the same
-way. `apk audit --system` inside the merged root passes, which is the check that
-the file describes the tree.
+- **The database describes both layers.** The upper's database hides the one in
+  the base, so it has to list everything. The library copies the base's records
+  exactly, except for files that the new packages take over, and adds the new
+  ones in order. `/etc/apk/world`, `/etc/apk/repositories`, `triggers` and the
+  script archive are combined in the same way. `apk audit --system` passes in
+  the combined root.
+- **Triggers run for both layers.** If a new package has a directory that a
+  package in the base watches, that package's trigger runs. For example,
+  `busybox` updates its links, and `ca-certificates` rebuilds its bundle. A
+  trigger from a new package runs for every directory it watches, including ones
+  that only the base has. `mandoc-apropos` therefore also indexes the manual
+  pages of the base.
 
-**Triggers fire across the two.** A trigger belongs to the installed root rather
-than to the transaction, so a directory the increment's packages ship runs the
-base's watcher for it — `busybox` relinking applets, `ca-certificates` rebuilding
-its bundle. A package the increment installs is run for every directory it
-watches, the ones only the base holds included, as a package `apk add` installs
-is. `mandoc-apropos` so indexes the pages the base already has.
+### What a layer can't do
 
-The increment is what `apk add` would do to the base: it resolves over the base's
-installed records and its world, at the versions the base records rather than
-merely at its names, because apk spells a soname
-`so:libc.musl-x86_64.so.1=1.2.5-r23`. Where `apk add` would upgrade, replace or
-remove a package the base holds, such as a dependency the base's version cannot
-meet, the resolution fails with `AlpineError::Resolve`, naming the package, the
-change, and why: an increment installs over a base rather than changing part of
-one.
+A layer never changes a package in the base. The library uses the exact versions
+in the base, because a dependency can name one, such as
+`so:libc.musl-x86_64.so.1=1.2.5-r23`. If `apk add` would upgrade, replace or
+remove a package in the base, you get `AlpineError::Resolve`. It names the
+package, the change and the reason.
 
-A path the increment ships and a package of the base holds is settled as [Two
-packages, one path](#two-packages-one-path) describes, by what the base's
-database records of that package. Where the increment's package takes the path,
-its file shadows the base's, and the base's record in the upper gives the path
-up. Where the base's package keeps it, the merged view shows the base's file. Two
-packages that disagree fail the staging with `AlpineError::Collision`.
+An upper can have only one layer. If it already has an apk database,
+`stage_layer` refuses it with `AlpineError::Config`.
 
-A directory the base holds keeps the base's owner and mode, whichever package
-put it there and whatever the increment's package states, as `apk add` leaves a
-directory a root already holds.
+### Paths that are in both layers
 
-A file beneath `/etc` that no package of the base owns stays too, as `apk add`
-keeps a setting an administrator wrote. So does one a package of the base gives
-up to the increment's, where it has changed since that package laid it down. The
-increment's file goes beside it as `<path>.apk-new`, or is left out where the two
-hold the same, and the database records the package's. A symbolic link is settled
-the same way. Outside `/etc` the increment's file takes the place of either.
+If a new package has the same path as a package in the base, [the rules
+above](#two-packages-one-path) decide:
 
-A base can name other directories to protect, or exempt some, in the files
-`/etc/apk/protected_paths.d/*.list`. They are read as `apk add` reads them:
+- If the new package wins, its file hides the one in the base, and the base's
+  record loses the path.
+- If the base's package wins, you still see the base's file.
+- If neither can win, you get `AlpineError::Collision`.
 
-| A line | What it says |
+A directory that exists in the base keeps its owner and mode, whatever the new
+package says.
+
+If a directory in the base is a link, the new files go to where it points. The
+link itself stays. An example is `/var/run`, which points to `../run`. A base
+with a merged `/usr` keeps its `/lib` link for the same reason, and the database
+is written through it.
+
+### Configuration files under `/etc`
+
+As with `apk add`, a file under `/etc` in the base isn't replaced in these
+cases:
+
+- No package in the base owns it. For example, an administrator wrote it.
+- A package in the base owned it and the new package takes it over, but the file
+  has changed since it was installed.
+
+The new package's file is then written next to it as `<path>.apk-new`. If both
+have the same contents, it's left out. The database records the package's own
+version. Symbolic links work the same way. Outside `/etc`, the new file replaces
+the old one.
+
+A base can protect more directories, or fewer, with files in
+`/etc/apk/protected_paths.d/*.list`. Each line is one of these:
+
+| A line | What it means |
 | --- | --- |
-| `+srv/app`, or `srv/app` | What is beneath the directory is protected |
-| `@srv/app`, `!srv/app` | The same, to an install. `apk audit` tells the three apart |
-| `-etc/generated` | What is beneath the directory is not protected |
-| `# text`, or nothing | Nothing |
+| `+srv/app`, or `srv/app` | Everything under the directory is protected |
+| `@srv/app`, `!srv/app` | The same, for an install. Only `apk audit` treats the three differently |
+| `-etc/generated` | Nothing under the directory is protected |
+| `# text`, or an empty line | Nothing |
 
-A pattern names a directory from the root, with `*`, `?` and `[...]` each matching
-within one name. A pattern that matches a file says nothing of it. The rule for
-the directory nearest the file holds, and of several for one directory the last
-in its file does. A rule for `etc` alone leaves `etc/apk` and `etc/init.d`
-protected, which have built-in rules of their own. A file the increment itself
-ships there is for the next install.
+These rules apply:
 
-`apk` reads the files in the order the filesystem lists them, so its answer
-varies where two of them disagree about one directory. A layered build protects
-the directory there. It refuses a list it cannot read, and lists of more than
-64 KiB together.
-
-An increment staged over a base so comes to the files and the records `apk add`
-comes to in that root. An upper holds one increment: staging into one that holds
-an apk database already is refused with `AlpineError::Config`.
-
-Files land where the merged view puts them. Where the base links a directory
-elsewhere, as `/var/run` to `../run`, the increment's files land at the link's
-target. The link stays the base's. A merged-usr base keeps its `/lib` this way,
-and the database is written through it.
+- A pattern is a directory, starting from the root. `*`, `?` and `[...]` match
+  within one name. A pattern that matches a file has no effect on it.
+- If several rules match, the one for the closest directory counts. If one file
+  has several rules for the same directory, the last one counts.
+- `etc/apk` and `etc/init.d` have their own built-in rules, so a rule for `etc`
+  doesn't change them.
+- If two files disagree about a directory, a layered build protects it. With
+  `apk`, the answer depends on the order in which the filesystem lists the
+  files.
+- A list that comes with the new package only counts from the next install.
+- A list that can't be read is refused, and so are lists of more than 64 KiB in
+  total.
 
 ## Trust
 
-Authenticity comes from the archive's own signatures, not the transport, so
-packages are fetched over plain HTTP by default. Both archives this layer is
-written against serve it, and an `https://` mirror needs a transport of the
-caller's own supplied through `fetcher`. The signatures do not cover every
-substitution a plain-HTTP path allows. [What binds an index to its
-release](#what-binds-an-index-to-its-release) says which remain, and where an
-`https://` transport is the remedy.
+What protects you is the archive's signatures and not the connection. Packages
+are therefore downloaded over plain HTTP by default, which both Alpine and
+postmarketOS support. For an `https://` mirror, you need to supply your own
+client with `fetcher`. The signatures don't cover everything that somebody on
+the network could replace. [What binds an index to its
+release](#what-binds-an-index-to-its-release) lists what's left, and when you
+should use `https://`.
 
-The chain has three links, and it is worth stating plainly because two of them
-rest on SHA-1:
+There are three links in the chain, and two of them use SHA-1:
 
-1. The index is signed with RSA over **SHA-1** (`.SIGN.RSA.`), verified
-   against the repository's key set. Alpine's current keys are 4096-bit. The
-   older keys it still ships are 2048-bit, mips64's only key among them.
-2. The index's `C:` field identifies each package's control segment by **SHA-1**
-   of its compressed bytes.
-3. `.PKGINFO`'s `datahash` binds the file tree to that control segment by
-   **SHA-256**.
+1. The index has an RSA signature over **SHA-1** (`.SIGN.RSA.`), checked against
+   the repository's keys. Alpine's current keys have 4096 bits. The older ones
+   have 2048, and the only key for mips64 is one of those.
+2. For each package, the `C:` field in the index is the **SHA-1** of the
+   package's compressed control segment.
+3. In the control segment, `datahash` in `.PKGINFO` is the **SHA-256** of the
+   package's files.
 
-So the payload is bound by a strong digest and the two links above it are not.
-There is nothing stronger available in the published v2 format, and verifying
-less than `apk` does would be worse rather than safer, so the layer verifies
-exactly this and offers no knob: a knob would be a choice between verifying and
-not verifying. Forging a package against this chain requires a chosen-prefix
-SHA-1 collision whose second preimage is a well-formed gzip of a tar containing a
-`.PKGINFO` — expensive, but no longer theoretical. No Alpine release publishes
-its indexes in the apk v3 format, so this is the chain every release installs
-through.
+SHA-1 is weak today, but the format that Alpine publishes has nothing stronger.
+`apk` checks the same things. The library always checks all of it, and you can't
+turn any of it off. To fake a package, an attacker would need a chosen-prefix
+SHA-1 collision that is also a valid gzip of a tar with a `.PKGINFO`. That's
+expensive, but no longer only a theory. No Alpine release publishes its indexes
+in the newer apk v3 format, so this applies to every release.
 
 ### What binds a package to what was asked for
 
-A signature says that *some* package was signed. Without more, a mirror could
-answer a request for `musl-1.2.5-r23` with a validly signed `musl-1.2.5-r0`. So
-the layer recomputes the control identity over the bytes that arrived and
-compares it to the `C:` the verified index recorded. It compares as soon as the
-control segment has arrived, before anything in the package is parsed. The
-signature and control segments are inflated before it, within their bounds, only
-to find where each ends. The layer then compares the package's own `pkgname`,
-`pkgver` and `arch` to the plan, and the file tree to `.PKGINFO`'s `datahash`,
-before unpacking anything.
+A valid signature on a package isn't enough. A mirror could answer a request for
+`musl-1.2.5-r23` with the older `musl-1.2.5-r0`, which is also signed. So the
+library makes these checks before it unpacks anything:
 
-A package's *own* `.SIGN` member is read but not verified, and this is `apk`'s
-rule rather than a relaxation of it. The identity above already fixes exactly the
-bytes such a signature would cover, while the signature itself sits in the
-segment before them, which no digest in the format accounts for — so whoever
-served the file could replace it without anything downstream differing. It is
-also the only rule under which postmarketOS can be installed at all: its index is
-signed by `build.postmarketos.org`, the key `postmarketos-keys` ships as the
-trust anchor, while each of its packages is signed by whichever per-builder key
-made it. `apk` installs them from the index and refuses the same file offered as
-a bare `apk add ./file.apk`, where no index vouches for it.
+1. It computes the identity of the control segment, and compares it with `C:` in
+   the index. It does this before it reads anything else in the package. Before
+   that, it only decompresses the first two segments, within limits, to find
+   where they end.
+2. It compares the files with `datahash`.
+3. It compares the package's own `pkgname`, `pkgver` and `arch` with the plan.
+
+A package also has a signature of its own, `.SIGN`. The library reads it but
+doesn't check it, and `apk` doesn't either. The first check above already covers
+the same bytes. The signature itself isn't covered by any digest, so whoever
+serves the file could replace it without being noticed.
+
+This also makes postmarketOS possible. Its index is signed by
+`build.postmarketos.org`, which is the key in `postmarketos-keys`. Each package
+is signed by the key of the machine that built it. `apk` installs these packages
+from the index. It refuses the same file if you give it directly, with
+`apk add ./file.apk`, because then no index covers it.
 
 ### What binds an index to its release
 
-A signature names the key that made it, not the release it was made for. Alpine
-signs every release of an architecture with one key for years. On
-x86_64, one key signed v3.0 through v3.14, and another has signed every release
-since v3.15 and `edge`. So before an index is read, the layer holds it to the
-release it was fetched as, through the `DESCRIPTION` member its signature
-covers. Alpine's builders write `git describe` of the tree the index was built
-from there, such as `v3.23.8-18-g133b733e65d`:
+A signature shows which key was used, but not which release it was for. Alpine
+uses a key for years, for every release of an architecture. On x86_64, one key
+signed v3.0 to v3.14. Another has signed every release since v3.15, and `edge`.
 
-- An index fetched as `vX.Y` must describe a release of `X.Y`.
-- One fetched as `edge` must describe a snapshot, a pre-release, or the `.0`
-  of v3.24 or a later release. Point releases are tagged on their stable branch
-  alone, and v3.24 is the newest release this version of the library knows of.
-- One fetched as `latest-stable` must describe some release.
-- Any other release name is refused, since Alpine publishes under no other.
+The library therefore also checks the `DESCRIPTION` in the index, which the
+signature covers. Alpine writes the output of `git describe` there, such as
+`v3.23.8-18-g133b733e65d`:
 
-A mirror that answers `v3.23` with a genuine index of an older release, or of
-`edge`, fails with `AlpineError::Index`. The error names what the index describes
-itself as.
+- **`vX.Y`** must describe a release of `X.Y`.
+- **`edge`** must describe a snapshot, a pre-release, or the `.0` of v3.24 or
+  later. Later point releases are only tagged on their stable branch. v3.24 is
+  the newest release that this version of the library knows.
+- **`latest-stable`** must describe a stable release. Any one is accepted.
+- **Any other name** is refused, because Alpine doesn't publish one.
 
-The description cannot tell every substitution apart:
+If a mirror answers `v3.23` with a real index from an older release or from
+`edge`, you get `AlpineError::Index`. It shows how the index describes itself.
 
-- It names no component, so `community` served for `main` verifies. What it
-  offers is still exactly what that index names.
-- After a release, `edge` describes itself by the release's `.0` tag until the
-  development branch is next tagged, which can take months. The release's own
-  indexes describe themselves the same way until its first point release. A
-  release made after v3.24 cannot be known to this version of the library, so
-  the `.0` of every such release binds as `edge`, which widens this window to
-  each of them.
-- `latest-stable` binds to a stable release, not to which one.
-- postmarketOS describes an index by the time it was built, so nothing binds a
-  postmarketOS index to its release at all.
+The description can't catch everything:
 
-An `https://` transport to a trusted mirror, supplied through `fetcher`, keeps
-these substitutions off the path. For postmarketOS it is the only protection
-there is, and the recommended configuration.
+- It doesn't include the component. A mirror could serve `community` instead of
+  `main`. You still only get packages that the index really lists.
+- After a release, `edge` describes itself with the `.0` tag of that release,
+  until the next tag. This can take months. The release's own index has the same
+  description until its first point release. The two can be exchanged during
+  that time. The library doesn't know about releases after v3.24, so it also
+  accepts the `.0` of each later one as `edge`.
+- `latest-stable` can be any stable release.
+- postmarketOS describes its index only with the time it was built. Nothing
+  connects that index to its release.
 
-The rule binds the indexes a key of Alpine's verifies and no others. A
-repository of the caller's own writes whatever its signer chose there, and is
-not held to it.
+To prevent these, use an `https://` connection to a mirror you trust, with your
+own client in `fetcher`. For postmarketOS, nothing else protects you here, so
+it's the recommended way.
+
+This check is only for indexes that are signed with one of Alpine's keys, which
+the library knows by their names. In your own repository, the description can be
+anything.
 
 ### The keyring
 
-The bundled key set is the whole trust anchor for the repository it is attached
-to, and it differs from an OpenPGP keyring in a way worth knowing: an Alpine
-signing key is a bare RSA public key. It carries no expiry, no self-signature and
-no revocation, so none of the freshness and validity rules [the Debian
-layer](debian.md#trust) enforces on a certificate has an analogue here. What the
-set holds is what is trusted, and the only way to withdraw a key is to stop
-shipping it — which means a bundled set is refreshed by a release of this crate.
-A caller who needs a different answer sooner assembles a set with
+A repository trusts only the keys in its set. Alpine's keys are plain RSA public
+keys. Unlike the OpenPGP keys [on Debian](debian.md#trust), they have no expiry
+date and can't be revoked. The only way to stop trusting a key is to remove it
+from the set. For the keys that come with the library, that takes a new release
+of the library. If you can't wait for one, build your own set with
 [`KeySet::insert`].
 
-The bundle is partitioned by architecture, because Alpine is: `alpine-keys`
-installs three keys on x86_64, two entirely different ones on aarch64, two more
-on armv7, and so on. That is eighteen keys across ten architectures, and only two
-of them serve more than one: x86 and x86_64 share one, armhf and armv7 another.
-An x86_64 signature does not verify on an aarch64 root under `apk`, and it does
-not here. [`KeySet::alpine`] takes the architecture
-for that reason, and the bundle mirrors that package's own key tree rather than
-selecting from it.
+Alpine has separate keys for each architecture, and so does the library. The set
+has eighteen keys for ten architectures, and follows the `alpine-keys` package.
+For example, x86_64 has three keys, aarch64 has two others, and armv7 has two
+more. Only two keys are shared, one by x86 and x86_64, and one by armhf and
+armv7. As with `apk`, a signature with an x86_64 key isn't accepted for an
+aarch64 root. That's why [`KeySet::alpine`] takes the architecture.
 
 ### A private repository signs its index
 
-There is no equivalent of the Debian layer's `trust_unsigned`. apk has no
-unsigned mode in practice, so the layer offers none either.
+Your own repository needs a signed index. The Debian provisioner has
+`trust_unsigned` for a local repository, but there's nothing like it here,
+because `apk` doesn't normally work without signatures. An unsigned index is
+refused even if it comes from a `file://` path.
 
-The route for a caller with a repository of their own is the one `apk` itself
-takes: sign the index with their own key, as `abuild-sign` does, and pass that key
-through the repository's `keys`. Supplying a transport over `file://` is not on
-its own enough — an unsigned index fails verification wherever it comes from.
+Sign the index with a key of your own, as `abuild-sign` does, and add that key
+to the repository's `keys`:
 
 ```rust,no_run
 use ferroday_cage::provision::alpine::{Alpine, KeySet, Repository};
@@ -756,120 +778,121 @@ let _alpine = Alpine::builder("v3.23")
 # }
 ```
 
-The key's *name* matters as much as its bytes: a signature names its key by
-exactly the file name the repository publishes it under, so a set holding the
-right key under the wrong name verifies nothing.
+The name of the key matters too. The signature names its key by file name,
+exactly as the repository publishes it. With the right key under the wrong name,
+the check fails.
 
-[`KeySet::insert`] reads a key as `abuild-keygen` writes it: an RSA public key
-in a PEM `PUBLIC KEY` block. It refuses one whose modulus is narrower than 2048
-bits or wider than 8192, the bounds every RSA key the crate verifies with is
-held to.
+[`KeySet::insert`] reads keys in the format of `abuild-keygen`, which is an RSA
+public key in a PEM `PUBLIC KEY` block. The key must have between 2048 and 8192
+bits, like every RSA key that the library uses.
 
 ### No freshness policy
 
-There is no equivalent of `allow_stale_release` either, because there is nothing
-to be stale against. The apk index carries no validity window and no date — its
-`DESCRIPTION` member is a build string, not a signed expiry — so a freshness rule
-would be this layer's fiction rather than the archive's policy. The release
-binding refuses another release's index, not an older index of the same one: a
-mirror can still serve a superseded `v3.23` index, and the packages it names. An
-`https://` transport to a trusted mirror closes that too. Nor does a cache record
-the newest index a mirror served, as the Debian layer's records the newest
-release: an index states no date to order two by.
+The library can't tell you if an index is out of date. An apk index has no date
+and no expiry, so there's nothing to check, and nothing like Debian's
+`allow_stale_release`. A mirror can serve an old index of the right release,
+with the packages it lists. An `https://` connection to a mirror you trust
+prevents this too. The cache can't help either. The Debian provisioner records
+the newest release that it has seen, but without a date, you can't tell which of
+two indexes is newer.
 
-The same reasoning is why **the index is never cached**. A cache would need a
-staleness rule the format does not express. `cache_dir` holds packages, which are
-identified by digests the index states, and indexes are re-fetched.
+For the same reason, **indexes are never cached**. They're downloaded every
+time. `cache_dir` only has packages, which the index identifies by their
+digests.
 
 ## Ownership
 
-The [identity map](identity-maps.md) decides the ownership the finished root
-filesystem carries, and the right map follows from what the root is for.
+The [identity map](identity-maps.md) decides who owns the files in the finished
+root. Choose it by what you want to do with the root.
 
-The default single-identity map maps the calling user to root and nothing else,
-so every entry of the finished root is owned by root. The installed database
-records root for each one, so it describes the tree. Most of Alpine is
-root-owned throughout, and every entry of an `alpine-base` closure is. Two
-things are flattened. `alpine-baselayout`'s install script gives `/etc/shadow`
-to the `shadow` group, which fails here exactly as it fails under `apk` in the
-same situation. Alpine's scripts tolerate it.
+### The default map
 
-The other is a package's own entries that name another owner. The commonest are
-service helpers such as `dbus-daemon-launch-helper`, which is `root:messagebus`
-and setuid. Under this map it lands as `root:root`, so the bus cannot run it.
-That is right for a build or run environment consumed back inside
-single-identity sandboxes, which cannot observe the difference.
+By default, you are root in the root filesystem and there are no other users, so
+everything belongs to root. The database records this, so it matches the files.
+In most Alpine packages, root owns everything anyway, including all of
+`alpine-base`. There are two differences:
 
-A root that is itself the product wants real ownership, and `identity_map`
-selects it. Under `IdentityMap::Subordinate` the system ids genuinely exist, and
-the scripts' `chown` calls succeed. Each entry a package names another owner for
-is given that owner as `apk` gives it, between the package's `.pre-install` and
-`.post-install`:
+- The install script of `alpine-baselayout` tries to give `/etc/shadow` to the
+  `shadow` group. This fails, as it would with `apk` in the same situation, and
+  the script continues.
+- Some packages have files with another owner. One example is
+  `dbus-daemon-launch-helper`, which is setuid and belongs to `root:messagebus`.
+  Here it belongs to `root:root`, so the bus can't run it.
 
-- **By name first.** The archive records an owner's user and group names
-  beside their ids. Each name is looked up in the root's own `/etc/passwd` and
-  `/etc/group`, as the package's `.pre-install` left them.
-- **By id otherwise.** A name the root has no account for falls back to the id
-  the archive records.
-- **Only the entry the package laid down.** An entry a pre-configure overlay or
-  an earlier script has replaced keeps the owner the replacement has.
-- **Once for a directory several packages ship.** The package whose statement of
-  it holds, as [Two packages, one path](#two-packages-one-path) says, gives it
-  its owner.
+If you only use the root in sandboxes with the same map, this is fine, because
+they can't see the difference.
 
-The extraction runs as the calling user, so a child entered into the root's map
-gives each entry its owner, and puts back the setuid and setgid bits the change
-of owner clears. The installed database records the ids given. An id the map
-does not hold fails the bootstrap with `AlpineError::Ownership`, rather than
-leaving the entry owned by root.
+### Real ownership
 
-An extract-only root runs no `.pre-install`, so there are no accounts to name an
-owner by. Its entries are owned by root under either map.
+If the root is your final product, such as an image, you want the real owners.
+Use `identity_map(IdentityMap::Subordinate)`. The system users then exist, and
+`chown` works in the scripts. The library also sets the owner of each file that
+a package gives to somebody else. It does this between the package's
+`.pre-install` and `.post-install` scripts, as `apk` does:
 
-A site-specific delegate establishes the map where one is supplied through
-`id_mapper`, as [Identity maps](identity-maps.md) describes for a sandbox.
-Because the ownership is real, it reaches the host, and
-[`provision::remove`](provisioning.md#removing-a-rootfs) deletes such a tree
-through the map.
+- **By name first.** The package has the owner's names as well as the ids. The
+  library looks up the names in the root's own `/etc/passwd` and `/etc/group`,
+  which `.pre-install` can change.
+- **By id otherwise.** If the root has no such name, it uses the id in the
+  package.
+- **Only for files from the package.** If a pre-configure overlay or an earlier
+  script has replaced a file, the replacement keeps its owner.
+- **Once for a shared directory.** If several packages have the directory, [the
+  package that decides](#two-packages-one-path) sets its owner.
+
+A change of owner clears the setuid and setgid bits, and the library puts them
+back. The database records the ids that were used. If an id isn't in the map,
+the bootstrap fails with `AlpineError::Ownership`. It doesn't leave the file to
+root.
+
+An extract-only root doesn't run `.pre-install`, so it has no accounts to look
+up. Its files belong to root with either map.
+
+If your site has its own tool for identity maps, set it with `id_mapper`, as
+[Identity maps](identity-maps.md) describes for a sandbox. The files of such a
+root have different owners on the host too, so an ordinary `rm` can't delete
+them. Use [`provision::remove`](provisioning.md#removing-a-rootfs). If you set
+an `id_mapper`, use `provision::Remove` with the same one.
 
 ## Extract-only and foreign architectures
 
-The bootstrap targets the host architecture by default; `architecture` selects
-another. A full bootstrap runs that architecture's install scripts and so needs a
-registered `qemu-user` binfmt handler (see [Host
-requirements](host-requirements.md)), which the bootstrap checks for before
-downloading anything.
+By default, you get a root for the host's own architecture, or for the one in
+your plan or pin. Set another one with `architecture`. A full bootstrap runs
+that architecture's scripts, so the host needs a `qemu-user` handler in binfmt.
+The library checks for it before it downloads anything. See [Host
+requirements](host-requirements.md).
 
-Where the foreign binaries cannot run, `extract_only` lays the files down and
-**still registers them**. That is a real difference from the Debian layer, where
-an extract-only root's `dpkg` database is empty and records none of its files:
-an apk installed record is a file format rather than a program's output, so
-writing it needs nothing executed. An extract-only Alpine root for a foreign architecture therefore knows
-exactly what it holds, and an `apk` running there later reads it back.
+If the host can't run those programs, use `extract_only`. It unpacks the files
+without running any scripts, and **still records them in the database**. The
+library can write apk's database itself. On Debian, only `dpkg` can do that, so
+an extract-only root has an empty one. If you later run `apk` in an extract-only
+Alpine root, it knows exactly what's installed.
 
 ## Where the two layers differ
 
-Everything in this table is a difference the archives make, not a gap:
+Most of these differences come from the archives themselves:
 
 | | Debian | Alpine |
 | --- | --- | --- |
-| Base set | A priority band, seeded by `base_priority` | None: apk records no priority. The set is exactly `include` closed over its dependencies |
-| Signed thing | `InRelease`, which carries the indexes' digests | The index itself; there is nothing above it |
-| Digest chain | SHA-256, SHA-512 or both, as the archive records | SHA-1 to the control segment, SHA-256 to the file tree |
-| Trust anchor | An OpenPGP keyring, with expiry and revocation | A set of bare RSA keys, with neither, partitioned by architecture |
-| Release binding | `Suite` or `Codename` in the signed release | The signed `DESCRIPTION` of an index Alpine signed, and nothing for postmarketOS |
-| Unsigned mode | `trust_unsigned`, for a local pool | None; a private repository signs its index |
-| Freshness | `Valid-Until`, and `allow_stale_release` to relax it | None; the format expresses no validity window |
-| Package identity | A digest of the whole file, from the index | A SHA-1 of the control segment, plus `datahash` over the tree |
-| Extract-only | Files and an empty database | Files *and* the installed database |
-| Configuration | `dpkg` runs in a sandbox | Each package's install scripts run in a sandbox, in the order `apk` installs the packages in |
+| Base system | The packages with a certain priority, set by `base_priority` | None, because apk has no priorities. You get exactly `include` and its dependencies |
+| What is signed | `InRelease`, which has the digests of the indexes | The index itself |
+| Digests | SHA-256, SHA-512 or both, as the archive has them | SHA-1 for the control segment, SHA-256 for the files |
+| Trusted keys | An OpenPGP keyring, with expiry and revocation | Plain RSA keys without either, separate for each architecture |
+| Which release it is | `Suite` or `Codename` in the signed release | The signed `DESCRIPTION` in an index from Alpine, and nothing for postmarketOS |
+| Unsigned repositories | `trust_unsigned`, for a local pool | Not possible. A private repository signs its index |
+| Out-of-date indexes | `Valid-Until`, and `allow_stale_release` to ignore it | No check, because the format has no dates |
+| Package identity | A digest of the whole file, from the index | A SHA-1 of the control segment, and `datahash` for the files |
+| Extract-only | The files and an empty database | The files and a complete database |
+| Layers | Can upgrade a package of the base | Never change a package of the base |
+| A deleted package version | `snapshot_fallback` can still find it | Nothing like it |
+| Configuration | `dpkg` runs in a sandbox | Each package's scripts run in a sandbox, in the order that `apk` uses |
 
 ## The command line
 
-`fcage --provision-alpine RELEASE` bootstraps the `--rootfs` directory before
-launching. Given without a command, it provisions and exits; the
-already-provisioned case is fast, so the flag can stay in an invocation
-permanently.
+`fcage --provision-alpine RELEASE` creates the root in the `--rootfs` directory
+before it starts the command. Without a command, it creates the root and exits.
+If the root already exists, this step is fast, so you can leave the flag in your
+command line.
 
 ```console
 $ fcage --rootfs ./alpine --provision-alpine v3.23 \
@@ -877,23 +900,32 @@ $ fcage --rootfs ./alpine --provision-alpine v3.23 \
 $ fcage --rootfs ./alpine /usr/bin/cc --version
 ```
 
-The `--alpine-arch`, `--alpine-mirror`, `--alpine-mirror-fallback`,
-`--alpine-components`, `--alpine-include`, `--alpine-exclude`,
-`--alpine-plan`, `--alpine-pin`, `--alpine-extract-only`, `--alpine-cache`,
-`--alpine-keys`, `--alpine-pre-configure-overlay`, `--alpine-identity-map`,
-`--alpine-source-date-epoch` and `--alpine-repository` options map onto the
-builder. `--alpine-include`, `--alpine-exclude` and `--alpine-components` take
-comma-separated lists and may be repeated. `--alpine-plan FILE` installs
-exactly what the plan document `FILE` names, as [`plan`] does, and
-`--alpine-pin FILE` holds a resolution to the versions `FILE` records, as
-[`pin`] does. `--alpine-plan` is refused beside `--alpine-include`,
-`--alpine-exclude`, or `--alpine-pin`, which shape the resolution a plan
-replaces.
+These flags set the builder's options:
 
-`--alpine-keys` takes `alpine`, `postmarketos`, or a directory read the way
-`apk` reads `/etc/apk/keys`: every file in it is a PEM public key held under its
-own file name. A repository added with `--alpine-repository` must name its keys
-the same way, and naming no components selects the shallower layout:
+- `--alpine-arch`
+- `--alpine-mirror` and `--alpine-mirror-fallback`
+- `--alpine-components`, `--alpine-include` and `--alpine-exclude`, which take
+  lists separated by commas. You can also repeat them.
+- `--alpine-plan FILE`, which installs exactly what the plan document lists,
+  like [`plan`]
+- `--alpine-pin FILE`, which keeps the packages in the document at their
+  versions, like [`pin`]
+- `--alpine-extract-only`
+- `--alpine-cache`
+- `--alpine-keys`
+- `--alpine-pre-configure-overlay`
+- `--alpine-identity-map`
+- `--alpine-source-date-epoch`
+- `--alpine-repository`
+
+You can't use `--alpine-plan` together with `--alpine-include`,
+`--alpine-exclude` or `--alpine-pin`. Those choose packages, and a plan has
+already done that.
+
+`--alpine-keys` takes `alpine`, `postmarketos` or a directory. The directory
+works like `/etc/apk/keys`: every file in it is a PEM public key, and its file
+name is the key's name. For an `--alpine-repository`, you must give the keys in
+the same way. If you leave out its components, you get the layout without them:
 
 ```console
 $ fcage --rootfs ./pmos --provision-alpine v3.24 \
