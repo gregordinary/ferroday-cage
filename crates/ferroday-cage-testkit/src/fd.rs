@@ -53,6 +53,33 @@ pub fn failed_by(fd: impl AsFd, deadline: Instant) -> bool {
     polled_by(fd.as_fd(), PollFlags::empty(), deadline).contains(PollFlags::ERR)
 }
 
+/// Waits until `fd` can be written, and reports whether it became so before
+/// `deadline`.
+///
+/// A socket whose connect was started without waiting can be written once the
+/// connection is there, which over the loopback can trail the peer's own view
+/// of it. One whose connect failed reports itself writable too.
+///
+/// # Panics
+///
+/// As [`readable_by`].
+pub fn writable_by(fd: impl AsFd, deadline: Instant) -> bool {
+    polled_by(fd.as_fd(), PollFlags::OUT, deadline).contains(PollFlags::OUT)
+}
+
+/// Waits until the peer of the socket `fd` has finished sending, and reports
+/// whether that happened before `deadline`.
+///
+/// What the peer sent arrives ahead of its end of stream, so all of it is there
+/// to read once this returns `true`.
+///
+/// # Panics
+///
+/// As [`readable_by`].
+pub fn finished_by(fd: impl AsFd, deadline: Instant) -> bool {
+    polled_by(fd.as_fd(), PollFlags::RDHUP, deadline).contains(PollFlags::RDHUP)
+}
+
 /// What `poll` reports of `fd` for `events`, or nothing where `deadline`
 /// passes first. An interrupted wait is resumed with what remains of the
 /// deadline.
@@ -154,5 +181,25 @@ mod tests {
         drop(far);
         let later = Instant::now() + Duration::from_secs(10);
         assert!(failed_by(&near, later), "the peer reset it");
+    }
+
+    #[test]
+    fn a_peer_has_finished_once_its_end_of_stream_is_there() {
+        use std::io::Write as _;
+        use std::net::{Ipv4Addr, Shutdown, TcpListener, TcpStream};
+
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("a listener binds");
+        let near = TcpStream::connect(listener.local_addr().expect("an address"))
+            .expect("the connection opens");
+        let (mut far, _) = listener.accept().expect("the connection arrives");
+        let later = Instant::now() + Duration::from_secs(10);
+        assert!(writable_by(&near, later), "the connection is there");
+        far.write_all(b"bytes").expect("the peer sends");
+        assert!(readable_by(&near, later), "the bytes arrive");
+        let soon = Instant::now() + Duration::from_millis(50);
+        assert!(!finished_by(&near, soon), "bytes are no end of stream");
+        far.shutdown(Shutdown::Write).expect("the peer finishes");
+        let later = Instant::now() + Duration::from_secs(10);
+        assert!(finished_by(&near, later), "the peer finished");
     }
 }

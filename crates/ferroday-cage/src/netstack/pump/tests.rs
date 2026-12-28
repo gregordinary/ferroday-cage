@@ -288,6 +288,29 @@ fn assert_arrived(host: impl std::os::fd::AsFd) {
     );
 }
 
+/// Holds that the host connect of `flow` concludes, which the loopback can
+/// bring about after the call that started it, and has the flow told, as poll
+/// would report it.
+fn assert_connected(flow: &mut TcpFlow) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    let host = flow.host().expect("the flow holds its host socket");
+    assert!(
+        ferroday_cage_testkit::fd::writable_by(host, deadline),
+        "the host connect never concluded"
+    );
+    flow.events = PollFlags::OUT;
+}
+
+/// Waits until `count` connections wait at `address` to be accepted, since a
+/// connect over the loopback can return ahead of that.
+fn assert_waiting(address: StdSocketAddr, count: usize) {
+    ferroday_cage_testkit::wait::until(
+        Duration::from_secs(5),
+        "the connections never reached the listener",
+        || ferroday_cage_testkit::net::waiting_connections(address) == count,
+    );
+}
+
 /// Has the host refuse the next datagram `host` sends `peer`, sends one, and
 /// waits until the refusal has reached `host`.
 ///

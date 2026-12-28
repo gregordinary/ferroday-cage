@@ -312,6 +312,11 @@ fn a_server_that_speaks_first_is_heard_while_the_flow_is_held() {
     held.peer
         .write_all(b"220 ready\r\n")
         .expect("the host side speaks");
+    assert_arrived(
+        engine.flows[0]
+            .host()
+            .expect("the flow holds its host socket"),
+    );
     engine.flows[0].events = PollFlags::IN;
     engine.service();
     let sent = held.guest_receives(&mut engine, &guest);

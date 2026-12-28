@@ -49,29 +49,13 @@ fn published_connections_have_a_budget_of_their_own() {
     }
 
     // One more published connection is accepted and reset at once.
-    let mut late = std::net::TcpStream::connect(address).expect("the listener accepts");
-    late.set_read_timeout(Some(Duration::from_secs(5)))
-        .expect("the timeout is settable");
+    let late = std::net::TcpStream::connect(address).expect("the listener accepts");
+    assert_waiting(address, 1);
+    engine.accept(0);
+    // An end of stream alone is no failure of the connection.
     let deadline = std::time::Instant::now() + Duration::from_secs(5);
-    let mut ending = None;
-    while ending.is_none()
-        && engine.flows.len() == tcp::MAX_PUBLISHED_FLOWS
-        && std::time::Instant::now() < deadline
-    {
-        engine.accept(0);
-        let mut byte = [0u8; 1];
-        use std::io::Read as _;
-        match late.read(&mut byte) {
-            Ok(0) => ending = Some("an end of stream"),
-            Err(error) if error.kind() == std::io::ErrorKind::ConnectionReset => {
-                ending = Some("a reset");
-            }
-            _ => {}
-        }
-    }
-    assert_eq!(
-        ending,
-        Some("a reset"),
+    assert!(
+        ferroday_cage_testkit::fd::failed_by(&late, deadline),
         "a published connection past the budget was not refused with a reset",
     );
     assert_eq!(
@@ -253,6 +237,8 @@ fn a_published_connection_runs_from_the_gateway_to_the_guest_port_in_its_family(
     let mut engine = engine(tap, plan, vec![v4, v6]);
     let _peers = [v4_at, v4_at, v6_at]
         .map(|at| std::net::TcpStream::connect(at).expect("the listener takes the connection"));
+    assert_waiting(v4_at, 2);
+    assert_waiting(v6_at, 1);
 
     engine.accept(0);
     engine.accept(1);

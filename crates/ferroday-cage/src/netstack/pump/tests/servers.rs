@@ -46,7 +46,7 @@ fn connects_and_sends(
         );
     }
     let flow = engine.flows.last_mut().expect("the attempt opened a flow");
-    flow.events = PollFlags::OUT;
+    assert_connected(flow);
     engine.service();
 }
 
