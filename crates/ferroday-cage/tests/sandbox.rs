@@ -954,6 +954,28 @@ fn a_hide_by_pattern_passes_over_a_link_that_leads_back_to_itself() {
 }
 
 #[test]
+fn a_hide_of_a_path_past_a_file_hides_nothing() {
+    let Some(rootfs) = common::fixture_rootfs() else {
+        return;
+    };
+    let tree = common::scratch_dir("hide-past-a-file");
+    std::fs::write(tree.join("file"), "kept").unwrap();
+    let output = Cage::builder()
+        .rootfs(rootfs)
+        .bind_ro(&tree, "/w")
+        .hide("/w/file/x")
+        .hide("/etc/passwd/x/y")
+        .hide_matching("/w/file/x", ["*"])
+        .command("/bin/sh")
+        .args(["-c", "cat /w/file"])
+        .build()
+        .expect("a valid sandbox configuration")
+        .output()
+        .expect("the sandbox launches");
+    assert_eq!(output.stdout, b"kept", "{output:?}");
+}
+
+#[test]
 fn a_target_a_link_leads_into_a_procfs_fails_the_launch() {
     // A procfs's `self` leads the sandbox's init, which lays the mounts out,
     // to its own entry, and the command to another. A link the build reads is

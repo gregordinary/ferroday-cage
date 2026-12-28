@@ -227,6 +227,9 @@ consumer upgrading can skip it.
 - A further command whose setup fails while something in its sandbox holds the
   launch open past its ten seconds is reported by the step that failed and its
   error. It was reported as `ETIMEDOUT` at `SetupStep::JoinSandbox`.
+- `CageBuilder::hide` of a path that goes on past a file, such as
+  `/etc/hostname/x`, hides nothing, as one of a path with nothing at it does. The
+  launch failed at `SetupStep::OpenMountTarget` with `ENOTDIR`.
 
 ### Internal
 

@@ -628,8 +628,11 @@ fn perform(
         MountAction::Hide { required, .. } => {
             let target = match reach(OFlags::PATH) {
                 Ok(target) => target,
-                // Nothing at the path hides nothing.
-                Err(Errno::NOENT) if !required => return Ok((Place::Nowhere, None)),
+                // Nothing at the path hides nothing, whether a name on it is
+                // missing or one above its end is a file.
+                Err(Errno::NOENT | Errno::NOTDIR) if !required => {
+                    return Ok((Place::Nowhere, None));
+                }
                 Err(errno) => return Err((SetupStep::OpenMountTarget, errno)),
             };
             let mount = hide(root, target.fd.as_fd(), setattr)?;

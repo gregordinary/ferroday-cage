@@ -313,7 +313,7 @@ impl Symlink {
 /// from the start. Reads find nothing there, and a write fails with `EROFS`
 /// wherever the file's permissions, `0644` to the sandbox's root, admit one.
 ///
-/// A path with nothing at it hides
+/// A path with nothing at it, one that goes on past a file among them, hides
 /// nothing and is not an error, so one list of paths serves hosts that hold
 /// different subsets of them. A mount declared after it, beneath that path,
 /// lands where it would with no hide: in the root, where a file target the
