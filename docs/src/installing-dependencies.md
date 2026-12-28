@@ -304,7 +304,7 @@ M "package.json" content
 ```
 
 `--only` applies the paths it names and leaves every other one in the upper. An
-apply [protects](provisioning.md#applying-a-change-set) `.git` and other paths a
+apply [protects](provisioning.md#protected-paths) `.git` and other paths a
 tool acts on unasked, and cannot know that a `Makefile` is one the user runs. So
 name the outputs rather than rely on what an apply refuses.
 

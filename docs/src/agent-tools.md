@@ -301,7 +301,7 @@ agent-tools --worktree ~/project --overlay ~/.cache/agent/1 -- make fmt
 agent-tools --worktree ~/project --overlay ~/.cache/agent/1 --apply --skip .envrc
 ```
 
-An apply protects the library's [default paths](provisioning.md#applying-a-change-set),
+An apply protects the library's [default paths](provisioning.md#protected-paths),
 and the held paths git obeys as well. A directory the command composed into a
 repository, under any name, is refused with them. It refuses a path the tree
 changed after the first command's overlay was made, and a symbolic link the
