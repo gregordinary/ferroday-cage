@@ -963,7 +963,7 @@ rendered as text.
     /// [`cgroup_parent`](crate::CageBuilder::cgroup_parent) gives it one.
     PauseWithoutCgroup,
     /// The names a [`HideMatching`](crate::HideMatching) gives are none, or hold
-    /// one that is no pattern of an entry's name.
+    /// one that is no pattern of an entry's name or that can be read two ways.
     #[non_exhaustive]
     HideMatchingInvalid {
         /// The directory inside the sandbox it hides entries beneath.

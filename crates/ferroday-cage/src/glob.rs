@@ -6,7 +6,9 @@
 /// `fnmatch(3)` in the C locale: `*` is any run of bytes, none and a leading dot
 /// included, `?` any one byte, `[...]` a set, a class such as `[:digit:]` among
 /// its members, and a `\` outside one takes the next byte as itself. A `[` whose
-/// set is never closed is the literal it looks like.
+/// set is never closed is the literal it looks like. A `\` in a set is a member
+/// of it like any other, as apk has it; see
+/// [`has_backslash_in_a_set`](Self::has_backslash_in_a_set).
 ///
 /// Matching costs at most the product of the pattern's and the name's lengths,
 /// whatever the pattern: only the last `*` is ever widened.
@@ -34,6 +36,17 @@ impl<'a> NamePattern<'a> {
             rest = after;
         }
         (NamePattern { elements }, None)
+    }
+
+    /// Whether a set of the pattern holds a `\`, which `fnmatch(3)` is not of one
+    /// mind on: glibc's takes the byte after it as itself, so `[\-_]` holds a `-`,
+    /// and apk's takes it as a member, so the same set is the range from `\` to `_`.
+    ///
+    /// For a caller whose pattern's writer may have meant either.
+    pub(crate) fn has_backslash_in_a_set(&self) -> bool {
+        self.elements
+            .iter()
+            .any(|element| matches!(element, Element::Set(set) if set.members.contains(&b'\\')))
     }
 
     /// Whether `name`, one path component, matches the whole pattern.

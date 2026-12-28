@@ -1576,6 +1576,11 @@ fn a_pattern_that_names_no_entry_is_refused() {
         (&["config/.env"], "\"config/.env\" is no pattern"),
         (&[".."], "\"..\" is no pattern"),
         (&["a\0"], "\"a\\0\" is no pattern"),
+        (
+            &[".env", r"*[\-_]key"],
+            r#""*[\\-_]key" holds a \ inside [...]"#,
+        ),
+        (&[r"[!a\]]"], "read differently"),
     ] {
         let err = refused(builder().hide_matching("/work", names.iter().copied()));
         assert!(
@@ -1583,6 +1588,12 @@ fn a_pattern_that_names_no_entry_is_refused() {
             "{err:?}"
         );
         assert!(err.to_string().contains(says), "{err}");
+    }
+    // One outside a set, or in what a missing bracket leaves no set, is read one
+    // way.
+    for name in [r"\*key", r"key\[", r"[key\-", "*[_-]key"] {
+        let built = builder().hide_matching("/work", [name]).build();
+        assert!(built.is_ok(), "{name}: {built:?}");
     }
 }
 

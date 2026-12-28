@@ -408,11 +408,14 @@ impl Hide {
 ///
 /// A pattern is matched against a whole name, one byte at a time, as `fnmatch(3)`
 /// does in the C locale: `*` is any run of bytes, `?` any one, `[a-z]` a set, and
-/// a `\` takes the next byte as itself. A `*` takes a leading dot. Case counts. A
-/// pattern that is empty, that holds a `/`, or that is `.` or `..` names no
+/// a `\` takes the next byte as itself. A `*` takes a leading dot. Case counts.
+///
+/// A pattern that is empty, that holds a `/`, or that is `.` or `..` names no
 /// entry, and is refused with
 /// [`ConfigError::HideMatchingInvalid`](crate::ConfigError::HideMatchingInvalid),
-/// as an empty list of them is.
+/// as an empty list of them is. So is one with a `\` inside a set, which one
+/// `fnmatch` reads as a member and another as a quote. A set needs none: a `]` is
+/// a member of it where it comes first, and a `-` where it comes first or last.
 ///
 /// # What the build cannot read
 ///

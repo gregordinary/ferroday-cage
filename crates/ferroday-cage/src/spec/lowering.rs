@@ -634,6 +634,20 @@ impl Lowering {
                  matched at any depth"
             )));
         }
+        // Read one way, a set with a `\` in it leaves in view what it hides read
+        // the other, and nothing would say so.
+        let unclear = |name: &&String| {
+            NamePattern::first(name.as_bytes())
+                .0
+                .has_backslash_in_a_set()
+        };
+        if let Some(name) = matching.names.iter().find(unclear) {
+            return Err(refused(format!(
+                "{name:?} holds a \\ inside [...], which implementations of fnmatch(3) read \
+                 differently: a ] is a member where it comes first in the set, and a - where it \
+                 comes first or last"
+            )));
+        }
         self.matching.push(Matching {
             before: self.ops.len(),
             directory,
