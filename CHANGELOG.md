@@ -233,6 +233,9 @@ consumer upgrading can skip it.
 - A flag that names another root than the host's, `--rootfs`, `--empty-rootfs` or
   `--overlay-lower`, takes a profile's `reveal` with the host's root it replaces.
   The launch was refused, since only the host's own root has anything to reveal.
+- `fcage --events` says once on standard error that it cannot write the stream, on a
+  full disk for one, and the run goes on. The events were lost in silence, so a
+  stream cut short read like a run that was.
 
 ### Internal
 

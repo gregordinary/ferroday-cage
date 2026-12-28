@@ -20,9 +20,10 @@
 //!   ([`report`]). A failure still exits 125 and a usage error 2; only the
 //!   words are lost.
 //!
-//! Any other failure to write a diagnostic is dropped. There is nowhere left to
-//! report it, and the exit code carries the outcome whatever became of the
-//! words.
+//! Any other failure to write a diagnostic to standard error is dropped. There
+//! is nowhere left to report it, and the exit code carries the outcome whatever
+//! became of the words. One to write the event stream, below, is said on
+//! standard error.
 //!
 //! # Reports from a thread that carries data
 //!
@@ -44,7 +45,10 @@
 //! [`Event`], whatever the run's sink: [`say_event`] and [`report_event`] write
 //! it to the stream where the run has one, and its line on standard error where
 //! it does not, and [`say`] and [`report`] say a line as a `warning`. The
-//! stream's reader going away is the same outcome as standard error's.
+//! stream's reader going away is the same outcome as standard error's. Any other
+//! failure to write it, a full disk for one, is said once on standard error,
+//! since a stream that ends early would otherwise read as a run that did. The
+//! run goes on, and its exit code is its own.
 
 use std::fmt;
 use std::fs::File;
@@ -156,6 +160,9 @@ impl serde::Serialize for KindFirst<'_> {
 pub struct EventStream {
     /// Where the lines go.
     out: Mutex<Box<dyn Write + Send>>,
+    /// Whether an event has been lost to a failure other than a reader gone,
+    /// which is said the first time.
+    lost: AtomicBool,
 }
 
 impl EventStream {
@@ -163,12 +170,13 @@ impl EventStream {
     pub fn new(out: impl Write + Send + 'static) -> EventStream {
         EventStream {
             out: Mutex::new(Box::new(out)),
+            lost: AtomicBool::new(false),
         }
     }
 
     /// Writes `event` as one line, answering [`ReaderGone`] where the stream's
-    /// reader has gone and dropping any other failure, as a line on standard
-    /// error does.
+    /// reader has gone. The first of any other failures is said on standard
+    /// error.
     pub fn write(&self, event: &Event) -> Result<(), ReaderGone> {
         self.write_line(&event.line())
     }
@@ -176,10 +184,32 @@ impl EventStream {
     /// Writes `line`, an event's JSON and its newline, as [`write`](Self::write)
     /// writes an event.
     fn write_line(&self, line: &[u8]) -> Result<(), ReaderGone> {
-        // A writer that panicked left at most a line unfinished, and a reader
-        // skips a line it cannot read as it skips one it does not know.
-        let mut out = self.out.lock().unwrap_or_else(PoisonError::into_inner);
-        gone_or_dropped(out.write_all(line).and_then(|()| out.flush()))
+        self.write_line_or_say(line, &mut io::stderr())
+    }
+
+    /// [`write_line`](Self::write_line), with what it has to say of a failure
+    /// going to `said`.
+    fn write_line_or_say(&self, line: &[u8], said: &mut dyn Write) -> Result<(), ReaderGone> {
+        let written = {
+            // A writer that panicked left at most a line unfinished, and a
+            // reader skips a line it cannot read as it skips one it does not
+            // know.
+            let mut out = self.out.lock().unwrap_or_else(PoisonError::into_inner);
+            out.write_all(line).and_then(|()| out.flush())
+        };
+        if let Err(error) = &written
+            && error.kind() != io::ErrorKind::BrokenPipe
+            && !self.lost.swap(true, Ordering::Relaxed)
+        {
+            let line = format!(
+                "fcage: cannot write the event stream, which is missing events from here on: {}",
+                ErrorChain::new(error)
+            );
+            // The event stream is where a reader of the run is, so a reader
+            // gone from standard error is not one that ends the run.
+            let _ = say_to(said, &Line::of(&line));
+        }
+        gone_or_dropped(written)
     }
 }
 
@@ -705,6 +735,33 @@ pub(crate) mod tests {
                 "count": 2,
                 "text": "fcage: dropped 2 reports while the event stream was not taking them",
             })
+        );
+    }
+
+    #[test]
+    fn an_event_stream_that_cannot_be_written_is_said_once() {
+        /// A writer with no room left.
+        struct Full;
+
+        impl Write for Full {
+            fn write(&mut self, _: &[u8]) -> io::Result<usize> {
+                Err(io::ErrorKind::StorageFull.into())
+            }
+
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+
+        let stream = EventStream::new(Full);
+        let mut said = Vec::new();
+        for _ in 0..3 {
+            assert_eq!(stream.write_line_or_say(b"{}\n", &mut said), Ok(()));
+        }
+        assert_eq!(
+            String::from_utf8_lossy(&said),
+            "fcage: cannot write the event stream, which is missing events from here on: \
+             no storage space\n"
         );
     }
 

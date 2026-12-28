@@ -29,8 +29,12 @@ fcage --events /dev/fd/3 --rootfs ./root -- make test 3>events.jsonl
 exist. To use a pipe that your program reads, pass it as `/dev/fd/N`. `fcage`
 doesn't wait for a reader, so opening a pipe that nobody has open for reading
 fails with `ENXIO`. A socket fails in the same way, because it can't be opened
-by name. If `fcage` can't open the stream, it says so on standard error and
-exits with 125.
+by name.
+
+If `fcage` can't open the stream, it exits with 125 and says so on standard
+error. If it can't write to the stream later, for example because the disk is
+full, it says so once on standard error. The run continues, and its exit status
+doesn't change.
 
 These rules apply to every stream, from a launch, a session's server or
 `fcage --exec`:

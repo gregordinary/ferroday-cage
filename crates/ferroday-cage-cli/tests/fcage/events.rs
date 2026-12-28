@@ -399,6 +399,26 @@ fn a_stream_that_cannot_be_opened_is_said_on_standard_error() {
 }
 
 #[test]
+fn an_event_stream_with_no_room_is_said_on_standard_error() {
+    let Some(rootfs) = common::fixture_rootfs() else {
+        return;
+    };
+    let rootfs = rootfs.to_str().expect("a UTF-8 fixture path");
+    let output = run(
+        &["--rootfs", rootfs, "--", "/bin/sh", "-c", "exit 3"],
+        Path::new("/dev/full"),
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(3), "{stderr}");
+    assert!(
+        stderr.starts_with("fcage: cannot write the event stream")
+            && stderr.contains("No space left on device")
+            && stderr.lines().count() == 1,
+        "{stderr:?}"
+    );
+}
+
+#[test]
 fn a_seccomp_refusal_is_an_event() {
     let Some(rootfs) = common::fixture_rootfs() else {
         return;
