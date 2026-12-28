@@ -5,7 +5,7 @@
 //! fetch's allow rules are the names the registry is served from, and that the
 //! build then needs no network.
 //!
-//! The packages are small, each at a version of its own, and the npm and cargo
+//! The packages are small, each at a version of its own, and all but the Python
 //! ones have code to run as they build.
 
 use std::collections::BTreeSet;
@@ -13,6 +13,9 @@ use std::ffi::OsString;
 use std::path::Path;
 use std::time::Duration;
 
+use serde_json::{Value, json};
+
+use super::node::{node_program, yarn};
 use super::{
     PROFILES, Project, approve_npm_script, cargo_dirs, creates_environments, host_can_install,
     host_python, node_prefix, on_path, pinned_toolchain, settle, succeeded,
@@ -95,6 +98,28 @@ fn printed(project: &Project, flags: &[OsString], program: &str, args: &[&str]) 
     offline(project, flags, &command)
 }
 
+/// What the tests of a Node package manager install, a package with an install
+/// script that puts its native program in place.
+const ESBUILD: &str = "0.28.2";
+
+/// A project for `profile` in the scratch directory `name`, whose `package.json`
+/// depends on [`ESBUILD`] and has the members of `beside`, an object.
+fn esbuild_project(
+    name: &str,
+    profile: &str,
+    toolchain: &[(&Path, &str)],
+    beside: &str,
+) -> Project {
+    let project = Project::new(name, profile, toolchain, None);
+    let mut manifest: Value = serde_json::from_str(beside).expect("JSON");
+    manifest["name"] = json!("app");
+    manifest["version"] = json!("1.0.0");
+    manifest["dependencies"] = json!({"esbuild": ESBUILD});
+    let path = project.tree().join("package.json");
+    std::fs::write(path, manifest.to_string()).expect("the manifest is written");
+    project
+}
+
 /// npm fetches esbuild with its install script unrun, and the script, once
 /// allowed, puts the native binary in the launcher's place with no network.
 #[test]
@@ -105,17 +130,8 @@ fn npm_installs_a_published_package() {
     let Some(prefix) = node_prefix() else {
         return;
     };
-    let project = Project::new(
-        "install-live-npm",
-        "install-npm.toml",
-        &[(&prefix, "/tmp/node")],
-        None,
-    );
-    std::fs::write(
-        project.tree().join("package.json"),
-        r#"{"name": "app", "version": "1.0.0", "dependencies": {"esbuild": "0.28.2"}}"#,
-    )
-    .expect("the manifest is written");
+    let toolchain = [(prefix.as_path(), "/tmp/node")];
+    let project = esbuild_project("install-live-npm", "install-npm.toml", &toolchain, "{}");
     settle();
 
     let install = "npm install --package-lock-only && npm ci";
@@ -132,10 +148,141 @@ fn npm_installs_a_published_package() {
     offline(&project, &[], &["npm", "rebuild", "--ignore-scripts=false"]);
     assert!(native(&project.upper()), "the script ran");
     let version = printed(&project, &[], "node_modules/.bin/esbuild", &["--version"]);
-    assert_eq!(version.trim(), "0.28.2");
+    assert_eq!(version.trim(), ESBUILD);
 
     project.apply(&["node_modules", "package.json", "package-lock.json"]);
     assert!(native(&project.tree()), "the install is applied");
+}
+
+/// pnpm fetches esbuild with its install script unrun, and refuses to build past
+/// it until the project allows it. The allowed one runs with no network.
+#[test]
+fn pnpm_installs_a_published_package() {
+    if !network_enabled() || !host_can_install() {
+        return;
+    }
+    let (Some(prefix), Some(pnpm)) = (
+        node_prefix(),
+        node_program("pnpm", &["pnpm"], |major| major >= 12, "pnpm 12"),
+    ) else {
+        return;
+    };
+    let project = esbuild_project(
+        "install-live-pnpm",
+        "install-pnpm.toml",
+        &[(&prefix, "/tmp/node"), (&pnpm.package, "/tmp/pnpm")],
+        "{}",
+    );
+    settle();
+
+    let pnpm = pnpm.within("/tmp/pnpm");
+    fetch(&project, &[], &[&pnpm, "install"]);
+    let trusting = "--config.trust-lockfile=true";
+    let build = [&pnpm, "rebuild", "--config.ignore-scripts=false", trusting];
+    let refused = project.run(&[], &build, LIVE_PATIENCE);
+    assert!(!refused.status.success(), "{refused:?}");
+    offline(
+        &project,
+        &[],
+        &[&pnpm, "approve-builds", "esbuild", trusting],
+    );
+    let built = offline(&project, &[], &build);
+    assert!(built.contains("esbuild"), "{built}");
+    let version = printed(&project, &[], "node_modules/.bin/esbuild", &["--version"]);
+    assert_eq!(version.trim(), ESBUILD);
+
+    project.apply(&[
+        "node_modules",
+        "package.json",
+        "pnpm-lock.yaml",
+        "pnpm-workspace.yaml",
+    ]);
+    assert!(project.tree().join("node_modules/esbuild/bin").exists());
+}
+
+/// Yarn fetches esbuild, which the project marks as built, with its install
+/// script unrun, and runs the script with no network, for each way Yarn has of
+/// laying packages out.
+#[test]
+fn yarn_installs_a_published_package() {
+    if !network_enabled() || !host_can_install() {
+        return;
+    }
+    let (Some(prefix), Some(yarn)) = (node_prefix(), yarn(|major| major >= 2, "Yarn 2 or later"))
+    else {
+        return;
+    };
+    let install = |linker: &str, outputs: &[&str]| {
+        let project = esbuild_project(
+            &format!("install-live-yarn-{linker}"),
+            "install-yarn.toml",
+            &[(&prefix, "/tmp/node"), (&yarn.package, "/tmp/yarn")],
+            r#"{"dependenciesMeta": {"esbuild": {"built": true}}}"#,
+        );
+        std::fs::write(
+            project.tree().join(".yarnrc.yml"),
+            format!("nodeLinker: {linker}\n"),
+        )
+        .expect("Yarn's settings are written");
+        std::fs::create_dir(project.tree().join(".yarn")).expect("Yarn's directory is created");
+        settle();
+
+        let yarn = yarn.within("/tmp/yarn");
+        fetch(&project, &[], &[&yarn, "install", "--mode=skip-build"]);
+        let built = offline(&project, &[], &[&yarn, "install", "--immutable"]);
+        assert!(built.contains("must be built"), "{built}");
+        let version = offline(&project, &[], &[&yarn, "exec", "esbuild", "--version"]);
+        assert_eq!(version.trim(), ESBUILD);
+        project.apply(outputs);
+        for output in outputs {
+            assert!(project.tree().join(output).exists(), "{output} is applied");
+        }
+    };
+    let shared = ["package.json", "yarn.lock", ".yarn/install-state.gz"];
+    install("node-modules", &[&shared[..], &["node_modules"]].concat());
+    let layout = [".pnp.cjs", ".yarn/cache", ".yarn/unplugged"];
+    install("pnp", &[&shared[..], &layout].concat());
+}
+
+/// Bun fetches esbuild into the project's cache, and installs it from there with
+/// no network, its install script included.
+#[test]
+fn bun_installs_a_published_package() {
+    if !network_enabled() || !host_can_install() {
+        return;
+    }
+    let Some(prefix) = node_prefix() else {
+        return;
+    };
+    let Some(bun) = on_path("bun") else {
+        common::require::premise_unmet("the host has no bun to install with");
+        return;
+    };
+    let project = esbuild_project(
+        "install-live-bun",
+        "install-bun.toml",
+        &[(&prefix, "/tmp/node"), (&bun, "/tmp/bin/bun")],
+        r#"{"trustedDependencies": ["esbuild"]}"#,
+    );
+    let cache = project.dir.join("cache");
+    std::fs::create_dir(&cache).expect("the cache is created");
+    settle();
+
+    let mut flags: Vec<OsString> = vec!["--bind".into(), cache.into(), "/tmp/bun-cache".into()];
+    fetch(&project, &flags, &["bun", "pm", "fetch"]);
+    assert!(!project.upper().join("node_modules").exists());
+    flags.extend(["--setenv", "npm_config_ignore_scripts", "false"].map(OsString::from));
+    offline(&project, &flags, &["bun", "install", "--offline"]);
+    let version = printed(
+        &project,
+        &flags,
+        "node_modules/.bin/esbuild",
+        &["--version"],
+    );
+    assert_eq!(version.trim(), ESBUILD);
+
+    project.apply(&["node_modules", "package.json", "bun.lock"]);
+    assert!(project.tree().join("node_modules/esbuild/bin").exists());
 }
 
 /// cargo fetches serde and what its derive macro is built from, and compiles

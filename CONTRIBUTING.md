@@ -238,8 +238,11 @@ files and tools agree with:
 - Alpine: `apk audit` and `busybox`.
 - Gentoo: the release files, and portage's own tooling in the extracted stage3.
 
-The install tests run each profile's two launches with the host's own npm, pip,
-uv and cargo, and skip a manager the host lacks. They hold a fetch to asking for
+The install tests run each profile's two launches with the host's own package
+managers, and skip one the host lacks. They look for npm, pnpm, Yarn, Bun, pip,
+uv and cargo. pnpm has to be version 12 or later. The tests use pnpm and Yarn as
+`npm install -g` installs them, from the packages `pnpm`, `@yarnpkg/cli-dist`
+and, for Yarn 1, `yarn`. The tests hold a fetch to asking for
 exactly the servers its profile admits, so a registry that moves to another name
 fails them.
 

@@ -1,0 +1,74 @@
+# Installs a project's Bun dependencies in two launches. The first fetches them
+# from the registry and runs none of their code. The second installs them, runs
+# their install scripts, and has no network.
+#
+#   NODE=$(dirname "$(dirname "$(command -v node)")")
+#
+#   fcage --profile install-bun.toml --netstack \
+#       --overlay-tree "$PWD" "$UPPER" --chdir "$PWD" \
+#       --ro-bind "$(command -v bun)" /tmp/bin/bun --ro-bind "$NODE" /tmp/node \
+#       --bind "$CACHE" /tmp/bun-cache -- bun pm fetch
+#
+#   fcage --profile install-bun.toml \
+#       --overlay-tree "$PWD" "$UPPER" --chdir "$PWD" \
+#       --ro-bind "$(command -v bun)" /tmp/bin/bun --ro-bind "$NODE" /tmp/node \
+#       --bind "$CACHE" /tmp/bun-cache --setenv npm_config_ignore_scripts false \
+#       -- bun install --offline
+#
+# The first launch is `bun pm fetch`, and never `bun install` or `bun add`. Those
+# run the security scanner that a project's bunfig.toml can name, which is a
+# package like any other, with the network and any credentials. No setting in the
+# environment turns that off, so this profile cannot.
+#
+# NODE is for the scripts that use Node, and for the node-gyp that npm holds,
+# which compiles a native module. Bun would otherwise download one.
+#
+# UPPER is a directory that does not exist yet, outside the project. fcage
+# creates it, and everything both launches write to the project lands in it.
+# Start each fetch with a new one: configuration a build wrote there would be
+# read by the next fetch, which has the network and any credentials.
+#
+# CACHE is an existing directory for Bun's downloads. A package's code can write
+# it in the second launch, so make a new one for each UPPER.
+#
+# Then write Bun's own outputs to the project, and nothing else a script wrote:
+#
+#   fcage --apply-changes "$UPPER" --overlay-lower "$PWD" --to "$PWD" \
+#       --only node_modules --only package.json --only bun.lock
+#
+# The second launch runs the scripts of the packages that trustedDependencies
+# names, or of those on a list of Bun's own where the project has none. It skips
+# the others' and succeeds. `bun pm untrusted`, run as the second launch is,
+# lists them, and `bun pm trust NAME` allows and runs one.
+#
+# A registry's credentials go to the first launch alone, as
+# --ro-bind "$HOME/.npmrc" /tmp/.npmrc. Bun files what it caches by registry, so
+# both launches name a private one, as --setenv npm_config_registry URL.
+#
+# The sandbox is that of :confined. `fcage --print-profile --profile :confined`
+# prints it. The host's own tree is the root, read-only. /home, /root, /run,
+# /var/run and /var/tmp are hidden, so the user's credentials and a Bun installed
+# under the home directory are out of reach. The command lines bind the latter
+# back. A home elsewhere takes --hide "$HOME", ahead of every other mount.
+extends = ":confined"
+
+# The network stack --netstack attaches, which carries connections to npm's
+# registry alone, by its name on port 443. fcage prints each connection and
+# lookup the stack refuses. A private registry takes a --netstack-allow NAME:443
+# beside it. Without --netstack the table is unused, and fcage says so.
+[netstack]
+allow = ["registry.npmjs.org:443"]
+
+# HOME is the sandbox's own /tmp, empty at each launch.
+[env]
+# Bun and the Node installation, where the command lines bind them, and the
+# node-gyp of the npm there.
+PATH = "/tmp/bin:/tmp/node/bin:/tmp/node/lib/node_modules/npm/bin/node-gyp-bin:/usr/local/bin:/usr/bin:/bin"
+# No script runs unless the command line says so, one the project trusts
+# included.
+npm_config_ignore_scripts = "true"
+BUN_INSTALL_CACHE_DIR = "/tmp/bun-cache"
+DO_NOT_TRACK = "1"
+# The headers a native module compiles against, which node-gyp would otherwise
+# download.
+npm_config_nodedir = "/tmp/node"

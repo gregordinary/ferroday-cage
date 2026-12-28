@@ -1,0 +1,41 @@
+host-rootfs = true  # :confined
+network = "isolated"  # :confined
+path-lookup = true  # :confined
+present-as = "own"  # :confined
+stdin = "null"  # :confined
+stop-with-caller = true  # :confined
+
+[cgroup]
+memory-max = 4294967296  # :confined
+memory-swap-max = 0  # :confined
+pids-max = 1024  # :confined
+required = false  # :confined
+
+[env]
+HOME = "/tmp"  # :confined
+PATH = "/tmp/node/bin:/usr/local/bin:/usr/bin:/bin"  # install-pnpm.toml
+npm_config_ignore_pnpmfile = "true"  # install-pnpm.toml
+npm_config_ignore_scripts = "true"  # install-pnpm.toml
+npm_config_manage_package_manager_versions = "false"  # install-pnpm.toml
+npm_config_nodedir = "/tmp/node"  # install-pnpm.toml
+npm_config_store_dir = "/tmp/pnpm-store"  # install-pnpm.toml
+npm_config_update_notifier = "false"  # install-pnpm.toml
+pnpm_config_ignore_pnpmfile = "true"  # install-pnpm.toml
+pnpm_config_ignore_scripts = "true"  # install-pnpm.toml
+pnpm_config_pm_on_fail = "warn"  # install-pnpm.toml
+pnpm_config_store_dir = "/tmp/pnpm-store"  # install-pnpm.toml
+pnpm_config_update_notifier = "false"  # install-pnpm.toml
+
+[hardening]
+seccomp = "curated"  # :confined
+seccomp-reports = true  # :confined
+
+[netstack]
+allow = [
+    "registry.npmjs.org:443",  # install-pnpm.toml
+]
+
+[rlimit]
+core-dump = 0  # :confined
+data = 4294967296  # :confined
+processes = 1024  # :confined

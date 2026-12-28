@@ -1,0 +1,34 @@
+host-rootfs = true  # :confined
+network = "isolated"  # :confined
+path-lookup = true  # :confined
+present-as = "own"  # :confined
+stdin = "null"  # :confined
+stop-with-caller = true  # :confined
+
+[cgroup]
+memory-max = 4294967296  # :confined
+memory-swap-max = 0  # :confined
+pids-max = 1024  # :confined
+required = false  # :confined
+
+[env]
+BUN_INSTALL_CACHE_DIR = "/tmp/bun-cache"  # install-bun.toml
+DO_NOT_TRACK = "1"  # install-bun.toml
+HOME = "/tmp"  # :confined
+PATH = "/tmp/bin:/tmp/node/bin:/tmp/node/lib/node_modules/npm/bin/node-gyp-bin:/usr/local/bin:/usr/bin:/bin"  # install-bun.toml
+npm_config_ignore_scripts = "true"  # install-bun.toml
+npm_config_nodedir = "/tmp/node"  # install-bun.toml
+
+[hardening]
+seccomp = "curated"  # :confined
+seccomp-reports = true  # :confined
+
+[netstack]
+allow = [
+    "registry.npmjs.org:443",  # install-bun.toml
+]
+
+[rlimit]
+core-dump = 0  # :confined
+data = 4294967296  # :confined
+processes = 1024  # :confined

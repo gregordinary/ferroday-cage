@@ -1,0 +1,36 @@
+host-rootfs = true  # :confined
+network = "isolated"  # :confined
+path-lookup = true  # :confined
+present-as = "own"  # :confined
+stdin = "null"  # :confined
+stop-with-caller = true  # :confined
+
+[cgroup]
+memory-max = 4294967296  # :confined
+memory-swap-max = 0  # :confined
+pids-max = 1024  # :confined
+required = false  # :confined
+
+[env]
+HOME = "/tmp"  # :confined
+PATH = "/tmp/node/bin:/usr/local/bin:/usr/bin:/bin"  # install-yarn.toml
+YARN_ENABLE_GLOBAL_CACHE = "false"  # install-yarn.toml
+YARN_ENABLE_SCRIPTS = "false"  # install-yarn.toml
+YARN_ENABLE_TELEMETRY = "false"  # install-yarn.toml
+YARN_IGNORE_SCRIPTS = "true"  # install-yarn.toml
+YARN_TASK_POOL_MODE = "async"  # install-yarn.toml
+npm_config_nodedir = "/tmp/node"  # install-yarn.toml
+
+[hardening]
+seccomp = "curated"  # :confined
+seccomp-reports = true  # :confined
+
+[netstack]
+allow = [
+    "registry.yarnpkg.com:443",  # install-yarn.toml
+]
+
+[rlimit]
+core-dump = 0  # :confined
+data = 4294967296  # :confined
+processes = 1024  # :confined

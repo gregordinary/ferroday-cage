@@ -10,6 +10,7 @@
 //! host has not got one. [`live`] installs from the registries themselves.
 
 mod live;
+mod node;
 
 use std::ffi::OsString;
 use std::io::{Read, Write};
@@ -31,8 +32,11 @@ use crate::common::{self, PATIENCE, Tar, fcage, fcage_path};
 const EXAMPLES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../ferroday-cage/examples");
 
 /// Each install profile, with the destinations it admits.
-const PROFILES: [(&str, &[&str]); 3] = [
+const PROFILES: [(&str, &[&str]); 6] = [
     ("install-npm.toml", &["registry.npmjs.org:443"]),
+    ("install-pnpm.toml", &["registry.npmjs.org:443"]),
+    ("install-yarn.toml", &["registry.yarnpkg.com:443"]),
+    ("install-bun.toml", &["registry.npmjs.org:443"]),
     (
         "install-python.toml",
         &["pypi.org:443", "files.pythonhosted.org:443"],
@@ -59,7 +63,7 @@ const BASIC: &str = "Basic cHJvYmU6b3Blbi1zZXNhbWU=";
 const PROBE: &str = r#"
 cd "$PROBE_TREE" || exit 1
 {
-    for file in "$PROBE_SECRET" /tmp/.npmrc /tmp/.netrc /tmp/cargo/credentials.toml; do
+    for file in "$PROBE_SECRET" /tmp/.npmrc /tmp/.yarnrc.yml /tmp/.netrc /tmp/cargo/credentials.toml; do
         if [ -s "$file" ]; then echo "read $file"; fi
     done
     if env | grep -q open-sesame; then echo "read the environment"; fi
@@ -352,10 +356,17 @@ fn settle() {
 
 /// The program `name` on the host's `PATH`, its links followed.
 fn on_path(name: &str) -> Option<PathBuf> {
-    std::env::split_paths(&std::env::var_os("PATH")?)
+    every_on_path(name).into_iter().next()
+}
+
+/// Every program `name` on the host's `PATH`, in its order, each with its links
+/// followed.
+fn every_on_path(name: &str) -> Vec<PathBuf> {
+    std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
         .map(|dir| dir.join(name))
-        .find(|path| path.is_file())
-        .and_then(|path| path.canonicalize().ok())
+        .filter(|path| path.is_file())
+        .filter_map(|path| path.canonicalize().ok())
+        .collect()
 }
 
 /// Whether the host can run these tests: the network stack, an overlay, and the
@@ -542,6 +553,76 @@ fn fcage_resolves_each_profile() {
     }
 }
 
+/// A package in npm's format, at version 1.0.0, which holds [`PROBE`] as
+/// `probe.sh`.
+struct NodePackage<'a> {
+    name: &'a str,
+    /// What its `package.json` has beside its name and version, an object.
+    manifest: Value,
+    /// Its further files, each a path in the package and its text.
+    files: &'a [(&'a str, &'a str)],
+}
+
+/// The digest npm's registry states for `package`, a base64 SHA-512. The host's
+/// Node, which every caller installs with, computes it.
+fn node_integrity(package: &[u8]) -> String {
+    let digest = "const { createHash } = require(\"crypto\"); \
+                  const held = require(\"fs\").readFileSync(0); \
+                  console.log(\"sha512-\" + createHash(\"sha512\").update(held).digest(\"base64\"))";
+    let mut node = Command::new("node")
+        .args(["-e", digest])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .expect("node starts");
+    // Taken, so that it closes and node reads to the end.
+    let mut stdin = node.stdin.take().expect("a pipe");
+    stdin.write_all(package).expect("node reads the package");
+    drop(stdin);
+    let out = node.wait_with_output().expect("node answers");
+    succeeded(&out);
+    String::from_utf8_lossy(&out.stdout).trim().to_owned()
+}
+
+/// A registry in npm's format that serves `packages`.
+fn node_registry(packages: &[NodePackage<'_>]) -> Registry {
+    Registry::serving(|base| {
+        let mut served = Vec::new();
+        for package in packages {
+            let name = package.name;
+            let mut manifest = package.manifest.clone();
+            manifest["name"] = json!(name);
+            manifest["version"] = json!("1.0.0");
+            let mut version = manifest.clone();
+            version["hasInstallScript"] = json!(manifest.get("scripts").is_some());
+            let manifest = manifest.to_string();
+            let mut held = Tar::new();
+            for (path, text) in [("package.json", manifest.as_str()), ("probe.sh", PROBE)]
+                .iter()
+                .chain(package.files)
+            {
+                held.file(&format!("package/{path}"), 0o644, text.as_bytes());
+            }
+            let held = gzip(&held.finish());
+            version["dist"] = json!({
+                "tarball": format!("{base}/{name}-1.0.0.tgz"),
+                "integrity": node_integrity(&held),
+            });
+            // Long published, since a manager can hold back a new release.
+            let published = "2020-01-01T00:00:00.000Z";
+            let index = json!({
+                "name": name,
+                "dist-tags": {"latest": "1.0.0"},
+                "versions": {"1.0.0": version},
+                "time": {"created": published, "modified": published, "1.0.0": published},
+            });
+            served.push((format!("/{name}"), index.to_string().into_bytes()));
+            served.push((format!("/{name}-1.0.0.tgz"), held));
+        }
+        served
+    })
+}
+
 /// npm fetches a package with its install script unrun, refuses to build past a
 /// script the project has not decided on, and runs an allowed one with neither
 /// the registry nor its token in reach.
@@ -553,33 +634,11 @@ fn an_npm_install_script_reaches_neither_the_network_nor_the_token() {
     let Some(prefix) = node_prefix() else {
         return;
     };
-    let registry = Registry::serving(|base| {
-        let manifest = json!({
-            "name": "probe",
-            "version": "1.0.0",
-            "scripts": {"postinstall": "bash probe.sh"},
-        });
-        let mut version = manifest.clone();
-        version["hasInstallScript"] = json!(true);
-        version["dist"] = json!({"tarball": format!("{base}/probe-1.0.0.tgz")});
-        let index = json!({
-            "name": "probe",
-            "dist-tags": {"latest": "1.0.0"},
-            "versions": {"1.0.0": version},
-        });
-        let package = Tar::new()
-            .file(
-                "package/package.json",
-                0o644,
-                manifest.to_string().as_bytes(),
-            )
-            .file("package/probe.sh", 0o644, PROBE.as_bytes())
-            .finish();
-        vec![
-            ("/probe".into(), index.to_string().into_bytes()),
-            ("/probe-1.0.0.tgz".into(), gzip(&package)),
-        ]
-    });
+    let registry = node_registry(&[NodePackage {
+        name: "probe",
+        manifest: json!({"scripts": {"postinstall": "bash probe.sh"}}),
+        files: &[],
+    }]);
     let project = Project::new(
         "install-npm",
         "install-npm.toml",

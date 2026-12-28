@@ -142,6 +142,13 @@ consumer upgrading can skip it.
   the client's standard input, no network and none of the user's files but those the
   command line binds. The guide's "Confining an MCP server" installs one, configures
   a client for it, and gives it a service and a token.
+- Three more example profiles install a project's dependencies in two launches, as
+  `install-npm.toml` does: `install-pnpm.toml`, `install-yarn.toml` and
+  `install-bun.toml`. The fetch runs no dependency's code, a pnpm plugin's hooks
+  included, given the command each profile's header states. Yarn 2 and later need
+  `--mode=skip-build` in the fetch, pnpm 10 needs
+  `--ignore-scripts --ignore-pnpmfile`, and Bun needs `bun pm fetch`. The guide's
+  "Installing dependencies" has the steps for each.
 
 ### Changed
 
@@ -168,8 +175,6 @@ consumer upgrading can skip it.
   key quota at once. It was charged until the `Running` handle was dropped, so a
   program that kept the handles of ended sandboxes met `Error::KeyQuotaExhausted`
   sooner. A sandbox on a terminal is charged until its `Pty` is dropped.
-- The guide's "Installing dependencies" says that pnpm, Yarn and Bun have no
-  profile, and why `install-npm.toml` does not stand in for one.
 - The profile `:registries`, and `agent-tools.toml` over it, admit
   `registry.yarnpkg.com`, the name Yarn reaches npm's registry by.
 - `Error::ProcfsRefused` and `ProcfsBlocker` name Podman's way to unmask a

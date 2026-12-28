@@ -18,6 +18,9 @@ There is a profile for each package manager, in the library's
 | Profile | Package manager | What the download can connect to, on port 443 |
 | --- | --- | --- |
 | `install-npm.toml` | npm | `registry.npmjs.org` |
+| `install-pnpm.toml` | pnpm | `registry.npmjs.org` |
+| `install-yarn.toml` | Yarn | `registry.yarnpkg.com`, which is Yarn's name for npm's registry |
+| `install-bun.toml` | Bun | `registry.npmjs.org` |
 | `install-python.toml` | uv and pip | `pypi.org`, `files.pythonhosted.org` |
 | `install-cargo.toml` | cargo | `index.crates.io`, `static.crates.io` |
 
@@ -25,26 +28,32 @@ Each one extends the [preset](profiles.md#presets) `:confined`, and adds its
 registry and its package manager's settings. To see everything in a profile, run
 `fcage --print-profile --profile FILE`.
 
-There are no profiles for pnpm, Yarn or Bun. Don't download with them under
-`install-npm.toml`. That profile turns install scripts off with a setting that
-pnpm 12 and Yarn ignore. They can run a dependency's script while it can still
-connect to the registry.
+Use the profile that is made for your package manager. Each manager has its own
+setting to turn scripts off, and pnpm 12 and Yarn ignore npm's. Under
+`install-npm.toml`, they can run a dependency's script while it can still connect
+to the registry.
 
 ## What the two launches promise
 
 - **During the build**, the dependencies' code has no network, and can't see the
   host's processes. A home directory under `/home`, or root's, is hidden from
   it, and it doesn't get the registry's credentials. It can only write to an
-  overlay, to the sandbox's own `/tmp` and `/dev/shm`, and to uv's cache if you
-  use uv. The project on the host doesn't change.
+  overlay, to the sandbox's own `/tmp` and `/dev/shm`, and to a cache if you
+  bind one. The project on the host doesn't change.
 - **During the download**, the only network access is to the registry's names,
   and no dependency's code runs. A dependency from a git repository or another
   site is refused, because its host isn't allowed.
 
-The second promise depends on two things. Each download has to start with a new
-overlay. A Python download must also not start an environment that has packages
-in it, or build a package from source. The commands in [Python](#python) follow
-that rule.
+The second promise depends on how you download:
+
+- Start each download with a new overlay.
+- With Yarn 2 or later, use `--mode=skip-build`.
+- With pnpm 10, use `--ignore-scripts --ignore-pnpmfile`.
+- With Bun, use `bun pm fetch`.
+- With Python, don't start an environment that has packages in it, and don't
+  build a package from source.
+
+The commands in this chapter follow these rules.
 
 The sandbox doesn't change these facts:
 
@@ -143,6 +152,230 @@ The profile turns install scripts off, and `--ignore-scripts=false` turns them
 on for one launch. Without that flag, `npm rebuild` runs no scripts and still
 reports success. If nobody has decided on a script, the rebuild fails. Older
 versions of npm, such as npm 10, don't check this and run every script.
+
+## pnpm
+
+1. Download the packages. If the project has no lockfile, leave out
+   `--frozen-lockfile`. To add a package, use `pnpm add NAME`.
+
+   ```sh
+   NODE=$(dirname "$(dirname "$(command -v node)")")
+   fcage --profile "$PROFILES/install-pnpm.toml" --netstack \
+       --overlay-tree "$PWD" "$UPPER" --chdir "$PWD" \
+       --ro-bind "$NODE" /tmp/node -- pnpm install --frozen-lockfile
+   ```
+
+2. Run the build scripts that the project allows.
+
+   ```sh
+   fcage --profile "$PROFILES/install-pnpm.toml" \
+       --overlay-tree "$PWD" "$UPPER" --chdir "$PWD" \
+       --ro-bind "$NODE" /tmp/node \
+       -- pnpm rebuild --config.ignore-scripts=false --config.trust-lockfile=true
+   ```
+
+3. If the project hasn't decided on a script, pnpm 12 fails and names the package.
+   pnpm 11 skips the script and reports success. To list what it skipped, run the
+   same launch with `pnpm ignored-builds`.
+
+   Allow each script that the project needs. To refuse one, put `!` before its
+   name, as in `'!core-js'`. pnpm saves the decision in `pnpm-workspace.yaml`.
+
+   ```sh
+   fcage --profile "$PROFILES/install-pnpm.toml" \
+       --overlay-tree "$PWD" "$UPPER" --chdir "$PWD" \
+       --ro-bind "$NODE" /tmp/node \
+       -- pnpm approve-builds better-sqlite3 --config.trust-lockfile=true
+   ```
+
+4. Repeat step 2.
+
+5. [Review](#reviewing-and-applying) what changed, then apply pnpm's output.
+
+   ```sh
+   fcage --apply-changes "$UPPER" --overlay-lower "$PWD" --to "$PWD" \
+       --only node_modules --only package.json --only pnpm-lock.yaml \
+       --only pnpm-workspace.yaml
+   ```
+
+These commands expect the pnpm that `npm install -g pnpm` puts beside Node. If
+Corepack downloaded yours, run `corepack pnpm` instead, and add this bind to
+every launch:
+
+```sh
+--ro-bind ~/.cache/node/corepack /tmp/.cache/node/corepack
+```
+
+Before pnpm 12 uses a lockfile, it checks it against the registry. The download
+does that check. The later launches can't, so they need
+`--config.trust-lockfile=true`, or pnpm waits for a network that isn't there.
+Don't use that setting for the download.
+
+pnpm 10 differs in two ways:
+
+- The project's `pnpm-workspace.yaml` can turn scripts and hooks back on, whatever
+  the profile says. Add `--ignore-scripts --ignore-pnpmfile` to the download's
+  command, which the project can't override.
+- `approve-builds` asks its questions in a terminal. Write the names under
+  `onlyBuiltDependencies` in `pnpm-workspace.yaml` yourself, before the download.
+
+### pnpm plugins
+
+A project can name plugins under `configDependencies`. Once pnpm has downloaded a
+plugin, it runs the plugin's hooks, even if scripts are turned off. The
+profile turns the hooks off, along with the project's own `.pnpmfile.cjs`. If a
+hook changes which versions you get, the download can't create the lockfile for
+you. Use the one that the project already has.
+
+pnpm also installs the plugins again before every command, so a project that has
+some needs pnpm's store in every launch:
+
+```sh
+STORE="$UPPER.pnpm"
+mkdir -p "$STORE"
+```
+
+Add `--bind "$STORE" /tmp/pnpm-store` to each launch, and use a new store for each
+`UPPER`. Before you apply the output, remove the links to the plugins, because an
+apply refuses a link that leads out of the project:
+
+```sh
+rm -r "$UPPER/node_modules/.pnpm-config"
+```
+
+## Yarn
+
+These steps are for Yarn 2 and later. For Yarn 1, see [below](#yarn-1).
+
+> **The download needs `--mode=skip-build`.** Without it, Yarn runs the scripts of
+> every package that the project has allowed, with the network and your
+> credentials. Yarn has no setting that prevents this, so the profile can't.
+
+1. Get the project's version of Yarn on the host, and create Yarn's directory. An
+   apply can only write a file into a directory that the project has.
+
+   ```sh
+   corepack yarn --version
+   mkdir -p .yarn
+   ```
+
+2. Download the packages. If the project has no lockfile, leave out
+   `--immutable`. To add a package, use `yarn add NAME --mode=skip-build`.
+
+   ```sh
+   NODE=$(dirname "$(dirname "$(command -v node)")")
+   COREPACK=~/.cache/node/corepack
+   fcage --profile "$PROFILES/install-yarn.toml" --netstack \
+       --overlay-tree "$PWD" "$UPPER" --chdir "$PWD" \
+       --ro-bind "$NODE" /tmp/node --ro-bind "$COREPACK" /tmp/.cache/node/corepack \
+       -- corepack yarn install --immutable --mode=skip-build
+   ```
+
+3. Run the scripts that the project allows. Yarn names each package whose script
+   it skipped, and still reports success.
+
+   ```sh
+   fcage --profile "$PROFILES/install-yarn.toml" \
+       --overlay-tree "$PWD" "$UPPER" --chdir "$PWD" \
+       --ro-bind "$NODE" /tmp/node --ro-bind "$COREPACK" /tmp/.cache/node/corepack \
+       -- corepack yarn install --immutable
+   ```
+
+4. If the project needs a script that Yarn skipped, allow it. This saves the
+   decision in `package.json`. Then repeat step 3 without `--immutable`, since the
+   lockfile records the decision too.
+
+   ```sh
+   fcage --profile "$PROFILES/install-yarn.toml" \
+       --overlay-tree "$PWD" "$UPPER" --chdir "$PWD" \
+       --ro-bind "$NODE" /tmp/node \
+       -- npm pkg set --json dependenciesMeta.better-sqlite3.built=true
+   ```
+
+5. [Review](#reviewing-and-applying) what changed, then apply Yarn's output.
+
+   ```sh
+   fcage --apply-changes "$UPPER" --overlay-lower "$PWD" --to "$PWD" \
+       --only node_modules --only package.json --only yarn.lock \
+       --only .yarn/install-state.gz
+   ```
+
+   If the project uses Plug'n'Play, which is Yarn's default, there is no
+   `node_modules`. Name these instead:
+
+   ```sh
+   --only .pnp.cjs --only .pnp.loader.mjs --only .yarn/cache --only .yarn/unplugged
+   ```
+
+Don't apply the whole of `.yarn`. Yarn runs the code in `.yarn/releases` and
+`.yarn/plugins` every time you use it on the host.
+
+If the project keeps its Yarn in `.yarn/releases`, you don't need Corepack or its
+bind. Run that file with `node`, as in
+`node .yarn/releases/yarn-4.19.0.cjs install`.
+
+### Yarn 1
+
+The profile turns scripts off for Yarn 1 too. The download is the same launch,
+with `yarn install --frozen-lockfile` as its command and no `--mode`. A lockfile
+can contain the URLs of `registry.npmjs.org`. If yours does, add
+`--netstack-allow registry.npmjs.org:443`.
+
+Yarn 1 can't run the scripts afterwards, but npm can. Follow steps 2 to 4 for
+[npm](#npm), with `install-npm.toml` and the same `UPPER`. Then apply
+`node_modules`, `package.json` and `yarn.lock`.
+
+## Bun
+
+> **Download with `bun pm fetch`, not with `bun install` or `bun add`.** A project
+> can name a security scanner in its `bunfig.toml`, which is a package like any
+> other. `bun install` and `bun add` run it, with the network and your credentials.
+> The profile can't turn that off.
+
+1. Download the packages into a new cache directory. Use a new one for each
+   `UPPER`. To add a package, first add it to `package.json` on the host.
+
+   ```sh
+   NODE=$(dirname "$(dirname "$(command -v node)")")
+   CACHE="$UPPER.bun"
+   mkdir -p "$CACHE"
+   fcage --profile "$PROFILES/install-bun.toml" --netstack \
+       --overlay-tree "$PWD" "$UPPER" --chdir "$PWD" \
+       --ro-bind "$(command -v bun)" /tmp/bin/bun --ro-bind "$NODE" /tmp/node \
+       --bind "$CACHE" /tmp/bun-cache -- bun pm fetch
+   ```
+
+2. Install them, and run the scripts that the project allows.
+
+   ```sh
+   fcage --profile "$PROFILES/install-bun.toml" \
+       --overlay-tree "$PWD" "$UPPER" --chdir "$PWD" \
+       --ro-bind "$(command -v bun)" /tmp/bin/bun --ro-bind "$NODE" /tmp/node \
+       --bind "$CACHE" /tmp/bun-cache --setenv npm_config_ignore_scripts false \
+       -- bun install --offline
+   ```
+
+3. Bun skips the other packages' scripts and still reports success. To list what it
+   skipped, run the same launch with `bun pm untrusted`. To allow a script and run
+   it, use `bun pm trust NAME`, which saves the decision in `package.json`.
+
+4. [Review](#reviewing-and-applying) what changed, then apply Bun's output.
+
+   ```sh
+   fcage --apply-changes "$UPPER" --overlay-lower "$PWD" --to "$PWD" \
+       --only node_modules --only package.json --only bun.lock
+   ```
+
+Bun allows the packages in the project's `trustedDependencies`. If the project has
+no such list, Bun uses a list of its own.
+
+Keep the `--setenv` in step 2. If Bun installs the packages with scripts off, a
+later `bun install` won't run them either, and doesn't say so.
+
+A native module compiles with the `node-gyp` that comes with npm, which is why the
+launches bind Node. Without it, Bun tries to download one.
+
+If the project has a scanner, it runs in step 2 as well, but has no network there.
 
 ## Python
 
@@ -341,8 +574,8 @@ An apply refuses a file that has changed on the host since the upper was made.
 If you edit `package.json` between the launches and the apply, start again with
 a new upper.
 
-After you have applied the output, delete the upper, and uv's cache if there is
-one:
+After you have applied the output, delete the upper, and the cache if you made
+one. It is `$UPPER.uv`, `$UPPER.bun` or `$UPPER.pnpm`:
 
 ```sh
 fcage --remove-overlay-upper "$UPPER" --identity-map single
@@ -369,7 +602,10 @@ fcage --profile "$PROFILES/install-npm.toml" \
     --ro-bind "$NODE" /tmp/node -- npm test
 ```
 
-Don't bind uv's cache here. If you run a program from inside the project, give
+With pnpm, use `pnpm --config.trust-lockfile=true test`. If you allowed a script and
+leave the setting out, pnpm waits for the registry.
+
+Don't bind a cache here. If you run a program from inside the project, give
 its absolute path, such as `"$PWD/.venv/bin/python"`. For daily work on a
 project with access to the registries, see [Confining an agent's tool
 commands](agent-tools.md).
@@ -448,7 +684,8 @@ credentials only to the download, where no dependency's code runs:
 
 | Package manager | The flag, in the first launch |
 | --- | --- |
-| npm | `--ro-bind ~/.npmrc /tmp/.npmrc` |
+| npm, pnpm, Bun and Yarn 1 | `--ro-bind ~/.npmrc /tmp/.npmrc` |
+| Yarn 2 and later | `--ro-bind ~/.yarnrc.yml /tmp/.yarnrc.yml` |
 | uv and pip | `--ro-bind ~/.netrc /tmp/.netrc` |
 | cargo | `--ro-bind ~/.cargo/credentials.toml /tmp/cargo/credentials.toml` |
 
@@ -456,7 +693,8 @@ credentials only to the download, where no dependency's code runs:
 
 A registry proxy can hold back new releases and known malware, which a sandbox
 doesn't judge. To make the proxy the only place a download can connect to, deny
-the public registry and allow the proxy:
+the public registry and allow the proxy. For Yarn, the public registry is
+`registry.yarnpkg.com`.
 
 ```sh
 fcage --profile "$PROFILES/install-npm.toml" --netstack \
@@ -476,6 +714,10 @@ Each package manager has its own setting for the proxy:
 | Package manager | The proxy's setting | A private certificate authority |
 | --- | --- | --- |
 | npm | `--setenv npm_config_registry URL` | `--setenv npm_config_cafile FILE` |
+| pnpm 11 and later | `--setenv pnpm_config_registry URL` | `--setenv NODE_EXTRA_CA_CERTS FILE` |
+| Yarn 2 and later | `--setenv YARN_NPM_REGISTRY_SERVER URL` | `--setenv YARN_HTTPS_CA_FILE_PATH FILE` |
+| Yarn 1 | `--setenv npm_config_registry URL` | `--setenv npm_config_cafile FILE` |
+| Bun | `--setenv npm_config_registry URL`, in both launches | `--setenv NODE_EXTRA_CA_CERTS FILE` |
 | pip | `--setenv PIP_INDEX_URL URL` | `--setenv PIP_CERT FILE` |
 | uv | `--setenv UV_DEFAULT_INDEX URL` | `--setenv SSL_CERT_FILE FILE` |
 | cargo | A source replacement in `/tmp/cargo/config.toml` | `--setenv CARGO_HTTP_CAINFO FILE` |

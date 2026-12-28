@@ -1,0 +1,93 @@
+# Installs a project's pnpm dependencies in two launches. The first fetches them
+# from the registry and runs none of their code. The second runs their build
+# scripts, and has no network.
+#
+#   NODE=$(dirname "$(dirname "$(command -v node)")")
+#
+#   fcage --profile install-pnpm.toml --netstack \
+#       --overlay-tree "$PWD" "$UPPER" --chdir "$PWD" \
+#       --ro-bind "$NODE" /tmp/node -- pnpm install --frozen-lockfile
+#
+#   fcage --profile install-pnpm.toml \
+#       --overlay-tree "$PWD" "$UPPER" --chdir "$PWD" \
+#       --ro-bind "$NODE" /tmp/node \
+#       -- pnpm rebuild --config.ignore-scripts=false --config.trust-lockfile=true
+#
+# NODE holds a pnpm that `npm install -g pnpm` put there. One that Corepack
+# downloaded runs as `corepack pnpm`, and takes --ro-bind
+# ~/.cache/node/corepack /tmp/.cache/node/corepack in both launches.
+#
+# With pnpm 10, the first launch needs --ignore-scripts --ignore-pnpmfile on its
+# command line. The project's pnpm-workspace.yaml overrides the environment there,
+# and so what this profile sets. pnpm 11 and later take the environment's.
+#
+# UPPER is a directory that does not exist yet, outside the project. fcage
+# creates it, and everything both launches write to the project lands in it.
+# Start each fetch with a new one: configuration a build wrote there would be
+# read by the next fetch, which has the network and any credentials.
+#
+# Then write pnpm's own outputs to the project, and nothing else a script wrote:
+#
+#   fcage --apply-changes "$UPPER" --overlay-lower "$PWD" --to "$PWD" \
+#       --only node_modules --only package.json --only pnpm-lock.yaml \
+#       --only pnpm-workspace.yaml
+#
+# The second launch runs the scripts that the project's allowBuilds allows. pnpm
+# 12 fails on one the project neither allows nor denies, and names it. pnpm 11
+# skips it and succeeds, and `pnpm ignored-builds` then lists it. `pnpm
+# approve-builds NAME --config.trust-lockfile=true`, run as the second launch
+# is, allows one, and the second launch then runs it.
+#
+# Without trust-lockfile, pnpm 12 checks the lockfile against the registry, which
+# the second launch cannot reach. The fetch has made that check.
+#
+# A project with configDependencies needs pnpm's store in both launches, as
+# --bind "$STORE" /tmp/pnpm-store, since pnpm installs those before every command.
+# STORE is an existing directory, a new one for each UPPER. Remove
+# "$UPPER/node_modules/.pnpm-config" before the apply, which refuses its links
+# into the store. Their hooks do not run, so settings those make do not apply.
+#
+# A registry's credentials go to the first launch alone, as
+# --ro-bind "$HOME/.npmrc" /tmp/.npmrc.
+#
+# The sandbox is that of :confined. `fcage --print-profile --profile :confined`
+# prints it. The host's own tree is the root, read-only. /home, /root, /run,
+# /var/run and /var/tmp are hidden, so the user's credentials and a Node
+# installed under the home directory are out of reach. The command lines bind
+# the latter back. A home elsewhere takes --hide "$HOME", ahead of every other
+# mount.
+extends = ":confined"
+
+# The network stack --netstack attaches, which carries connections to npm's
+# registry alone, by its name on port 443. fcage prints each connection and
+# lookup the stack refuses. A private registry takes a --netstack-allow NAME:443
+# beside it. Without --netstack the table is unused, and fcage says so.
+[netstack]
+allow = ["registry.npmjs.org:443"]
+
+# HOME is the sandbox's own /tmp, empty at each launch. pnpm 11 and later read
+# the settings named pnpm_config_, and pnpm 10 those named npm_config_.
+[env]
+# The Node installation, where the command lines bind it.
+PATH = "/tmp/node/bin:/usr/local/bin:/usr/bin:/bin"
+# No script runs unless the command line says so, one the project allows
+# included.
+pnpm_config_ignore_scripts = "true"
+npm_config_ignore_scripts = "true"
+# Nor does a pnpmfile, the project's or that of a plugin in its
+# configDependencies. pnpm runs a plugin's as soon as it has fetched it, whatever
+# ignore_scripts says.
+pnpm_config_ignore_pnpmfile = "true"
+npm_config_ignore_pnpmfile = "true"
+# The pnpm the command lines bind is the one that runs. pnpm would otherwise
+# download the version a project's packageManager names, and run that.
+pnpm_config_pm_on_fail = "warn"
+npm_config_manage_package_manager_versions = "false"
+# The store is the launch's own, since the second launch needs none of it.
+pnpm_config_store_dir = "/tmp/pnpm-store"
+npm_config_store_dir = "/tmp/pnpm-store"
+pnpm_config_update_notifier = "false"
+npm_config_update_notifier = "false"
+# The headers a native module compiles against, which node-gyp would otherwise
+# download.
+npm_config_nodedir = "/tmp/node"

@@ -1,0 +1,95 @@
+# Installs a project's Yarn dependencies in two launches. The first fetches them
+# from the registry and runs none of their code. The second runs their build
+# scripts, and has no network. With Yarn 2 and later:
+#
+#   NODE=$(dirname "$(dirname "$(command -v node)")")
+#
+#   fcage --profile install-yarn.toml --netstack \
+#       --overlay-tree "$PWD" "$UPPER" --chdir "$PWD" \
+#       --ro-bind "$NODE" /tmp/node \
+#       --ro-bind ~/.cache/node/corepack /tmp/.cache/node/corepack \
+#       -- corepack yarn install --immutable --mode=skip-build
+#
+#   fcage --profile install-yarn.toml \
+#       --overlay-tree "$PWD" "$UPPER" --chdir "$PWD" \
+#       --ro-bind "$NODE" /tmp/node \
+#       --ro-bind ~/.cache/node/corepack /tmp/.cache/node/corepack \
+#       -- corepack yarn install --immutable
+#
+# The first launch needs its --mode=skip-build, and so does a `yarn add` in its
+# place. Without it, Yarn runs the scripts of each package the project's
+# dependenciesMeta marks as built, with the network and any credentials. No
+# setting of Yarn's turns those off, so this profile cannot.
+#
+# The Corepack directory holds the Yarn that the project's packageManager names,
+# once `corepack yarn --version` has run in the project on the host. A project
+# that keeps its Yarn in .yarn/releases runs that file with `node`, and needs no
+# such bind.
+#
+# UPPER is a directory that does not exist yet, outside the project. fcage
+# creates it, and everything both launches write to the project lands in it.
+# Start each fetch with a new one: configuration a build wrote there would be
+# read by the next fetch, which has the network and any credentials.
+#
+# Create .yarn on the host before the first launch, with `mkdir -p .yarn`, since
+# an apply writes a file only to a directory the project has or that is applied
+# too. Then write Yarn's own outputs to the project, and nothing else a script
+# wrote:
+#
+#   fcage --apply-changes "$UPPER" --overlay-lower "$PWD" --to "$PWD" \
+#       --only node_modules --only package.json --only yarn.lock \
+#       --only .yarn/install-state.gz
+#
+# A project that uses Plug'n'Play has --only .pnp.cjs, --only .pnp.loader.mjs,
+# --only .yarn/cache and --only .yarn/unplugged in place of node_modules. Leave
+# the rest of .yarn out: Yarn runs the code in .yarn/releases and .yarn/plugins
+# on the host.
+#
+# The second launch runs the scripts of the packages that dependenciesMeta marks
+# as built. It names each of the others that has one, and succeeds. To allow one,
+# run `npm pkg set --json dependenciesMeta.NAME.built=true` as the second launch
+# is run, and then the second launch again without --immutable.
+#
+# Yarn 1 fetches with `yarn install --frozen-lockfile` in the first launch, and
+# this profile turns its scripts off. It has no command that then runs them, so
+# the second launch is `npm rebuild`, as install-npm.toml has it.
+#
+# A registry's credentials go to the first launch alone, as
+# --ro-bind "$HOME/.yarnrc.yml" /tmp/.yarnrc.yml, or .npmrc for Yarn 1.
+#
+# The sandbox is that of :confined. `fcage --print-profile --profile :confined`
+# prints it. The host's own tree is the root, read-only. /home, /root, /run,
+# /var/run and /var/tmp are hidden, so the user's credentials and a Node
+# installed under the home directory are out of reach. The command lines bind
+# the latter back. A home elsewhere takes --hide "$HOME", ahead of every other
+# mount.
+extends = ":confined"
+
+# The network stack --netstack attaches, which carries connections to Yarn's
+# name for npm's registry alone, on port 443. fcage prints each connection and
+# lookup the stack refuses. A Yarn 1 lockfile that has URLs of
+# registry.npmjs.org takes a --netstack-allow registry.npmjs.org:443 beside it,
+# and a private registry one for its own name. Without --netstack the table is
+# unused, and fcage says so.
+[netstack]
+allow = ["registry.yarnpkg.com:443"]
+
+# HOME is the sandbox's own /tmp, empty at each launch.
+[env]
+# The Node installation, where the command lines bind it.
+PATH = "/tmp/node/bin:/usr/local/bin:/usr/bin:/bin"
+# No script runs of a package the project has not decided on, whatever its
+# .yarnrc.yml says.
+YARN_ENABLE_SCRIPTS = "false"
+# Yarn 1's setting, which turns every script off.
+YARN_IGNORE_SCRIPTS = "true"
+# The packages go to the project's .yarn/cache, where the second launch finds
+# them. The global cache is in HOME.
+YARN_ENABLE_GLOBAL_CACHE = "false"
+YARN_ENABLE_TELEMETRY = "false"
+# Yarn unpacks packages in a worker thread for each processor by default. On a
+# machine with many, their memory goes past :confined's data limit.
+YARN_TASK_POOL_MODE = "async"
+# The headers a native module compiles against, which node-gyp would otherwise
+# download.
+npm_config_nodedir = "/tmp/node"
