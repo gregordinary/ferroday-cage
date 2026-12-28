@@ -101,12 +101,11 @@ fallback](restriction-fallback.md) can still limit what a command does.
   versioning](stability.md#minimum-supported-rust-version) explains when that
   minimum can change.
 - Linux 5.6 or later, with unprivileged user namespaces turned on.
-- Permission to install a seccomp filter, which the default network setting
-  needs.
+- Permission to install a seccomp filter, which every launch does.
 
 [Host requirements](host-requirements.md) has the full list. The [restriction
-fallback](restriction-fallback.md) is the exception, because it needs only
-Landlock or seccomp.
+fallback](restriction-fallback.md) is the exception. It doesn't need user
+namespaces, only seccomp, and Landlock if you use any grants.
 
 ## Status
 

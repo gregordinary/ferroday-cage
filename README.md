@@ -60,7 +60,7 @@ does and what it doesn't cover.
 
 - Rust 1.91 or later
 - Linux 5.6 or later, with unprivileged user namespaces turned on
-- Permission to install a seccomp filter, which the default network setting needs
+- Permission to install a seccomp filter, which every launch does
 
 If your system blocks user namespaces, the error says which setting is responsible and how to
 fix it. Ubuntu 23.10 and later restrict them by default. The

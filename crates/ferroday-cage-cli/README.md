@@ -244,10 +244,9 @@ restricted profile cannot carry one.
 
 Rust 1.91 or later to build, and Linux 5.6 or later with unprivileged user namespaces
 enabled. A host that denies them is reported by name, with the blocking configuration and
-its remedy. The default network posture also installs a seccomp filter, which a kernel
-without `CONFIG_SECCOMP_FILTER` or a container runtime's seccomp profile can refuse.
-`--share-net` needs none. `--restrict` is the exception: it needs only Landlock or
-seccomp.
+its remedy. Every launch also installs a seccomp filter, which a kernel without
+`CONFIG_SECCOMP_FILTER` or a container runtime's seccomp profile can refuse. `--restrict`
+needs no user namespaces: it needs seccomp, and Landlock for any grant.
 
 Ubuntu 23.10 and later restrict user namespaces to programs an AppArmor profile exempts.
 `fcage --apparmor-profile` prints the profile `fcage` ships for such a host, which exempts
