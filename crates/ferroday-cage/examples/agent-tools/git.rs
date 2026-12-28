@@ -645,10 +645,72 @@ impl Session {
     }
 }
 
-/// The settings whose value git runs as a program, as `git config
-/// --get-regexp` names them: those the library's apply reads as programs, which
-/// this example cannot reach, since it is the library's own.
-const PROGRAMS: &str = r"^(core\.(fsmonitor|pager|editor|sshcommand|askpass|alternaterefscommand|gitproxy)|sequence\.editor|pager\..*|interactive\.difffilter|diff\.external|diff\..*\.(textconv|command)|filter\..*\.(clean|smudge|process)|merge\..*\.driver|credential\.(.*\.)?helper|gpg\.(.*\.)?program|remote\..*\.(uploadpack|receivepack)|trailer\..*\.(command|cmd)|(diff|merge)tool\..*\.(cmd|path)|alias\..*|submodule\..*\.update)$";
+/// The settings whose value git runs as a program, lowercased as `git config`
+/// lists them, `*` for any subsection or key: those the library's apply reads
+/// as programs, which this example cannot reach, since the list is the
+/// library's own. A test holds each to an apply.
+const PROGRAMS: &[&str] = &[
+    "core.fsmonitor",
+    "core.pager",
+    "core.editor",
+    "core.sshcommand",
+    "core.askpass",
+    "core.alternaterefscommand",
+    "core.gitproxy",
+    "sequence.editor",
+    "pager.*",
+    "interactive.difffilter",
+    "diff.external",
+    "diff.*.textconv",
+    "diff.*.command",
+    "filter.*.clean",
+    "filter.*.smudge",
+    "filter.*.process",
+    "merge.*.driver",
+    "credential.helper",
+    "credential.*.helper",
+    "hook.*.command",
+    "gpg.program",
+    "gpg.*.program",
+    "gpg.*.defaultkeycommand",
+    "remote.*.uploadpack",
+    "remote.*.receivepack",
+    "trailer.*.command",
+    "trailer.*.cmd",
+    "difftool.*.cmd",
+    "difftool.*.path",
+    "mergetool.*.cmd",
+    "mergetool.*.path",
+    "guitool.*.cmd",
+    "browser.*.cmd",
+    "browser.*.path",
+    "man.*.cmd",
+    "man.*.path",
+    "instaweb.httpd",
+    "tar.*.command",
+    "uploadpack.packobjectshook",
+    "gc.recentobjectshook",
+    "imap.tunnel",
+    "sendemail.tocmd",
+    "sendemail.*.tocmd",
+    "sendemail.cccmd",
+    "sendemail.*.cccmd",
+    "sendemail.headercmd",
+    "sendemail.*.headercmd",
+    "sendemail.sendmailcmd",
+    "sendemail.*.sendmailcmd",
+    "sendemail.smtpserver",
+    "sendemail.*.smtpserver",
+    "svn.authorsprog",
+    "alias.*",
+    "submodule.*.update",
+];
+
+/// [`PROGRAMS`] as the pattern `git config --get-regexp` takes.
+fn programs_pattern() -> String {
+    let settings = PROGRAMS.join("|").replace('.', r"\.").replace('*', ".*");
+    format!("^({settings})$")
+}
 
 /// The words of the program `value` of the setting `key` names, as the shell
 /// git runs it through splits them, that can name a file: none for a boolean,
@@ -733,7 +795,7 @@ fn configured_paths(worktree: &Path, repository: &Repository) -> Result<Vec<Path
     {
         let tree = worktree.join(&repository.path);
         let mut command = host_config(&repository.gitdir);
-        command.args(["-z", "--get-regexp", PROGRAMS]);
+        command.args(["-z", "--get-regexp", &programs_pattern()]);
         let listed = run_allowing(&mut command, &[1])?;
         for setting in listed.split(|&byte| byte == 0) {
             let Some(newline) = setting.iter().position(|&byte| byte == b'\n') else {
@@ -2438,6 +2500,64 @@ mod tests {
         fs::write(&said, vec![b'x'; 1 << 20]).unwrap();
         assert_eq!(said_in(&said).len() as u64, MAX_SAID);
         assert_eq!(said_in(&dir.join("missing")), "");
+    }
+
+    /// Each setting taken here for a program, a configured hook's command among
+    /// them, has the script it names held in the tree, and is one the library's
+    /// apply takes for a program too.
+    #[test]
+    fn the_programs_held_are_those_an_apply_refuses_to_change() {
+        use ferroday_cage::Overlay;
+        use ferroday_cage::provision::ChangeSet;
+
+        let scratch = ferroday_cage_testkit::scratch::Scratch::new("agent-tools-programs");
+        let (tree, upper) = (scratch.join("tree"), scratch.join("upper"));
+        for dir in [&tree, &upper] {
+            fs::create_dir_all(dir.join("s")).unwrap();
+        }
+        let tree = canonical(&tree).unwrap();
+        crate::fixture::one_commit(&tree);
+        let mut config = fs::read_to_string(tree.join(".git/config")).unwrap();
+        let mut expected = BTreeSet::new();
+        for (at, setting) in PROGRAMS.iter().enumerate() {
+            let setting = setting.replace('*', "x");
+            let (section, key) = setting.rsplit_once('.').unwrap();
+            let header = match section.split_once('.') {
+                Some((section, subsection)) => format!("[{section} \"{subsection}\"]"),
+                None => format!("[{section}]"),
+            };
+            let bang = match section.split('.').next() {
+                Some("alias" | "submodule" | "credential") => "!",
+                _ => "",
+            };
+            let script = PathBuf::from(format!("s/{at}"));
+            config.push_str(&format!("{header}\n\t{key} = {bang}s/{at}\n"));
+            fs::write(tree.join(&script), "#!/bin/sh\n").unwrap();
+            expected.insert(script);
+        }
+        // Written rather than set, so that no git of the test's runs any.
+        fs::write(tree.join(".git/config"), config).unwrap();
+        let session = Session::open(&tree, Mode::Private, None, false).expect("it opens");
+        let held: BTreeSet<PathBuf> = session.read_only.iter().cloned().collect();
+        session.discard();
+        assert_eq!(held, expected);
+
+        std::thread::sleep(Duration::from_millis(50));
+        let since = std::time::SystemTime::now();
+        std::thread::sleep(Duration::from_millis(50));
+        for script in &expected {
+            fs::write(upper.join(script), "run\n").unwrap();
+        }
+        let changes = ChangeSet::read(&Overlay::new().lower(&tree).upper(&upper)).unwrap();
+        let refused: BTreeSet<PathBuf> = changes
+            .apply(&tree)
+            .since(since)
+            .check()
+            .unwrap()
+            .iter()
+            .map(|refusal| refusal.path().to_path_buf())
+            .collect();
+        assert_eq!(refused, expected);
     }
 
     /// The walk takes for a git directory what the library's apply takes for

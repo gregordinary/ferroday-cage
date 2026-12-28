@@ -271,6 +271,13 @@ consumer upgrading can skip it.
   With the target's `.bashrc` a link to `../project/dotfiles/bashrc`, a change to
   the project's own `dotfiles/bashrc` was applied, where the same link written as an
   absolute path had it refused.
+- An apply protects the script that a `hook.<name>.command` in a repository's
+  configuration names, which git 2.54 and later runs as a hook, and those named by an
+  alias in its `alias.<name>.command` form, by `gpg.ssh.defaultKeyCommand`, and by the
+  settings of `tar`, `sendemail`, `guitool`, `browser`, `man`, `instaweb`, `imap`,
+  `svn`, `uploadpack` and `gc` that name a program. It accepted a change to each. The
+  `agent-tools` example holds them read-only too, and the guide lists every setting
+  read.
 
 ### Internal
 

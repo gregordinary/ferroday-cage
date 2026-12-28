@@ -213,7 +213,8 @@ read-only:
   sets, if they're in the tree. The example creates them if they're missing.
 - Each file in the tree that the configuration tells git to run, such as
   `core.fsmonitor = tools/fsmonitor`, or the script in a filter's
-  `sh scripts/clean.sh`
+  `sh scripts/clean.sh`. These are [the settings that an apply
+  reads](provisioning.md#settings-that-name-a-program).
 - The file in the tree that a hook links to, such as a script behind a
   `.git/hooks/pre-commit` link
 - The name `.git` at the top of a tree that isn't a repository

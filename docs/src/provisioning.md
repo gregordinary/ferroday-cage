@@ -1233,9 +1233,10 @@ target and along each change's path:
 - Each hooks directory that a `core.hooksPath` in its configuration names.
 - Each file in the work tree that the configuration names as a program for git
   to run. Examples are `core.fsmonitor = tools/fsmonitor`, which `git status`
-  runs, a filter's `clean`, and a diff driver's `textconv`. Each word of the
-  command is treated as a path from the top of the work tree, so `bash
-  scripts/clean.sh` protects `scripts/clean.sh`.
+  runs, a `hook.<name>.command`, a filter's `clean`, and a diff driver's
+  `textconv`. Each word of the command is treated as a path from the top of the
+  work tree, so `bash scripts/clean.sh` protects `scripts/clean.sh`. [The next
+  section](#settings-that-name-a-program) lists the settings.
 - Whatever a link at the configuration, at the hooks directory or at a hook
   leads to, such as a script that a `.git/hooks/pre-commit` link names.
 
@@ -1245,6 +1246,37 @@ absolute path, one under `~/`, or one that climbs out of the target, counts if
 it leads back inside the target. If a git
 directory is outside the target, the apply doesn't read it, so whatever its
 configuration names isn't protected.
+
+#### Settings that name a program
+
+An apply reads these settings as programs, in the configuration of a repository
+and in what it includes. They come from the documentation of git 2.98. Each
+release of git can add more, and a setting that isn't listed here isn't
+protected. If your project uses one, `protect` the file it names.
+
+| Section | Settings |
+| --- | --- |
+| `core` | `fsmonitor`, `pager`, `editor`, `sshCommand`, `askPass`, `alternateRefsCommand`, `gitProxy` |
+| `hook.<name>` | `command` |
+| `alias` | Each alias that begins with `!`, in either form |
+| `filter.<driver>` | `clean`, `smudge`, `process` |
+| `diff`, `diff.<driver>` | `diff.external`, and a driver's `textconv` and `command` |
+| `merge.<driver>` | `driver` |
+| `interactive`, `sequence`, `pager` | `interactive.diffFilter`, `sequence.editor`, each `pager.<cmd>` |
+| `gpg`, `gpg.<format>` | `program`, and `gpg.ssh.defaultKeyCommand` |
+| `credential`, `credential.<url>` | A `helper` that is an absolute path or begins with `!` |
+| `remote.<name>` | `uploadpack`, `receivepack` |
+| `submodule.<name>` | An `update` that begins with `!` |
+| `trailer.<key>` | `command`, `cmd` |
+| `difftool.<tool>`, `mergetool.<tool>`, `browser.<tool>`, `man.<tool>` | `cmd`, `path` |
+| `guitool.<name>` | `cmd` |
+| `tar.<format>` | `command` |
+| `sendemail`, `sendemail.<identity>` | `toCmd`, `ccCmd`, `headerCmd`, `sendmailCmd`, `smtpServer` |
+| `uploadpack`, `gc`, `imap`, `instaweb`, `svn` | `uploadpack.packObjectsHook`, `gc.recentObjectsHook`, `imap.tunnel`, `instaweb.httpd`, `svn.authorsProg` |
+
+A value that git reads as a boolean isn't a program, such as
+`core.fsmonitor = true`. Words that the shell expands, such as `$HOME/x`, aren't
+read as paths.
 
 ### How an apply writes
 

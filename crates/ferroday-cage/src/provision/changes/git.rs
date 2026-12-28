@@ -385,10 +385,17 @@ struct Settings {
 
 /// The settings whose value git runs as a program, each as its section, whether
 /// it names a subsection, and its key, `*` for any key: what git runs on its
-/// own while it works, such as `core.fsmonitor` at `git status`, a filter's
-/// `clean` at `git add`, and a diff driver's `textconv` at `git diff`, and the
-/// tools it runs where a command of its asks for one. An alias and a
-/// submodule's `update` are programs where their value begins with `!`.
+/// own while it works, such as `core.fsmonitor` at `git status`, a configured
+/// hook at `git commit`, a filter's `clean` at `git add`, and a diff driver's
+/// `textconv` at `git diff`, and the tools it runs where a command of its asks
+/// for one. An alias and a submodule's `update` are programs where their value
+/// begins with `!`.
+///
+/// Read from the configuration git 2.98 documents (`READ_AGAINST`), and from
+/// what `git send-email` and `git svn` read besides. Git adds to them, so a
+/// test holds the list to the settings the host's git names. The `agent-tools`
+/// example holds what it can name of the same settings read-only, in a list of
+/// its own.
 const PROGRAMS: &[(&[u8], bool, &[u8])] = &[
     (b"core", false, b"fsmonitor"),
     (b"core", false, b"pager"),
@@ -409,8 +416,10 @@ const PROGRAMS: &[(&[u8], bool, &[u8])] = &[
     (b"merge", true, b"driver"),
     (b"credential", false, b"helper"),
     (b"credential", true, b"helper"),
+    (b"hook", true, b"command"),
     (b"gpg", false, b"program"),
     (b"gpg", true, b"program"),
+    (b"gpg", true, b"defaultkeycommand"),
     (b"remote", true, b"uploadpack"),
     (b"remote", true, b"receivepack"),
     (b"trailer", true, b"command"),
@@ -419,9 +428,43 @@ const PROGRAMS: &[(&[u8], bool, &[u8])] = &[
     (b"difftool", true, b"path"),
     (b"mergetool", true, b"cmd"),
     (b"mergetool", true, b"path"),
+    (b"guitool", true, b"cmd"),
+    (b"browser", true, b"cmd"),
+    (b"browser", true, b"path"),
+    (b"man", true, b"cmd"),
+    (b"man", true, b"path"),
+    (b"instaweb", false, b"httpd"),
+    (b"tar", true, b"command"),
+    (b"uploadpack", false, b"packobjectshook"),
+    (b"gc", false, b"recentobjectshook"),
+    (b"imap", false, b"tunnel"),
+    (b"sendemail", false, b"tocmd"),
+    (b"sendemail", true, b"tocmd"),
+    (b"sendemail", false, b"cccmd"),
+    (b"sendemail", true, b"cccmd"),
+    (b"sendemail", false, b"headercmd"),
+    (b"sendemail", true, b"headercmd"),
+    (b"sendemail", false, b"sendmailcmd"),
+    (b"sendemail", true, b"sendmailcmd"),
+    (b"sendemail", false, b"smtpserver"),
+    (b"sendemail", true, b"smtpserver"),
+    (b"svn", false, b"authorsprog"),
     (b"alias", false, b"*"),
+    (b"alias", true, b"*"),
     (b"submodule", true, b"update"),
 ];
+
+/// The release of git whose documented settings [`PROGRAMS`] was read from.
+#[cfg(test)]
+const READ_AGAINST: (u32, u32) = (2, 98);
+
+/// Whether git runs the value of the setting `key` in `section`, which names a
+/// subsection where `subsection`, as a program.
+fn is_program(section: &[u8], subsection: bool, key: &[u8]) -> bool {
+    PROGRAMS.iter().any(|(name, sub, wanted)| {
+        *name == section && *sub == subsection && (*wanted == b"*" || *wanted == key)
+    })
+}
 
 /// The value of the setting `key` in `section`, which names a subsection where
 /// `subsection`, as the program git runs, or `None` where git runs none.
@@ -430,10 +473,7 @@ const PROGRAMS: &[(&[u8], bool, &[u8])] = &[
 /// monitor; an alias and a submodule's `update` name one only after a `!`, and
 /// a credential helper after a `!` or where it is a path.
 fn program(section: &[u8], subsection: bool, key: &[u8], value: Vec<u8>) -> Option<Vec<u8>> {
-    let listed = PROGRAMS.iter().any(|(name, sub, wanted)| {
-        *name == section && *sub == subsection && (*wanted == b"*" || *wanted == key)
-    });
-    if !listed {
+    if !is_program(section, subsection, key) {
         return None;
     }
     match section {
@@ -1022,6 +1062,127 @@ mod tests {
             refused(&overlay, &lower, since, |_| true),
             ["bin/conv", "bin/st", "scripts/clean.sh", "tools/fsmonitor"]
         );
+    }
+
+    /// The settings of every shape that name a program each protect the script
+    /// they name: one a configured hook runs, one an alias of either form runs,
+    /// and one that a command of git's own configuration runs.
+    #[test]
+    fn every_kind_of_setting_that_names_a_program_is_read() {
+        let (_scratch, overlay, lower, upper) = layers("apply-git-program-kinds");
+        write(lower.join(".git/HEAD"), "ref: refs/heads/main\n");
+        std::fs::create_dir_all(lower.join(".git/objects")).unwrap();
+        std::fs::create_dir_all(lower.join(".git/refs")).unwrap();
+        // Every entry of the list, as a configuration writes it.
+        let mut config = String::new();
+        let mut scripts = Vec::new();
+        for (section, subsection, key) in PROGRAMS {
+            let text = |bytes: &[u8]| String::from_utf8(bytes.to_vec()).unwrap();
+            let (section, key) = (text(section), text(key).replace('*', "any"));
+            let script = format!("s/{section}-{subsection}-{key}");
+            let (sub, bang) = (
+                if *subsection { " \"x\"" } else { "" },
+                match section.as_str() {
+                    "alias" | "submodule" | "credential" => "!",
+                    _ => "",
+                },
+            );
+            config.push_str(&format!("[{section}{sub}]\n\t{key} = \"{bang}{script}\"\n"));
+            scripts.push(script);
+        }
+        write(lower.join(".git/config"), &config);
+        let since = after_a_tick();
+        for script in &scripts {
+            write(upper.join(script), "run\n");
+        }
+        scripts.sort();
+        assert_eq!(refused(&overlay, &lower, since, |_| true), scripts);
+    }
+
+    /// Every setting the host's git lists that by its name could be a program is
+    /// one read as a program, or one known not to be. A git newer than the list
+    /// was read against can name more, which is said rather than failed.
+    #[test]
+    fn the_settings_that_name_programs_are_those_git_lists() {
+        // By its name a program, and not one: a boolean, or a word git compares.
+        const NOT_PROGRAMS: [&str; 6] = [
+            "color.pager",
+            "column.clean",
+            "diff.<driver>.cachetextconv",
+            "gitcvs.dbdriver",
+            "http.receivepack",
+            "http.uploadpack",
+        ];
+        const TELLING: [&str; 21] = [
+            "askpass",
+            "clean",
+            "cmd",
+            "command",
+            "driver",
+            "editor",
+            "external",
+            "fsmonitor",
+            "gitproxy",
+            "helper",
+            "hook",
+            "httpd",
+            "pager",
+            "process",
+            "prog",
+            "program",
+            "smudge",
+            "textconv",
+            "tunnel",
+            "uploadpack",
+            "receivepack",
+        ];
+        let answer = |args: &[&str]| {
+            Command::new("git")
+                .args(args)
+                .output()
+                .ok()
+                .filter(|output| output.status.success())
+                .map(|output| String::from_utf8(output.stdout).unwrap())
+        };
+        let (Some(version), Some(listed)) = (answer(&["version"]), answer(&["help", "-c"])) else {
+            require::premise_unmet("no `git` on the host that lists its settings");
+            return;
+        };
+        let mut unknown = Vec::new();
+        let mut known = 0;
+        for setting in listed.lines().map(|line| line.trim().to_ascii_lowercase()) {
+            let mut parts = setting.split('.');
+            let (Some(section), Some(key)) = (parts.next(), parts.next_back()) else {
+                continue;
+            };
+            let subsection = parts.next().is_some();
+            let telling = TELLING.iter().any(|word| key.ends_with(word))
+                || (key == "path" && setting.contains("<tool>"));
+            // Whether git gives a piece of advice is never a program.
+            if !telling || section == "advice" || NOT_PROGRAMS.contains(&setting.as_str()) {
+                continue;
+            }
+            match is_program(section.as_bytes(), subsection, key.as_bytes()) {
+                true => known += 1,
+                false => unknown.push(setting),
+            }
+        }
+        assert!(known > 10, "the listing is git's: {listed}");
+        if unknown.is_empty() {
+            return;
+        }
+        let number = |at: usize| -> u32 {
+            let number = version.split_whitespace().nth(2).unwrap_or_default();
+            let part = number.split('.').nth(at).unwrap_or_default();
+            part.parse().unwrap_or_default()
+        };
+        if (number(0), number(1)) > READ_AGAINST {
+            require::premise_unmet(format!(
+                "a git newer than the settings were read against lists {unknown:?}"
+            ));
+            return;
+        }
+        panic!("{} lists {unknown:?}", version.trim());
     }
 
     /// A command's words are split as the shell splits them, and only those
