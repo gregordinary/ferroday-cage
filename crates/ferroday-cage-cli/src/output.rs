@@ -463,6 +463,12 @@ impl Reporter {
         self.offer(Event::warning(line));
     }
 
+    /// Hands the writer a failure the run goes on past, met while `doing`
+    /// something, as a `warning`; see [`offer`](Self::offer).
+    pub fn report_failure(&self, doing: &str, error: &(dyn std::error::Error + 'static)) {
+        self.report(format_args!("fcage: {doing}: {}", ErrorChain::new(error)));
+    }
+
     /// Hands `event` to the writer, or drops and counts it where the writer
     /// holds [`QUEUED_REPORTS`] events already. Never waits.
     pub fn offer(&self, event: Event) {

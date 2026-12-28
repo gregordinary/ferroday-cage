@@ -111,11 +111,13 @@
 //! saying so. One whose client has shut its sending side ends once the client
 //! has taken everything it is owed.
 
+mod connection;
 mod outbox;
 mod protocol;
 mod socket;
 mod wire;
 
+pub(crate) use connection::{BATCH, Client, Door, Heard, LAST_WORDS};
 pub(crate) use protocol::{Disposition, ExecParams, TerminalParams, line};
 pub(crate) use socket::{Place, open_directory, open_until_closed, place, socket_in};
 pub(crate) use wire::{Framed, Reader, send_message};
@@ -123,8 +125,7 @@ pub(crate) use wire::{Framed, Reader, send_message};
 use std::fs::File;
 use std::io::{self, Read as _};
 use std::os::fd::OwnedFd;
-use std::os::unix::net::{UnixListener, UnixStream};
-use std::sync::Arc;
+use std::os::unix::net::UnixListener;
 use std::sync::mpsc::{self, Sender};
 use std::time::{Duration, Instant};
 
@@ -132,20 +133,13 @@ use ferroday_cage::relay::{Escalation, Signals};
 use ferroday_cage::{ExitStatus, Running};
 use rustix::event::{PollFd, PollFlags, Timespec};
 use rustix::io::Errno;
-use rustix::net::SendFlags;
 use rustix::process::Signal;
 use serde_json::{Value, json};
 
 use crate::events::{self, EndReason, Event, Fault};
 use crate::output::Reporter;
-use outbox::{ExecReports, Outbox};
+use outbox::ExecReports;
 use protocol::{Asked, Refusal, Request, SignalParams, exec_event, result};
-
-/// How long a session's end waits, for every connection at once, for the
-/// writers to deliver what they hold before giving up on a client that does
-/// not read, and how long a client that broke the protocol has to take the
-/// error saying so.
-const LAST_WORDS: Duration = Duration::from_secs(2);
 
 /// The most connections the session serves at once, and so the most commands
 /// it runs at once, counting a connection whose client has gone until the exec
@@ -163,7 +157,8 @@ const LAST_WORDS: Duration = Duration::from_secs(2);
 /// to 257 at its own bound, and the network stack one for each flow it
 /// carries. A session that also forwards or carries flows can meet the limit
 /// before it serves this many. A connection it cannot then take stays queued
-/// and is asked for again after [`ACCEPT_BACKOFF`], the first such failure
+/// and is asked for again after
+/// [`ACCEPT_BACKOFF`](connection::ACCEPT_BACKOFF), the first such failure
 /// reported, and an exec it cannot start fails. `fcage` leaves the limit as it
 /// found it, since every process of the sandbox inherits it, and a command that
 /// sweeps or sizes its descriptors by the limit would pay for a raise it never
@@ -174,19 +169,6 @@ const MAX_CONNECTIONS: usize = 69;
 /// Written out as 69 in `--serve`'s help, in the crate's README and in the
 /// guide's chapter on driving `fcage` from a program.
 const _: () = assert!(MAX_CONNECTIONS == 69);
-
-/// The most connections taken, and the most requests of one connection's
-/// served, on one wakeup, so the others, and the deadlines, are served between
-/// them.
-const BATCH: usize = 32;
-
-/// How long the listener sits out of the poll after an accept failed for a
-/// reason of the host's, descriptor exhaustion the likely one.
-///
-/// The connection that failed is still queued, so the listener stays readable,
-/// and polling it again at once would spin the session until the host recovers.
-/// A forward's figure for its own listener.
-const ACCEPT_BACKOFF: Duration = Duration::from_millis(250);
 
 /// The signals that end a session. Each is blocked and read as data, as the
 /// relay reads them; the others of the relay's set are dropped.
@@ -200,15 +182,9 @@ const ENDING_SIGNALS: [Signal; 4] = [Signal::INT, Signal::TERM, Signal::HUP, Sig
 pub struct Session<'a> {
     /// The sandbox's handle.
     sandbox: Running<'static>,
-    /// The socket's listener, until the session begins to end, when closing
-    /// it refuses every connection after.
-    listener: Option<UnixListener>,
-    /// When a listener sitting out an accept failure is polled again; `None`
-    /// while it is polled.
-    listener_resumes: Option<Instant>,
-    /// Whether a connection could not be taken, or was one too many, since the
-    /// last one was taken. Only the first of a run of them is reported.
-    refusing: bool,
+    /// Where its connections come in, until the session begins to end, when
+    /// closing it refuses every connection after.
+    door: Door,
     /// The signals that end the session, read as data.
     signals: &'a Signals,
     /// `--serve-until-closed`'s input, until it ends.
@@ -236,26 +212,10 @@ struct Connection {
     /// taken for gone: its exec is then ended, with no one left to answer, and
     /// the connection holds nothing else.
     client: Option<Client>,
+    /// The `stop` request its client made, answered once the sandbox has ended.
+    stop: Option<Value>,
     /// The exec it is running, if any.
     flight: Option<Flight>,
-}
-
-/// What a connection holds of its client.
-struct Client {
-    /// The socket.
-    stream: Arc<UnixStream>,
-    /// What it has sent of the message being read.
-    reader: Reader,
-    /// What is written to it.
-    outbox: Outbox,
-    /// Whether its requests are still read: not once the client has shut its
-    /// side, or broken the protocol.
-    reading: bool,
-    /// When a client that broke the protocol is taken for gone, whatever of
-    /// the error saying so it has not taken by then.
-    last_words: Option<Instant>,
-    /// The `stop` request it made, answered once the sandbox has ended.
-    stop: Option<Value>,
 }
 
 /// An exec in flight on a connection.
@@ -298,9 +258,7 @@ impl<'a> Session<'a> {
     ) -> Session<'a> {
         Session {
             sandbox,
-            listener: Some(listener),
-            listener_resumes: None,
-            refusing: false,
+            door: Door::new(listener, "the session", MAX_CONNECTIONS),
             signals,
             until_closed,
             reporter,
@@ -330,18 +288,19 @@ impl<'a> Session<'a> {
             .as_ref()
             .map_or(EndReason::Stop, |(reason, _)| *reason);
         let deadline = Instant::now().checked_add(LAST_WORDS);
-        let mut clients: Vec<Client> = std::mem::take(&mut self.connections)
-            .into_iter()
-            .filter_map(|connection| connection.client)
-            .collect();
-        for client in &mut clients {
-            if let Some(id) = client.stop.take() {
-                client.outbox.deliver(result(&id, json!({})));
+        let mut clients = Vec::new();
+        for connection in std::mem::take(&mut self.connections) {
+            let Some(client) = connection.client else {
+                continue;
+            };
+            if let Some(id) = connection.stop {
+                client.answer(result(&id, json!({})));
             }
-            client.outbox.end();
+            client.end();
+            clients.push(client);
         }
         for client in clients {
-            client.outbox.finish(deadline);
+            client.finish(deadline);
         }
         Ok(reason)
     }
@@ -370,16 +329,10 @@ impl<'a> Session<'a> {
             fds.push(PollFd::new(input, PollFlags::IN));
         }
         for (index, connection) in self.connections.iter().enumerate() {
-            // A connection no longer read is still watched for its close,
-            // which `poll` reports whatever was asked; one already gone is
-            // watched for nothing.
+            // One already gone is watched for nothing.
             if let Some(client) = &connection.client {
-                let interest = match client.reading {
-                    true => PollFlags::IN,
-                    false => PollFlags::empty(),
-                };
                 slots.push(Slot::Connection(index));
-                fds.push(PollFd::new(&*client.stream, interest));
+                fds.push(PollFd::new(client.stream(), client.interest()));
             }
             if let Some(flight) = &connection.flight {
                 slots.push(Slot::Flight(index));
@@ -388,9 +341,7 @@ impl<'a> Session<'a> {
         }
         // Last, so the connections that have ended give their places back
         // before another is taken.
-        if let Some(listener) = &self.listener
-            && self.listener_resumes.is_none()
-        {
+        if let Some(listener) = self.door.listener() {
             slots.push(Slot::Listener);
             fds.push(PollFd::new(listener, PollFlags::IN));
         }
@@ -434,10 +385,10 @@ impl<'a> Session<'a> {
             .filter_map(|flight| flight.escalation.deadline());
         self.connections
             .iter()
-            .filter_map(|connection| connection.client.as_ref()?.last_words)
+            .filter_map(|connection| connection.client.as_ref()?.last_words())
             .chain(flights)
             .chain(session)
-            .chain(self.listener_resumes)
+            .chain(self.door.resumes())
             .min()
     }
 
@@ -493,7 +444,7 @@ impl<'a> Session<'a> {
         if self.ending.is_some() {
             return;
         }
-        self.listener = None;
+        self.door.close();
         let mut escalation = Escalation::new(Some(Duration::ZERO), self.kill_after);
         if self.ended.is_none()
             && let Err(error) = escalation.expire(&mut self.sandbox)
@@ -560,100 +511,19 @@ impl<'a> Session<'a> {
 
     /// Reports a failure the session goes on past.
     fn say_failed(&self, doing: &str, error: &(dyn std::error::Error + 'static)) {
-        self.reporter.report(format_args!(
-            "fcage: {doing}: {}",
-            ferroday_cage::ErrorChain::new(error)
-        ));
+        self.reporter.report_failure(doing, error);
     }
 
-    /// Takes the connections waiting, each only where its peer runs in the
-    /// server's own user namespace, and where the session serves fewer than
-    /// [`MAX_CONNECTIONS`].
+    /// Takes the connections waiting that the session has a place for; see
+    /// [`Door::accept`].
     fn accept(&mut self) {
-        for _ in 0..BATCH {
-            let Some(listener) = &self.listener else {
-                return;
-            };
-            let stream = match listener.accept() {
-                Ok((stream, _)) => stream,
-                Err(error) if error.kind() == io::ErrorKind::WouldBlock => return,
-                Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
-                // A connection that went before it was taken, or a limit on
-                // descriptors, which the listener's return to the poll asks
-                // again about.
-                Err(error) => {
-                    self.listener_resumes = Instant::now().checked_add(ACCEPT_BACKOFF);
-                    if !std::mem::replace(&mut self.refusing, true) {
-                        self.say_failed("taking a connection", &error);
-                    }
-                    return;
-                }
-            };
-            match ferroday_cage::host::peer_in_own_user_namespace(&stream) {
-                Ok(true) => {}
-                answer => {
-                    let (text, why) = match &answer {
-                        Ok(_) => (
-                            "the session serves only processes of its own user namespace; a \
-                             sandbox's process is refused",
-                            "it runs in another user namespace, as a sandbox's process does"
-                                .to_string(),
-                        ),
-                        Err(error) => (
-                            "the session cannot tell where this process runs, and serves only \
-                             processes it can place",
-                            format!(
-                                "its user namespace cannot be read: {}",
-                                ferroday_cage::ErrorChain::new(error)
-                            ),
-                        ),
-                    };
-                    turn_away(&stream, Refusal::new("peer-refused", text.to_string()));
-                    self.reporter
-                        .report(format_args!("fcage: refused a connection: {why}"));
-                    continue;
-                }
-            }
-            if self.connections.len() >= MAX_CONNECTIONS {
-                turn_away(
-                    &stream,
-                    Refusal::new(
-                        "too-many-connections",
-                        format!(
-                            "the session serves {MAX_CONNECTIONS} connections at once, and has \
-                             that many"
-                        ),
-                    ),
-                );
-                if !std::mem::replace(&mut self.refusing, true) {
-                    self.reporter.report(format_args!(
-                        "fcage: refused a connection past the {MAX_CONNECTIONS} served at once; \
-                         any further one is refused without a report until one is taken"
-                    ));
-                }
-                continue;
-            }
-            let stream = Arc::new(stream);
-            match Outbox::start(&stream) {
-                Ok(outbox) => {
-                    self.refusing = false;
-                    self.connections.push(Connection {
-                        client: Some(Client {
-                            stream,
-                            reader: Reader::default(),
-                            outbox,
-                            reading: true,
-                            last_words: None,
-                            stop: None,
-                        }),
-                        flight: None,
-                    });
-                }
-                Err(error) => {
-                    self.say_failed("starting the thread that writes to a connection", &error);
-                }
-            }
-        }
+        let taken = self.door.accept(self.connections.len(), &self.reporter);
+        self.connections
+            .extend(taken.into_iter().map(|client| Connection {
+                client: Some(client),
+                stop: None,
+                flight: None,
+            }));
     }
 
     /// Reads the requests connection `index` has sent, up to [`BATCH`] of
@@ -663,57 +533,21 @@ impl<'a> Session<'a> {
             let Some(client) = &mut self.connections[index].client else {
                 return;
             };
-            // Watched for its close alone, which `poll` reports as a hangup:
-            // the client's, or the writer's, once everything is written or the
-            // client takes nothing more.
-            if !client.reading || client.outbox.closed() {
-                if peer_has_gone(&client.stream) {
-                    self.lose(index);
-                }
-                return;
-            }
-            match client.reader.next(&client.stream) {
-                Ok(Framed::Message(message, fds)) => self.request(index, &message, fds),
-                Ok(Framed::Pending) => {
-                    if peer_has_gone(&client.stream) {
-                        self.lose(index);
-                    }
-                    return;
-                }
-                // The client shut its side: no further request comes, and
-                // what it asked for is still answered.
-                Ok(Framed::Closed) => {
-                    client.reading = false;
-                    if peer_has_gone(&client.stream) {
-                        self.lose(index);
-                    }
-                    return;
-                }
-                Ok(Framed::Refused(why)) => {
-                    let refusal = Refusal::new("protocol", why.to_string());
-                    client.outbox.deliver(refusal.response(&Value::Null));
-                    self.give_up(index);
-                    return;
-                }
-                Err(_) => {
+            match client.next() {
+                Heard::Message(message, fds) => self.request(index, &message, fds),
+                Heard::Nothing => return,
+                Heard::Gone => {
                     self.lose(index);
                     return;
                 }
+                // Its exec is ended with it, and its connection once it has
+                // taken the error saying so.
+                Heard::Broken => {
+                    self.connections[index].stop = None;
+                    self.end_exec(index);
+                    return;
+                }
             }
-        }
-    }
-
-    /// Gives up on connection `index`'s client, which broke the protocol:
-    /// nothing more is read from it, its exec is ended, and the connection
-    /// ends once the client has taken what it is owed, or at the end of its
-    /// [`LAST_WORDS`].
-    fn give_up(&mut self, index: usize) {
-        if let Some(client) = &mut self.connections[index].client {
-            client.reading = false;
-            client.stop = None;
-            client.last_words = Instant::now().checked_add(LAST_WORDS);
-            client.outbox.end();
-            self.end_exec(index);
         }
     }
 
@@ -722,7 +556,7 @@ impl<'a> Session<'a> {
     /// had not ended it.
     fn lose(&mut self, index: usize) {
         if let Some(client) = self.connections[index].client.take()
-            && client.last_words.is_none()
+            && client.last_words().is_none()
         {
             self.end_exec(index);
         }
@@ -787,10 +621,8 @@ impl<'a> Session<'a> {
     /// there is a client to read it. A client the session has given up on is
     /// owed nothing more.
     fn answer(&self, index: usize, line: Vec<u8>) {
-        if let Some(client) = &self.connections[index].client
-            && client.last_words.is_none()
-        {
-            client.outbox.deliver(line);
+        if let Some(client) = &self.connections[index].client {
+            client.answer(line);
         }
     }
 
@@ -798,17 +630,16 @@ impl<'a> Session<'a> {
     /// request is.
     fn stop(&mut self, index: usize, request: &Request) -> Result<(), Refusal> {
         request.no_params()?;
-        if let Some(client) = &mut self.connections[index].client {
-            if client.stop.is_some() {
-                return Err(Refusal::new(
-                    "busy",
-                    "the connection has a stop waiting already, which is answered once the \
-                     sandbox has ended"
-                        .to_string(),
-                ));
-            }
-            client.stop = Some(request.id.clone());
+        let stop = &mut self.connections[index].stop;
+        if stop.is_some() {
+            return Err(Refusal::new(
+                "busy",
+                "the connection has a stop waiting already, which is answered once the sandbox \
+                 has ended"
+                    .to_string(),
+            ));
         }
+        *stop = Some(request.id.clone());
         self.begin_ending(EndReason::Stop);
         Ok(())
     }
@@ -853,10 +684,8 @@ impl<'a> Session<'a> {
             // keeps no copy of it. Where no client is left to take it, it
             // closes here, which hangs the terminal up.
             Some(pty) => {
-                if let Some(client) = &self.connections[index].client
-                    && client.last_words.is_none()
-                {
-                    client.outbox.deliver_with(started, pty);
+                if let Some(client) = &self.connections[index].client {
+                    client.answer_with(started, pty);
                 }
             }
         }
@@ -882,7 +711,7 @@ impl<'a> Session<'a> {
     ) -> Option<Sender<Vec<u8>>> {
         let client = self.connections[index].client.as_ref()?;
         let reports = running.take_seccomp_reports()?;
-        match ExecReports::start(reports, client.outbox.handle(), id.clone()) {
+        match ExecReports::start(reports, client.handle(), id.clone()) {
             Ok(handoff) => Some(handoff),
             Err(error) => {
                 self.say_failed(
@@ -985,7 +814,7 @@ impl<'a> Session<'a> {
                 self.say_failed("ending an exec past its deadline", &error);
             }
             if let Some(client) = &self.connections[index].client
-                && passed(client.last_words)
+                && passed(client.last_words())
             {
                 self.lose(index);
             }
@@ -997,9 +826,7 @@ impl<'a> Session<'a> {
         {
             self.say_failed("ending the sandbox past its deadline", &error);
         }
-        if passed(self.listener_resumes) {
-            self.listener_resumes = None;
-        }
+        self.door.expire(now);
     }
 
     /// Lets go of every connection with nothing left to do: its client gone and
@@ -1010,34 +837,15 @@ impl<'a> Session<'a> {
         self.connections
             .retain(|connection| match &connection.client {
                 Some(client) => {
-                    if !client.reading && client.stop.is_none() && connection.flight.is_none() {
-                        client.outbox.end();
+                    if !client.is_read() && connection.stop.is_none() && connection.flight.is_none()
+                    {
+                        client.end();
                     }
                     true
                 }
                 None => connection.flight.is_some(),
             });
     }
-}
-
-/// Whether the client of `stream` has closed its socket both ways, which
-/// `poll` reports as a hangup; a client that only shut its sending side has
-/// not.
-fn peer_has_gone(stream: &UnixStream) -> bool {
-    let mut fds = [PollFd::new(stream, PollFlags::empty())];
-    match rustix::event::poll(&mut fds, Some(&Timespec::default())) {
-        Ok(_) => fds[0].revents().intersects(PollFlags::HUP | PollFlags::ERR),
-        Err(_) => false,
-    }
-}
-
-/// Tells a connection that is not served why, as well as a socket that is
-/// about to close can.
-fn turn_away(stream: &UnixStream, refusal: Refusal) {
-    let line = refusal.response(&Value::Null);
-    // Without waiting: a fresh connection's buffer takes one line, and a peer
-    // that does not read it loses nothing it was owed.
-    let _ = rustix::net::send(stream, &line, SendFlags::DONTWAIT | SendFlags::NOSIGNAL);
 }
 
 /// Helpers the unit tests of the session's modules share, and its client's.
