@@ -801,6 +801,7 @@ fn forward_out(
         return Forwarded::Refused(Refused {
             refusal: FlowRefusal::TooManyFlows,
             name: carried.name,
+            ask: None,
         });
     }
     let Ok(host) = connect_host(carried.target) else {
@@ -1415,6 +1416,7 @@ mod tests {
         Refused {
             refusal: FlowRefusal::GatewayUnmapped,
             name: None,
+            ask: None,
         }
     }
 

@@ -432,7 +432,8 @@ impl fmt::Display for NetStackReport {
 ///
 /// A question the stack's nameserver relays is admitted by the same rules,
 /// read for its name, and [`NetStackReport::QuestionRelayed`] carries what
-/// admitted it: [`Default`](Self::Default) or [`Allowed`](Self::Allowed).
+/// admitted it: [`Default`](Self::Default), [`Allowed`](Self::Allowed) or
+/// [`Granted`](Self::Granted).
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum FlowAdmission {
@@ -457,6 +458,16 @@ pub enum FlowAdmission {
     /// to the host's loopback, which the stack carries it to. The rules do not
     /// decide the mapping.
     HostLoopback,
+    /// No rule of the stack's configuration decides the destination, and the
+    /// stack's caller allowed a rule that matches it when the stack asked. The
+    /// rule admits what an allow rule does.
+    #[non_exhaustive]
+    Granted {
+        /// The rule the caller allowed: the first address rule, in the order
+        /// they were allowed, that matches the destination, or where none does,
+        /// the first name rule.
+        rule: DestinationRule,
+    },
 }
 
 impl fmt::Display for FlowAdmission {
@@ -466,6 +477,9 @@ impl fmt::Display for FlowAdmission {
             FlowAdmission::Allowed { rule } => write!(f, "the allow rule {rule} admits it"),
             FlowAdmission::HostLoopback => {
                 f.write_str("the gateway's port is mapped to the host's loopback")
+            }
+            FlowAdmission::Granted { rule } => {
+                write!(f, "the rule {rule}, allowed during the run, admits it")
             }
         }
     }
@@ -501,7 +515,8 @@ impl fmt::Display for FlowAdmission {
 ///
 /// A question the stack's nameserver refuses is refused by the same rules,
 /// read for its name, and [`NetStackReport::QuestionRefused`] carries why:
-/// [`NotAllowed`](Self::NotAllowed) or [`Denied`](Self::Denied).
+/// [`NotAllowed`](Self::NotAllowed), [`Denied`](Self::Denied) or
+/// [`Declined`](Self::Declined).
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum FlowRefusal {
@@ -573,7 +588,8 @@ pub enum FlowRefusal {
     #[non_exhaustive]
     PrivateBehindName {
         /// The first allow name rule, in the order given, that matches the
-        /// name.
+        /// name, or where none does, the first the caller allowed during the
+        /// run.
         rule: DestinationRule,
     },
     /// An allow name rule matches a name the stack's nameserver resolved to
@@ -582,7 +598,8 @@ pub enum FlowRefusal {
     #[non_exhaustive]
     NameOverUdp {
         /// The first allow name rule, in the order given, that matches the
-        /// name.
+        /// name, or where none does, the first the caller allowed during the
+        /// run.
         rule: DestinationRule,
     },
     /// A TCP flow an allow name rule admitted asks for a server no allow name
@@ -643,6 +660,24 @@ pub enum FlowRefusal {
     /// finishing it, which is refused at once rather than at the deadline
     /// [`ServerNameUnfinished`](Self::ServerNameUnfinished) names.
     ServerNameEnded,
+    /// No allow rule admits the destination, and the stack's caller refused a
+    /// rule that matches it when the stack asked. It stands against a rule
+    /// allowed since, however broad.
+    #[non_exhaustive]
+    Declined {
+        /// The first rule, in the order they were refused, that matches.
+        rule: DestinationRule,
+    },
+    /// No allow rule admits the server a flow asks for, and the stack's caller
+    /// refused a rule that matches it when the stack asked.
+    #[non_exhaustive]
+    ServerNameDeclined {
+        /// The server, in the spelling the
+        /// [question reports](NetStackReport::QuestionRelayed) use.
+        name: String,
+        /// The first rule, in the order they were refused, that matches it.
+        rule: DestinationRule,
+    },
 }
 
 impl fmt::Display for FlowRefusal {
@@ -703,6 +738,17 @@ impl fmt::Display for FlowRefusal {
             FlowRefusal::ServerNameEnded => f.write_str(
                 "it began a TLS handshake or an HTTP request and ended its side of the flow \
                  before finishing it",
+            ),
+            FlowRefusal::Declined { rule } => {
+                write!(
+                    f,
+                    "the rule {rule} that would admit it was refused during the run"
+                )
+            }
+            FlowRefusal::ServerNameDeclined { name, rule } => write!(
+                f,
+                "it asks for {name}, and the rule {rule} that would admit it was refused during \
+                 the run"
             ),
         }
     }
@@ -869,6 +915,9 @@ mod tests {
                 rule: "192.0.2.1".parse().unwrap(),
             },
             FlowAdmission::HostLoopback,
+            FlowAdmission::Granted {
+                rule: "192.0.2.1".parse().unwrap(),
+            },
         ];
         let refusals = [
             FlowRefusal::NotAllowed,
@@ -905,6 +954,13 @@ mod tests {
                 reason: "it carries more than one Host header",
             },
             FlowRefusal::ServerNameEnded,
+            FlowRefusal::Declined {
+                rule: "example.com".parse().unwrap(),
+            },
+            FlowRefusal::ServerNameDeclined {
+                name: "example.com".to_string(),
+                rule: "example.com:80".parse().unwrap(),
+            },
         ];
         let clauses = admissions
             .iter()

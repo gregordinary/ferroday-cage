@@ -3,14 +3,18 @@
 //!
 //! [`DestinationRule`] is the one grammar the builder, the stack's profile
 //! format and `fcage` share. [`Policy`] holds a configuration's allow and deny
-//! rules and decides by them: a flow, after the refusals no rule overrides
+//! rules, and decides by them: a flow, after the refusals no rule overrides
 //! ([`host_target`]), a question the stack's nameserver would relay, the
 //! answer it would give one, by the aliases the answer passes through, and
-//! each server a TCP flow asks for ([`server_name`](super::server_name)).
+//! each server a TCP flow asks for ([`server_name`](super::server_name)). Where
+//! the stack asks its caller before it refuses, the [`Answers`] decide after
+//! the rules.
 
+mod asking;
 mod fixed;
 mod rule;
 
+pub(super) use asking::Answers;
 pub(super) use fixed::{Carried, Refused, host_target};
 #[cfg(any(test, fuzzing))]
 pub(super) use rule::exercise;
@@ -30,13 +34,17 @@ use super::server_name::Host;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Hold {
     /// The flow was admitted by a name the stack resolved to its address, so
-    /// an allow name rule must admit the server too, and no deny rule refuse
-    /// it.
+    /// an allow name rule or a granted one must admit the server too, and
+    /// neither a deny rule nor a decline refuse it.
     AllowRules,
     /// The flow was admitted by an address rule or by default, so a deny name
     /// rule alone refuses the server. A name rule admits no UDP flow, so this
-    /// is the one a UDP flow is held to.
+    /// is the one a UDP flow is held to, unless a grant admitted it.
     DenyRules,
+    /// The flow was admitted by an address the caller granted, which the
+    /// caller's declines stand against, so a deny name rule or a declined one
+    /// refuses the server.
+    DenyRulesAndDeclines,
 }
 
 /// A configuration's allow and deny rules, which decide each destination the
@@ -54,6 +62,9 @@ pub(super) struct Policy {
     /// ([`reads_own_networks`](Self::reads_own_networks)); see
     /// [`own`](super::own).
     pub(super) own: Vec<(IpAddr, u8)>,
+    /// What the caller has answered, where the stack asks before it refuses
+    /// what no rule matches; `None` where it does not ask.
+    pub(super) answers: Option<Answers>,
 }
 
 /// The private ranges a name rule does not admit an address in, and `@local`
@@ -80,20 +91,22 @@ const PRIVATE: [(IpAddr, u8); 9] = [
 ];
 
 impl Policy {
-    /// Whether any rule, allow or deny, is a name rule.
+    /// Whether any rule, allow, deny or granted, is a name rule.
     pub(super) fn has_names(&self) -> bool {
         self.allow
             .iter()
             .chain(&self.deny)
+            .chain(self.granted())
             .any(DestinationRule::is_name)
     }
 
     /// Whether a rule decides by the host's own networks, which an attachment
     /// then reads ([`own`](super::own)): an allow name rule, which admits no
     /// address on them, and an `@local` rule, allow or deny, which matches
-    /// them.
+    /// them. Where the stack asks, either can be granted later.
     pub(super) fn reads_own_networks(&self) -> bool {
-        self.allow.iter().any(DestinationRule::is_name)
+        self.answers.is_some()
+            || self.allow.iter().any(DestinationRule::is_name)
             || self
                 .allow
                 .iter()
@@ -123,7 +136,13 @@ impl Policy {
     /// rules and refuses the flows to the name on its ports. Otherwise a policy
     /// with any allow rule admits a name an allow name rule matches, whatever
     /// that rule's ports, and refuses the rest, since an address rule admits no
-    /// name. One without admits every name by default.
+    /// name. One without admits every name by default, unless the stack asks.
+    ///
+    /// Where the stack asks, a name no allow rule matches is decided by the
+    /// caller's answers: refused where a declined rule without ports matches
+    /// it, admitted where a granted name rule does, and otherwise refused, once
+    /// the caller has been asked
+    /// ([`suggest_question`](Self::suggest_question)).
     pub(super) fn decide_question(&self, name: &str) -> Result<FlowAdmission, FlowRefusal> {
         if let Some(rule) = self
             .deny
@@ -132,13 +151,29 @@ impl Policy {
         {
             return Err(FlowRefusal::Denied { rule: rule.clone() });
         }
-        if self.allow.is_empty() {
+        if self.admits_by_default() {
             return Ok(FlowAdmission::Default);
         }
-        match self.allow.iter().find(|rule| rule.matches_name(name)) {
-            Some(rule) => Ok(FlowAdmission::Allowed { rule: rule.clone() }),
+        if let Some(rule) = self.allow.iter().find(|rule| rule.matches_name(name)) {
+            return Ok(FlowAdmission::Allowed { rule: rule.clone() });
+        }
+        if let Some(rule) = self
+            .declined()
+            .iter()
+            .find(|rule| rule.ports.is_empty() && rule.matches_name(name))
+        {
+            return Err(FlowRefusal::Declined { rule: rule.clone() });
+        }
+        match self.granted().iter().find(|rule| rule.matches_name(name)) {
+            Some(rule) => Ok(FlowAdmission::Granted { rule: rule.clone() }),
             None => Err(FlowRefusal::NotAllowed),
         }
+    }
+
+    /// Whether the policy admits what no rule matches: it has no allow rule,
+    /// and the stack does not ask.
+    fn admits_by_default(&self) -> bool {
+        self.allow.is_empty() && self.answers.is_none()
     }
 
     /// What the deny rules decide of an answer that passes through `aliases`,
@@ -151,7 +186,9 @@ impl Policy {
     /// A deny name rule then holds a name however the guest reaches it. No
     /// allow rule is asked: one admits the names the guest asks for, and the
     /// aliases of a name are its zone's to choose, so a zone would otherwise
-    /// widen its own grant by an alias into another.
+    /// widen its own grant by an alias into another. No decline is asked either:
+    /// the caller refused the name where the guest asked for it, and a name
+    /// admitted since is admitted however its zone writes its addresses.
     pub(super) fn decide_aliases<'a>(
         &self,
         aliases: &'a [Arc<str>],
@@ -195,6 +232,15 @@ impl Policy {
     /// the policy has an allow name rule: the guest learned the address
     /// elsewhere.
     ///
+    /// Where the stack asks, a flow no allow rule admits is decided by the
+    /// caller's answers before it is refused. A declined rule that matches its
+    /// address refuses it, and so does one that matches its names where each of
+    /// `names` has been declined. Another site at a shared address is so left
+    /// to its own answer, and the servers the flow asks for are held to the
+    /// declines ([`hold`](Self::hold)). Then a granted rule admits the flow as an
+    /// allow rule does. What is left is refused, once the caller has been asked
+    /// ([`suggest_flow`](Self::suggest_flow)).
+    ///
     /// An `@local` rule is an address rule over every [local](Self::is_local)
     /// address.
     ///
@@ -235,41 +281,64 @@ impl Policy {
                 return (Err(FlowRefusal::Denied { rule: rule.clone() }), Some(name));
             }
         }
-        if self.allow.is_empty() {
+        if self.admits_by_default() {
             return (Ok(FlowAdmission::Default), None);
         }
-        if let Some(rule) = self.allow.iter().find(|rule| by_address(rule)) {
-            return (Ok(FlowAdmission::Allowed { rule: rule.clone() }), None);
+        let admits = |rule| self.withheld(transport, address, rule).is_none();
+        let allowed = matching(&self.allow, by_address, port, names.clone());
+        if let Some((rule, name)) = allowed
+            && admits(rule)
+        {
+            return (Ok(FlowAdmission::Allowed { rule: rule.clone() }), name);
         }
-        // A name rule that matches and does not admit is remembered, and its
-        // reason given where no later name rule admits the flow.
-        let mut withheld = None;
-        for rule in &self.allow {
-            let Some(name) = rule
-                .covers(Transport::Tcp, port)
-                .then(|| by_name(rule))
-                .flatten()
-            else {
-                continue;
-            };
-            let rule = rule.clone();
-            let refusal = if transport == Transport::Udp {
-                FlowRefusal::NameOverUdp { rule }
-            } else if self.is_local(address) {
-                FlowRefusal::PrivateBehindName { rule }
-            } else {
-                return (Ok(FlowAdmission::Allowed { rule }), Some(name));
-            };
-            withheld.get_or_insert((refusal, name));
+        let refused = |rule: &DestinationRule| Err(FlowRefusal::Declined { rule: rule.clone() });
+        if let Some(rule) = self.declined().iter().find(|rule| by_address(rule)) {
+            return (refused(rule), None);
         }
-        if let Some((refusal, name)) = withheld {
-            return (Err(refusal), Some(name));
+        let decline = |name: &Arc<str>| self.declines(transport, port, name);
+        let open = names.clone().filter(|name| decline(name).is_none());
+        if open.clone().next().is_none()
+            && let Some(name) = names.clone().next()
+            && let Some(rule) = decline(name)
+        {
+            return (refused(rule), Some(name));
         }
-        let unresolved =
-            names.clone().next().is_none() && self.allow.iter().any(DestinationRule::is_name);
+        let granted = matching(self.granted(), by_address, port, open);
+        if let Some((rule, name)) = granted
+            && admits(rule)
+        {
+            return (Ok(FlowAdmission::Granted { rule: rule.clone() }), name);
+        }
+        // A name rule matches a flow no name rule admits.
+        if let Some((rule, name)) = allowed.or(granted)
+            && let Some(refusal) = self.withheld(transport, address, rule)
+        {
+            return (Err(refusal), name);
+        }
+        let unresolved = names.clone().next().is_none()
+            && (self.allow.iter().chain(self.granted())).any(DestinationRule::is_name);
         match unresolved {
             true => (Err(FlowRefusal::NotResolved), None),
             false => (Err(FlowRefusal::NotAllowed), None),
+        }
+    }
+
+    /// Why `rule`, which matches a flow over `transport` to `address`, does not
+    /// admit it, or `None` where it does. No name rule admits a UDP flow, or one
+    /// to a [local](Self::is_local) address.
+    fn withheld(
+        &self,
+        transport: Transport,
+        address: IpAddr,
+        rule: &DestinationRule,
+    ) -> Option<FlowRefusal> {
+        let rule = rule.is_name().then(|| rule.clone())?;
+        if transport == Transport::Udp {
+            Some(FlowRefusal::NameOverUdp { rule })
+        } else if self.is_local(address) {
+            Some(FlowRefusal::PrivateBehindName { rule })
+        } else {
+            None
         }
     }
 
@@ -278,25 +347,34 @@ impl Policy {
     /// ask for would refuse the flow.
     ///
     /// On an address many sites share, the name the client sends picks the
-    /// site. A flow an allow name rule admitted reached its address through a
-    /// name the guest resolved, so the name it sends is held to the allow rules
-    /// as that one was. A flow admitted otherwise is held where a deny name rule
-    /// covers its transport and port. The gateway's loopback mapping is outside
-    /// the rules.
+    /// site. A flow an allow name rule or a granted one admitted reached its
+    /// address through a name the guest resolved, so the name it sends is held to
+    /// the allow rules and the grants as that one was. A flow admitted otherwise
+    /// is held where a deny name rule covers its transport and port, and one a
+    /// granted address admitted where a declined name rule does too. The
+    /// gateway's loopback mapping is outside the rules.
     pub(super) fn hold(
         &self,
         transport: Transport,
         admission: &FlowAdmission,
         port: u16,
     ) -> Option<Hold> {
-        match admission {
-            FlowAdmission::Allowed { rule } if rule.is_name() => Some(Hold::AllowRules),
-            FlowAdmission::HostLoopback => None,
-            FlowAdmission::Default | FlowAdmission::Allowed { .. } => self
-                .deny
+        let names = |rules: &[DestinationRule]| {
+            rules
                 .iter()
                 .any(|rule| rule.is_name() && rule.covers(transport, port))
-                .then_some(Hold::DenyRules),
+        };
+        match admission {
+            FlowAdmission::Allowed { rule } | FlowAdmission::Granted { rule } if rule.is_name() => {
+                Some(Hold::AllowRules)
+            }
+            FlowAdmission::HostLoopback => None,
+            FlowAdmission::Default | FlowAdmission::Allowed { .. } => {
+                names(&self.deny).then_some(Hold::DenyRules)
+            }
+            FlowAdmission::Granted { .. } => {
+                (names(&self.deny) || names(self.declined())).then_some(Hold::DenyRulesAndDeclines)
+            }
         }
     }
 
@@ -305,11 +383,13 @@ impl Policy {
     /// `hold` holds them to.
     ///
     /// A deny name rule covering the transport and port that matches a name
-    /// refuses the flow. Under [`Hold::AllowRules`] an allow name rule covering
-    /// them must also match each name. An address names no site but itself, so
-    /// under [`Hold::AllowRules`] it is the flow's own destination or the flow
-    /// is refused, and under [`Hold::DenyRules`] it is passed over. What asks for
-    /// no server is decided at the flow's attempt alone.
+    /// refuses the flow, and under every hold but [`Hold::DenyRules`] a declined
+    /// one does where no allow name rule matches the name. Under
+    /// [`Hold::AllowRules`] an allow name rule or a granted one covering them must
+    /// also match each name. An address names no site but itself, so under
+    /// [`Hold::AllowRules`] it is the flow's own destination or the flow is
+    /// refused, and otherwise it is passed over. What asks for no server is
+    /// decided at the flow's attempt alone.
     pub(super) fn decide_servers(
         &self,
         transport: Transport,
@@ -336,12 +416,42 @@ impl Policy {
                     rule: rule.clone(),
                 });
             }
-            if hold == Hold::AllowRules && !self.allow.iter().any(|rule| matches(&rule)) {
+            if hold == Hold::DenyRules || self.allow.iter().any(|rule| matches(&rule)) {
+                continue;
+            }
+            if let Some(rule) = self.declines(transport, port, name) {
+                return Err(FlowRefusal::ServerNameDeclined {
+                    name: name.clone(),
+                    rule: rule.clone(),
+                });
+            }
+            if hold == Hold::AllowRules && !self.granted().iter().any(|rule| matches(&rule)) {
                 return Err(FlowRefusal::ServerNameNotAllowed { name: name.clone() });
             }
         }
         Ok(())
     }
+}
+
+/// The one of `rules` that decides a flow on `port`: the first `by_address`
+/// matches, or where none does, the first name rule that covers a TCP flow on
+/// the port and matches one of `names`, and that name beside it.
+fn matching<'r, 'a>(
+    rules: &'r [DestinationRule],
+    by_address: impl Fn(&DestinationRule) -> bool,
+    port: u16,
+    names: impl Iterator<Item = &'a Arc<str>> + Clone,
+) -> Option<(&'r DestinationRule, Option<&'a Arc<str>>)> {
+    if let Some(rule) = rules.iter().find(|rule| by_address(rule)) {
+        return Some((rule, None));
+    }
+    rules
+        .iter()
+        .filter(|rule| rule.covers(Transport::Tcp, port))
+        .find_map(|rule| {
+            let name = names.clone().find(|name| rule.matches_name(name))?;
+            Some((rule, Some(name)))
+        })
 }
 
 #[cfg(test)]
@@ -356,6 +466,7 @@ mod tests {
     fn rules(allow: &[&str], deny: &[&str]) -> Policy {
         Policy {
             own: Vec::new(),
+            answers: None,
             allow: allow.iter().map(|text| rule(text)).collect(),
             deny: deny.iter().map(|text| rule(text)).collect(),
         }

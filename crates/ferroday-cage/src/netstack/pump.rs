@@ -606,6 +606,7 @@ impl Engine {
                 true => Err(Refused {
                     refusal: FlowRefusal::TooManyFlows,
                     name: carried.name,
+                    ask: None,
                 }),
                 false => Ok(carried),
             },

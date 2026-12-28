@@ -148,7 +148,58 @@ pub(super) struct Ports {
     last: u16,
 }
 
+impl Ports {
+    /// `port` alone.
+    fn one(port: u16) -> Ports {
+        Ports {
+            first: port,
+            last: port,
+        }
+    }
+}
+
 impl DestinationRule {
+    /// The rule that matches `name` alone, on `port` or on every port, or
+    /// `None` where no rule can spell the name.
+    ///
+    /// `name` is a name's text as the stack's nameserver writes it. One that
+    /// holds an escape, one whose last label is a number, and the root are the
+    /// names a rule cannot spell.
+    pub(super) fn for_name(name: &str, port: Option<u16>) -> Option<DestinationRule> {
+        validate_name(name).ok()?;
+        Some(DestinationRule {
+            transport: None,
+            target: Target::Name(name.into()),
+            ports: port.into_iter().map(Ports::one).collect(),
+        })
+    }
+
+    /// The rule that matches a flow over `transport` to `address` on `port`
+    /// alone, or `None` where no rule can spell the address.
+    ///
+    /// An address under NAT64's well-known prefix is named by the IPv4 address
+    /// it embeds, which a rule covers both spellings by. An IPv4 address in its
+    /// mapped form is one a rule cannot spell.
+    pub(super) fn for_address(
+        transport: Transport,
+        address: IpAddr,
+        port: u16,
+    ) -> Option<DestinationRule> {
+        let network = prefix::translated(address).unwrap_or(address);
+        let prefix_len = prefix::width(network);
+        if ipv4_spelled_as_ipv6(network, prefix_len).is_some() {
+            return None;
+        }
+        Some(DestinationRule {
+            transport: Some(transport),
+            target: Target::Network {
+                network,
+                prefix_len,
+            },
+            ports: [Ports::one(port)].into(),
+        })
+    }
+
     /// Whether the rule covers a flow over `transport` on `port`, whatever its
     /// destination: the rule names that transport or none, and that port or
     /// none.
@@ -473,10 +524,7 @@ fn parse_ports(text: &str) -> Result<Vec<Ports>, &'static str> {
         .map(|entry| {
             let (first, last) = match entry.split_once('-') {
                 Some((first, last)) => (port(first)?, port(last)?),
-                None => {
-                    let single = port(entry)?;
-                    (single, single)
-                }
+                None => return port(entry).map(Ports::one),
             };
             if first > last {
                 return Err("a range of ports runs backwards");
@@ -704,6 +752,44 @@ mod tests {
             assert_eq!(parsed.to_string(), written, "{given}");
             assert_eq!(rule(written), parsed, "{given} reads back as itself");
         }
+    }
+
+    #[test]
+    fn a_rule_for_one_destination_reads_back_as_itself() {
+        let name = |text: &str, port| DestinationRule::for_name(text, port);
+        let address = |transport, text: &str| {
+            DestinationRule::for_address(transport, text.parse().unwrap(), 443)
+        };
+        for (made, written) in [
+            (name("example.com", None), "example.com"),
+            (name("example.com", Some(443)), "example.com:443"),
+            (name("tcp", Some(443)), "tcp.:443"),
+            (name("localhost", None), "localhost"),
+            (address(Transport::Tcp, "192.0.2.7"), "tcp:192.0.2.7:443"),
+            (
+                address(Transport::Udp, "2001:db8::7"),
+                "udp:[2001:db8::7]:443",
+            ),
+            (
+                address(Transport::Tcp, "64:ff9b::192.0.2.7"),
+                "tcp:192.0.2.7:443",
+            ),
+        ] {
+            let made = made.unwrap_or_else(|| panic!("{written} is a rule"));
+            assert_eq!(made.to_string(), written);
+            assert_eq!(rule(written), made);
+        }
+        for text in [
+            ".",
+            "",
+            "*",
+            "*.example.com",
+            "a\\032b.example",
+            "192.0.2.7",
+        ] {
+            assert_eq!(name(text, None), None, "{text:?}");
+        }
+        assert_eq!(address(Transport::Tcp, "::ffff:192.0.2.7"), None);
     }
 
     #[test]

@@ -13,7 +13,7 @@ use super::super::pins::Pins;
 use super::super::plan::{Plan, PlanV4, PlanV6};
 use super::super::prefix;
 use super::super::report::{FlowAdmission, FlowRefusal};
-use super::rule::Transport;
+use super::rule::{DestinationRule, Transport};
 
 /// Applies the forwarding policy to a guest-addressed destination over
 /// `transport`: where the stack carries the flow and what admitted it, or why
@@ -102,6 +102,7 @@ pub(in crate::netstack) fn host_target(
     let refused = |refusal| Refused {
         refusal,
         name: latest.cloned(),
+        ask: None,
     };
     let fixed = match address {
         IpAddr::V4(addr) => {
@@ -140,7 +141,13 @@ pub(in crate::netstack) fn host_target(
             admission,
             name,
         }),
-        Err(refusal) => Err(Refused { refusal, name }),
+        Err(refusal) => {
+            let ask = plan
+                .policy
+                .suggest_flow(transport, address, dst.port, names, &refusal)
+                .map(Box::new);
+            Err(Refused { refusal, name, ask })
+        }
     }
 }
 
@@ -165,6 +172,10 @@ pub(in crate::netstack) struct Refused {
     pub(in crate::netstack) refusal: FlowRefusal,
     /// The name the flow's report names its destination by.
     pub(in crate::netstack) name: Option<Arc<str>>,
+    /// The rule that would admit the flow, where the stack asks its caller
+    /// about it before refusing. Boxed, so a refusal costs no more to return
+    /// where the stack does not ask.
+    pub(in crate::netstack) ask: Option<Box<DestinationRule>>,
 }
 
 /// The gateway's answer: carried to `loopback`, the host's loopback on the
@@ -333,6 +344,7 @@ mod tests {
     use super::*;
     use crate::netstack::NetStack;
     use crate::netstack::builder::fixture::ruled;
+    use crate::netstack::policy::Answers;
 
     /// The default plan, with or without the loopback mapping.
     fn plan(host_loopback: bool) -> Plan {
@@ -363,6 +375,28 @@ mod tests {
         host_target(transport, dst, plan, None)
             .err()
             .map(|refused| refused.refusal)
+    }
+
+    #[test]
+    fn what_the_stack_always_refuses_is_not_asked_about() {
+        let mut plan = plan(false);
+        plan.policy.answers = Some(Answers::default());
+        for (dst, asked) in [
+            (v4(127, 0, 0, 1, 80), None),
+            (v4(169, 254, 169, 254, 80), None),
+            (v4(168, 63, 129, 16, 80), None),
+            (v4(10, 0, 2, 2, 80), None),
+            (v4(10, 0, 2, 9, 80), None),
+            (v6("64:ff9b::169.254.169.254", 80), None),
+            (v6("::ffff:192.0.2.7", 80), None),
+            // An address no block holds is the caller's to decide.
+            (v4(192, 0, 2, 7, 80), Some("tcp:192.0.2.7:80")),
+            (v6("2001:db8::7", 80), Some("tcp:[2001:db8::7]:80")),
+        ] {
+            let refused = host_target(Transport::Tcp, dst, &plan, None).unwrap_err();
+            let ask = refused.ask.map(|rule| rule.to_string());
+            assert_eq!(ask.as_deref(), asked, "{dst}");
+        }
     }
 
     #[test]

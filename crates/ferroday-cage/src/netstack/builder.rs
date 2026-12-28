@@ -532,6 +532,7 @@ impl NetStackBuilder {
                     allow: self.allow,
                     deny: self.deny,
                     own: Vec::new(),
+                    answers: None,
                 },
                 report_servers: self.report_servers,
             },

@@ -914,6 +914,10 @@ impl Network {
                 "allowed"
             }
             FlowAdmission::HostLoopback => "host-loopback",
+            FlowAdmission::Granted { rule, .. } => {
+                self.rule = Some(rule.to_string());
+                "granted"
+            }
             _ => "other",
         });
     }
@@ -965,6 +969,15 @@ impl Network {
                 "server-name-unreadable"
             }
             FlowRefusal::ServerNameEnded => "server-name-ended",
+            FlowRefusal::Declined { rule, .. } => {
+                self.rule = Some(rule.to_string());
+                "declined"
+            }
+            FlowRefusal::ServerNameDeclined { name, rule, .. } => {
+                self.server_name = Some(name.clone());
+                self.rule = Some(rule.to_string());
+                "server-name-declined"
+            }
             _ => "other",
         });
     }

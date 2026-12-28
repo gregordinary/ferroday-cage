@@ -204,6 +204,12 @@ pub(super) fn asks_for_service_bindings(record_type: u16) -> bool {
     )
 }
 
+/// Whether a client asks for records of `record_type` to connect to a name: its
+/// addresses, or the service bindings that say how to.
+pub(super) fn asks_to_connect(record_type: u16) -> bool {
+    matches!(record_type, TYPE_A | TYPE_AAAA | TYPE_SVCB | TYPE_HTTPS)
+}
+
 /// The mnemonic a zone file writes `record_type` as, for the types a guest
 /// commonly asks for, or `None` for another, which RFC 3597 writes `TYPEn`.
 pub(super) fn type_mnemonic(record_type: u16) -> Option<&'static str> {
@@ -1838,6 +1844,14 @@ mod tests {
         assert_eq!(type_mnemonic(251), Some("IXFR"));
         assert_eq!(type_mnemonic(252), Some("AXFR"));
         assert_eq!(type_mnemonic(255), Some("ANY"));
+    }
+
+    #[test]
+    fn a_client_asks_for_addresses_and_service_bindings_to_connect() {
+        let asking: Vec<u16> = (0..=u16::MAX)
+            .filter(|&record_type| asks_to_connect(record_type))
+            .collect();
+        assert_eq!(asking, [1, 28, 64, 65]);
     }
 
     #[test]

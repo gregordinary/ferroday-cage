@@ -2300,6 +2300,8 @@ impl !core::panic::unwind_safe::UnwindSafe for ferroday_cage::Error
 #[non_exhaustive] pub ferroday_cage::FlowAdmission::Allowed
 pub ferroday_cage::FlowAdmission::Allowed::rule: ferroday_cage::DestinationRule
 pub ferroday_cage::FlowAdmission::Default
+#[non_exhaustive] pub ferroday_cage::FlowAdmission::Granted
+pub ferroday_cage::FlowAdmission::Granted::rule: ferroday_cage::DestinationRule
 pub ferroday_cage::FlowAdmission::HostLoopback
 impl core::fmt::Display for ferroday_cage::FlowAdmission
 pub fn ferroday_cage::FlowAdmission::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
@@ -2312,6 +2314,8 @@ impl core::panic::unwind_safe::RefUnwindSafe for ferroday_cage::FlowAdmission
 impl core::panic::unwind_safe::UnwindSafe for ferroday_cage::FlowAdmission
 #[non_exhaustive] pub enum ferroday_cage::FlowRefusal
 pub ferroday_cage::FlowRefusal::Broadcast
+#[non_exhaustive] pub ferroday_cage::FlowRefusal::Declined
+pub ferroday_cage::FlowRefusal::Declined::rule: ferroday_cage::DestinationRule
 #[non_exhaustive] pub ferroday_cage::FlowRefusal::Denied
 pub ferroday_cage::FlowRefusal::Denied::rule: ferroday_cage::DestinationRule
 pub ferroday_cage::FlowRefusal::EmbeddedIpv4
@@ -2329,6 +2333,9 @@ pub ferroday_cage::FlowRefusal::NotResolved
 #[non_exhaustive] pub ferroday_cage::FlowRefusal::PrivateBehindName
 pub ferroday_cage::FlowRefusal::PrivateBehindName::rule: ferroday_cage::DestinationRule
 pub ferroday_cage::FlowRefusal::ProtocolDisabled
+#[non_exhaustive] pub ferroday_cage::FlowRefusal::ServerNameDeclined
+pub ferroday_cage::FlowRefusal::ServerNameDeclined::name: alloc::string::String
+pub ferroday_cage::FlowRefusal::ServerNameDeclined::rule: ferroday_cage::DestinationRule
 #[non_exhaustive] pub ferroday_cage::FlowRefusal::ServerNameDenied
 pub ferroday_cage::FlowRefusal::ServerNameDenied::name: alloc::string::String
 pub ferroday_cage::FlowRefusal::ServerNameDenied::rule: ferroday_cage::DestinationRule
