@@ -25,6 +25,7 @@ allow = [
     "pypi.org:443",  # :registries
     "files.pythonhosted.org:443",  # :registries
     "registry.npmjs.org:443",  # :registries
+    "registry.yarnpkg.com:443",  # :registries
     "proxy.golang.org:443",  # :registries
     "sum.golang.org:443",  # :registries
 ]

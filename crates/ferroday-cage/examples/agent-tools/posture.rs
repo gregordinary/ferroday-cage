@@ -26,7 +26,7 @@ const HOME: &str = "/tmp";
 ///
 /// - crates.io: the sparse index, and the crate files.
 /// - PyPI: the index, and the distribution files.
-/// - npm: the registry, which serves both.
+/// - npm: the registry, which serves both, and Yarn's name for it.
 /// - Go: the module proxy, and the checksum database `go` verifies against.
 ///
 /// A name rule admits a TCP flow only to an address the stack's own nameserver
@@ -38,6 +38,7 @@ const REGISTRIES: &[&str] = &[
     "pypi.org:443",
     "files.pythonhosted.org:443",
     "registry.npmjs.org:443",
+    "registry.yarnpkg.com:443",
     "proxy.golang.org:443",
     "sum.golang.org:443",
 ];

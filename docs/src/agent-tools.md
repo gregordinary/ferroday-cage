@@ -498,14 +498,14 @@ registries. [Installing dependencies](installing-dependencies.md) shows a safer
 way. It downloads in one sandbox, and builds in another with no network.
 
 The stack has one allow rule for each name that a registry uses, and only for
-its port 443. `cargo`, `pip`, `npm` and `go` connect to these when they download
+its port 443. `cargo`, `pip`, `npm`, `yarn` and `go` connect to these when they download
 a package:
 
 | Ecosystem | Names |
 |---|---|
 | crates.io | `index.crates.io`, `static.crates.io` |
 | PyPI | `pypi.org`, `files.pythonhosted.org` |
-| npm | `registry.npmjs.org` |
+| npm | `registry.npmjs.org`, and `registry.yarnpkg.com`, which is Yarn's name for it |
 | Go | `proxy.golang.org`, `sum.golang.org` |
 
 Build the stack before the sandbox, because the sandbox's `resolv.conf` needs
@@ -523,6 +523,7 @@ for registry in [
     "pypi.org:443",
     "files.pythonhosted.org:443",
     "registry.npmjs.org:443",
+    "registry.yarnpkg.com:443",
     "proxy.golang.org:443",
     "sum.golang.org:443",
 ] {

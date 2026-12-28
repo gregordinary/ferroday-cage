@@ -19,8 +19,9 @@ allow = [
   # PyPI: the index, and the distribution files.
   "pypi.org:443",
   "files.pythonhosted.org:443",
-  # npm: the registry, which serves both.
+  # npm: the registry, which serves both, and Yarn's name for it.
   "registry.npmjs.org:443",
+  "registry.yarnpkg.com:443",
   # Go: the module proxy, and the checksum database go verifies against.
   "proxy.golang.org:443",
   "sum.golang.org:443",

@@ -170,6 +170,8 @@ consumer upgrading can skip it.
   sooner. A sandbox on a terminal is charged until its `Pty` is dropped.
 - The guide's "Installing dependencies" says that pnpm, Yarn and Bun have no
   profile, and why `install-npm.toml` does not stand in for one.
+- The profile `:registries`, and `agent-tools.toml` over it, admit
+  `registry.yarnpkg.com`, the name Yarn reaches npm's registry by.
 - `Error::ProcfsRefused` and `ProcfsBlocker` name Podman's way to unmask a
   container's procfs beside Docker's and Kubernetes'.
 - The guide's "Running inside a container" covers Podman, as root and rootless,
