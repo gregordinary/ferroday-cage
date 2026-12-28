@@ -1,21 +1,22 @@
 # Identity maps
 
-Every sandbox runs inside a user namespace, and the namespace's identity map
-decides which uids and gids exist there and which host ids they are. The map
-is part of who the sandbox *is*: it governs what `chown` can name, which
-users a build can drop to, and what ownership the sandbox's writes leave on
-the host.
+Every sandbox runs in a user namespace. The namespace's identity map decides
+which user and group ids exist there, and which host ids they stand for. That
+controls which owners `chown` can set and which users a build can switch to. It
+also decides who owns the files that the sandbox writes on the host.
 
-The default map is the **single-identity map**: root inside is the calling
-user outside, and no other id exists. It costs nothing and works everywhere
-the sandbox itself works. Its limits follow directly from having one id:
-reads of host files owned by anyone else present the overflow id (`nobody`),
-and changing a file's ownership to any other id fails with `EINVAL`, because
-the namespace cannot represent the id at all. Most commands never notice.
-Packaging tools do — a Debian maintainer script's `chown root:mail`, or
-portage chowning its state to the `portage` user, fails outright.
+The default is the **single-identity map**. Root inside the sandbox is your own
+user outside, and no other id exists. It works everywhere the sandbox itself
+works, and costs nothing.
 
-A **range map** removes the limit by giving the sandbox more ids:
+Having only one id has two effects. Host files that belong to anyone else show
+up as owned by the overflow id (`nobody`). Changing a file's owner to any other
+id fails with `EINVAL`, because the namespace has no way to represent that id.
+Most commands never notice, but packaging tools do. A Debian maintainer script
+that runs `chown root:mail` fails, and so does portage when it gives its state
+to the `portage` user.
+
+If you need more ids, use a **range map**:
 
 ```rust,no_run
 use ferroday_cage::{Cage, IdentityMap};
@@ -30,149 +31,155 @@ let cage = Cage::builder()
 # }
 ```
 
-Inside a subordinate-mapped sandbox, root is still the calling user, and
-inside ids from 1 onward are the user's subordinate allocation — 65536 ids
-on a typically configured host. `chown` succeeds, `setgroups` works, and
-users other than root genuinely exist.
+With this map, root inside the sandbox is still your user. The ids from 1 upward
+are your subordinate allocation, which is 65536 ids on a typical host. `chown`
+and `setgroups` work, and other users really exist.
 
 ## What the kernel permits
 
-The map shapes the design because the kernel constrains who may write it:
+The kernel limits who can write an identity map, and that explains much of the
+rest of this chapter:
 
-- An unprivileged process writing its own map may write **exactly one line,
-  of exactly one id, naming its own effective id** — the single-identity
-  map, and nothing else.
-- Any richer map must be written **from outside** the new namespace, by a
-  process holding `CAP_SETUID` and `CAP_SETGID` over its parent. This is
-  true even of a process that was privileged before it unshared:
-  capabilities extend to a namespace's descendants, never to its ancestors.
-- The map files are **write-once**. There is no establish-then-extend path,
-  so whichever party applies the map applies all of it, once.
+- An unprivileged process can write its own map only as **one line, for one id,
+  which must be its own effective id**. That's the single-identity map.
+- Any other map has to be written **from outside** the new namespace, by a
+  process with `CAP_SETUID` and `CAP_SETGID` over the parent namespace. Even a
+  process that was privileged before it created the namespace can't do it from
+  inside. Capabilities apply to a namespace's descendants and never to its
+  ancestors.
+- A map can be written **only once**. You can't start with a small map and
+  extend it later.
 
-The launch accounts for this internally. The single-identity map is written
-by the launch stage itself, in process. For a range map, the launch stage
-unshares and then blocks at an internal gate while the caller's side writes
-the map against its pid, and only then proceeds — so by the time a launch is
-observable, its namespace is always fully mapped.
+The library handles this for you. For the single-identity map, the launch stage
+writes the map itself. For a range map, the launch stage creates the namespace
+and then waits, while the map is written for it from outside. By the time you
+can see a launch, its map is always complete.
 
 ## The nested map
 
-The command runs one user namespace deeper than the sandbox: it enters a
-nested one before it hardens, which is what locks the flags of the mounts the
-sandbox established (see [The nested user
-namespace](how-the-sandbox-is-built.md#the-nested-user-namespace)). That
-namespace needs a map of its own, and the library composes it rather than
-asking for one.
+The command runs in a second user namespace, nested inside the sandbox's own.
+That's what locks the flags of the sandbox's mounts, as [The nested user
+namespace](how-the-sandbox-is-built.md#the-nested-user-namespace) explains. The
+nested namespace needs a map too, and the library works it out for you.
 
-A nested namespace maps against its parent's id space, not the host's, so the
-map that leaves the command's view unchanged is the parent map reflected onto
-its own inside ids: for each extent `inside outside count`, a line
-`inside inside count`. Every id the sandbox could represent is still
-representable, under the same name, and `id` inside reports what it reported
-before.
+The nested map refers to the ids of the namespace above it, not to the host's.
+It maps every id to itself: each `inside outside count` line of the sandbox's
+map becomes `inside inside count`. The command therefore sees the same ids that
+the sandbox has, and `id` reports the same thing.
 
-The same kernel rules decide who writes it. Under the single-identity map the
-nested map is `0 0 1` — one line, of one id, naming the writer's own effective
-id — so the command writes it itself. A [presented
-identity](#presenting-the-caller-as-another-identity) changes only its inside
-id. Under a range map it cannot, and neither
-can the host caller, which owns the sandbox's user namespace but is not inside
-it: the writer has to be root of the namespace the nested one is a child of,
-which is the sandbox init (or, without a PID namespace, the launch stage). That
-process creates a gate immediately before it forks the command, writes the map
-when the command signals that it has unshared, and releases it. No delegate of
-the caller's is involved, and the `IdMapper` seam below is not consulted.
+The same kernel rules decide who writes it:
 
-The map files are reached through a procfs, so establishing the nested map
-generally requires one, and a profile that mounts none is refused at `build` with
-`ConfigError::NestedUsernsNeedsProcfs`. The managed profile mounts one by
-default, so this arises only for a profile that opts out of the managed mounts
-and supplies no procfs of its own. The map files are written, and named from
-the procfs's root. A procfs that ends up read-only, or a bind of a tree inside
-one such as `/proc/sys`, is refused the same way.
+- **Under the single-identity map**, the nested map is the single line `0 0 1`,
+  so the command writes it itself. A [presented
+  identity](#presenting-the-caller-as-another-identity) changes only the inside
+  id.
+- **Under a range map**, the writer has to be root in the sandbox's own
+  namespace. That's the sandbox's init, or the launch stage if there is no PID
+  namespace. It waits until the command has created the nested namespace, writes
+  the map, and lets the command continue. Your program can't write it, because
+  it isn't in that namespace, and no `IdMapper` is involved.
 
-The requirement follows the route the map takes, not the fact of nesting. A
-self-written map — the single-identity tier — needs one, and any procfs serves,
-since a process reaches its own map files through `self`. A delegated map inside
-a PID namespace needs one too, and that one must be a *fresh* instance rather
-than a bind of the host's: the delegate names the command by a pid of the
-sandbox's own PID namespace, which a bound procfs from outside does not index.
-A delegated map with `pid_namespace(false)` needs none — the delegate is then
-the launch stage, outside the sandbox, which opens the host's `/proc` before the
-pivot — so a range map composes with `managed_mounts(false)`.
+### When the nested map needs a procfs
+
+The map files are part of a procfs, so writing the nested map usually needs one
+in the sandbox. The default mounts include one. This matters if you turn off the
+managed mounts or `mount_proc`, or change what is at `/proc`. If the sandbox
+then lacks the procfs it needs, `build` fails with
+`ConfigError::NestedUsernsNeedsProcfs`.
+
+What's needed depends on who writes the map:
+
+| Identity map | What the sandbox needs |
+| --- | --- |
+| Single-identity | Any procfs, including a bind of the host's |
+| Range map, with a PID namespace | A fresh procfs. A bind of the host's doesn't work, because the writer looks up the command by its PID in the sandbox's own namespace |
+| Range map, with `pid_namespace(false)` | Nothing. The launch stage writes the map from outside, and opens the host's `/proc` before the root changes. You can use this with `managed_mounts(false)` |
+
+The procfs also has to be a whole one. `build` refuses a bind of only part of
+one, such as `/proc/sys`, with the same error. It has to be writable too. For a
+procfs that ends up read-only, the error is
+`ConfigError::NestedUsernsProcfsReadOnly`, which says where it is.
 
 ## Delegates
 
-Who writes a range map is a public seam: the `IdMapper` trait. An
-implementation answers two questions — `resolve`, called at `build`, reports
-the ranges it can provide, so an unsatisfiable map is a configuration error
-rather than a launch failure; `apply`, called during each launch, writes the
-map against the gated launch stage. The library bundles two delegates and
-consults them in order when none is configured:
+A range map is written by a *delegate*, which is any type that implements the
+`IdMapper` trait. It has two methods:
 
-- **`DirectMapper`** writes the map itself — pure Rust, in process.
-  It works when the caller already holds `CAP_SETUID` and `CAP_SETGID` over
-  its own user namespace: running as root, or running inside another
-  range-mapped namespace. The second case matters more than it may appear —
-  a cage nested inside a range-mapped cage, or inside a rootless container,
-  establishes its range map this way, entirely on its own. A map whose outside
-  ids include uid 0 also needs `CAP_SETFCAP`, which Linux 5.12 added to the
-  kernel's rule, and `resolve` refuses one the caller cannot write.
-- **`SubidMapper`**, behind the `subid` feature, executes the shadow suite's
-  privileged `newuidmap` and `newgidmap` helpers — the standard
-  subordinate-id mechanism every rootless container runtime uses, and the
-  only route to a range map for an ordinary unprivileged caller on an
-  ordinary host. This is the one place the crate executes an external
-  binary, which is why it is a non-default feature: it keeps the default
-  build self-contained. `resolve` finds the helpers among the absolute entries
-  of `PATH` and judges whether they can work, and `apply` runs the ones it
-  judged. They, and the tools the allocation is read with, see nothing of the
-  caller's environment but `PATH`.
+- `resolve` runs during `build` and returns the ranges that the delegate can
+  provide. If a map isn't possible, you get a configuration error instead of a
+  failed launch.
+- `apply` runs during each launch, and writes the map for the waiting launch
+  stage.
 
-A caller with site-specific machinery — a privileged broker of its own, a
-different helper — supplies its own implementation through
-[`CageBuilder::id_mapper`], and the bundled delegates step aside.
+The library includes two delegates. If you don't configure one, it tries them in
+this order:
 
-A delegate decides which host ids a sandbox holds, so it holds each request to
-the caller's own authority. The request can come from an untrusted profile: a
-range `identity-map` and a `run-as` identity pass the restricted policy. The
-bundled delegates check the outside ids in `resolve` and refuse the rest:
-`DirectMapper` against the caller's capabilities and its namespace's map, and
-`SubidMapper` against the subordinate allocation. A delegate with privilege of
-its own must check them too. One that maps whatever it is asked lets a profile
-map host root into the sandbox.
+1. **`DirectMapper`** writes the map from your own process, without any other
+   program. It works if your program already has `CAP_SETUID` and `CAP_SETGID`
+   in its user namespace. That's the case if it runs as root, inside a rootless
+   container, or inside another sandbox with a range map. It only handles
+   explicit ranges, because it can't look up a subordinate allocation. A map
+   whose outside ids include uid 0 also needs `CAP_SETFCAP`, since Linux 5.12.
+   `resolve` refuses a map that your program isn't allowed to write.
+2. **`SubidMapper`** runs `newuidmap` and `newgidmap`, the privileged helpers
+   from the shadow suite. Rootless container runtimes use them too, and they're
+   the only way for an ordinary user on an ordinary host to get a range map. It
+   needs the `subid` feature. The feature is off by default because it's the
+   only part of the library that runs other programs on the host.
 
-Every builder that establishes a range map takes the same delegate, through an
-`id_mapper` of its own. The Debian and Alpine provisioners launch their package
-scripts' sandboxes through it. A tree built under it is exported, copied into,
-and removed through it too, so its ownership round-trips. Each builder takes the
-delegate by value and keeps it. An `Arc` of a delegate is a delegate too, so one
-instance is shared by passing each builder a clone of the `Arc`.
+`SubidMapper` looks for the helpers in the absolute entries of `PATH` and checks
+that they can work. A launch runs the same ones it checked. The helpers, and the
+tools that read the allocation, don't see any of your environment except `PATH`.
 
-The fallback is **between delegates, never between tiers**. A range request
-no delegate can satisfy fails at `build`, naming each delegate's refusal and
-the host condition responsible; it is never quietly downgraded to the
-single-identity map. An identity posture that silently becomes something
-weaker is worse than one that fails — a caller who wants the single-identity
-map asks for it by name.
+The library never replaces a range map with a weaker one. If neither delegate
+can provide what you asked for, `build` fails, and the error gives each
+delegate's reason, including what the host is missing. If you want the
+single-identity map, ask for that.
+
+### Writing your own delegate
+
+If your site has its own way to set up maps, such as a privileged broker,
+implement `IdMapper` and pass it to [`CageBuilder::id_mapper`]. The library's
+own delegates aren't used then.
+
+A delegate must check the ids it's asked for. It decides which host ids a
+sandbox gets, and the request can come from an untrusted profile. The restricted
+policy allows a range `identity-map` and a `run-as` identity. If a privileged
+delegate maps whatever it's asked to, a profile can map host root into the
+sandbox.
+
+The library's own delegates make this check in `resolve`. `DirectMapper` checks
+the outside ids against your program's capabilities and its namespace's map.
+`SubidMapper` allows only your own id and the ones in your subordinate
+allocation.
+
+Every builder that sets up a range map has an `id_mapper` method, and they all
+accept the same delegate. The Debian and Alpine provisioners use it for the
+sandboxes that run package scripts. To keep a tree's ownership correct, use the
+same delegate again when you export the tree, copy into it, or remove it. Each
+builder takes the delegate by value. To share one between several builders, put
+it in an `Arc` and give each builder a clone.
 
 ## The subordinate allocation
 
-`IdentityMap::Subordinate` requests root plus the caller's whole subordinate
-allocation, as the delegate reports it. The composed map is the caller's own
-id at inside-id 0, then inside ids from 1 onward covering each allocated
-range in order.
+`IdentityMap::Subordinate` asks for root plus all the subordinate ids that you
+have been given, as the delegate reports them. Your own id becomes 0 inside, and
+your allocated ranges follow in order from 1.
 
-The allocation is the administrator's delegation, granted per user in
-`/etc/subuid` and `/etc/subgid` (`usermod --add-subuids` manages it) — or by
-a site's directory service, since subordinate ids are an NSS database like
-`passwd`. The library therefore does not simply parse the files: it queries
-`getsubids`, which consults the same sources the helpers do, and reads the
-files directly only on hosts whose `nsswitch.conf` names no other `subid`
-source — the same rule the shadow suite itself follows, so the fallback can
-never miss a directory-provided allocation.
+An administrator gives each user an allocation in `/etc/subuid` and
+`/etc/subgid`, with `usermod --add-subuids` and `--add-subgids`. A site's
+directory service can provide it too, because subordinate ids are an NSS
+database, like `passwd`.
 
-Explicit ranges are the alternative when the exact shape matters:
+For that reason, the library asks `getsubids`, which uses the same sources as
+the helpers. If `getsubids` isn't installed, it reads the files directly, but
+only if the host's `nsswitch.conf` lists no other `subid` source. Otherwise
+`build` fails, so an allocation from a directory service is never missed. The
+shadow suite follows the same rule about `nsswitch.conf`.
+
+### Explicit ranges
+
+To choose the exact map yourself, list its ranges:
 
 ```rust,no_run
 use ferroday_cage::{Cage, IdRange, IdentityMap};
@@ -196,17 +203,20 @@ let cage = Cage::builder()
 # }
 ```
 
-Both lists must map inside-id 0 — the sandbox is built as root inside — and
-stay within the kernel's limits, which `build` checks: no overlaps, no zero
-or wrapping extents, at most 340 extents per map. The map's text, a line for each
-extent, must also be shorter than a page. A host with 4 KiB pages can reach that
-limit first, at about 270 extents of six-digit ids.
+Both lists must map id 0 inside, because the sandbox is built as root. `build`
+also checks the kernel's limits:
+
+- Ranges can't overlap, be empty, or wrap around.
+- Each map can have at most 340 ranges.
+- The map's text, with one line for each range, must be shorter than a memory
+  page. With 4 KiB pages, that limit can come first, at about 270 ranges of
+  six-digit ids.
 
 ## Host requirements
 
-The single-identity map has no requirements beyond the sandbox's own. The
-delegated tier needs the shadow suite's subordinate-id helpers, whose
-package differs by distribution:
+The single-identity map needs nothing beyond what the sandbox itself needs. The
+`subid` feature needs the shadow suite's helpers. The package has a different
+name on each distribution:
 
 | Host | Package |
 | --- | --- |
@@ -215,58 +225,65 @@ package differs by distribution:
 | Gentoo | `sys-apps/shadow` |
 | Void | `shadow` |
 
-The helpers are not always setuid: several distributions grant them file
-capabilities instead, which works equally well, and
-[`host::range_map_blocker`] probes for a *working* helper rather than a mode
-bit. The probe names whichever condition blocks a range map, with the remedy
-in the message. `SubidMapper` refuses a range map at `build` on the same
-conditions, in the same words, so a provisioner refuses one before it downloads
-anything:
+To find out whether a host is ready, call [`host::range_map_blocker`]. If
+something prevents a range map, it says what, and how to fix it. `SubidMapper`
+checks the same conditions during `build` and reports them in the same words, so
+a provisioner fails before it downloads anything.
 
-- A caller running under `no_new_privs`, under which no helper gains its
-  privilege.
-- A missing helper, commonly a container runtime installed without its
-  recommended packages.
-- A helper stripped of its privilege, or one on a filesystem mounted `nosuid`,
-  which honors neither a setuid bit nor a file capability.
-- A symlinked subordinate file, or an absent allocation.
+The helpers can't provide a range map if:
 
-A file-capability helper needs only the capability its map file asks for,
-`CAP_SETUID` or `CAP_SETGID`, which is how shadow installs them. Linux also
-wants `CAP_SETFCAP` for a uid map that names the parent namespace's uid 0 among
-its outside ids. Only a root caller's own uid is that, and a root caller's
-helper gains its capabilities from the caller rather than from the file.
+- Your program runs under `no_new_privs`, which stops the helpers from gaining
+  their privilege.
+- A helper is missing. This is common if a container runtime was installed
+  without its recommended packages.
+- A helper has lost its privilege, or is on a filesystem mounted `nosuid`, which
+  ignores both setuid bits and file capabilities.
+- `/etc/subuid` or `/etc/subgid` is a symbolic link, or you have no allocation.
 
-Without the `subid` feature, `Subordinate` needs a configured delegate that
-reports an allocation, and `build` refuses it without one.
+None of this matters if your program can write the map directly, as
+[`DirectMapper`](#delegates) does.
+
+The helpers don't have to be setuid. Several distributions give them file
+capabilities instead, and that works just as well. Each helper then needs only
+the capability for its own map, `CAP_SETUID` or `CAP_SETGID`, which is how
+shadow installs them.
+
+Linux also requires `CAP_SETFCAP` for a uid map whose outside ids include uid 0
+of the parent namespace. That only happens if you run as root, and the helper
+then gets its capabilities from you and not from the file.
+
+Without the `subid` feature, `build` refuses `Subordinate` unless you configure
+a delegate that reports an allocation.
 
 ## Ownership on the host
 
-Range-mapped ids are real, and that reaches the host: a file the sandbox
-chowns to inside-id 250 is owned by the 250th subordinate id outside —
-`100249`, say. That is the point, and it has one operational consequence.
-Deleting a file needs write permission on its containing directory, so a
-*directory* the sandbox chowned to a non-root id — portage's state
-directories, a service's `/var/lib` tree, a user's home — refuses the plain
-caller's `rm -rf`, which is how rootless container storage has always
-behaved. [`provision::remove`] handles it: plain removal first, and where
-ownership refuses it, the same map is re-entered and the tree deleted from
-inside, where the ids are the caller's own. At a shell prompt, `fcage` removes
-the same tree:
+The ids in a range map are real host ids. If the sandbox gives a file to id 250,
+the file on the host belongs to your 250th subordinate id, such as `100249`.
+
+This matters when you delete the tree. Deleting a file needs write permission on
+the directory that contains it, so `rm -rf` fails on a *directory* that the
+sandbox gave to another id. Portage's state directories, a service's `/var/lib`
+tree and a user's home are common examples. Rootless container storage behaves
+the same way.
+
+[`provision::remove`] can delete such a tree. It tries an ordinary removal
+first. If ownership prevents that, it enters the subordinate map, where the ids
+are its own, and deletes the tree from there. For a tree written under your own
+delegate, use the [`Remove`](provisioning.md#removing-a-rootfs) builder. `fcage`
+does the same from a shell:
 
 ```sh
 fcage --remove-rootfs ./rootfs
 ```
 
-The flag takes the map the tree was provisioned under and defaults to the
-subordinate one, so `--identity-map` is needed only for a tree written under
-another. Without either, the manual form every rootless runtime documents is
-`unshare --map-auto rm -rf ./rootfs`.
+`--remove-rootfs` assumes the subordinate map. If the tree was written under a
+different one, add `--identity-map`. If you have neither the library nor
+`fcage`, run `unshare --map-root-user --map-auto rm -rf ./rootfs`.
 
 ## Running as a non-root identity
 
-A range map makes non-root identities exist; `run_as` makes the command one
-of them:
+With a range map, other users exist. To run the command as one of them, use
+`run_as`:
 
 ```rust,no_run
 use ferroday_cage::{Cage, Identity, IdentityMap};
@@ -282,52 +299,53 @@ let cage = Cage::builder()
 # }
 ```
 
-The switch sits within the hardening layer, after securebits, no-new-privileges,
-and Landlock and before the capability drop and the seccomp filter, so the
-command holds the identity from its first instruction and its descendants
-inherit it. Every id must be contained in the identity map —
-`build` rejects one that is not. Supplementary groups additionally require a
-gid map wider than the caller's own gid. A gid map of that gid alone is the
-single-identity map's, which is established by denying `setgroups` permanently.
-`newgidmap` denies it too when it writes a range map whose gid list is that one
-extent. Under such a map the command keeps the group list it inherited, and
-`build` refuses a run-as identity that names groups.
+The command has this identity from its first instruction, and the processes it
+starts inherit it. The switch happens as part of the hardening steps. It comes
+after the securebits, no-new-privileges and Landlock, and before the capability
+drop and the seccomp filter.
 
-A run-as identity also sets no-new-privileges, in every build of the library
-and whatever else the sandbox requests. The cleared capability set is only half
-of the boundary. The provisioners apply a tree's permission bits verbatim, so a
-tree ships set-user-ID binaries and file capabilities owned by in-namespace
-uid 0. The root is mounted
-[`nosuid`](how-the-sandbox-is-built.md#the-root-is-nosuid), which disarms them
-in the root filesystem itself.
+`build` refuses an id that isn't in the identity map. Supplementary groups also
+need a gid map with more than your own gid in it. With only that one gid,
+`setgroups` is turned off for good. The single-identity map does that, and so
+does `newgidmap` when it writes a gid map with just your gid. The command then
+keeps the groups it inherited, and `build` refuses a run-as identity that lists
+groups.
 
-A caller's own bind or raw mount keeps its source's flags, though. Below Linux
-5.12, so does every mount the root filesystem's bind carried along. Without the
-flag, the non-root command executes such a binary on one of them and is root
-inside again. The flag is inherited across `execve` and by every process the
-command starts.
+### Setuid files and no-new-privileges
 
-Capabilities interact with the switch in three ways:
+A run-as identity also turns on no-new-privileges, in every build of the library
+and whatever other settings you use. Without it, the command could become root
+inside the sandbox again by running a setuid program.
 
-- **No keep request.** The kernel clears the command's capabilities across
-  the transition to a non-zero uid. This is the boundary a non-root
-  identity exists to draw, and the default.
-- **A kept capability set.** The launch locks `SECBIT_NO_SETUID_FIXUP`
-  before the switch, so the kept set survives it: the command runs as the
-  non-root identity holding exactly the kept capabilities, in its permitted,
-  effective, and ambient sets. The securebit is locked, so the command
-  cannot restore the default fixup behavior.
-- **A kept set-id capability.** Retaining `CAP_SETUID`, `CAP_SETGID`, or
-  `CAP_SETPCAP` alongside a non-root identity would let the command return
-  to the mapped uid 0 — an identity that is not a boundary at all — and is
-  rejected at `build` by name.
+Provisioned trees contain such programs, because the provisioners keep a tree's
+permission bits as they are. Some are setuid and owned by the sandbox's root,
+and others have file capabilities. The root filesystem is mounted
+[`nosuid`](how-the-sandbox-is-built.md#the-root-is-nosuid), so they have no
+effect there. But your own binds and raw mounts keep the flags of their source.
+Before Linux 5.12, so do any mounts that came along with the root filesystem's
+bind. No-new-privileges covers those cases, and every process that the command
+starts inherits it.
+
+### Capabilities
+
+What happens to the command's capabilities depends on what you ask to keep:
+
+- **Nothing kept.** This is the default. The kernel clears the command's
+  capabilities when it switches to a non-root uid, and that is what makes the
+  non-root identity a boundary.
+- **Some kept.** The command runs as the non-root identity with exactly those
+  capabilities, in its permitted, effective and ambient sets. To make that
+  possible, the launch sets and locks `SECBIT_NO_SETUID_FIXUP` before the
+  switch. The command can't change it back.
+- **`CAP_SETUID`, `CAP_SETGID` or `CAP_SETPCAP` kept.** `build` refuses this and
+  says which one is the problem. The command could use any of them to become uid
+  0 again, so the identity wouldn't be a boundary.
 
 ## Presenting the caller as another identity
 
-Some programs behave differently as root, and some refuse to run as root at
-all. Under the single-identity map the command sees its one id, the caller, as
-root. `present_as` shows the caller to the command as another uid and gid
-instead:
+Some programs behave differently as root, and some refuse to run as root at all.
+Under the single-identity map, the command has only one id, yours, and sees it
+as root. `present_as` shows it as another uid and gid instead:
 
 ```rust,no_run
 use ferroday_cage::{Cage, PresentedIdentity};
@@ -342,43 +360,50 @@ let cage = Cage::builder()
 # }
 ```
 
-`PresentedIdentity::Own` presents the caller as the ids the host knows it by. A
-sandbox that binds the host's `/etc` then finds the caller's account there. On
-the command line the flag is `--present-as 1000:1000` or `--present-as own`.
+`PresentedIdentity::Own` uses the ids you have on the host. If the sandbox binds
+the host's `/etc`, the command then finds your account there. With `fcage`, the
+flag is `--present-as 1000:1000` or `--present-as own`.
 
-The sandbox is still built as root inside. Only the nested map changes: its one
-extent reads `1000 0 1` rather than `0 0 1`. The kernel admits the command's own
-write of it, because the one-id exception constrains only the outside id.
+The sandbox is still built as root inside. Only the nested map is different: its
+one line is `1000 0 1` instead of `0 0 1`. The command can still write that
+itself, because the kernel's one-id rule only limits the outside id.
 
-The command runs as that identity from its first instruction, with no switch. `id`
-reports it, and files the caller owns read as its own. Nothing maps uid 0, so
-the command cannot become root inside. `build` refuses a presented uid of 0 with
-`ConfigError::PresentAsRoot`, and that includes `own` for a caller that is the
-host's root. The command holds no capability across its `execve` beyond a kept
-set, which the ambient set carries. A presented identity sets
-no-new-privileges, as a run-as identity does.
+The command has the identity from its first instruction, without a switch. `id`
+reports it, and your files appear as the command's own. No id maps to uid 0, so
+the command can't become root inside. It has no capabilities after its `execve`
+except the ones you choose to keep, which are passed on in the ambient set. Like
+a run-as identity, a presented identity turns on no-new-privileges.
 
-This is a presentation, not a boundary. On the host the command is still the
-caller. It owns every file the caller owns, a root filesystem the caller
-provisioned among them, and what it writes belongs to the caller. A mount target
-of `/` is refused, so a plain root filesystem cannot be mounted read-only whole.
-A command that must not write it is kept from it one of these ways:
+`build` refuses some combinations:
 
-- An [empty root](how-the-sandbox-is-built.md#an-empty-root) composed from
+- A presented uid of 0, with `ConfigError::PresentAsRoot`. That includes `own`
+  if you are root on the host.
+- A presented identity together with a range map, which has ids of its own to
+  run as.
+- A `run_as` identity that differs from the presented one. The command already
+  has the presented one.
+
+### It isn't a boundary
+
+A presented identity changes nothing on the host, where the command is still
+you. It owns every file you own, including a root filesystem that you created,
+and the files it writes belong to you.
+
+A plain root filesystem can't be mounted read-only as a whole, because a mount
+target of `/` is refused. To stop the command from writing to it, use one of
+these:
+
+- An [empty root](how-the-sandbox-is-built.md#an-empty-root), put together from
   read-only binds.
-- A read-only bind over each part of the root filesystem it must not write.
-- A read-only [Landlock grant](hardening.md#landlock-filesystem-rules) over the
+- A read-only bind over each part that the command must not write.
+- A read-only [Landlock grant](hardening.md#landlock-filesystem-rules) for the
   root filesystem.
-- A second id, which only a range map provides, and `run_as` to switch to it.
-
-Under a presented identity, the one identity `run_as` accepts is that one,
-which the command already holds. A range map refuses a presented identity at
-`build`, since it has ids of its own to run as.
+- A range map, with `run_as` to switch to another id.
 
 ## Profiles
 
-With the `serde` feature the identity map and run-as identity are part of
-the profile format:
+With the `serde` feature, a profile can set the identity map and the run-as
+identity:
 
 ```toml
 rootfs = "/srv/rootfs/gentoo"
@@ -391,7 +416,7 @@ gid = 250
 groups = [250]
 ```
 
-Explicit ranges spell out their extents:
+List explicit ranges like this:
 
 ```toml
 [identity-map.ranges]
@@ -405,19 +430,20 @@ gid = [
 ]
 ```
 
-A presented identity is a string, `own` or `UID:GID`, beside the
-single-identity map:
+A presented identity is a string, either `own` or `UID:GID`. It only works with
+the single-identity map:
 
 ```toml
 present-as = "own"
 ```
 
-Every form loads in every build of the library, and `build` decides whether a
-delegate can establish it. A profile requesting `subordinate` builds with a
-configured delegate that reports an allocation, and is refused at `build`
-without one on a build lacking the `subid` feature. A profile's identity
-posture is never silently downgraded. The delegate itself is code, not
-configuration, and is never part of a profile.
+Every build of the library can load all of these. `build` then checks whether a
+delegate can provide the map. For example, take a profile that asks for
+`subordinate` when the `subid` feature is off. `build` refuses it unless you
+have configured a delegate that reports an allocation. The library never
+replaces a profile's identity map with a weaker one.
+
+A delegate is code, so it can't be part of a profile.
 
 [`CageBuilder::id_mapper`]: https://docs.rs/ferroday-cage/latest/ferroday_cage/struct.CageBuilder.html#method.id_mapper
 [`host::range_map_blocker`]: https://docs.rs/ferroday-cage/latest/ferroday_cage/host/fn.range_map_blocker.html
