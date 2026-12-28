@@ -34,9 +34,9 @@ pub(super) enum Arity {
     Bare,
     /// One value, written `--flag VALUE` or `--flag=VALUE`.
     One,
-    /// Two, written `--flag FIRST SECOND`. Only the bind, environment, and
-    /// publication flags take a pair, and none of them has a joined form:
-    /// `--bind=A B` would put one of the two on the wrong side of the `=`.
+    /// Two, written `--flag FIRST SECOND`, as `--bind`, `--setenv` and
+    /// `--landlock-fs` take them. No such flag has a joined form: `--bind=A B`
+    /// would put one of the two on the wrong side of the `=`.
     Two,
 }
 

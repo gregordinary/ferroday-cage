@@ -190,7 +190,8 @@ pub struct Refused {
     /// The change's path, relative to the target's top.
     path: Bytes,
     /// Why: `protected`, `changed`, `occupied`, `missing`, `parent-missing`,
-    /// `link`, `other-filesystem`, `unreadable` or `link-leads-out`.
+    /// `link`, `other-filesystem`, `unreadable`, `link-leads-out` or `denied`,
+    /// and `other` for a reason of the library's that has no name here.
     reason: &'static str,
     /// Where `reason` is `protected`, the protected path the change touches,
     /// relative to the target's top.

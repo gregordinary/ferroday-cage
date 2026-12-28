@@ -33,8 +33,12 @@ pub(crate) fn print_profile_invocation(options: Options) -> Result<Invocation, S
 }
 
 impl PrintProfileRequest {
-    /// Composes the profiles as a launch does, refusing what a launch would,
-    /// and prints the one they come to: `--print-profile`.
+    /// Composes the profiles, and what each extends, as a launch does, and
+    /// prints the one they come to: `--print-profile`.
+    ///
+    /// What is wrong with a profile, or with the composition as a profile, is
+    /// refused as a launch refuses it. Whether a sandbox can be built of it is
+    /// not asked: a flag can still give what it leaves out, a root for one.
     pub(crate) fn run(self) -> ExitCode {
         let composed = match compose_profiles(&self.profiles, false) {
             Ok(composed) => composed,

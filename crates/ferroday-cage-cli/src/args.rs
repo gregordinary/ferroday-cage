@@ -186,9 +186,10 @@ pub(crate) struct Options {
     pub(crate) path_lookup: Option<bool>,
     pub(crate) read_only_rootfs: Option<bool>,
     pub(crate) noexec_writable: Option<bool>,
-    /// What the six mount flags spell, `--bind`, `--ro-bind`, `--raw-mount`,
-    /// `--symlink`, `--hide` and `--read-only`, in one sequence, so they apply
-    /// in the order they appear on the command line: the same
+    /// What the mount flags spell, `--bind`, `--ro-bind`, `--bind-noexec`,
+    /// `--ro-bind-noexec`, `--raw-mount`, `--symlink`, `--hide`,
+    /// `--hide-matching`, `--read-only` and `--overlay-tree`, in one sequence,
+    /// so they apply in the order they appear on the command line: the same
     /// declaration-order rule the library's `[[mount]]` array follows.
     pub(crate) mounts: Vec<Mount>,
     pub(crate) overlay_lowers: Vec<PathBuf>,
