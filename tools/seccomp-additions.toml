@@ -34,7 +34,7 @@ for = "the detached copy of a tree a bind mount attaches"
 for = "attaching a bind mount's tree, and an empty root's tmpfs"
 
 [mount_setattr]
-for = "making a mount read-only, nosuid or nodev, with its submounts"
+for = "making a mount read-only, nosuid, nodev or noexec, with its submounts"
 
 [sethostname]
 for = "the sandbox's hostname, where one is set"
