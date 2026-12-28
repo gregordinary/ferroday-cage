@@ -1209,6 +1209,7 @@ impl Network {
             FlowRefusal::GatewayUnmapped => "gateway-unmapped",
             FlowRefusal::ProtocolDisabled => "protocol-disabled",
             FlowRefusal::TooManyFlows => "too-many-flows",
+            FlowRefusal::TooManyQuestions => "too-many-questions",
             FlowRefusal::NotResolved => "not-resolved",
             FlowRefusal::PrivateBehindName { rule, .. } => {
                 self.rule = Some(rule.to_string());

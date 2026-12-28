@@ -68,8 +68,8 @@ use super::server_name::Host;
 /// what its reports name. Nor is a flow the stack admits and cannot open on the
 /// host, to a protocol the host has no route for, say: the guest's attempt is
 /// reset, or its datagram dropped, as the host's own refusal would have it. Nor
-/// is a question the nameserver cannot read, or cannot relay for want of room
-/// or a socket.
+/// is a question the nameserver cannot read, cannot open a socket to relay, or
+/// drops for want of room, which the guest's resolver asks again.
 ///
 /// [`Display`](fmt::Display) writes a report as one line:
 ///
@@ -600,7 +600,8 @@ impl fmt::Display for FlowAdmission {
 /// read for its name, and [`NetStackReport::QuestionRefused`] carries why:
 /// [`NotAllowed`](Self::NotAllowed), [`Denied`](Self::Denied),
 /// [`Declined`](Self::Declined), [`Unanswered`](Self::Unanswered) or
-/// [`TooManyAsked`](Self::TooManyAsked).
+/// [`TooManyAsked`](Self::TooManyAsked). One it has no room for is refused as
+/// [`TooManyQuestions`](Self::TooManyQuestions).
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum FlowRefusal {
@@ -656,6 +657,12 @@ pub enum FlowRefusal {
     /// The stack already carries as many of the guest's flows over the
     /// transport as it holds at once: 128 TCP connections, or 256 UDP flows.
     TooManyFlows,
+    /// The stack's nameserver already relays as many questions as it does at
+    /// once, 64, and answers this one with a failure. Only a question the
+    /// guest's resolver would not soon ask again is answered and reported so:
+    /// one over TCP, or any where the stack
+    /// [asks](super::NetStackBuilder::ask). Another is dropped, and asked again.
+    TooManyQuestions,
     /// The stack has an allow name rule, no allow rule admits the destination's
     /// address, and the stack's nameserver resolved no name to it: the guest
     /// learned the address some other way, or wrote it as a literal.
@@ -802,6 +809,9 @@ impl fmt::Display for FlowRefusal {
             FlowRefusal::ProtocolDisabled => f.write_str("its protocol is turned off"),
             FlowRefusal::TooManyFlows => {
                 f.write_str("the stack carries as many of the sandbox's flows as it holds at once")
+            }
+            FlowRefusal::TooManyQuestions => {
+                f.write_str("the nameserver relays as many questions as it does at once")
             }
             FlowRefusal::NotResolved => f.write_str(
                 "no allow rule admits the address, and the stack resolved no name an allow rule \

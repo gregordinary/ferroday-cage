@@ -171,6 +171,7 @@ fn lifted_by_a_rule(refusal: &FlowRefusal) -> bool {
         | FlowRefusal::GatewayUnmapped
         | FlowRefusal::ProtocolDisabled
         | FlowRefusal::TooManyFlows
+        | FlowRefusal::TooManyQuestions
         | FlowRefusal::ServerNameNotAllowed { .. }
         | FlowRefusal::ServerNameDenied { .. }
         | FlowRefusal::ServerNameDeclined { .. }

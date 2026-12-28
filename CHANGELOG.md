@@ -182,6 +182,9 @@ consumer upgrading can skip it.
 - The network stack always refuses the IPv6 metadata services of Akamai Cloud,
   formerly Linode, `fd00:a9fe:a9fe::1`, and Scaleway, `fd00:42::42`, as it does
   the other clouds'.
+- A DNS query over TCP that finds the network stack's nameserver relaying as many
+  as it does at once, 64, is reported, as `FlowRefusal::TooManyQuestions`. It gets
+  `SERVFAIL` as before.
 - The profile `:registries`, and `agent-tools.toml` over it, admit
   `registry.yarnpkg.com`, the name Yarn reaches npm's registry by.
 - `Error::ProcfsRefused` and `ProcfsBlocker` name Podman's way to unmask a

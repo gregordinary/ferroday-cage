@@ -421,6 +421,50 @@ fn a_question_given_up_without_asking_is_dropped() {
     assert_eq!(nameserver.socket_count(), 0);
 }
 
+/// A question past those the nameserver relays at once fails, and is reported:
+/// the guest's resolver, told to wait for the caller, would wait as long for one
+/// dropped.
+#[test]
+fn a_question_past_those_relayed_at_once_fails() {
+    let mut asking = Asking::new(asking(&["known.example"], &[], WINDOW));
+    for index in 0..nameserver::MAX_EXCHANGES {
+        asking.ask(5_000 + u16::try_from(index).unwrap(), "known.example", 1);
+    }
+    asking.assert_upstream_heard(nameserver::MAX_EXCHANGES);
+    asking.lines();
+    assert_eq!(datagrams_to_guest(&asking.guest), [b""; 0]);
+
+    asking.ask(6_000, "known.example", 1);
+    assert_eq!(rcodes(&datagrams_to_guest(&asking.guest)), [SERVFAIL]);
+    assert_eq!(
+        asking.lines(),
+        [
+            "refused the A question for known.example from 10.0.2.15:6000: the nameserver relays \
+             as many questions as it does at once"
+        ]
+    );
+    asking.assert_upstream_heard(0);
+}
+
+/// Where the stack does not ask, the guest's resolver asks again soon, so one
+/// past the bound is dropped, and nothing is said of it.
+#[test]
+fn a_question_past_those_relayed_at_once_is_dropped_without_asking() {
+    let upstream = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).expect("a host socket binds");
+    let address = upstream.local_addr().expect("an address");
+    let (tap, guest) = tap_pair();
+    let (mut engine, reports) = naming_engine(tap, NetStack::default().plan, address);
+    guest_sends(&mut engine, &resolve_gateway());
+    datagrams_to_guest(&guest);
+    for index in 0..=nameserver::MAX_EXCHANGES {
+        let port = 5_000 + u16::try_from(index).unwrap();
+        let query = dns::query(port, "known.example", 1);
+        guest_sends(&mut engine, &query_frame(port, &query));
+    }
+    assert_eq!(round(&mut engine, &guest), [b""; 0]);
+    assert_eq!(reported(&reports).len(), nameserver::MAX_EXCHANGES);
+}
+
 /// The bytes the stack has sent the guest over TCP since the last call.
 fn sent_payload(guest: &OwnedFd) -> Vec<u8> {
     let sent = sent_to_guest(guest);

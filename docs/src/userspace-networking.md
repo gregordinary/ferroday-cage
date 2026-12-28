@@ -466,7 +466,8 @@ sandbox then uses whatever its `resolv.conf` has, if the stack forwards to it.
   on a query after five seconds. A UDP query that's over the limit or takes too
   long gets no answer, and one over TCP gets `SERVFAIL`. A 17th TCP connection
   is reset. A query that the resolver doesn't accept gets `SERVFAIL` too.
-- **When the stack [asks](asking-before-a-refusal.md),** it sends a UDP query a
+- **When the stack [asks](asking-before-a-refusal.md),** a UDP query over the
+  limit gets `SERVFAIL` too. For one that takes too long, the stack sends it a
   second time after five seconds, and answers `SERVFAIL` after five more.
   `fcage` has the command's resolver wait longer in this case. In a program, set
   `CageBuilder::resolver_wait` to the value from `NetStack::resolver_wait`.

@@ -36,8 +36,9 @@
 //! dropped, as a lossy network would drop it, and the guest's resolver asks
 //! again. Where the stack asks its caller, that resolver waits far longer
 //! before it does
-//! ([`CageBuilder::resolver_wait`](crate::CageBuilder::resolver_wait)), so the
-//! nameserver asks the upstream a second time in its place, and only then
+//! ([`CageBuilder::resolver_wait`](crate::CageBuilder::resolver_wait)), so one
+//! past the queries in flight is answered with SERVFAIL, and for one given up
+//! the nameserver asks the upstream a second time in its place, and only then
 //! answers SERVFAIL. A query on a TCP connection is answered with SERVFAIL
 //! instead, since its resolver waits on the connection rather than asking
 //! again. Over either transport, a query the resolver refuses, or one the stack
@@ -114,6 +115,10 @@ pub(super) const PORT: u16 = 53;
 /// The most queries the nameserver relays at once, over both transports. What
 /// becomes of one past it is [`relay`](Nameserver::relay)'s to say.
 pub(super) const MAX_EXCHANGES: usize = 64;
+
+/// Written out as 64 in `FlowRefusal::TooManyQuestions`' documentation and in
+/// the guide's userspace-networking chapter.
+const _: () = assert!(MAX_EXCHANGES == 64);
 
 /// The most questions held at once for the caller's answer, each of at most
 /// [`dns::MAX_QUERY`] bytes. One past it is refused.
@@ -247,6 +252,18 @@ enum Origin {
     /// next one added, so a connection reaped while its queries were in flight
     /// would hand their answers, and its count of them, to the next.
     Session(u64),
+}
+
+/// What became of a query the nameserver was to relay.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Relayed {
+    /// It went upstream.
+    Upstream,
+    /// It was answered SERVFAIL, past [`MAX_EXCHANGES`].
+    Full,
+    /// It did not go for another reason, which is not reported: a datagram
+    /// dropped past the bound, or a socket that could not be made.
+    Unsent,
 }
 
 /// What becomes of a query whose answer has not come by its deadline.
@@ -454,13 +471,16 @@ impl Nameserver {
                     .reports
                     .offer(|| NetStackReport::withheld(guest, &name, record_type));
             }
-            Ok(admission) => {
-                if self.relay(origin, guest, query, Arc::clone(&name), deciding) {
-                    deciding
-                        .reports
-                        .offer(|| NetStackReport::relayed(guest, &name, record_type, admission));
-                }
-            }
+            Ok(admission) => match self.relay(origin, guest, query, Arc::clone(&name), deciding) {
+                Relayed::Upstream => deciding
+                    .reports
+                    .offer(|| NetStackReport::relayed(guest, &name, record_type, admission)),
+                Relayed::Full => deciding.reports.offer(|| {
+                    let refusal = FlowRefusal::TooManyQuestions;
+                    NetStackReport::question_refused(guest, &name, record_type, refusal)
+                }),
+                Relayed::Unsent => {}
+            },
         }
     }
 
@@ -657,13 +677,15 @@ impl Nameserver {
     /// guest at `guest` by way of `origin`: a socket of its own toward the
     /// upstream, over the transport `origin` asked on, and a transaction id of
     /// its own drawn from the kernel's randomness ([`dns::upstream_query`]).
-    /// Answers whether it went upstream.
+    /// Answers what became of it.
     ///
     /// A datagram past [`MAX_EXCHANGES`] is dropped, as a lossy network drops
     /// one, and the guest's resolver asks again. A query on a TCP connection
     /// past it is answered with SERVFAIL instead: its resolver waits on the
-    /// connection rather than retrying a lost datagram. So is a query whose
-    /// socket cannot be made, or whose id cannot be drawn.
+    /// connection rather than retrying a lost datagram. So is a datagram where
+    /// the stack asks its caller, since the guest's resolver then waits as long
+    /// as the caller may take before it asks again. So is a query whose socket
+    /// cannot be made, or whose id cannot be drawn.
     fn relay(
         &mut self,
         origin: Origin,
@@ -671,7 +693,7 @@ impl Nameserver {
         query: Query<'_>,
         name: Arc<str>,
         deciding: &Deciding<'_>,
-    ) -> bool {
+    ) -> Relayed {
         let stream = matches!(origin, Origin::Session(_));
         let overdue = match stream {
             true => Overdue::Fail,
@@ -684,15 +706,15 @@ impl Nameserver {
             .filter(|exchange| !exchange.done)
             .count()
             >= MAX_EXCHANGES;
-        if full && !stream {
-            return false;
+        if full && overdue == Overdue::Drop {
+            return Relayed::Unsent;
+        }
+        if full {
+            self.deliver(origin, dns::failure(&query, Rcode::ServerFailure));
+            return Relayed::Full;
         }
         let mut id = [0; 2];
-        let opened = match full {
-            true => Err(Errno::AGAIN),
-            false => crate::host::fill_random(&mut id),
-        }
-        .and_then(|()| {
+        let opened = crate::host::fill_random(&mut id).and_then(|()| {
             let sent = dns::upstream_query(&query, u16::from_be_bytes(id));
             let host = match stream {
                 true => open_stream(self.upstream)?,
@@ -704,7 +726,7 @@ impl Nameserver {
             Ok(opened) => opened,
             Err(_) => {
                 self.deliver(origin, dns::failure(&query, Rcode::ServerFailure));
-                return false;
+                return Relayed::Unsent;
             }
         };
         let stream = stream.then(|| {
@@ -731,7 +753,7 @@ impl Nameserver {
             ready: true,
             done: false,
         });
-        true
+        Relayed::Upstream
     }
 
     /// How many of the TCP connection `id`'s queries are yet to be answered:

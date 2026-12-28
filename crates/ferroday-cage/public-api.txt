@@ -2377,6 +2377,7 @@ pub ferroday_cage::FlowRefusal::ServerNameUnfinished
 pub ferroday_cage::FlowRefusal::ServerNameUnreadable::reason: &'static str
 pub ferroday_cage::FlowRefusal::TooManyAsked
 pub ferroday_cage::FlowRefusal::TooManyFlows
+pub ferroday_cage::FlowRefusal::TooManyQuestions
 pub ferroday_cage::FlowRefusal::Unanswered
 pub ferroday_cage::FlowRefusal::Unspecified
 impl core::fmt::Display for ferroday_cage::FlowRefusal
