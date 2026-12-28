@@ -1,61 +1,26 @@
 # ferroday-cage
 
-A pure-Rust library for running a command inside an unprivileged Linux sandbox. The
-command gets its own root filesystem view, its own namespaces, and a clean environment,
-all established by talking to the kernel directly.
+ferroday-cage is a Rust library for running a command in a Linux sandbox. The command gets its own
+root filesystem, its own namespaces and a clean environment. It doesn't need root or a daemon.
 
-Configure a sandbox with a typed builder, launch a command, and consume its streamed
-output and a typed result. The command runs under a minimal init in its own PID
-namespace. A running sandbox is driven through a handle that can wait, set a deadline,
-terminate, or kill. A companion command-line tool, `fcage`, offers the same sandbox at a
-shell prompt.
+You describe the sandbox with a builder, start the command, and get its output and exit status back.
+There are also calls to wait for a running command, set a deadline, ask it to stop, or kill it.
 
-The library issues the sandbox's syscalls itself, so a default build depends on nothing
-but the kernel and pure-Rust crates. Nothing in its public API requires a caller to write
-`unsafe`, and [CONTRIBUTING.md](CONTRIBUTING.md) names the three modules that use it.
+The `fcage` command-line tool provides the same sandbox from a shell.
 
-The sandbox uses the same kernel primitives as bubblewrap: user and mount namespaces,
-`pivot_root`, and seccomp. It presents them as a library with a typed builder and an
-in-process handle, rather than as a command to shell out to. `fcage` covers the
-command-line case.
+## Try it
 
-A root filesystem is a directory you supply or provision. Every sandbox is rootless,
-built with the caller's own credentials and with no daemon involved. It is not a container
-runtime, so there are no images, no registry, and no OCI runtime specification.
+The examples below need a directory with a Linux root filesystem in it. The
+[quick start](https://gregordinary.github.io/ferroday-cage/quick-start.html) shows how to download a
+small Alpine one.
 
-The library can also produce that root filesystem. It extracts one from a tar archive, or
-bootstraps one from a distribution's own archive: Debian, Alpine and postmarketOS, or a
-signed Gentoo stage3. It verifies the signatures, resolves the package closure in process,
-and runs no distribution tooling on the host. Each is an opt-in feature, and the table
-below has the detail.
-
-## Features
-
-A bare dependency gives the sandbox itself: namespaces, mounts, the root swap,
-identity maps, the process model, output streaming, and resource limits. Each
-capability below is opt-in, and every dependency it brings is pure Rust with C
-backends off, so any combination keeps the build self-contained.
-
-`subid` is the one feature that reaches outside at runtime. It adds no dependency, and it
-executes the shadow suite's `newuidmap` and `newgidmap`. A build without it invokes no
-external binary.
-
-| Feature | What it adds |
-| --- | --- |
-| `hardening` | Landlock filesystem and network rules, seccomp syscall filters, and capability drops applied to the command — plus a restriction fallback for hosts that disable user namespaces, confining a plain process with the same primitives |
-| `tarball` | Provision a root filesystem atomically from a tar archive (uncompressed, gzip, xz, or zstd, detected by content) with kernel-enforced containment, and export one back with its ownership and extended attributes intact |
-| `debian` | Bootstrap a Debian suite and architecture straight from the archive — a `debootstrap` replacement that verifies the release signature, resolves the dependency closure itself, and configures the root in a sandbox |
-| `alpine` | Bootstrap an Alpine root from an apk repository — verifying each index signature, resolving the package set as `apk add` would, and running the install scripts in a sandbox. Serves postmarketOS's repositories too |
-| `gentoo` | Provision a Gentoo root from a signed stage3 and install prebuilt packages into it from the archive's binary-package host — the archive's own enumeration verified against a vendored keyring, the tarball held to a SHA-512 a signed document records, and each package held to the cleartext-signed `Manifest` inside it |
-| `netstack` | A native userspace TCP/IP stack giving the isolated network IPv4 and IPv6, outbound within allow and deny rules and through published ports, terminated in-process and forwarded over ordinary host sockets |
-| `serde` | The sandbox specification round-trips through profile files, including a restricted mode for profiles from an untrusted source |
-| `subid` | uid/gid range maps through the shadow suite's `newuidmap`/`newgidmap`, so a userland needing more than one identity works inside |
+Add the library to a project:
 
 ```sh
-cargo add ferroday-cage --features hardening,tarball
+cargo add ferroday-cage
 ```
 
-## Usage
+Build a sandbox and run a command in it:
 
 ```rust,no_run
 use ferroday_cage::Cage;
@@ -72,44 +37,110 @@ fn main() -> ferroday_cage::Result<()> {
 }
 ```
 
-Or at a shell prompt, through `fcage`:
+Or install `fcage` and do the same from a shell:
 
 ```sh
 cargo install ferroday-cage-cli
 fcage --rootfs /srv/rootfs/alpine -- /bin/sh -c 'echo hello from the cage'
 ```
 
-Requires Rust 1.91 or later, and Linux 5.6 or later with unprivileged user namespaces
-enabled. A host that denies them is reported by name, with the blocking configuration
-and its remedy. The default network posture also installs a seccomp filter, which a
-kernel without `CONFIG_SECCOMP_FILTER` or a container runtime's seccomp profile can
-refuse. `Network::Host` needs none. Two capabilities need more: an unprivileged overlay
-mount needs 5.11, and an overlay upper on tmpfs needs 6.6. The
-[guide](https://gregordinary.github.io/ferroday-cage/) covers all of this, and its [host
-requirements](https://gregordinary.github.io/ferroday-cage/host-requirements.html) chapter
-states each floor.
+If your root filesystem is somewhere else, such as the `alpine-root` directory from the quick start,
+use that path in place of `/srv/rootfs/alpine`.
 
-## Contributing and security
+## Running code you don't trust
 
-See [CONTRIBUTING.md](CONTRIBUTING.md) for how to build, test, and propose changes,
-and [SECURITY.md](SECURITY.md) for how to report a containment bypass or another
-security issue. Released changes are recorded in [CHANGELOG.md](CHANGELOG.md).
+The default sandbox is meant for code you trust. It separates the command from the host's files,
+processes and network, but that isn't enough to contain hostile code.
 
-## Workspace
+For untrusted code, turn on the `hardening` feature and choose the restrictions to apply. The
+[hardening chapter](https://gregordinary.github.io/ferroday-cage/hardening.html) explains what each one
+does and what it doesn't cover.
 
-- `crates/ferroday-cage`: the library.
-- `crates/ferroday-cage-cli`: the `fcage` binary, a thin consumer of the library's
-  public API.
-- `docs/`: the guide, an [mdBook](https://rust-lang.github.io/mdBook/).
+## Requirements
+
+- Rust 1.91 or later
+- Linux 5.6 or later, with unprivileged user namespaces turned on
+- Permission to install a seccomp filter, which the default network setting needs
+
+If your system blocks user namespaces, the error says which setting is responsible and how to
+fix it. Ubuntu 23.10 and later restrict them by default. The
+[AppArmor chapter](https://gregordinary.github.io/ferroday-cage/apparmor-profile.html) explains how to
+allow `fcage` or another program.
+
+A seccomp filter can fail to install if the kernel was built without `CONFIG_SECCOMP_FILTER`, or
+inside a container that blocks it.
+
+Overlay mounts need a newer kernel: Linux 5.11, or 6.6 if the upper directory is on tmpfs. The
+[host requirements](https://gregordinary.github.io/ferroday-cage/host-requirements.html) chapter has
+the full list.
+
+## Getting a root filesystem
+
+Any directory laid out like a Linux root will work. If you don't have one, the library can create
+one from a tar archive, or by downloading packages from Debian, Alpine, postmarketOS or Gentoo.
+
+The library checks the signatures and works out the package dependencies itself, so `debootstrap` and
+other distribution tools aren't needed.
+
+## Features
+
+The basic sandbox needs no Cargo features. It includes namespaces, mounts, user and group ID mapping,
+process control, output streaming and resource limits.
+
+Everything else is optional:
+
+| Feature | What it adds |
+| --- | --- |
+| [`hardening`](https://gregordinary.github.io/ferroday-cage/hardening.html) | Limits on what the command can do: Landlock rules for files and TCP ports, seccomp filters for system calls, and dropped capabilities. Also adds a fallback for systems where user namespaces are turned off |
+| [`tarball`](https://gregordinary.github.io/ferroday-cage/provisioning.html) | Create a root filesystem from a tar archive (plain, gzip, xz or zstd), or export one with its ownership and extended attributes. The kernel stops an archive from writing outside its destination |
+| [`debian`](https://gregordinary.github.io/ferroday-cage/debian.html) | Build a Debian root filesystem from a package mirror, in place of `debootstrap`. Packages are configured inside a sandbox |
+| [`alpine`](https://gregordinary.github.io/ferroday-cage/alpine.html) | Build an Alpine or postmarketOS root filesystem, choosing packages the way `apk add` does. Install scripts run inside a sandbox |
+| [`gentoo`](https://gregordinary.github.io/ferroday-cage/gentoo.html) | Set up a Gentoo root filesystem from a signed stage3, and install prebuilt packages into it |
+| [`netstack`](https://gregordinary.github.io/ferroday-cage/userspace-networking.html) | Give an isolated sandbox IPv4 and IPv6 access, with control over which destinations it can reach and which of its ports are published |
+| [`serde`](https://gregordinary.github.io/ferroday-cage/profiles.html) | Save and load sandbox settings as profile files, with a restricted mode for untrusted profiles |
+| [`subid`](https://gregordinary.github.io/ferroday-cage/identity-maps.html) | Use more than one user or group ID inside the sandbox, with the `newuidmap` and `newgidmap` tools |
+
+For example, to add hardening and tar support:
+
+```sh
+cargo add ferroday-cage --features hardening,tarball
+```
+
+All the dependencies are written in Rust, and none of them needs a C compiler. Only `subid` runs other
+programs on the host: `newuidmap` and `newgidmap`, from the shadow suite.
+
+## How it compares
+
+[bubblewrap](https://github.com/containers/bubblewrap) uses the same kernel features: user and mount
+namespaces, `pivot_root` and seccomp. The difference is that ferroday-cage is a library, so your
+program sets up and controls the sandbox directly instead of starting a separate command.
+
+It isn't a container runtime. There are no images or registries, and it doesn't implement the OCI
+runtime specification.
+
+Using it never requires `unsafe` code. The library does use `unsafe` internally, in three modules
+listed in [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Status
 
-The library's public surface is guarded by a committed API snapshot,
-`cargo-semver-checks`, and auto-trait assertions. The API settles over
-the 0.x series: while the major version is 0,
-a breaking change bumps the minor version. The [stability
-chapter](https://gregordinary.github.io/ferroday-cage/stability.html) states
-what each interface promises.
+The API can still change. Until version 1.0, a release with breaking changes gets a new minor version,
+such as 0.7 to 0.8. Automated checks compare the API with a saved copy and with the last release, so
+that a breaking change isn't made by accident. The
+[stability chapter](https://gregordinary.github.io/ferroday-cage/stability.html) explains what you can
+rely on.
+
+## Contributing and security
+
+[CONTRIBUTING.md](CONTRIBUTING.md) explains how to build, test and propose changes. If you find a way
+out of the sandbox or another security problem, please follow [SECURITY.md](SECURITY.md) instead of
+opening an issue. [CHANGELOG.md](CHANGELOG.md) lists what changed in each release.
+
+The repository has three parts:
+
+- `crates/ferroday-cage`: the library
+- `crates/ferroday-cage-cli`: the `fcage` command-line tool, built on the library's public API
+- `docs/`: the [guide](https://gregordinary.github.io/ferroday-cage/), an
+  [mdBook](https://rust-lang.github.io/mdBook/)
 
 ## License
 
