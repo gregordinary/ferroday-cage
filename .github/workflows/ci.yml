@@ -352,7 +352,7 @@ jobs:
         # nightly's rustdoc JSON, private items included, and fails where one
         # names another crate's type or could not grow by an addition.
         run: |
-          RUSTUP_TOOLCHAIN="$NIGHTLY" cargo rustdoc -p ferroday-cage --lib --all-features -- \
+          RUSTUP_TOOLCHAIN="$NIGHTLY" cargo rustdoc --locked -p ferroday-cage --lib --all-features -- \
             -Z unstable-options --output-format json --document-private-items
           python3 tools/shared-api.py target/doc/ferroday_cage.json \
             > crates/ferroday-cage/shared-api.txt
@@ -407,7 +407,7 @@ jobs:
           cargo rustdoc --locked --manifest-path "$RUNNER_TEMP/baseline/Cargo.toml" \
             -p ferroday-cage --all-features --lib --target-dir "$RUNNER_TEMP/baseline-target" \
             -- -Z unstable-options --output-format json
-          cargo rustdoc -p ferroday-cage --all-features --lib \
+          cargo rustdoc --locked -p ferroday-cage --all-features --lib \
             -- -Z unstable-options --output-format json
       - name: Check the tree against the last release
         # Fails on a breaking change the version number does not declare. The
