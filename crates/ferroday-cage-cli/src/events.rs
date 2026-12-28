@@ -1325,6 +1325,9 @@ pub fn error_kind(error: &Error) -> &'static str {
         Error::SandboxEnded => "sandbox-ended",
         Error::NotDumpable => "not-dumpable",
         Error::LaunchChannel { .. } => "launch-channel",
+        Error::SandboxPaused => "sandbox-paused",
+        Error::Pause { .. } => "pause",
+        Error::Resume { .. } => "resume",
         _ => "other",
     }
 }

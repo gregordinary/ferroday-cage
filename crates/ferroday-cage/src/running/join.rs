@@ -165,7 +165,8 @@ impl<'obs> Running<'obs> {
     /// # Errors
     ///
     /// [`Error::SandboxEnded`] where the sandbox has ended, before or while the
-    /// command joined it, and [`ConfigError::ExecIntoRestriction`] on a
+    /// command joined it, [`Error::SandboxPaused`] where it is
+    /// [paused](Self::pause), and [`ConfigError::ExecIntoRestriction`] on a
     /// restriction's handle, which has nothing to join. A command the launch's
     /// composition refuses is a configuration error, as at build. The join
     /// itself fails as [`Error::Setup`] at [`SetupStep::JoinSandbox`], where
@@ -262,6 +263,10 @@ impl<'obs> Running<'obs> {
     ) -> Result<(Running<'obs>, Option<OwnedFd>), Error> {
         if mechanism::has_exited(joinable.holder.as_fd()) {
             return Err(Error::SandboxEnded);
+        }
+        // The command would join a stopped cgroup, and stop short of its exec.
+        if joinable.cgroup.as_deref().is_some_and(Cgroup::is_paused) {
+            return Err(Error::SandboxPaused);
         }
         let plan = exec.plan(&joinable.plan)?;
         let observe = observer.is_some();

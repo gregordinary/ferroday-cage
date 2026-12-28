@@ -31,8 +31,8 @@
 //! The leaf enables no controller for children of its own, so a process in it,
 //! or in a cgroup the sandbox creates beneath it, is charged to the limits'
 //! cgroup itself. Everything the crate reads or writes for the tree is there:
-//! the usage files, `cgroup.events`, and `cgroup.kill`, each of which covers
-//! the cgroup's descendants.
+//! the usage files, `cgroup.events`, `cgroup.kill` and `cgroup.freeze`, each of
+//! which covers the cgroup's descendants.
 //!
 //! The leaf is the sandbox's own to create cgroups beneath, as the caller's
 //! user, through a cgroup filesystem it mounts in a namespace of its own, and
@@ -948,6 +948,19 @@ const LEAF: &str = "sandbox";
 /// stays beneath the parent rather than hold the drop.
 const EMPTYING_BOUND: Duration = Duration::from_secs(5);
 
+/// How long a pause waits for every process of the tree to stop before it is
+/// undone.
+///
+/// The kernel stops a process as it next returns to user space, within a
+/// millisecond for most. One in an uninterruptible sleep, on an unresponsive
+/// filesystem, stops only once that sleep ends.
+const PAUSING_BOUND: Duration = Duration::from_secs(5);
+
+/// Written out as five seconds in `Running::pause`'s documentation, in the
+/// guide's chapter on the process model and in its chapter on driving `fcage`
+/// from a program.
+const _: () = assert!(PAUSING_BOUND.as_secs() == 5);
+
 /// The sandbox's cgroup and its [`LEAF`], from their creation before the
 /// launch until their removal, or a further command's own beneath the leaf;
 /// see [`beneath`](Self::beneath).
@@ -1000,6 +1013,9 @@ pub(crate) struct Cgroup {
     /// Whether [`remove_if_empty`](Self::remove_if_empty) has removed the
     /// cgroup, so that the drop has nothing to do.
     removed: AtomicBool,
+    /// Whether [`pause`](Self::pause) holds the tree stopped. Held for as long
+    /// as a pause or a resume takes, so the two do not cross.
+    paused: Mutex<bool>,
     /// The sandbox's cgroup, where this is a further command's beneath it.
     sandbox: Option<Arc<Cgroup>>,
     /// The names beneath the [`LEAF`] of the further commands' cgroups whose
@@ -1051,6 +1067,7 @@ impl Cgroup {
             killed: AtomicBool::new(false),
             tied,
             removed: AtomicBool::new(false),
+            paused: Mutex::default(),
             sandbox: None,
             left: Mutex::default(),
         })
@@ -1123,6 +1140,7 @@ impl Cgroup {
             killed: AtomicBool::new(false),
             tied,
             removed: AtomicBool::new(false),
+            paused: Mutex::default(),
             sandbox: Some(Arc::clone(self)),
             left: Mutex::default(),
         })
@@ -1138,12 +1156,16 @@ impl Cgroup {
     /// Ends every process of the tree through `cgroup.kill`, where the kernel
     /// has one, and nothing without it.
     ///
+    /// Without it a paused tree is resumed. Where the launch stage supervises
+    /// the command from outside, it is paused too, and has yet to report how
+    /// the command its caller killed ended.
+    ///
     /// A cgroup already removed has nothing left in it to end. The kernel
     /// answers a write to its `cgroup.kill` with `ENODEV`, or with `ENOENT`
     /// while the removal is under way, and neither is a failure here.
     pub(crate) fn kill(&self) -> Result<(), Errno> {
         let Some(kill) = &self.kill else {
-            return Ok(());
+            return self.resume();
         };
         match rustix::io::write(kill, b"1") {
             Ok(_) => {
@@ -1151,6 +1173,81 @@ impl Cgroup {
                 Ok(())
             }
             Err(Errno::NODEV | Errno::NOENT) => Ok(()),
+            Err(errno) => Err(errno),
+        }
+    }
+
+    /// Stops every process of the tree through `cgroup.freeze` (Linux 5.2), and
+    /// returns once each has stopped. A tree already paused stays so.
+    ///
+    /// The file is the limits' cgroup's, above the leaf, so nothing in the
+    /// sandbox can lift the pause. A cgroup already removed has nothing left in
+    /// it to stop.
+    ///
+    /// # Errors
+    ///
+    /// The errno a step met, `ENOENT` where the kernel has no `cgroup.freeze`,
+    /// and `ETIMEDOUT` where a process had not stopped within
+    /// [`PAUSING_BOUND`]. The tree runs on after either.
+    pub(crate) fn pause(&self) -> Result<(), Errno> {
+        let mut paused = self.paused();
+        if *paused || !self.freeze(true)? {
+            return Ok(());
+        }
+        *paused = true;
+        let stopped = self.await_event("frozen", 1, Instant::now().checked_add(PAUSING_BOUND));
+        if stopped == Ok(true) {
+            return Ok(());
+        }
+        self.freeze(false)?;
+        *paused = false;
+        Err(stopped.err().unwrap_or(Errno::TIMEDOUT))
+    }
+
+    /// Lets the tree a [`pause`](Self::pause) stopped run on, and does nothing
+    /// to one that is not paused.
+    pub(crate) fn resume(&self) -> Result<(), Errno> {
+        let mut paused = self.paused();
+        if *paused {
+            self.freeze(false)?;
+            *paused = false;
+        }
+        Ok(())
+    }
+
+    /// Whether the tree is paused, once any pause or resume under way is done.
+    pub(crate) fn is_paused(&self) -> bool {
+        *self.paused()
+    }
+
+    /// The pause's state. A thread that panicked holding it left it whole.
+    fn paused(&self) -> MutexGuard<'_, bool> {
+        self.paused
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// Writes `cgroup.freeze`, and answers whether there was a cgroup to write
+    /// it for: a removed one refuses the open or the write as
+    /// [`kill`](Self::kill) says.
+    fn freeze(&self, frozen: bool) -> Result<bool, Errno> {
+        let written = open_write(&self.dir, "cgroup.freeze")
+            .and_then(|file| rustix::io::write(&file, if frozen { b"1" } else { b"0" }));
+        match written {
+            Ok(_) => Ok(true),
+            // A kernel without the file still has the cgroup's others.
+            Err(Errno::NOENT)
+                if rustix::fs::accessat(
+                    &self.dir,
+                    "cgroup.events",
+                    rustix::fs::Access::EXISTS,
+                    AtFlags::empty(),
+                )
+                .is_ok() =>
+            {
+                Err(Errno::NOENT)
+            }
+            Err(Errno::NODEV | Errno::NOENT) => Ok(false),
             Err(errno) => Err(errno),
         }
     }
@@ -1209,43 +1306,51 @@ impl Cgroup {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
-    /// Waits until no process is left in the tree, or `deadline` passes;
-    /// `None` is no deadline.
+    /// Waits until the `key` line of `cgroup.events` reads `value`, or `deadline`
+    /// passes; `None` is no deadline. Answers whether it came to read so, as it
+    /// does for a cgroup removed meanwhile, which has nothing left to wait for.
     ///
-    /// `cgroup.events` reports the tree's state on its `populated` line, and
-    /// a change to the file raises `POLLPRI` and `POLLERR` on a descriptor of
+    /// `cgroup.events` reports whether the tree holds a process on its
+    /// `populated` line, and whether every one of them is stopped on its
+    /// `frozen` line. A change to the file raises `POLLPRI` and `POLLERR` on a descriptor of
     /// it until the descriptor reads the file again. `POLLIN` it raises
     /// whatever the state, so only `POLLPRI` is asked for, and each read comes
     /// before the poll it rearms. A cgroup removed meanwhile raises both at
     /// once and refuses the read, which ends the wait.
-    fn await_empty(&self, deadline: Option<Instant>) {
-        let Ok(events) = rustix::fs::openat(
+    fn await_event(&self, key: &str, value: u64, deadline: Option<Instant>) -> Result<bool, Errno> {
+        let removed = |errno| match errno {
+            Errno::NODEV | Errno::NOENT => Ok(true),
+            errno => Err(errno),
+        };
+        let events = match rustix::fs::openat(
             &self.dir,
             "cgroup.events",
             OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NOFOLLOW,
             Mode::empty(),
-        ) else {
-            return;
+        ) {
+            Ok(events) => events,
+            Err(errno) => return removed(errno),
         };
         // `populated 0` and `frozen 0`, one line each.
         let mut text = [0; 64];
         loop {
-            let Ok(len) = retry_on_intr!(rustix::io::pread(&events, &mut text, 0)) else {
-                return;
+            let len = match retry_on_intr!(rustix::io::pread(&events, &mut text, 0)) {
+                Ok(len) => len,
+                Err(errno) => return removed(errno),
             };
-            let populated = std::str::from_utf8(&text[..len])
+            let read = std::str::from_utf8(&text[..len])
                 .ok()
-                .and_then(|text| keyed(text, "populated"));
-            if populated == Some(0) {
-                return;
+                .and_then(|text| keyed(text, key));
+            if read == Some(value) {
+                return Ok(true);
             }
             let timeout = deadline.map(crate::poll::until);
             let mut ready = [PollFd::new(&events, PollFlags::PRI)];
             match rustix::event::poll(&mut ready, timeout.as_ref()) {
                 // The deadline passed.
-                Ok(0) => return,
+                Ok(0) => return Ok(false),
                 Ok(_) | Err(Errno::INTR) => {}
-                Err(_) => return,
+                Err(errno) => return Err(errno),
             }
         }
     }
@@ -1284,6 +1389,8 @@ impl Drop for Cgroup {
     /// launch tied the sandbox to its handles: this drop is then the last of
     /// them going, which ends the sandbox, and it ends the tree with it.
     ///
+    /// A paused tree this leaves behind is resumed, since nothing else could.
+    ///
     /// The supervisor's own teardown on that hangup is asynchronous, and
     /// without a PID namespace it ends only the command, so the drop does not
     /// rely on it.
@@ -1298,7 +1405,11 @@ impl Drop for Cgroup {
             let _ = self.kill();
         }
         if *self.killed.get_mut() {
-            self.await_empty(Instant::now().checked_add(EMPTYING_BOUND));
+            // Whatever keeps the wait from its end, the removal below asks again.
+            let _ = self.await_event("populated", 0, Instant::now().checked_add(EMPTYING_BOUND));
+        } else {
+            // No handle is left to resume what a pause stopped.
+            let _ = self.resume();
         }
         if !self.remove()
             && let Some(sandbox) = &self.sandbox

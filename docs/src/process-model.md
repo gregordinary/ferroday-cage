@@ -94,8 +94,10 @@ means the command is executing.
 - **`kill()`** ends the sandbox: `SIGKILL` to the supervisor through a
   pidfd — immune to pid reuse — which, as namespace init, takes the whole
   namespace with it. Nothing inside survives.
-- **`kill_handle()`** returns a detached handle that can terminate, signal or
-  kill from another thread while one blocks in a wait.
+- **`pause()`** stops every process of the sandbox until **`resume()`**. See
+  [Pausing a sandbox](#pausing-a-sandbox).
+- **`kill_handle()`** returns a detached handle that can terminate, signal,
+  kill or pause from another thread while one blocks in a wait.
 - **`usage()`** reports, once a wait has returned the outcome, the processor
   time and peak memory the command and its descendants used. See
   [Resource usage](#resource-usage).
@@ -150,6 +152,59 @@ Prefer waiting, including after a kill, which also drains any output produced
 before it. A file bind's target that the launch created in
 the root goes once the sandbox is gone. A handle dropped while the sandbox runs
 leaves it, since removing it would unmount the running sandbox's bind.
+
+## Pausing a sandbox
+
+[`Running::pause`] stops every process of a sandbox where it stands, and returns
+once all of them have stopped. [`Running::resume`] lets them run on. A harness
+pauses a sandbox while a person decides something, or to give the host's
+processors to another. The paused sandbox takes no processor time. It keeps its
+memory, its files and its connections.
+
+The sandbox needs [a cgroup of its own](hardening.md#limits-on-the-whole-tree),
+whose `cgroup.freeze` is what stops it (Linux 5.2). Without one the call fails with
+`ConfigError::PauseWithoutCgroup`. The file lies above the cgroup the sandbox runs
+in, so nothing inside can lift the pause.
+
+```rust,no_run
+# fn main() -> ferroday_cage::Result<()> {
+use ferroday_cage::Cage;
+
+let mut running = Cage::builder()
+    .rootfs("/srv/rootfs/alpine")
+    .command("/usr/bin/analyze")
+    .cgroup_parent("/sys/fs/cgroup/user.slice/user-1000.slice/user@1000.service/app.slice/sandboxes.scope")
+    .build()?
+    .spawn()?;
+running.pause()?;
+// Nothing in the sandbox runs here.
+running.resume()?;
+running.wait()?;
+# Ok(())
+# }
+```
+
+The init is paused with the rest, so what goes through it waits for the resume:
+
+- A [`terminate`] or a [`signal`] is delivered once the sandbox resumes. A
+  [`kill`] ends a paused sandbox at once.
+- A further command is refused with `Error::SandboxPaused`.
+- A caller that exits without dropping its handles, as one that is killed does,
+  leaves a paused sandbox behind, `stop_with_caller` or not. Writing `0` to the
+  `cgroup.freeze` of its `fcage-<unique>` cgroup resumes it, and one tied to its
+  caller then ends. Dropping the last handle resumes a paused sandbox too, or
+  ends one that is tied.
+
+Time passes in a pause. A timeout runs on, and a server can close a connection the
+sandbox no longer answers on. A process that was waiting in `epoll_wait` finds it
+returned `EINTR`, as after `SIGSTOP` and `SIGCONT`.
+
+A process waiting on a filesystem that does not respond cannot stop until its wait
+ends. The pause gives it five seconds. It then lets the sandbox run on and fails
+with `ETIMEDOUT`.
+
+A further command's handle pauses that command and what it started, and the rest
+of the sandbox runs on.
 
 ## Further commands
 
@@ -397,6 +452,8 @@ peak below the caller's own is therefore not one the field can show.
 [`terminate`]: https://docs.rs/ferroday-cage/latest/ferroday_cage/struct.Running.html#method.terminate
 [`signal`]: https://docs.rs/ferroday-cage/latest/ferroday_cage/struct.Running.html#method.signal
 [`kill`]: https://docs.rs/ferroday-cage/latest/ferroday_cage/struct.Running.html#method.kill
+[`Running::pause`]: https://docs.rs/ferroday-cage/latest/ferroday_cage/struct.Running.html#method.pause
+[`Running::resume`]: https://docs.rs/ferroday-cage/latest/ferroday_cage/struct.Running.html#method.resume
 [`Running::usage`]: https://docs.rs/ferroday-cage/latest/ferroday_cage/struct.Running.html#method.usage
 [`ResourceUsage`]: https://docs.rs/ferroday-cage/latest/ferroday_cage/struct.ResourceUsage.html
 [`Output`]: https://docs.rs/ferroday-cage/latest/ferroday_cage/struct.Output.html

@@ -957,6 +957,11 @@ rendered as text.
     /// sandbox's resolver waits for the servers
     /// [`nameservers`](crate::CageBuilder::nameservers) names, and it names none.
     ResolverWaitWithoutNameservers,
+    /// A sandbox with no cgroup of its own was to be paused or resumed, through
+    /// [`Running::pause`](crate::Running::pause). It is its cgroup that stops
+    /// every process of it at once, and
+    /// [`cgroup_parent`](crate::CageBuilder::cgroup_parent) gives it one.
+    PauseWithoutCgroup,
 }
 
 /// Names the overlay mounted at `target` in the sandbox, or an overlay root.
@@ -1058,6 +1063,10 @@ impl fmt::Display for ConfigError {
             ConfigError::ExecIntoRestriction => f.write_str(
                 "a restriction has no namespaces for a further command to join; launch the \
                  restriction again with that command instead",
+            ),
+            ConfigError::PauseWithoutCgroup => f.write_str(
+                "a sandbox is paused through a cgroup of its own, and this one has none; name \
+                 a cgroup parent to launch it beneath",
             ),
             ConfigError::MountTargetInvalid { path } => write!(
                 f,

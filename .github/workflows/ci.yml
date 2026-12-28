@@ -138,6 +138,10 @@ jobs:
           done
           systemd-run --user --scope --quiet -p Delegate=yes -- cat /proc/self/cgroup
           cargo test --locked --workspace --all-features --test cgroup
+          # A session's pause needs a cgroup too. These tests of `fcage`'s suite
+          # start it in a scope themselves, and skip in the step above, which
+          # runs before the manager is up.
+          cargo test --locked -p ferroday-cage-cli --all-features --test fcage -- pause
         env:
           CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER: systemd-run --user --scope --quiet -p Delegate=yes --
           FERRODAY_CAGE_SKIP_LOG: ${{ runner.temp }}/skips.log

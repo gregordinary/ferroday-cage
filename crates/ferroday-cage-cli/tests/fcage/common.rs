@@ -18,6 +18,7 @@ pub use ferroday_cage_testkit::dns;
 pub use ferroday_cage_testkit::fd::readable_by;
 pub use ferroday_cage_testkit::process::{
     cpu_ticks, finish_bounded, process_state, rerun, rerun_args, run_bounded, spawn_grouped,
+    wait_gone,
 };
 pub use ferroday_cage_testkit::pty;
 pub use ferroday_cage_testkit::require;

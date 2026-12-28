@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
-use ferroday_cage::{CgroupLimit, CgroupRefusal, Error, Exec, Stdio, host};
+use ferroday_cage::{CgroupLimit, CgroupRefusal, ConfigError, Error, Exec, Stdio, host};
 
 /// Limits whose controllers the tests' sandboxes need the parent to offer.
 const LIMITS: [CgroupLimit; 2] = [CgroupLimit::PidsMax(8), CgroupLimit::MemoryMax(64 << 20)];
@@ -831,6 +831,227 @@ fn a_further_command_is_held_to_the_sandboxs_limits_and_accounted() {
     drop(further);
     drop(sandbox);
     remove_once_empty(&own, Duration::from_secs(10));
+}
+
+/// The processor time the tree of `cgroup` has used, in microseconds.
+fn processor_time(cgroup: &Path) -> u64 {
+    std::fs::read_to_string(cgroup.join("cpu.stat"))
+        .expect("the cgroup's processor time reads")
+        .lines()
+        .find_map(|line| line.strip_prefix("usage_usec ")?.parse().ok())
+        .expect("a usage_usec line")
+}
+
+/// Asserts that the tree of `cgroup` runs, or that it does not, by the
+/// processor time a tree that never sleeps uses.
+#[track_caller]
+fn assert_running(cgroup: &Path, running: bool, what: &str) {
+    let before = processor_time(cgroup);
+    if running {
+        common::wait::until(
+            Duration::from_secs(10),
+            format_args!("{what}: the tree used no processor time"),
+            || processor_time(cgroup) > before,
+        );
+    } else {
+        std::thread::sleep(Duration::from_millis(100));
+        assert_eq!(processor_time(cgroup), before, "{what}: the tree ran");
+    }
+}
+
+/// A command that never sleeps, with a second process beside it that never does.
+const BUSY: &str = "while :; do :; done & while :; do :; done";
+
+#[test]
+fn a_paused_sandbox_runs_nothing_until_it_is_resumed() {
+    if !common::require::userns() {
+        return;
+    }
+    let Some(parent) = delegated() else {
+        return;
+    };
+    for pid_namespace in [true, false] {
+        let own = own_parent(parent, &format!("pause-{pid_namespace}"));
+        let what = format!("pid namespace {pid_namespace}");
+        let mut sandbox = sh_in(&own, BUSY)
+            .pid_namespace(pid_namespace)
+            .stop_with_caller(true)
+            .build()
+            .expect("a valid sandbox configuration")
+            .spawn()
+            .expect("the sandbox launches");
+        let (cgroup, _) = sole_sandbox_cgroup(&own);
+        assert_running(&cgroup, true, &what);
+        // Every process has stopped by the time the pause returns.
+        sandbox.pause().expect("the sandbox pauses");
+        assert_running(&cgroup, false, &what);
+        // A second pause changes nothing, and one resume undoes both.
+        sandbox.pause().expect("a paused sandbox pauses again");
+        assert!(
+            matches!(
+                sandbox.exec(&Exec::new("/bin/true")),
+                Err(Error::SandboxPaused)
+            ),
+            "{what}: a further command is refused"
+        );
+        // A kill handle shares the pause with the handle it came from.
+        let handle = sandbox.kill_handle().expect("a kill handle");
+        handle.resume().expect("the sandbox resumes");
+        assert_running(&cgroup, true, &what);
+        assert!(exec_quietly(&sandbox, "exit 0").success(), "{what}");
+        sandbox.resume().expect("a running sandbox resumes");
+        handle.pause().expect("the sandbox pauses");
+        assert_running(&cgroup, false, &what);
+        // A kill does not wait for a resume.
+        let started = Instant::now();
+        sandbox.kill().expect("the kill is delivered");
+        let status = sandbox.wait().expect("the outcome is collected");
+        assert_eq!(status.signal(), Some(9), "{what}");
+        assert!(started.elapsed() < Duration::from_secs(5), "{what}");
+        // One that has ended has nothing left to stop.
+        sandbox.pause().expect("an ended sandbox pauses");
+        sandbox.resume().expect("an ended sandbox resumes");
+        drop((handle, sandbox));
+        remove_once_empty(&own, Duration::from_secs(10));
+    }
+}
+
+#[test]
+fn a_termination_waits_for_a_paused_sandbox_to_resume() {
+    if !common::require::userns() {
+        return;
+    }
+    let Some(parent) = delegated() else {
+        return;
+    };
+    let own = own_parent(parent, "pause-terminate");
+    let mut sandbox = sh_in(&own, "exec sleep 60")
+        .stop_with_caller(true)
+        .build()
+        .expect("a valid sandbox configuration")
+        .spawn()
+        .expect("the sandbox launches");
+    sandbox.pause().expect("the sandbox pauses");
+    sandbox.terminate().expect("the request is sent");
+    assert_eq!(
+        sandbox
+            .wait_timeout(Duration::from_millis(200))
+            .expect("the wait completes"),
+        None,
+        "nothing in the sandbox runs to act on it"
+    );
+    sandbox.resume().expect("the sandbox resumes");
+    let status = sandbox
+        .wait_timeout(Duration::from_secs(10))
+        .expect("the wait completes")
+        .expect("the command ends");
+    assert_eq!(status.signal(), Some(15));
+    drop(sandbox);
+    remove_once_empty(&own, Duration::from_secs(10));
+}
+
+#[test]
+fn a_further_commands_handle_pauses_that_command_alone() {
+    if !common::require::userns() {
+        return;
+    }
+    let Some(parent) = delegated() else {
+        return;
+    };
+    let own = own_parent(parent, "pause-exec");
+    let mut sandbox = sh_in(&own, "exec sleep 60")
+        .stop_with_caller(true)
+        .build()
+        .expect("a valid sandbox configuration")
+        .spawn()
+        .expect("the sandbox launches");
+    let mut further = sandbox
+        .exec(
+            &Exec::new("/bin/sh")
+                .args(["-c", BUSY])
+                .stop_with_caller(true),
+        )
+        .expect("the further command launches");
+    let theirs = cgroup_of(further.pid());
+    further.pause().expect("the further command pauses");
+    assert_running(&theirs, false, "paused by its own handle");
+    // The sandbox runs on, and takes another command, through either handle.
+    assert!(exec_quietly(&sandbox, "exit 0").success());
+    assert!(exec_quietly(&further, "exit 0").success());
+    // Paused twice over, it runs once neither pause is left.
+    sandbox.pause().expect("the sandbox pauses");
+    further.resume().expect("the further command resumes");
+    assert_running(&theirs, false, "paused with the sandbox");
+    assert!(
+        matches!(
+            further.exec(&Exec::new("/bin/true")),
+            Err(Error::SandboxPaused)
+        ),
+        "the sandbox it would join is paused"
+    );
+    sandbox.resume().expect("the sandbox resumes");
+    assert_running(&theirs, true, "both resumed");
+    sandbox.kill().expect("the kill is delivered");
+    sandbox.wait().expect("the outcome is collected");
+    further.wait().expect("the outcome is collected");
+    drop((further, sandbox));
+    remove_once_empty(&own, Duration::from_secs(10));
+}
+
+#[test]
+fn the_last_handle_to_drop_resumes_a_sandbox_it_leaves_running() {
+    if !common::require::userns() {
+        return;
+    }
+    let Some(parent) = delegated() else {
+        return;
+    };
+    let own = own_parent(parent, "pause-drop");
+    let mut sandbox = sh_in(&own, BUSY)
+        .build()
+        .expect("a valid sandbox configuration")
+        .spawn()
+        .expect("the sandbox launches");
+    let handle = sandbox.kill_handle().expect("a kill handle");
+    sandbox.pause().expect("the sandbox pauses");
+    let (cgroup, members) = sole_sandbox_cgroup(&own);
+    drop(sandbox);
+    assert_running(&cgroup, false, "the kill handle can still resume it");
+    drop(handle);
+    assert_running(&cgroup, true, "no handle is left");
+    std::fs::write(cgroup.join("cgroup.kill"), "1").expect("the tree is killed");
+    assert_gone(&members);
+    remove_once_empty(&cgroup.join(LEAF), Duration::from_secs(10));
+    remove_once_empty(&cgroup, Duration::from_secs(10));
+    remove_once_empty(&own, Duration::from_secs(10));
+}
+
+#[test]
+fn a_sandbox_without_a_cgroup_is_not_paused() {
+    if !common::require::userns() {
+        return;
+    }
+    let mut sandbox = common::host_userland()
+        .command("/bin/sleep")
+        .arg("60")
+        .stop_with_caller(true)
+        .build()
+        .expect("a valid sandbox configuration")
+        .spawn()
+        .expect("the sandbox launches");
+    let refused = |outcome: Result<(), Error>| {
+        assert!(
+            matches!(outcome, Err(Error::Config(ConfigError::PauseWithoutCgroup))),
+            "{outcome:?}"
+        );
+    };
+    refused(sandbox.pause());
+    refused(sandbox.resume());
+    let handle = sandbox.kill_handle().expect("a kill handle");
+    refused(handle.pause());
+    refused(handle.resume());
+    sandbox.kill().expect("the kill is delivered");
+    sandbox.wait().expect("the outcome is collected");
 }
 
 #[test]

@@ -131,6 +131,9 @@ CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER='systemd-run --user --scope --quiet
     cargo test --workspace --all-features --test cgroup
 ```
 
+The tests of a session's pause, in `fcage`'s suite, start `fcage` in a scope of
+its own themselves, and skip where no user service manager gives them one.
+
 `tests/apparmor.rs` runs a launch under an AppArmor profile that refuses a mount
 the launch makes, which `FERRODAY_CAGE_APPARMOR_PROFILE` names. The repository's
 own profile allows everything but mounting, and loading it needs root. Any other
@@ -832,7 +835,7 @@ subjects, so search all of them before concluding that a question is not asked.
 | Does AppArmor's restriction of unprivileged user namespaces apply to this process? | `host::apparmor_restricts_userns`, which creates one in a forked child through `mechanism::probe_userns`, and which `host::userns_blocker` and a launch's refused step both ask |
 | Which security module's policy confines this process, in a mode that refuses? | `host::confinement`, over `Confinement::of_apparmor_label`, which a launch asks where only a security module answers a step's `EACCES` |
 | What does a sysctl read as, a setting the kernel lacks told apart from one this process cannot read? | `host::sysctl`, a `host::SysctlReading`, whose `value` a caller asking only for a value takes, and through which `host::apparmor_unconfined_restriction` and `host::ptrace_scope` read two |
-| Give a launch a cgroup of its own beneath a delegated parent, read what its tree used, end its tree, and remove it | `cgroup::Cgroup`, which a launch creates before the fork with the limits on it and a leaf beneath it, which the launch stage joins through the leaf's `cgroup.procs`, and which the running handle and its kill handles share until the last of them drops |
+| Give a launch a cgroup of its own beneath a delegated parent, read what its tree used, pause its tree, end it, and remove it | `cgroup::Cgroup`, which a launch creates before the fork with the limits on it and a leaf beneath it, which the launch stage joins through the leaf's `cgroup.procs`, and which the running handle and its kill handles share until the last of them drops |
 | Would a launch beneath this parent be refused its cgroup, and why? | `host::cgroup_blocker`, which carries out `cgroup::Cgroup::create` and a join through `mechanism::probe_cgroup_join`, with every errno read by `cgroup::refusal` as the launch's own are |
 | Which cgroup does this process run in? | `host::own_cgroup`, over `host::MountEntry::parse` |
 | Does the process at the other end of a unix socket run in this process's own user namespace, as no sandbox's process does? | `host::peer_in_own_user_namespace`, over `mechanism::peer::of_peer`, which reads the peer the newest way the kernel offers |

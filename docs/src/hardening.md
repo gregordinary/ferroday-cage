@@ -777,7 +777,7 @@ further command's cgroup is created there too. `fcage-<unique>` holds them to
 with `EAGAIN`. A cgroup the sandbox leaves beneath the leaf keeps the leaf and
 `fcage-<unique>` from being removed.
 
-The cgroup does three things besides the limits:
+The cgroup does four things besides the limits:
 
 - **Whole-tree usage.** `ResourceUsage` gains the tree's processor time from
   `cpu.stat`, its peak memory from `memory.peak`, its peak process count from
@@ -789,6 +789,9 @@ The cgroup does three things besides the limits:
   also write `cgroup.kill`, where the kernel has it (Linux 5.14). Without a PID
   namespace, that is what ends the descendants that left the command's process
   tree, before the outcome is known or after it.
+- **A pause.** `Running::pause` stops every process of the sandbox at once, and
+  `Running::resume` lets them run on. See [Pausing a
+  sandbox](process-model.md#pausing-a-sandbox).
 - **Removal.** The handle removes the cgroup once the outcome is known and no
   process is left in it. A sandbox without a PID namespace can leave processes
   running past the outcome, and the handle then keeps the cgroup. A kill ends

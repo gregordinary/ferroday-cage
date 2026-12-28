@@ -40,7 +40,8 @@
 //!
 //! The methods are `hello`, answered with the protocol version; `exec`, which
 //! runs a command and answers with how it ended once it has; `signal`, which
-//! delivers a signal to the connection's exec; and `stop`, which ends the
+//! delivers a signal to the connection's exec; `pause` and `resume`, which stop
+//! every process of the sandbox and let them run on; and `stop`, which ends the
 //! session and answers once the sandbox has ended. A connection runs one exec
 //! at a time and has one `stop` waiting, and refuses another of either as
 //! `busy`. Its close ends the exec it is running.
@@ -77,8 +78,9 @@
 //! client that stops reading holds up only what is written to it. An exec whose
 //! seccomp filter reports its refusals has a thread handing them on.
 //!
-//! One call holds the thread up: starting an exec, which returns once the
-//! command is executing. A process of the sandbox can stop the command before
+//! Two calls hold the thread up. A pause returns once every process of the
+//! sandbox has stopped, and the library undoes one that has not finished within
+//! five seconds. Starting an exec returns once the command is executing. A process of the sandbox can stop the command before
 //! its exec, where the signal scope does not keep it from signaling, and the
 //! library then fails the start after ten seconds. That is the longest a
 //! deadline, a signal that ends the session, or another client waits.
@@ -134,7 +136,7 @@ use std::sync::mpsc::{self, Sender};
 use std::time::{Duration, Instant};
 
 use ferroday_cage::relay::{Escalation, Signals};
-use ferroday_cage::{ExitStatus, Running};
+use ferroday_cage::{ConfigError, Error, ExitStatus, Running};
 use rustix::event::{PollFd, PollFlags, Timespec};
 use rustix::io::Errno;
 use rustix::process::Signal;
@@ -208,6 +210,9 @@ pub struct Session<'a> {
     ending: Option<(EndReason, Escalation)>,
     /// The sandbox's outcome, once its handle has collected it.
     ended: Option<ExitStatus>,
+    /// Whether a `pause` holds the sandbox stopped. It is the session's, and
+    /// outlives the connection that asked for it.
+    paused: bool,
 }
 
 /// One client's connection.
@@ -271,6 +276,7 @@ impl<'a> Session<'a> {
             path_lookup,
             ending: None,
             ended: None,
+            paused: false,
         }
     }
 
@@ -443,7 +449,8 @@ impl<'a> Session<'a> {
 
     /// Begins the session's end: no further connection is taken, and the
     /// sandbox is asked to end, `SIGTERM` to every process of it, and killed
-    /// past the grace.
+    /// past the grace. One that is paused is resumed, so it can act on the
+    /// request.
     fn begin_ending(&mut self, reason: EndReason) {
         if self.ending.is_some() {
             return;
@@ -454,6 +461,11 @@ impl<'a> Session<'a> {
             && let Err(error) = escalation.expire(&mut self.sandbox)
         {
             self.say_failed("asking the sandbox to end", &error);
+        }
+        if std::mem::take(&mut self.paused)
+            && let Err(error) = self.sandbox.resume()
+        {
+            self.say_failed("resuming the paused sandbox as it ends", &error);
         }
         self.ending = Some((reason, escalation));
     }
@@ -602,6 +614,8 @@ impl<'a> Session<'a> {
                 Err(refusal) => Err(refusal),
             },
             "signal" => self.signal(index, &request),
+            "pause" => self.pause(&request),
+            "resume" => self.resume(&request),
             "stop" => match self.stop(index, &request) {
                 // Answered once the sandbox has ended.
                 Ok(()) => return,
@@ -610,7 +624,8 @@ impl<'a> Session<'a> {
             other => Err(Refusal::new(
                 "method-not-found",
                 format!(
-                    "no method is named {other:?}; the methods are hello, exec, signal and stop"
+                    "no method is named {other:?}; the methods are hello, exec, signal, pause, \
+                     resume and stop"
                 ),
             )),
         };
@@ -645,6 +660,35 @@ impl<'a> Session<'a> {
         Ok(())
     }
 
+    /// Refuses what an ending session no longer does.
+    fn serving(&self) -> Result<(), Refusal> {
+        match (&self.ending, self.ended) {
+            (None, _) => Ok(()),
+            (Some(_), None) => Err(Refusal::new("ending", "the session is ending".to_string())),
+            (Some(_), Some(_)) => Err(Refusal::new(
+                "sandbox-ended",
+                "the sandbox has ended".to_string(),
+            )),
+        }
+    }
+
+    /// Stops every process of the sandbox, and answers once they have.
+    fn pause(&mut self, request: &Request) -> Result<Vec<u8>, Refusal> {
+        request.no_params()?;
+        self.serving()?;
+        self.sandbox.pause().map_err(|error| unpaused(&error))?;
+        self.paused = true;
+        Ok(result(&request.id, json!({})))
+    }
+
+    /// Lets every process of a paused sandbox run on.
+    fn resume(&mut self, request: &Request) -> Result<Vec<u8>, Refusal> {
+        request.no_params()?;
+        self.sandbox.resume().map_err(|error| unpaused(&error))?;
+        self.paused = false;
+        Ok(result(&request.id, json!({})))
+    }
+
     /// Starts the exec `request` asks for on connection `index`, with `fds`
     /// as the streams it passes.
     fn exec(&mut self, index: usize, request: &Request, fds: Vec<OwnedFd>) -> Result<(), Refusal> {
@@ -654,12 +698,7 @@ impl<'a> Session<'a> {
                 "the connection runs an exec already; a connection runs one at a time".to_string(),
             ));
         }
-        if self.ending.is_some() {
-            return Err(match self.ended {
-                Some(_) => Refusal::new("sandbox-ended", "the sandbox has ended".to_string()),
-                None => Refusal::new("ending", "the session is ending".to_string()),
-            });
-        }
+        self.serving()?;
         let params: ExecParams = request.params_as()?;
         let Asked {
             exec,
@@ -747,7 +786,7 @@ impl<'a> Session<'a> {
             })?;
         match flight.running.signal(params.signal) {
             Ok(()) => Ok(result(&request.id, json!({}))),
-            Err(ferroday_cage::Error::Signal { source, .. })
+            Err(Error::Signal { source, .. })
                 if source.raw_os_error() == Some(Errno::INVAL.raw_os_error()) =>
             {
                 Err(Refusal::new(
@@ -846,6 +885,20 @@ impl<'a> Session<'a> {
                 }
                 None => connection.flight.is_some(),
             });
+    }
+}
+
+/// The refusal of a `pause` or a `resume` that `error` failed. A session with no
+/// cgroup has a code of its own, since no later request will fare better.
+fn unpaused(error: &Error) -> Refusal {
+    match error {
+        Error::Config(ConfigError::PauseWithoutCgroup) => Refusal::new(
+            "no-cgroup",
+            "the session's sandbox has no cgroup of its own to pause it through; \
+             --cgroup-parent gives it one"
+                .to_string(),
+        ),
+        _ => Refusal::of_fault(Fault::of_cage(error)),
     }
 }
 

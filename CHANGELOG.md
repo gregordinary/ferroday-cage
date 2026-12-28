@@ -124,6 +124,13 @@ consumer upgrading can skip it.
   protocol, with a program in Python that answers a run.
 - The `agent-tools` example's `--ask PROGRAM` has a program of the caller's answer
   before its network stack refuses a destination.
+- `Running::pause` stops every process of a sandbox with a cgroup of its own, and
+  `Running::resume` lets them run on. `KillHandle` has both, and a further
+  command's handle pauses that command alone. A paused sandbox refuses a further
+  command with `Error::SandboxPaused`, and one without a cgroup is refused the
+  pause with `ConfigError::PauseWithoutCgroup`. `Error::Pause` and `Error::Resume`
+  are the failures of the pause itself. A session takes them as the requests
+  `pause` and `resume`.
 
 ### Changed
 

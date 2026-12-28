@@ -1,5 +1,5 @@
-//! Ending and signalling a running sandbox, through its handle or a kill handle
-//! apart from it.
+//! Ending, signalling and pausing a running sandbox, through its handle or a
+//! kill handle apart from it.
 
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::sync::{Arc, Mutex};
@@ -11,7 +11,7 @@ use rustix::process::Signal;
 
 use super::Running;
 use crate::cgroup::Cgroup;
-use crate::error::Error;
+use crate::error::{ConfigError, Error};
 use crate::mechanism::frame::retry_on_intr;
 use crate::mechanism::{self, CONTROL_KILLED, CONTROL_SIGNAL, CONTROL_TERMINATE};
 
@@ -105,14 +105,74 @@ impl<'obs> Running<'obs> {
         )
     }
 
+    /// Pauses the sandbox: stops every process of it where it stands, and
+    /// returns once all of them have stopped.
+    ///
+    /// A paused sandbox takes no processor time and keeps its memory, its files
+    /// and its connections, until a [`resume`](Self::resume). Nothing in it can
+    /// see the pause coming, refuse it or lift it. It stops through its cgroup's
+    /// `cgroup.freeze`, so the sandbox needs a cgroup of its own, from
+    /// [`cgroup_parent`](crate::CageBuilder::cgroup_parent). Pausing a sandbox
+    /// that is paused, or that has already exited, is not an error.
+    ///
+    /// On a further command's handle, from [`exec`](Self::exec), this pauses that
+    /// command and what it started, and the rest of the sandbox runs on. Such a
+    /// command resumes only once neither it nor the sandbox is paused.
+    ///
+    /// # What a pause holds up
+    ///
+    /// The sandbox's supervisor runs in its cgroup and stops with it, so what
+    /// goes through the supervisor waits for the resume:
+    ///
+    /// - A [`terminate`](Self::terminate) or a [`signal`](Self::signal) is
+    ///   delivered then.
+    /// - A caller that dies does not end a paused sandbox it asked to
+    ///   [stop with it](crate::CageBuilder::stop_with_caller) until something
+    ///   writes `0` to the cgroup's `cgroup.freeze`. The drop of the handles does
+    ///   end it, since that kills it.
+    ///
+    /// A [`kill`](Self::kill) does not wait: it ends a paused sandbox at once. A
+    /// paused sandbox's last handle to drop resumes it, where the drop does not
+    /// end it, since nothing else could. A further command is refused with
+    /// [`Error::SandboxPaused`].
+    ///
+    /// Time passes meanwhile. A deadline the command or the caller set runs on,
+    /// and a peer can give up on a connection. A system call the pause
+    /// interrupts goes on after it, except the few that a stop always
+    /// interrupts: `epoll_wait`, for one, returns `EINTR`, as it does after
+    /// `SIGSTOP` and `SIGCONT`.
+    ///
+    /// # Errors
+    ///
+    /// [`ConfigError::PauseWithoutCgroup`] where the sandbox has no cgroup of its
+    /// own, and [`Error::Pause`] where it could not be stopped. A process waiting
+    /// on an unresponsive filesystem cannot stop until its wait ends: the pause
+    /// gives it five seconds, and is then undone and fails with `ETIMEDOUT`. The
+    /// sandbox runs on after either.
+    pub fn pause(&mut self) -> Result<(), Error> {
+        pause(self.cgroup.as_deref())
+    }
+
+    /// Resumes a sandbox that a [`pause`](Self::pause) stopped: every process of
+    /// it runs on from where it stood. Resuming a sandbox that is not paused, or
+    /// that has already exited, is not an error.
+    ///
+    /// # Errors
+    ///
+    /// [`ConfigError::PauseWithoutCgroup`] where the sandbox has no cgroup of its
+    /// own, and [`Error::Resume`] where the write that resumes it failed.
+    pub fn resume(&mut self) -> Result<(), Error> {
+        resume(self.cgroup.as_deref())
+    }
+
     /// The pidfd of the launch stage that supervises the command from outside
     /// it, where one does; see [`resume_stage`].
     fn stage(&self) -> Option<BorrowedFd<'_>> {
         self.reap.as_ref().map(mechanism::Forked::pidfd)
     }
 
-    /// Returns a handle that can terminate or kill the sandbox from another
-    /// thread, while this handle blocks in a wait.
+    /// Returns a handle that can terminate, kill or pause the sandbox from
+    /// another thread, while this handle blocks in a wait.
     ///
     /// # Errors
     ///
@@ -187,6 +247,44 @@ impl KillHandle {
             self.cgroup.as_deref(),
         )
     }
+
+    /// Pauses the sandbox. See [`Running::pause`].
+    ///
+    /// # Errors
+    ///
+    /// As [`Running::pause`].
+    pub fn pause(&self) -> Result<(), Error> {
+        pause(self.cgroup.as_deref())
+    }
+
+    /// Resumes a paused sandbox. See [`Running::resume`].
+    ///
+    /// # Errors
+    ///
+    /// As [`Running::resume`].
+    pub fn resume(&self) -> Result<(), Error> {
+        resume(self.cgroup.as_deref())
+    }
+}
+
+/// Stops every process of the sandbox's cgroup.
+fn pause(cgroup: Option<&Cgroup>) -> Result<(), Error> {
+    cgroup
+        .ok_or(ConfigError::PauseWithoutCgroup)?
+        .pause()
+        .map_err(|errno| Error::Pause {
+            source: errno.into(),
+        })
+}
+
+/// Lets every process of the sandbox's paused cgroup run on.
+fn resume(cgroup: Option<&Cgroup>) -> Result<(), Error> {
+    cgroup
+        .ok_or(ConfigError::PauseWithoutCgroup)?
+        .resume()
+        .map_err(|errno| Error::Resume {
+            source: errno.into(),
+        })
 }
 
 /// Sends the termination request.

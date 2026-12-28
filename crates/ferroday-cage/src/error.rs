@@ -420,6 +420,25 @@ pub enum Error {
         /// sends.
         source: io::Error,
     },
+    /// The sandbox a further command was to run in is paused, so the command
+    /// would stop before it began. Nothing was started. See
+    /// [`Running::pause`](crate::Running::pause).
+    SandboxPaused,
+    /// The sandbox could not be paused through its cgroup, and runs on.
+    #[non_exhaustive]
+    Pause {
+        /// The error the pause met: `ENOENT` where the kernel has no
+        /// `cgroup.freeze`, before Linux 5.2, and `ETIMEDOUT` where a process
+        /// of the sandbox had not stopped in the time a pause waits.
+        source: io::Error,
+    },
+    /// The paused sandbox could not be resumed through its cgroup, and stays
+    /// paused.
+    #[non_exhaustive]
+    Resume {
+        /// The error the resume met.
+        source: io::Error,
+    },
 }
 
 /// Why [`Pending::listen`](crate::Pending::listen) makes no listener at an
@@ -630,6 +649,11 @@ impl fmt::Display for Error {
                 "the calling process is not dumpable, so the sandbox's identity maps cannot be \
                  written",
             ),
+            Error::SandboxPaused => {
+                f.write_str("the sandbox is paused, so no further command can start in it")
+            }
+            Error::Pause { .. } => f.write_str("could not pause the sandbox"),
+            Error::Resume { .. } => f.write_str("could not resume the sandbox"),
         }
     }
 }
@@ -642,8 +666,10 @@ impl std::error::Error for Error {
     /// came from. The variants that answer `None` carry nothing, since no
     /// syscall failed: [`SupervisorLost`](Self::SupervisorLost),
     /// [`SupervisorUnreceived`](Self::SupervisorUnreceived) and
-    /// [`SandboxEnded`](Self::SandboxEnded) are absences the library noticed, [`StreamIsDirectory`](Self::StreamIsDirectory),
-    /// [`ListenRefused`](Self::ListenRefused) and
+    /// [`SandboxEnded`](Self::SandboxEnded) are absences the library noticed,
+    /// [`StreamIsDirectory`](Self::StreamIsDirectory),
+    /// [`ListenRefused`](Self::ListenRefused),
+    /// [`SandboxPaused`](Self::SandboxPaused) and
     /// [`NotDumpable`](Self::NotDumpable) are refusals it made before it made
     /// any, and [`Listen`](Self::Listen) answers `None` where its helper ended
     /// without saying why.
@@ -660,6 +686,8 @@ impl std::error::Error for Error {
             | Error::LaunchChannel { source }
             | Error::Signal { source }
             | Error::KillHandle { source }
+            | Error::Pause { source }
+            | Error::Resume { source }
             | Error::Terminal { source }
             | Error::TerminalsExhausted { source }
             | Error::ProcfsRefused { source, .. }
@@ -672,6 +700,7 @@ impl std::error::Error for Error {
             Error::SupervisorLost
             | Error::SupervisorUnreceived
             | Error::SandboxEnded
+            | Error::SandboxPaused
             | Error::StreamIsDirectory { .. }
             | Error::ListenRefused { .. }
             | Error::CgroupRefused { .. }

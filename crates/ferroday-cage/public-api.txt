@@ -2129,6 +2129,7 @@ pub ferroday_cage::ConfigError::OverlayUpperMissing::target: core::option::Optio
 #[non_exhaustive] pub ferroday_cage::ConfigError::OverlayWorkOnAnotherFilesystem
 pub ferroday_cage::ConfigError::OverlayWorkOnAnotherFilesystem::upper: std::path::PathBuf
 pub ferroday_cage::ConfigError::OverlayWorkOnAnotherFilesystem::work: std::path::PathBuf
+pub ferroday_cage::ConfigError::PauseWithoutCgroup
 #[non_exhaustive] pub ferroday_cage::ConfigError::PresentAsRoot
 pub ferroday_cage::ConfigError::PresentAsRoot::identity: ferroday_cage::PresentedIdentity
 pub ferroday_cage::ConfigError::PresentAsWithRangeMap
@@ -2252,10 +2253,15 @@ pub ferroday_cage::Error::MountRefused::step: ferroday_cage::SetupStep
 pub ferroday_cage::Error::NamespaceLimitReached::source: core::io::error::Error
 pub ferroday_cage::Error::NamespaceLimitReached::step: ferroday_cage::SetupStep
 pub ferroday_cage::Error::NotDumpable
+#[non_exhaustive] pub ferroday_cage::Error::Pause
+pub ferroday_cage::Error::Pause::source: core::io::error::Error
 #[non_exhaustive] pub ferroday_cage::Error::ProcfsRefused
 pub ferroday_cage::Error::ProcfsRefused::blocker: ferroday_cage::host::ProcfsBlocker
 pub ferroday_cage::Error::ProcfsRefused::source: core::io::error::Error
+#[non_exhaustive] pub ferroday_cage::Error::Resume
+pub ferroday_cage::Error::Resume::source: core::io::error::Error
 pub ferroday_cage::Error::SandboxEnded
+pub ferroday_cage::Error::SandboxPaused
 #[non_exhaustive] pub ferroday_cage::Error::SeccompListenerHeld
 pub ferroday_cage::Error::SeccompListenerHeld::source: core::io::error::Error
 #[non_exhaustive] pub ferroday_cage::Error::Setup
@@ -3395,6 +3401,8 @@ impl core::panic::unwind_safe::UnwindSafe for ferroday_cage::Identity
 pub struct ferroday_cage::KillHandle
 impl ferroday_cage::KillHandle
 pub fn ferroday_cage::KillHandle::kill(&self) -> core::result::Result<(), ferroday_cage::Error>
+pub fn ferroday_cage::KillHandle::pause(&self) -> core::result::Result<(), ferroday_cage::Error>
+pub fn ferroday_cage::KillHandle::resume(&self) -> core::result::Result<(), ferroday_cage::Error>
 pub fn ferroday_cage::KillHandle::signal(&self, i32) -> core::result::Result<(), ferroday_cage::Error>
 pub fn ferroday_cage::KillHandle::terminate(&self) -> core::result::Result<(), ferroday_cage::Error>
 impl core::marker::Freeze for ferroday_cage::KillHandle
@@ -4124,6 +4132,8 @@ pub fn ferroday_cage::Running<'obs>::exec_with<'o>(&self, &ferroday_cage::Exec, 
 impl<'obs> ferroday_cage::Running<'obs>
 pub fn ferroday_cage::Running<'obs>::kill(&mut self) -> core::result::Result<(), ferroday_cage::Error>
 pub fn ferroday_cage::Running<'obs>::kill_handle(&self) -> core::result::Result<ferroday_cage::KillHandle, ferroday_cage::Error>
+pub fn ferroday_cage::Running<'obs>::pause(&mut self) -> core::result::Result<(), ferroday_cage::Error>
+pub fn ferroday_cage::Running<'obs>::resume(&mut self) -> core::result::Result<(), ferroday_cage::Error>
 pub fn ferroday_cage::Running<'obs>::signal(&mut self, i32) -> core::result::Result<(), ferroday_cage::Error>
 pub fn ferroday_cage::Running<'obs>::terminate(&mut self) -> core::result::Result<(), ferroday_cage::Error>
 impl<'obs> ferroday_cage::Running<'obs>

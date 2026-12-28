@@ -434,17 +434,22 @@ program passes the read end of a pipe as `/dev/fd/N` and keeps the write end.
 Once the program exits, however it exits, the pipe reaches its end and the
 session ends with it.
 
-The server acts on each of these between its other work. One wait can hold
-it: starting an exec, which lasts until the command is executing. Without
-`--landlock-scope signal` a command of the sandbox can stop another before its
-exec. The start then fails at the step `join-sandbox` with `ETIMEDOUT` after ten
-seconds, and the server goes on. That is the longest a command can hold the
-server up.
+The server acts on each of these between its other work. Two waits can hold it:
+
+- A [`pause`](#pause-and-resume) lasts until the sandbox has stopped, five seconds
+  at the most.
+- Starting an exec lasts until the command is executing.
+
+Without `--landlock-scope signal` a command of the sandbox can stop another
+before its exec. The start then fails at the step `join-sandbox` with
+`ETIMEDOUT` after ten seconds, and the server goes on. That is the longest a
+command can hold the server up.
 
 To end, the server takes no further connection and sends `SIGTERM` to every
-process of the sandbox. It kills what is left `--kill-after` seconds later, 10
-by default. Each exec still running is answered with its outcome. The server
-then exits 0, or as the init did where the sandbox ended on its own.
+process of the sandbox. A paused sandbox is resumed, to act on it. The server
+kills what is left `--kill-after` seconds later, 10 by default. Each exec still
+running is answered with its outcome. The server then exits 0, or as the init
+did where the sandbox ended on its own.
 
 ### The socket
 
@@ -642,6 +647,28 @@ refused as `no-such-exec`. A client whose signal crossed the exec's end reads
 that refusal and then the exec's response. A number the kernel names no signal
 for is refused as `invalid-params`, and so is a real-time signal.
 
+### `pause` and `resume`
+
+`pause` stops every process of the sandbox, [as the library
+does](process-model.md#pausing-a-sandbox), and answers `{}` once they have
+stopped. `resume` lets them run on, and answers `{}`. Neither takes `params`, and
+each answers alike where there is nothing to change. The session needs
+`--cgroup-parent`. Without it both are refused as `no-cgroup`.
+
+The pause is the session's, not the connection's. It lasts when the client that
+asked for it goes, and any client can lift it. Meanwhile:
+
+- An `exec` is refused as `sandbox-paused`.
+- A running exec's `timeout` counts on. Its `SIGTERM` waits for the resume, and the
+  kill after `kill-after` does not. A connection's end acts the same way.
+- The end of the session resumes the sandbox.
+- A server that is killed leaves the sandbox paused, since the init that would end it
+  is paused too. Writing `0` to the `cgroup.freeze` of the sandbox's
+  `fcage-<unique>` cgroup beneath the parent then ends it.
+
+A sandbox that has not stopped within five seconds runs on, and the `pause` is
+refused as `pause` with an `errno` of `ETIMEDOUT`.
+
 ### `stop`
 
 `stop` takes no `params` and [ends the session](#how-a-session-ends). The
@@ -659,12 +686,14 @@ connection.
 | `busy` | The connection is already running an exec, or already has a `stop` waiting |
 | `ending` | The session is ending, and starts no further exec |
 | `sandbox-ended` | The sandbox has ended |
+| `sandbox-paused` | The sandbox is paused, and starts no further exec |
+| `no-cgroup` | The session has no cgroup to pause its sandbox through |
 | `stream-refused` | A passed descriptor is a kind the command is not handed. `stream` names which |
 | `no-such-exec` | The connection runs no exec that the named request started |
 | `protocol` | The message broke the framing. The connection closes |
 | `peer-refused` | The client runs outside the server's user namespace, or the server cannot tell. The connection closes |
 | `too-many-connections` | The session already serves as many connections as it takes. The connection closes |
-| An `error` of a [`failed`](#failed) event | The exec did not start, or its outcome was lost |
+| An `error` of a [`failed`](#failed) event | The exec did not start, its outcome was lost, or the sandbox could not be paused or resumed |
 
 An error the server cannot tie to a request has an `id` of `null`. That is
 every `parse`, `protocol`, `peer-refused` and `too-many-connections` error, and

@@ -198,6 +198,55 @@ impl Server {
         Some(server)
     }
 
+    /// [`start`](Self::start), with the sandbox in a cgroup of its own beneath a
+    /// scope of the user's service manager, and that parent's path. `fcage` moves
+    /// into a leaf of the scope first, as the guide's chapter on hardening has a
+    /// caller do. `None` where there is no manager to delegate a scope, too.
+    fn start_in_a_cgroup(test: &str, args: &[&str]) -> Option<(Server, PathBuf)> {
+        const SCOPE: [&str; 6] = ["--user", "--scope", "--quiet", "-p", "Delegate=yes", "--"];
+        const MOVED: &str = r#"parent=/sys/fs/cgroup$(cut -d: -f3 /proc/self/cgroup) &&
+            mkdir "$parent/caller" &&
+            echo 0 > "$parent/caller/cgroup.procs" &&
+            exec "$0" --cgroup-parent "$parent" "$@""#;
+
+        let delegated = Command::new("systemd-run")
+            .args(SCOPE)
+            .arg("/bin/true")
+            .stdin(Stdio::null())
+            .output();
+        if !delegated.is_ok_and(|output| output.status.success()) {
+            common::require::CGROUP
+                .skip("systemd-run --user --scope -p Delegate=yes starts no scope here");
+            return None;
+        }
+        let server = Server::start_with(test, args, |args| {
+            common::spawn_grouped(
+                Command::new("systemd-run")
+                    .args(SCOPE)
+                    .args(["/bin/sh", "-c", MOVED])
+                    .arg(fcage_path())
+                    .args(["--events", "/dev/stdout"])
+                    .args(args)
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::piped())
+                    .stderr(Stdio::piped()),
+            )
+        })?;
+        // The sandbox's init runs in `<parent>/fcage-<unique>/sandbox`.
+        let line = std::fs::read_to_string(format!("/proc/{}/cgroup", server.init))
+            .expect("the init's cgroup reads");
+        let leaf = line
+            .lines()
+            .find_map(|line| line.strip_prefix("0::/"))
+            .expect("a cgroup v2 membership");
+        let cgroup = Path::new("/sys/fs/cgroup")
+            .join(leaf)
+            .parent()
+            .expect("the leaf is beneath the sandbox's cgroup")
+            .to_path_buf();
+        Some((server, cgroup))
+    }
+
     /// The next event of `kind`, failing the test past [`PATIENCE`].
     pub(super) fn wait_for(&mut self, kind: &str) -> Value {
         self.run.wait_for(kind)
@@ -2485,4 +2534,100 @@ fn the_guides_python_client_runs_commands_in_a_session() {
         stderr.contains("fcage: the seccomp filter denied mount"),
         "{stderr}"
     );
+}
+
+/// What the `cgroup.freeze` of the sandbox's cgroup holds.
+fn frozen(cgroup: &Path) -> String {
+    std::fs::read_to_string(cgroup.join("cgroup.freeze"))
+        .expect("the sandbox's cgroup.freeze reads")
+        .trim()
+        .to_string()
+}
+
+#[test]
+fn a_session_pauses_its_sandbox_until_a_client_resumes_it() {
+    let Some((server, cgroup)) = Server::start_in_a_cgroup("fcage-session-pause", &[]) else {
+        return;
+    };
+    let mut worker = server.connect();
+    worker.send(
+        &json!({"id": 1, "method": "exec", "params": {"command": "/bin/sleep", "args": ["0.2"]}}),
+    );
+    assert_eq!(worker.next().expect("started")["event"], "started");
+
+    let mut client = server.connect();
+    let ask = |client: &mut Client, id: u64, method: &str| {
+        client.send(&json!({"id": id, "method": method}));
+        client.response(id).1
+    };
+    assert_eq!(ask(&mut client, 2, "pause")["result"], json!({}));
+    assert_eq!(frozen(&cgroup), "1");
+    client.send(&json!({"id": 3, "method": "exec", "params": {"command": "/bin/true"}}));
+    let (_, refused) = client.response(3);
+    assert_eq!(refused["error"]["code"], "sandbox-paused", "{refused}");
+    client.send(&json!({"id": 4, "method": "pause", "params": {"exec": 1}}));
+    let (_, refused) = client.response(4);
+    assert_eq!(refused["error"]["code"], "invalid-params", "{refused}");
+
+    // The pause is the session's. It outlives the client that asked for it, and
+    // another lifts it.
+    drop(client);
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(frozen(&cgroup), "1");
+    let mut client = server.connect();
+    assert_eq!(ask(&mut client, 5, "resume")["result"], json!({}));
+    let (_, ended) = worker.response(1);
+    assert_eq!(ended["result"]["code"], 0, "{ended}");
+
+    // A session that ends while its sandbox is paused resumes it, so the end
+    // costs no grace.
+    assert_eq!(ask(&mut client, 6, "pause")["result"], json!({}));
+    let started = Instant::now();
+    assert_eq!(ask(&mut client, 7, "stop")["result"], json!({}));
+    assert!(
+        started.elapsed() < Duration::from_secs(8),
+        "the stop waited {:?}",
+        started.elapsed()
+    );
+    let (status, stderr, _) = server.finish();
+    assert!(status.success(), "{stderr}");
+}
+
+#[test]
+fn a_paused_sandbox_outlives_a_killed_server_until_its_cgroup_is_thawed() {
+    let Some((server, cgroup)) = Server::start_in_a_cgroup("fcage-session-pause-lost", &[]) else {
+        return;
+    };
+    let mut client = server.connect();
+    client.send(&json!({"id": 1, "method": "pause"}));
+    assert_eq!(client.response(1).1["result"], json!({}));
+    let init = server.init;
+    server.signal(rustix::process::Signal::KILL);
+    let _ = server.finish();
+    // The init is what ends the sandbox with its caller, and it is paused.
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(
+        !common::wait_gone(init, Duration::ZERO),
+        "the init is paused"
+    );
+    std::fs::write(cgroup.join("cgroup.freeze"), "0").expect("the cgroup thaws");
+    assert!(
+        common::wait_gone(init, PATIENCE),
+        "the init ends with its caller once it runs"
+    );
+}
+
+#[test]
+fn a_session_without_a_cgroup_refuses_to_pause() {
+    let Some(server) = Server::start("fcage-session-pause-refused", &[]) else {
+        return;
+    };
+    let mut client = server.connect();
+    for (id, method) in [(1, "pause"), (2, "resume")] {
+        client.send(&json!({"id": id, "method": method}));
+        let (_, refused) = client.response(id);
+        assert_eq!(refused["error"]["code"], "no-cgroup", "{refused}");
+    }
+    client.send(&json!({"id": 3, "method": "stop"}));
+    assert_eq!(client.response(3).1["result"], json!({}));
 }
