@@ -431,7 +431,8 @@ fn report_build_error(error: &Error) {
             eprintln!("ebuild-sandbox: no root filesystem; pass --rootfs DIR")
         }
         Error::Config(ConfigError::RootfsUnusable { path, .. }) => eprintln!(
-            "ebuild-sandbox: root filesystem {} is unusable; provision it with --stage3 FILE",
+            "ebuild-sandbox: root filesystem {} is unusable; provision it with --stage3 FILE, \
+             or with --variant NAME to download one",
             path.display()
         ),
         // The build needs real portage ids, so the range map is a hard
