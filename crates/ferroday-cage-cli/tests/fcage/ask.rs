@@ -316,7 +316,8 @@ fn a_late_answer_counts_for_the_next_attempt() {
 fn a_request_made_again_takes_the_place_of_the_one_nobody_answered() {
     let connect = |port: u16| format!("/usr/bin/nc -w 5 10.9.8.7 {port} < /dev/null");
     let script = format!(
-        "{}; {}; {}; while ! [ -e /mnt/go ]; do sleep 0.05; done",
+        "while ! [ -e /mnt/watched ]; do sleep 0.05; done; {}; {}; {}; \
+         while ! [ -e /mnt/go ]; do sleep 0.05; done",
         connect(81),
         connect(82),
         connect(81)
@@ -326,6 +327,7 @@ fn a_request_made_again_takes_the_place_of_the_one_nobody_answered() {
         return;
     };
     let mut client = asker.watch();
+    std::fs::write(asker.directory.join("watched"), b"").expect("the command goes on");
     // Each request is sent, and then said to be unanswered.
     let mut requests = Vec::new();
     for _ in 0..3 {

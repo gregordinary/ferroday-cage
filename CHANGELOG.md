@@ -142,6 +142,9 @@ consumer upgrading can skip it.
 - An Alpine package's trigger is matched against, and handed, a directory whose
   name is not UTF-8 as the bytes the name is. It was given the name with those
   bytes replaced, which names no directory in the root.
+- A client of `--netstack-ask` is told that a request ran out of time before it
+  is sent the next one. Where both were due at once, it could be told of the new
+  request first.
 
 ### Internal
 

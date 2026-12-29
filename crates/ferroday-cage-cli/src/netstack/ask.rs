@@ -267,6 +267,9 @@ impl Server {
                     break;
                 }
             };
+            // Before what is ready, which can be the request that the end of an
+            // earlier one's time led to.
+            self.expire();
             for (slot, _) in ready {
                 match slot {
                     Slot::Woken => self.take_requests(),
@@ -277,7 +280,6 @@ impl Server {
                     }),
                 }
             }
-            self.expire();
             self.clients.sweep();
         }
         self.clients.close();
