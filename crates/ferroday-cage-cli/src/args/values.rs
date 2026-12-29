@@ -422,14 +422,13 @@ impl MirrorSpec {
                  primary mirror, and the rest are mirror-fallback="
             ));
         }
-        self.primary = Some(fetchable_mirror(flag, url.to_string())?);
+        self.primary = Some(fetchable_mirror(flag, url)?);
         Ok(())
     }
 
     /// Records a `mirror-fallback=` field.
     fn fallback(&mut self, flag: &str, url: &str) -> Result<(), String> {
-        self.fallbacks
-            .push(fetchable_mirror(flag, url.to_string())?);
+        self.fallbacks.push(fetchable_mirror(flag, url)?);
         Ok(())
     }
 
@@ -453,7 +452,7 @@ impl MirrorSpec {
 /// the flag, rather than a failure partway through a run that names a library
 /// setting `fcage` has no flag for. Plain HTTP costs a signed archive nothing:
 /// the signature authenticates whatever the transport delivers.
-pub(super) fn fetchable_mirror(flag: &str, url: String) -> Result<String, String> {
+pub(super) fn fetchable_mirror(flag: &str, url: &str) -> Result<String, String> {
     if url
         .get(..8)
         .is_some_and(|scheme| scheme.eq_ignore_ascii_case("https://"))
@@ -464,7 +463,7 @@ pub(super) fn fetchable_mirror(flag: &str, url: String) -> Result<String, String
              file://"
         ));
     }
-    Ok(url)
+    Ok(url.to_string())
 }
 
 /// A `--debian-repository` specification, read but not yet built.
@@ -540,7 +539,7 @@ pub(super) fn parse_repository(flag: &str, spec: &str) -> Result<DebianRepositor
             "mirror" => mirrors.primary(flag, value)?,
             "mirror-fallback" => mirrors.fallback(flag, value)?,
             "snapshot-fallback" => {
-                snapshots.push(fetchable_mirror(flag, value.to_string())?);
+                snapshots.push(fetchable_mirror(flag, value)?);
             }
             "components" => extend_comma(&mut components, value),
             "keyring" => keyring = Some(PathBuf::from(value)),

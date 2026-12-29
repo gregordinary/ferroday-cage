@@ -25,9 +25,13 @@ The flag table records each flag's modes, and a flag a launch refuses -- a
 removal's, an export's, `--help` -- cannot be what reaches a launch builder's
 setting. A builder of another mode names that mode in the record.
 
-The check reads names and modes, not wiring. That a flag recorded against a
-setting reaches that setting is its applier's doing, written beside the flag in
-the CLI's table, and an entry that names the wrong setting passes here.
+Most entries of the table name the option they fill through one of a few
+macros, `take: Take::One(path!(rootfs))`, and those are read for that too. The
+option is named after the flag or after a setting recorded against it, and no
+invocation takes two flags that fill one option the same way, so an entry copied
+from its neighbour and left filling its neighbour's option fails here. An entry
+that writes its take out is not read, and neither is what a launch does with an
+option once it is filled.
 
 It is not a demand that everything have a flag. Some settings genuinely cannot,
 for one of three reasons: the setting takes executable behavior an argument
@@ -50,6 +54,7 @@ import re
 import sys
 import tomllib
 from pathlib import Path
+from typing import NamedTuple
 
 REPO = Path(__file__).resolve().parent.parent
 RECORD = REPO / "tools" / "parity.toml"
@@ -177,7 +182,18 @@ def flag_table() -> tuple[Path, str]:
     return found[0]
 
 
-def flags() -> dict[str, set[str]]:
+class Flag(NamedTuple):
+    """What the CLI's table says of one flag."""
+
+    # The invocations that take it.
+    modes: set[str]
+    # The macro its take is written with, and the option that fills, dotted
+    # where it sits in a group. Both are empty where the take is written out.
+    macro: str
+    fills: str
+
+
+def flags() -> dict[str, Flag]:
     """Every long flag the CLI's own table declares, with the invocations that
     take it: `Launch` where a launch applies it, and each other mode it names.
 
@@ -192,18 +208,66 @@ def flags() -> dict[str, set[str]]:
     for entry in re.split(r"^    Flag \{\n", table, flags=re.MULTILINE)[1:]:
         long = re.search(r'^        long: "(--[a-z0-9-]+)"', entry, re.MULTILINE)
         modes = re.search(r"^        modes: &\[([^\]]*)\],", entry, re.MULTILINE)
-        take = re.search(r"^        take: Take::(\w+)", entry, re.MULTILINE)
+        take = re.search(
+            r"^        take: Take::(\w+)(?:\(\s*(\w+)!\(\s*([\w.]+))?", entry, re.MULTILINE
+        )
         if not long:
             raise SystemExit(f"{path}: a FLAGS entry names no flag")
         named = re.findall(r"Mode::(\w+)", modes.group(1)) if modes else ["Launch"]
         if modes and not named and modes.group(1).strip():
             raise SystemExit(f"{path}: {long.group(1)} names no mode this reads")
         refused = take is None or take.group(1) == "Refused"
-        found[long.group(1)] = {mode for mode in named if mode != "Launch" or not refused}
+        found[long.group(1)] = Flag(
+            modes={mode for mode in named if mode != "Launch" or not refused},
+            macro=(take and take.group(2)) or "",
+            fills=(take and take.group(3)) or "",
+        )
+    if not any(flag.fills for flag in found.values()):
+        raise SystemExit(f"{path}: no FLAGS entry names the option it fills")
     return found
 
 
-def check(builder: dict, present: list[str], offered: dict[str, set[str]]) -> list[str]:
+def singular(name: str) -> str:
+    """An option's name for one of what it collects: `repositories`, `ports`."""
+    return re.sub(r"s$", "", re.sub(r"ies$", "y", name))
+
+
+def misnamed(flag: str, fills: str, settings: list[str]) -> bool:
+    """Whether the option at `fills` is named after neither `flag`, with or
+    without its `no-`, nor any of the `settings` recorded against it.
+
+    An option in a group may leave out of its own name what the group says, and
+    one outside a group may say it ahead of a setting's name.
+    """
+    spelled = flag.removeprefix("--").replace("-", "_")
+    after = {singular(name) for name in (spelled, re.sub(r"(^|_)no_", r"\1", spelled), *settings)}
+    whole, own = singular(fills.replace(".", "_")), singular(fills.split(".")[-1])
+    return not any(own == name or whole == name or whole.endswith(f"_{name}") for name in after)
+
+
+def misfilled(record: dict, offered: dict[str, Flag]) -> list[str]:
+    """Every flag whose entry fills an option that is not its own."""
+    settings: dict[str, list[str]] = {}
+    for builder in record["builder"]:
+        for setting in builder.get("setting", []):
+            for flag in setting.get("flags", []):
+                settings.setdefault(flag, []).append(setting["name"])
+    problems = []
+    filled: dict[tuple[str, str], list[str]] = {}
+    for name, flag in offered.items():
+        if not flag.fills:
+            continue
+        if name in settings and misnamed(name, flag.fills, settings[name]):
+            problems.append(f"    misnamed    {name}: it fills {flag.fills}")
+        beside = filled.setdefault((flag.macro, flag.fills), [])
+        for other in beside:
+            if flag.modes & offered[other].modes:
+                problems.append(f"    filled twice  {name}: it fills {flag.fills}, as {other} does")
+        beside.append(name)
+    return problems
+
+
+def check(builder: dict, present: list[str], offered: dict[str, Flag]) -> list[str]:
     """How the record for one builder differs from the two surfaces."""
     recorded = {setting["name"]: setting for setting in builder.get("setting", [])}
     problems = []
@@ -231,7 +295,7 @@ def check(builder: dict, present: list[str], offered: dict[str, set[str]]) -> li
         for flag in named:
             if flag not in offered:
                 problems.append(f"    missing     {name}: the CLI has no {flag}")
-            elif not offered[flag] & {"Launch", builder.get("mode", "Launch")}:
+            elif not offered[flag].modes & {"Launch", builder.get("mode", "Launch")}:
                 problems.append(
                     f"    elsewhere   {name}: {flag} is not taken by "
                     f"{'a launch' if 'mode' not in builder else 'a launch or ' + builder['mode']}"
@@ -271,6 +335,12 @@ def main() -> int:
             )
         )
 
+    misplaced = misfilled(record, offered)
+    if misplaced:
+        failures.append(
+            "\n".join(["The CLI's flag table fills an option from another's flag."] + misplaced)
+        )
+
     for builder in record["builder"]:
         total += len(builder.get("setting", []))
         unflagged += sum(1 for s in builder.get("setting", []) if "kind" in s)
@@ -296,7 +366,9 @@ def main() -> int:
 
     print(
         f"{len(record['builder'])} builders, {total} recorded settings "
-        f"({unflagged} of them deliberately without a flag): unchanged."
+        f"({unflagged} of them deliberately without a flag): unchanged. "
+        f"{sum(1 for flag in offered.values() if flag.fills)} of {len(offered)} flags "
+        "name the option they fill."
     )
     return 0
 

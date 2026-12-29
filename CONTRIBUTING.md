@@ -410,6 +410,8 @@ only where the change touches what it covers:
   library setting the table never learned is absent from both sides of any
   comparison they make. `tools/parity.toml` is the other side. It reads the
   API snapshot above, so regenerate that first when the public surface moves.
+  It also reads which option each flag's entry fills, where one of the table's
+  macros says so, and fails on one that fills another flag's.
 
 - **What `fcage` answers.** `crates/ferroday-cage-cli/src/args/flags-by-mode.txt`
   records what the parser answers for each flag under each mode: accepted, or

@@ -264,6 +264,93 @@ impl Flag {
     }
 }
 
+/// The takes most flags have, each naming the [`Options`] field it fills.
+///
+/// A flag that only says yes, no, or what one value reads as is one line in
+/// [`FLAGS`], and `tools/check-parity.py` reads which field that is. A flag
+/// that does more writes its take out.
+///
+/// The flag turns a setting on that a profile may turn off.
+macro_rules! on {
+    ($($field:ident).+) => {
+        |options| options.$($field).+ = Some(true)
+    };
+}
+
+/// The flag turns a setting off that a profile may turn on.
+macro_rules! off {
+    ($($field:ident).+) => {
+        |options| options.$($field).+ = Some(false)
+    };
+}
+
+/// The flag asks for something that is otherwise not done.
+macro_rules! switch {
+    ($($field:ident).+) => {
+        |options| options.$($field).+ = true
+    };
+}
+
+/// The flag names one path. The last one given stands.
+macro_rules! path {
+    ($($field:ident).+) => {
+        |options, _, value| {
+            options.$($field).+ = Some(PathBuf::from(value));
+            Ok(())
+        }
+    };
+}
+
+/// The flag names a path each time it is given.
+macro_rules! paths {
+    ($($field:ident).+) => {
+        |options, _, value| {
+            options.$($field).+.push(PathBuf::from(value));
+            Ok(())
+        }
+    };
+}
+
+/// The flag gives one piece of text. The last one given stands.
+macro_rules! text {
+    ($($field:ident).+) => {
+        |options, flag, value| {
+            options.$($field).+ = Some(into_string(flag, value)?);
+            Ok(())
+        }
+    };
+}
+
+/// The flag lists names, separated by commas, each time it is given.
+macro_rules! items {
+    ($($field:ident).+) => {
+        |options, flag, value| {
+            extend_comma(&mut options.$($field).+, &into_string(flag, value)?);
+            Ok(())
+        }
+    };
+}
+
+/// The flag gives one value, which a parser reads. The last one given stands.
+macro_rules! value {
+    ($($field:ident).+, $parse:expr) => {
+        |options, flag, value| {
+            options.$($field).+ = Some($parse(flag, &into_string(flag, value)?)?);
+            Ok(())
+        }
+    };
+}
+
+/// The flag gives a value each time it is given, which a parser reads.
+macro_rules! values {
+    ($($field:ident).+, $parse:expr) => {
+        |options, flag, value| {
+            options.$($field).+.push($parse(flag, &into_string(flag, value)?)?);
+            Ok(())
+        }
+    };
+}
+
 /// Every flag `fcage` accepts, in the order `--help` lists them.
 pub(super) const FLAGS: &[Flag] = &[
     Flag {
@@ -271,10 +358,7 @@ pub(super) const FLAGS: &[Flag] = &[
         section: Section::Provisioning,
         placeholder: "DIR",
         help: &["Directory to present as the sandbox root filesystem"],
-        take: Take::One(|options, _flag, value| {
-            options.rootfs = Some(PathBuf::from(value));
-            Ok(())
-        }),
+        take: Take::One(path!(rootfs)),
         ..Flag::DEFAULTS
     },
     Flag {
@@ -286,9 +370,7 @@ pub(super) const FLAGS: &[Flag] = &[
             "read-only once they are in place. Nothing is written",
             "on the host. Alternative to --rootfs",
         ],
-        take: Take::Bare(|options| {
-            options.empty_rootfs = true;
-        }),
+        take: Take::Bare(switch!(empty_rootfs)),
         ..Flag::DEFAULTS
     },
     Flag {
@@ -301,9 +383,7 @@ pub(super) const FLAGS: &[Flag] = &[
             "working tree back in to write there. Nothing is",
             "created on the host. Alternative to --rootfs",
         ],
-        take: Take::Bare(|options| {
-            options.host_rootfs = true;
-        }),
+        take: Take::Bare(switch!(host_rootfs)),
         ..Flag::DEFAULTS
     },
     Flag {
@@ -313,9 +393,7 @@ pub(super) const FLAGS: &[Flag] = &[
             "Make the --rootfs or --overlay root read-only to the",
             "command. /tmp and each --bind stay writable",
         ],
-        take: Take::Bare(|options| {
-            options.read_only_rootfs = Some(true);
-        }),
+        take: Take::Bare(on!(read_only_rootfs)),
         ..Flag::DEFAULTS
     },
     Flag {
@@ -328,9 +406,7 @@ pub(super) const FLAGS: &[Flag] = &[
             "overlay root, and Linux 5.12. A script still runs",
             "where an interpreter reads it",
         ],
-        take: Take::Bare(|options| {
-            options.noexec_writable = Some(true);
-        }),
+        take: Take::Bare(on!(noexec_writable)),
         ..Flag::DEFAULTS
     },
     Flag {
@@ -341,10 +417,7 @@ pub(super) const FLAGS: &[Flag] = &[
             "Show one of the paths --host-rootfs hides by default,",
             "read-only as the rest of the host (repeatable)",
         ],
-        take: Take::One(|options, _flag, value| {
-            options.reveal.push(PathBuf::from(value));
-            Ok(())
-        }),
+        take: Take::One(paths!(reveal)),
         ..Flag::DEFAULTS
     },
     Flag {
@@ -357,10 +430,7 @@ pub(super) const FLAGS: &[Flag] = &[
             "exist yet: an existing one is reused as it stands,",
             "whatever it holds",
         ],
-        take: Take::One(|options, _flag, value| {
-            options.provision_tar = Some(PathBuf::from(value));
-            Ok(())
-        }),
+        take: Take::One(path!(provision_tar)),
         ..Flag::DEFAULTS
     },
     Flag {
@@ -373,11 +443,7 @@ pub(super) const FLAGS: &[Flag] = &[
             "leave-list-out (no more than both allow), or",
             "list-wins (the list, as GNU tar --acls)",
         ],
-        take: Take::One(|options, flag, value| {
-            options.tar_list_disagreement =
-                Some(parse_list_disagreement(flag, &into_string(flag, value)?)?);
-            Ok(())
-        }),
+        take: Take::One(value!(tar_list_disagreement, parse_list_disagreement)),
         ..Flag::DEFAULTS
     },
     Flag {
@@ -391,10 +457,7 @@ pub(super) const FLAGS: &[Flag] = &[
             "yet: an existing one is reused as it stands, whatever",
             "it holds",
         ],
-        take: Take::One(|options, flag, value| {
-            options.provision_debian = Some(into_string(flag, value)?);
-            Ok(())
-        }),
+        take: Take::One(text!(provision_debian)),
         ..Flag::DEFAULTS
     },
     Flag {
@@ -405,10 +468,7 @@ pub(super) const FLAGS: &[Flag] = &[
             "Target architecture for --provision-debian (default:",
             "the one a plan or a pin states, or the host's)",
         ],
-        take: Take::One(|options, flag, value| {
-            options.debian_arch = Some(into_string(flag, value)?);
-            Ok(())
-        }),
+        take: Take::One(text!(debian_arch)),
         ..Flag::DEFAULTS
     },
     Flag {
@@ -416,10 +476,7 @@ pub(super) const FLAGS: &[Flag] = &[
         section: Section::Provisioning,
         placeholder: "URL",
         help: &["Archive mirror (default: http://deb.debian.org/debian)"],
-        take: Take::One(|options, flag, value| {
-            options.debian_mirror = Some(fetchable_mirror(flag, into_string(flag, value)?)?);
-            Ok(())
-        }),
+        take: Take::One(value!(debian_mirror, fetchable_mirror)),
         ..Flag::DEFAULTS
     },
     Flag {
@@ -427,10 +484,7 @@ pub(super) const FLAGS: &[Flag] = &[
         section: Section::Provisioning,
         placeholder: "L",
         help: &["Comma-separated components (default: main; repeatable)"],
-        take: Take::One(|options, flag, value| {
-            extend_comma(&mut options.debian_components, &into_string(flag, value)?);
-            Ok(())
-        }),
+        take: Take::One(items!(debian_components)),
         ..Flag::DEFAULTS
     },
     Flag {
@@ -442,10 +496,7 @@ pub(super) const FLAGS: &[Flag] = &[
             "NAME/RELEASE installs NAME from the repository",
             "configured with suite RELEASE",
         ],
-        take: Take::One(|options, flag, value| {
-            extend_comma(&mut options.debian_include, &into_string(flag, value)?);
-            Ok(())
-        }),
+        take: Take::One(items!(debian_include)),
         ..Flag::DEFAULTS
     },
     Flag {
@@ -456,10 +507,7 @@ pub(super) const FLAGS: &[Flag] = &[
             "Packages to keep out of the resolution, with their",
             "dependents (comma-separated, repeatable)",
         ],
-        take: Take::One(|options, flag, value| {
-            extend_comma(&mut options.debian_exclude, &into_string(flag, value)?);
-            Ok(())
-        }),
+        take: Take::One(items!(debian_exclude)),
         ..Flag::DEFAULTS
     },
     Flag {
@@ -474,10 +522,7 @@ pub(super) const FLAGS: &[Flag] = &[
             "--debian-base-priority, --debian-pin) cannot be given",
             "with it",
         ],
-        take: Take::One(|options, _flag, value| {
-            options.debian_plan = Some(PathBuf::from(value));
-            Ok(())
-        }),
+        take: Take::One(path!(debian_plan)),
         ..Flag::DEFAULTS
     },
     Flag {
@@ -490,10 +535,7 @@ pub(super) const FLAGS: &[Flag] = &[
             "Where --debian-plan replaces a resolution, this",
             "constrains one",
         ],
-        take: Take::One(|options, _flag, value| {
-            options.debian_pin = Some(PathBuf::from(value));
-            Ok(())
-        }),
+        take: Take::One(path!(debian_pin)),
         ..Flag::DEFAULTS
     },
     Flag {
@@ -503,9 +545,7 @@ pub(super) const FLAGS: &[Flag] = &[
             "Lay out files without configuring them (runs no",
             "maintainer scripts; for a foreign architecture)",
         ],
-        take: Take::Bare(|options| {
-            options.debian_extract_only = true;
-        }),
+        take: Take::Bare(switch!(debian_extract_only)),
         ..Flag::DEFAULTS
     },
     Flag {
@@ -513,10 +553,7 @@ pub(super) const FLAGS: &[Flag] = &[
         section: Section::Provisioning,
         placeholder: "DIR",
         help: &["Cache downloaded packages in DIR, reused across runs"],
-        take: Take::One(|options, _flag, value| {
-            options.debian_cache = Some(PathBuf::from(value));
-            Ok(())
-        }),
+        take: Take::One(path!(debian_cache)),
         ..Flag::DEFAULTS
     },
     Flag {
@@ -528,10 +565,7 @@ pub(super) const FLAGS: &[Flag] = &[
             "not the embedded one",
         ],
         modes: &[Mode::Launch, Mode::DebianKeyring],
-        take: Take::One(|options, _flag, value| {
-            options.debian_keyring = Some(PathBuf::from(value));
-            Ok(())
-        }),
+        take: Take::One(path!(debian_keyring)),
         ..Flag::DEFAULTS
     },
     Flag {
@@ -543,12 +577,7 @@ pub(super) const FLAGS: &[Flag] = &[
             "primary mirror does not serve a resource (repeatable,",
             "in order)",
         ],
-        take: Take::One(|options, flag, value| {
-            options
-                .debian_mirror_fallback
-                .push(fetchable_mirror(flag, into_string(flag, value)?)?);
-            Ok(())
-        }),
+        take: Take::One(values!(debian_mirror_fallback, fetchable_mirror)),
         ..Flag::DEFAULTS
     },
     Flag {
@@ -560,12 +589,7 @@ pub(super) const FLAGS: &[Flag] = &[
             "whose expired release is accepted (repeatable, in",
             "order, after every --debian-mirror-fallback)",
         ],
-        take: Take::One(|options, flag, value| {
-            options
-                .debian_snapshot_fallback
-                .push(fetchable_mirror(flag, into_string(flag, value)?)?);
-            Ok(())
-        }),
+        take: Take::One(values!(debian_snapshot_fallback, fetchable_mirror)),
         ..Flag::DEFAULTS
     },
     Flag {
@@ -577,10 +601,7 @@ pub(super) const FLAGS: &[Flag] = &[
             "required (default), important, standard, optional,",
             "or extra",
         ],
-        take: Take::One(|options, flag, value| {
-            options.debian_base_priority = Some(parsed(flag, &into_string(flag, value)?)?);
-            Ok(())
-        }),
+        take: Take::One(value!(debian_base_priority, parsed)),
         ..Flag::DEFAULTS
     },
     Flag {
@@ -592,18 +613,14 @@ pub(super) const FLAGS: &[Flag] = &[
             "is taken only over a transport that authenticates what",
             "it serves, and fcage fetches nothing over https://",
         ],
-        take: Take::Bare(|options| {
-            options.debian_trust_unsigned = true;
-        }),
+        take: Take::Bare(switch!(debian_trust_unsigned)),
         ..Flag::DEFAULTS
     },
     Flag {
         long: "--debian-allow-stale-release",
         section: Section::Provisioning,
         help: &["Accept a signed release whose validity has expired"],
-        take: Take::Bare(|options| {
-            options.debian_allow_stale_release = true;
-        }),
+        take: Take::Bare(switch!(debian_allow_stale_release)),
         ..Flag::DEFAULTS
     },
     Flag {
@@ -614,10 +631,7 @@ pub(super) const FLAGS: &[Flag] = &[
             "Overlay DIR onto the root after the packages are",
             "unpacked and before the configure wave runs",
         ],
-        take: Take::One(|options, _flag, value| {
-            options.debian_pre_configure_overlay = Some(PathBuf::from(value));
-            Ok(())
-        }),
+        take: Take::One(path!(debian_pre_configure_overlay)),
         ..Flag::DEFAULTS
     },
     Flag {
@@ -630,11 +644,7 @@ pub(super) const FLAGS: &[Flag] = &[
             "install creates are dated by EPOCH rather than by",
             "the day the bootstrap ran",
         ],
-        take: Take::One(|options, flag, value| {
-            options.debian_source_date_epoch =
-                Some(parse_source_date_epoch(flag, &into_string(flag, value)?)?);
-            Ok(())
-        }),
+        take: Take::One(value!(debian_source_date_epoch, parse_source_date_epoch)),
         ..Flag::DEFAULTS
     },
     Flag {
@@ -646,11 +656,7 @@ pub(super) const FLAGS: &[Flag] = &[
             "form --identity-map takes; a range map records real",
             "ownership instead of the single-map stubs",
         ],
-        take: Take::One(|options, flag, value| {
-            options.debian_identity_map =
-                Some(parse_identity_map(flag, &into_string(flag, value)?)?);
-            Ok(())
-        }),
+        take: Take::One(value!(debian_identity_map, parse_identity_map)),
         ..Flag::DEFAULTS
     },
     Flag {
@@ -665,12 +671,7 @@ pub(super) const FLAGS: &[Flag] = &[
             "[keyring=PATH] [name=NAME] [trust-unsigned]",
             "[allow-stale-release]'. Repeatable",
         ],
-        take: Take::One(|options, flag, value| {
-            options
-                .debian_repositories
-                .push(parse_repository(flag, &into_string(flag, value)?)?);
-            Ok(())
-        }),
+        take: Take::One(values!(debian_repositories, parse_repository)),
         ..Flag::DEFAULTS
     },
     Flag {
@@ -684,10 +685,7 @@ pub(super) const FLAGS: &[Flag] = &[
             "yet: an existing one is reused as it stands, whatever",
             "it holds",
         ],
-        take: Take::One(|options, flag, value| {
-            options.provision_alpine = Some(into_string(flag, value)?);
-            Ok(())
-        }),
+        take: Take::One(text!(provision_alpine)),
         ..Flag::DEFAULTS
     },
     Flag {
@@ -698,10 +696,7 @@ pub(super) const FLAGS: &[Flag] = &[
             "Target architecture for --provision-alpine (default:",
             "the one a plan or a pin states, or the host's)",
         ],
-        take: Take::One(|options, flag, value| {
-            options.alpine_arch = Some(into_string(flag, value)?);
-            Ok(())
-        }),
+        take: Take::One(text!(alpine_arch)),
         ..Flag::DEFAULTS
     },
     Flag {
@@ -712,10 +707,7 @@ pub(super) const FLAGS: &[Flag] = &[
             "Archive mirror (default:",
             "http://dl-cdn.alpinelinux.org/alpine)",
         ],
-        take: Take::One(|options, flag, value| {
-            options.alpine_mirror = Some(fetchable_mirror(flag, into_string(flag, value)?)?);
-            Ok(())
-        }),
+        take: Take::One(value!(alpine_mirror, fetchable_mirror)),
         ..Flag::DEFAULTS
     },
     Flag {
@@ -723,10 +715,7 @@ pub(super) const FLAGS: &[Flag] = &[
         section: Section::Provisioning,
         placeholder: "L",
         help: &["Comma-separated components (default: main; repeatable)"],
-        take: Take::One(|options, flag, value| {
-            extend_comma(&mut options.alpine_components, &into_string(flag, value)?);
-            Ok(())
-        }),
+        take: Take::One(items!(alpine_components)),
         ..Flag::DEFAULTS
     },
     Flag {
@@ -738,10 +727,7 @@ pub(super) const FLAGS: &[Flag] = &[
             "apk has no priority band, so nothing is installed that",
             "was not named here or required by something that was",
         ],
-        take: Take::One(|options, flag, value| {
-            extend_comma(&mut options.alpine_include, &into_string(flag, value)?);
-            Ok(())
-        }),
+        take: Take::One(items!(alpine_include)),
         ..Flag::DEFAULTS
     },
     Flag {
@@ -752,10 +738,7 @@ pub(super) const FLAGS: &[Flag] = &[
             "Packages to keep out of the resolution (comma-separated,",
             "repeatable)",
         ],
-        take: Take::One(|options, flag, value| {
-            extend_comma(&mut options.alpine_exclude, &into_string(flag, value)?);
-            Ok(())
-        }),
+        take: Take::One(items!(alpine_exclude)),
         ..Flag::DEFAULTS
     },
     Flag {
@@ -769,10 +752,7 @@ pub(super) const FLAGS: &[Flag] = &[
             "(--alpine-include, --alpine-exclude, --alpine-pin)",
             "cannot be given with it",
         ],
-        take: Take::One(|options, _flag, value| {
-            options.alpine_plan = Some(PathBuf::from(value));
-            Ok(())
-        }),
+        take: Take::One(path!(alpine_plan)),
         ..Flag::DEFAULTS
     },
     Flag {
@@ -785,10 +765,7 @@ pub(super) const FLAGS: &[Flag] = &[
             "Where --alpine-plan replaces a resolution, this",
             "constrains one",
         ],
-        take: Take::One(|options, _flag, value| {
-            options.alpine_pin = Some(PathBuf::from(value));
-            Ok(())
-        }),
+        take: Take::One(path!(alpine_pin)),
         ..Flag::DEFAULTS
     },
     Flag {
@@ -798,9 +775,7 @@ pub(super) const FLAGS: &[Flag] = &[
             "Lay out files and register them without running any",
             "install script (for a foreign architecture)",
         ],
-        take: Take::Bare(|options| {
-            options.alpine_extract_only = true;
-        }),
+        take: Take::Bare(switch!(alpine_extract_only)),
         ..Flag::DEFAULTS
     },
     Flag {
@@ -808,10 +783,7 @@ pub(super) const FLAGS: &[Flag] = &[
         section: Section::Provisioning,
         placeholder: "DIR",
         help: &["Cache downloaded packages in DIR, reused across runs"],
-        take: Take::One(|options, _flag, value| {
-            options.alpine_cache = Some(PathBuf::from(value));
-            Ok(())
-        }),
+        take: Take::One(path!(alpine_cache)),
         ..Flag::DEFAULTS
     },
     Flag {
@@ -824,10 +796,7 @@ pub(super) const FLAGS: &[Flag] = &[
             "'postmarketos', or a directory of PEM public keys named",
             "as the repository publishes them",
         ],
-        take: Take::One(|options, flag, value| {
-            options.alpine_keys = Some(parse_alpine_keys(flag, &into_string(flag, value)?)?);
-            Ok(())
-        }),
+        take: Take::One(value!(alpine_keys, parse_alpine_keys)),
         ..Flag::DEFAULTS
     },
     Flag {
@@ -839,12 +808,7 @@ pub(super) const FLAGS: &[Flag] = &[
             "primary mirror does not serve a resource (repeatable,",
             "in order)",
         ],
-        take: Take::One(|options, flag, value| {
-            options
-                .alpine_mirror_fallback
-                .push(fetchable_mirror(flag, into_string(flag, value)?)?);
-            Ok(())
-        }),
+        take: Take::One(values!(alpine_mirror_fallback, fetchable_mirror)),
         ..Flag::DEFAULTS
     },
     Flag {
@@ -855,10 +819,7 @@ pub(super) const FLAGS: &[Flag] = &[
             "Overlay DIR onto the root after the files are laid",
             "out and before any install script runs",
         ],
-        take: Take::One(|options, _flag, value| {
-            options.alpine_pre_configure_overlay = Some(PathBuf::from(value));
-            Ok(())
-        }),
+        take: Take::One(path!(alpine_pre_configure_overlay)),
         ..Flag::DEFAULTS
     },
     Flag {
@@ -869,11 +830,7 @@ pub(super) const FLAGS: &[Flag] = &[
             "Identity map for the bootstrap's own cages, in the",
             "form --identity-map takes",
         ],
-        take: Take::One(|options, flag, value| {
-            options.alpine_identity_map =
-                Some(parse_identity_map(flag, &into_string(flag, value)?)?);
-            Ok(())
-        }),
+        take: Take::One(value!(alpine_identity_map, parse_identity_map)),
         ..Flag::DEFAULTS
     },
     Flag {
@@ -886,11 +843,7 @@ pub(super) const FLAGS: &[Flag] = &[
             "the install creates by EPOCH rather than by the",
             "day the bootstrap ran",
         ],
-        take: Take::One(|options, flag, value| {
-            options.alpine_source_date_epoch =
-                Some(parse_source_date_epoch(flag, &into_string(flag, value)?)?);
-            Ok(())
-        }),
+        take: Take::One(value!(alpine_source_date_epoch, parse_source_date_epoch)),
         ..Flag::DEFAULTS
     },
     Flag {
@@ -905,12 +858,7 @@ pub(super) const FLAGS: &[Flag] = &[
             "<release>/<architecture> layout postmarketOS publishes.",
             "Repeatable",
         ],
-        take: Take::One(|options, flag, value| {
-            options
-                .alpine_repositories
-                .push(parse_alpine_repository(flag, &into_string(flag, value)?)?);
-            Ok(())
-        }),
+        take: Take::One(values!(alpine_repositories, parse_alpine_repository)),
         ..Flag::DEFAULTS
     },
     Flag {
@@ -925,10 +873,7 @@ pub(super) const FLAGS: &[Flag] = &[
             "Runs only when the directory does not exist yet: an",
             "existing one is reused as it stands, whatever it holds",
         ],
-        take: Take::One(|options, flag, value| {
-            options.provision_gentoo = Some(into_string(flag, value)?);
-            Ok(())
-        }),
+        take: Take::One(text!(provision_gentoo)),
         ..Flag::DEFAULTS
     },
     Flag {
@@ -940,10 +885,7 @@ pub(super) const FLAGS: &[Flag] = &[
             "'amd64-openrc', 'amd64-hardened-systemd', 'x32-openrc'.",
             "--gentoo-variants lists what an architecture offers",
         ],
-        take: Take::One(|options, flag, value| {
-            options.gentoo_variant = Some(into_string(flag, value)?);
-            Ok(())
-        }),
+        take: Take::One(text!(gentoo_variant)),
         ..Flag::DEFAULTS
     },
     Flag {
@@ -960,10 +902,7 @@ pub(super) const FLAGS: &[Flag] = &[
             "signed that document is in force, since every",
             "signature is checked at the current time",
         ],
-        take: Take::One(|options, flag, value| {
-            options.gentoo_build_id = Some(into_string(flag, value)?);
-            Ok(())
-        }),
+        take: Take::One(text!(gentoo_build_id)),
         ..Flag::DEFAULTS
     },
     Flag {
@@ -978,10 +917,7 @@ pub(super) const FLAGS: &[Flag] = &[
             "silently different userland",
         ],
         modes: &[Mode::Launch, Mode::GentooPackages],
-        take: Take::One(|options, flag, value| {
-            options.gentoo_binhost = Some(into_string(flag, value)?);
-            Ok(())
-        }),
+        take: Take::One(text!(gentoo_binhost)),
         ..Flag::DEFAULTS
     },
     Flag {
@@ -1037,10 +973,7 @@ pub(super) const FLAGS: &[Flag] = &[
             "skipped, and one whose slot the root already holds,",
             "another build of that version among them, is refused",
         ],
-        take: Take::One(|options, _flag, value| {
-            options.gentoo_plan = Some(PathBuf::from(value));
-            Ok(())
-        }),
+        take: Take::One(path!(gentoo_plan)),
         ..Flag::DEFAULTS
     },
     Flag {
@@ -1049,10 +982,7 @@ pub(super) const FLAGS: &[Flag] = &[
         placeholder: "URL",
         help: &["Archive mirror (default:", "http://distfiles.gentoo.org)"],
         modes: &[Mode::Launch, Mode::GentooVariants, Mode::GentooPackages],
-        take: Take::One(|options, flag, value| {
-            options.gentoo_mirror = Some(fetchable_mirror(flag, into_string(flag, value)?)?);
-            Ok(())
-        }),
+        take: Take::One(value!(gentoo_mirror, fetchable_mirror)),
         ..Flag::DEFAULTS
     },
     Flag {
@@ -1065,12 +995,7 @@ pub(super) const FLAGS: &[Flag] = &[
             "in order)",
         ],
         modes: &[Mode::Launch, Mode::GentooVariants, Mode::GentooPackages],
-        take: Take::One(|options, flag, value| {
-            options
-                .gentoo_mirror_fallback
-                .push(fetchable_mirror(flag, into_string(flag, value)?)?);
-            Ok(())
-        }),
+        take: Take::One(values!(gentoo_mirror_fallback, fetchable_mirror)),
         ..Flag::DEFAULTS
     },
     Flag {
@@ -1081,10 +1006,7 @@ pub(super) const FLAGS: &[Flag] = &[
             "Cache the downloaded stage3, its digest document and",
             "the binary packages in DIR, reused across runs",
         ],
-        take: Take::One(|options, _flag, value| {
-            options.gentoo_cache = Some(PathBuf::from(value));
-            Ok(())
-        }),
+        take: Take::One(path!(gentoo_cache)),
         ..Flag::DEFAULTS
     },
     Flag {
@@ -1101,11 +1023,7 @@ pub(super) const FLAGS: &[Flag] = &[
             "The key that signed it must still be in force",
         ],
         modes: &[Mode::Launch, Mode::GentooVariants],
-        take: Take::One(|options, flag, value| {
-            options.gentoo_max_pointer_age =
-                Some(parse_pointer_age(flag, &into_string(flag, value)?)?);
-            Ok(())
-        }),
+        take: Take::One(value!(gentoo_max_pointer_age, parse_pointer_age)),
         ..Flag::DEFAULTS
     },
     Flag {
@@ -1119,10 +1037,7 @@ pub(super) const FLAGS: &[Flag] = &[
         ],
         modes: &[Mode::GentooVariants],
         selects: true,
-        take: Take::One(|options, flag, value| {
-            options.listing.architecture = Some(into_string(flag, value)?);
-            Ok(())
-        }),
+        take: Take::One(text!(listing.architecture)),
         ..Flag::DEFAULTS
     },
     Flag {
@@ -1137,10 +1052,7 @@ pub(super) const FLAGS: &[Flag] = &[
         ],
         modes: &[Mode::GentooPackages],
         selects: true,
-        take: Take::One(|options, flag, value| {
-            options.listing.architecture = Some(into_string(flag, value)?);
-            Ok(())
-        }),
+        take: Take::One(text!(listing.architecture)),
         ..Flag::DEFAULTS
     },
     Flag {
@@ -1155,10 +1067,7 @@ pub(super) const FLAGS: &[Flag] = &[
         modes: &[Mode::GentooInstalled],
         selects: true,
         needs: "a directory",
-        take: Take::One(|options, _flag, value| {
-            options.listing.installed = Some(PathBuf::from(value));
-            Ok(())
-        }),
+        take: Take::One(path!(listing.installed)),
         ..Flag::DEFAULTS
     },
     Flag {
@@ -1227,7 +1136,7 @@ pub(super) const FLAGS: &[Flag] = &[
             "DIR.lock is an unrelated file the command never named",
         ],
         modes: &[Mode::Remove],
-        take: Take::Bare(|options| options.removal.keep_lock = true),
+        take: Take::Bare(switch!(removal.keep_lock)),
         ..Flag::DEFAULTS
     },
     Flag {
@@ -1267,10 +1176,7 @@ pub(super) const FLAGS: &[Flag] = &[
         modes: &[Mode::Export],
         selects: true,
         needs: "a directory",
-        take: Take::One(|options, _flag, value| {
-            options.export.source = Some(PathBuf::from(value));
-            Ok(())
-        }),
+        take: Take::One(path!(export.source)),
         ..Flag::DEFAULTS
     },
     Flag {
@@ -1283,10 +1189,7 @@ pub(super) const FLAGS: &[Flag] = &[
             "a temporary file; writing one to a terminal is refused",
         ],
         modes: &[Mode::Export],
-        take: Take::One(|options, _, value| {
-            options.export.dest = Some(PathBuf::from(value));
-            Ok(())
-        }),
+        take: Take::One(path!(export.dest)),
         ..Flag::DEFAULTS
     },
     Flag {
@@ -1299,10 +1202,7 @@ pub(super) const FLAGS: &[Flag] = &[
             "is byte-reproducible given the tree",
         ],
         modes: &[Mode::Export],
-        take: Take::One(|options, flag, value| {
-            options.export.clamp_mtime = Some(parse_epoch(flag, &into_string(flag, value)?)?);
-            Ok(())
-        }),
+        take: Take::One(value!(export.clamp_mtime, parse_epoch)),
         ..Flag::DEFAULTS
     },
     Flag {
@@ -1320,10 +1220,7 @@ pub(super) const FLAGS: &[Flag] = &[
         modes: &[Mode::Changes],
         selects: true,
         needs: "a directory",
-        take: Take::One(|options, _flag, value| {
-            options.changes.upper = Some(PathBuf::from(value));
-            Ok(())
-        }),
+        take: Take::One(path!(changes.upper)),
         ..Flag::DEFAULTS
     },
     Flag {
@@ -1345,10 +1242,7 @@ pub(super) const FLAGS: &[Flag] = &[
         modes: &[Mode::ApplyChanges],
         selects: true,
         needs: "a directory",
-        take: Take::One(|options, _flag, value| {
-            options.changes.upper = Some(PathBuf::from(value));
-            Ok(())
-        }),
+        take: Take::One(path!(changes.upper)),
         ..Flag::DEFAULTS
     },
     Flag {
@@ -1358,10 +1252,7 @@ pub(super) const FLAGS: &[Flag] = &[
         help: &["Where --apply-changes writes: usually the lower the run started from"],
         modes: &[Mode::ApplyChanges],
         needs: "a directory",
-        take: Take::One(|options, _flag, value| {
-            options.changes.to = Some(PathBuf::from(value));
-            Ok(())
-        }),
+        take: Take::One(path!(changes.to)),
         ..Flag::DEFAULTS
     },
     Flag {
@@ -1405,7 +1296,7 @@ pub(super) const FLAGS: &[Flag] = &[
             "--protect and --protect-name still add theirs",
         ],
         modes: &[Mode::ApplyChanges],
-        take: Take::Bare(|options| options.changes.no_protection = true),
+        take: Take::Bare(switch!(changes.no_protection)),
         ..Flag::DEFAULTS
     },
     Flag {
@@ -1434,10 +1325,7 @@ pub(super) const FLAGS: &[Flag] = &[
             "recorded on it: an entry it changed since is refused",
         ],
         modes: &[Mode::ApplyChanges],
-        take: Take::One(|options, flag, value| {
-            options.changes.since = Some(parse_since(flag, &into_string(flag, value)?)?);
-            Ok(())
-        }),
+        take: Take::One(value!(changes.since, parse_since)),
         ..Flag::DEFAULTS
     },
     Flag {
@@ -1449,7 +1337,7 @@ pub(super) const FLAGS: &[Flag] = &[
             "which it refuses otherwise",
         ],
         modes: &[Mode::ApplyChanges],
-        take: Take::Bare(|options| options.changes.links_leading_out = true),
+        take: Take::Bare(switch!(changes.links_leading_out)),
         ..Flag::DEFAULTS
     },
     Flag {
@@ -1514,10 +1402,7 @@ pub(super) const FLAGS: &[Flag] = &[
         ],
         modes: &[Mode::Launch, Mode::Changes, Mode::ApplyChanges],
         needs: "a directory",
-        take: Take::One(|options, _flag, value| {
-            options.overlay_lowers.push(PathBuf::from(value));
-            Ok(())
-        }),
+        take: Take::One(paths!(overlay_lowers)),
         ..Flag::DEFAULTS
     },
     Flag {
@@ -1530,10 +1415,7 @@ pub(super) const FLAGS: &[Flag] = &[
             "--remove-overlay-upper reverts the run. Required with",
             "--overlay-lower",
         ],
-        take: Take::One(|options, _flag, value| {
-            options.overlay_upper = Some(PathBuf::from(value));
-            Ok(())
-        }),
+        take: Take::One(path!(overlay_upper)),
         ..Flag::DEFAULTS
     },
     Flag {
@@ -1544,10 +1426,7 @@ pub(super) const FLAGS: &[Flag] = &[
             "Override the overlay's work directory, which must sit",
             "on the same filesystem as the upper",
         ],
-        take: Take::One(|options, _flag, value| {
-            options.overlay_work = Some(PathBuf::from(value));
-            Ok(())
-        }),
+        take: Take::One(path!(overlay_work)),
         ..Flag::DEFAULTS
     },
     Flag {
@@ -1749,10 +1628,7 @@ pub(super) const FLAGS: &[Flag] = &[
             "machine's memory); a write past it fails. The memory",
             "the command can take is --cgroup memory-max's to bound",
         ],
-        take: Take::One(|options, flag, value| {
-            options.tmp_size = Some(parse_bytes(flag, &into_string(flag, value)?)?);
-            Ok(())
-        }),
+        take: Take::One(value!(tmp_size, parse_bytes)),
         ..Flag::DEFAULTS
     },
     Flag {
@@ -1760,10 +1636,7 @@ pub(super) const FLAGS: &[Flag] = &[
         section: Section::Profiles,
         placeholder: "BYTES",
         help: &["Hold the sandbox's /dev/shm to BYTES, likewise"],
-        take: Take::One(|options, flag, value| {
-            options.shm_size = Some(parse_bytes(flag, &into_string(flag, value)?)?);
-            Ok(())
-        }),
+        take: Take::One(value!(shm_size, parse_bytes)),
         ..Flag::DEFAULTS
     },
     Flag {
@@ -1779,10 +1652,7 @@ pub(super) const FLAGS: &[Flag] = &[
             "'uid=IN:OUT:COUNT[,...] gid=IN:OUT:COUNT[,...]'",
         ],
         modes: &[Mode::Launch, Mode::Remove, Mode::Export],
-        take: Take::One(|options, flag, value| {
-            options.identity_map = Some(parse_identity_map(flag, &into_string(flag, value)?)?);
-            Ok(())
-        }),
+        take: Take::One(value!(identity_map, parse_identity_map)),
         ..Flag::DEFAULTS
     },
     Flag {
@@ -1795,10 +1665,7 @@ pub(super) const FLAGS: &[Flag] = &[
             "must be contained in the identity map; groups need a",
             "gid map wider than the caller's own gid",
         ],
-        take: Take::One(|options, flag, value| {
-            options.run_as = Some(parse_run_as(flag, &into_string(flag, value)?)?);
-            Ok(())
-        }),
+        take: Take::One(value!(run_as, parse_run_as)),
         ..Flag::DEFAULTS
     },
     Flag {
@@ -1812,10 +1679,7 @@ pub(super) const FLAGS: &[Flag] = &[
             "holds no capability beyond a --keep-caps set, but on",
             "the host it is still you. A uid of 0 is refused",
         ],
-        take: Take::One(|options, flag, value| {
-            options.present_as = Some(parsed(flag, &into_string(flag, value)?)?);
-            Ok(())
-        }),
+        take: Take::One(value!(present_as, parsed)),
         ..Flag::DEFAULTS
     },
     Flag {
@@ -1831,13 +1695,7 @@ pub(super) const FLAGS: &[Flag] = &[
         ],
         roster: Some(resource_names),
         restriction: true,
-        take: Take::One(|options, flag, value| {
-            options
-                .process
-                .rlimits
-                .push(parse_rlimit(flag, &into_string(flag, value)?)?);
-            Ok(())
-        }),
+        take: Take::One(values!(process.rlimits, parse_rlimit)),
         ..Flag::DEFAULTS
     },
     Flag {
@@ -1852,10 +1710,7 @@ pub(super) const FLAGS: &[Flag] = &[
             "kills the whole process tree",
         ],
         restriction: true,
-        take: Take::One(|options, _flag, value| {
-            options.process.cgroup_parent = Some(PathBuf::from(value));
-            Ok(())
-        }),
+        take: Take::One(path!(process.cgroup_parent)),
         ..Flag::DEFAULTS
     },
     Flag {
@@ -1870,13 +1725,7 @@ pub(super) const FLAGS: &[Flag] = &[
             "100000), and cpu-weight (1 to 10000)",
         ],
         restriction: true,
-        take: Take::One(|options, flag, value| {
-            options
-                .process
-                .cgroup_limits
-                .push(parsed(flag, &into_string(flag, value)?)?);
-            Ok(())
-        }),
+        take: Take::One(values!(process.cgroup_limits, parsed)),
         ..Flag::DEFAULTS
     },
     Flag {
@@ -1888,9 +1737,7 @@ pub(super) const FLAGS: &[Flag] = &[
             "--no-cgroup-required runs it without them)",
         ],
         restriction: true,
-        take: Take::Bare(|options| {
-            options.process.cgroup_required = Some(true);
-        }),
+        take: Take::Bare(on!(process.cgroup_required)),
         ..Flag::DEFAULTS
     },
     Flag {
@@ -1901,9 +1748,7 @@ pub(super) const FLAGS: &[Flag] = &[
             "PATH, the way a shell does",
         ],
         modes: &[Mode::Launch, Mode::Exec],
-        take: Take::Bare(|options| {
-            options.path_lookup = Some(true);
-        }),
+        take: Take::Bare(on!(path_lookup)),
         ..Flag::DEFAULTS
     },
     Flag {
@@ -1942,10 +1787,7 @@ pub(super) const FLAGS: &[Flag] = &[
         help: &["Working directory inside the sandbox (default /)"],
         restriction: true,
         modes: &[Mode::Launch, Mode::Exec],
-        take: Take::One(|options, _flag, value| {
-            options.process.chdir = Some(PathBuf::from(value));
-            Ok(())
-        }),
+        take: Take::One(path!(process.chdir)),
         ..Flag::DEFAULTS
     },
     Flag {
@@ -1990,9 +1832,7 @@ pub(super) const FLAGS: &[Flag] = &[
         ],
         restriction: true,
         modes: &[Mode::Launch, Mode::Exec],
-        take: Take::Bare(|options| {
-            options.terminal = true;
-        }),
+        take: Take::Bare(switch!(terminal)),
         ..Flag::DEFAULTS
     },
     Flag {
@@ -2032,9 +1872,7 @@ pub(super) const FLAGS: &[Flag] = &[
             "--no-stop-with-caller leaves it running)",
         ],
         restriction: true,
-        take: Take::Bare(|options| {
-            options.process.stop_with_caller = Some(true);
-        }),
+        take: Take::Bare(on!(process.stop_with_caller)),
         ..Flag::DEFAULTS
     },
     Flag {
@@ -2050,10 +1888,7 @@ pub(super) const FLAGS: &[Flag] = &[
         ],
         restriction: true,
         modes: &[Mode::Launch, Mode::Exec],
-        take: Take::One(|options, _flag, value| {
-            options.events = Some(PathBuf::from(value));
-            Ok(())
-        }),
+        take: Take::One(path!(events)),
         ..Flag::DEFAULTS
     },
     Flag {
@@ -2073,10 +1908,7 @@ pub(super) const FLAGS: &[Flag] = &[
             "SIGINT, SIGTERM, SIGHUP or SIGQUIT, terminating the",
             "sandbox and killing it --kill-after seconds later",
         ],
-        take: Take::One(|options, _flag, value| {
-            options.serve = Some(PathBuf::from(value));
-            Ok(())
-        }),
+        take: Take::One(path!(serve)),
         ..Flag::DEFAULTS
     },
     Flag {
@@ -2088,10 +1920,7 @@ pub(super) const FLAGS: &[Flag] = &[
             "file: a pipe whose write end the caller holds, passed",
             "as /dev/fd/N, so the session ends with its caller",
         ],
-        take: Take::One(|options, _flag, value| {
-            options.serve_until_closed = Some(PathBuf::from(value));
-            Ok(())
-        }),
+        take: Take::One(path!(serve_until_closed)),
         ..Flag::DEFAULTS
     },
     Flag {
@@ -2118,10 +1947,7 @@ pub(super) const FLAGS: &[Flag] = &[
         modes: &[Mode::Exec],
         selects: true,
         needs: "a socket",
-        take: Take::One(|options, _flag, value| {
-            options.exec_socket = Some(PathBuf::from(value));
-            Ok(())
-        }),
+        take: Take::One(path!(exec_socket)),
         ..Flag::DEFAULTS
     },
     Flag {
@@ -2144,9 +1970,7 @@ pub(super) const FLAGS: &[Flag] = &[
             "sockets, which are refused with it",
         ],
         restriction: true,
-        take: Take::Bare(|options| {
-            options.process.allow_vsock = Some(true);
-        }),
+        take: Take::Bare(on!(process.allow_vsock)),
         ..Flag::DEFAULTS
     },
     Flag {
@@ -2243,9 +2067,7 @@ pub(super) const FLAGS: &[Flag] = &[
             "mount of the run's own claims the file. A profile's",
             "[netstack] table configures the stack",
         ],
-        take: Take::Bare(|options| {
-            options.netstack = true;
-        }),
+        take: Take::Bare(switch!(netstack)),
         ..Flag::DEFAULTS
     },
     Flag {
@@ -2256,10 +2078,7 @@ pub(super) const FLAGS: &[Flag] = &[
             "IPv4 network for --netstack (default 10.0.2.0/24; the",
             "gateway is host 2, the guest host 15)",
         ],
-        take: Take::One(|options, flag, value| {
-            options.netstack_cidr = Some(parsed(flag, &into_string(flag, value)?)?);
-            Ok(())
-        }),
+        take: Take::One(value!(netstack_cidr, parsed)),
         ..Flag::DEFAULTS
     },
     Flag {
@@ -2270,10 +2089,7 @@ pub(super) const FLAGS: &[Flag] = &[
             "IPv6 network for --netstack (default fd00::/64; the",
             "gateway is host 2, the guest host 15)",
         ],
-        take: Take::One(|options, flag, value| {
-            options.netstack_cidr6 = Some(parsed(flag, &into_string(flag, value)?)?);
-            Ok(())
-        }),
+        take: Take::One(value!(netstack_cidr6, parsed)),
         ..Flag::DEFAULTS
     },
     Flag {
@@ -2284,9 +2100,7 @@ pub(super) const FLAGS: &[Flag] = &[
             "where it is unwanted. The guest is then given no IPv4",
             "address and the stack answers no IPv4 traffic",
         ],
-        take: Take::Bare(|options| {
-            options.netstack_ipv4 = Some(false);
-        }),
+        take: Take::Bare(off!(netstack_ipv4)),
         ..Flag::DEFAULTS
     },
     Flag {
@@ -2297,9 +2111,7 @@ pub(super) const FLAGS: &[Flag] = &[
             "IPv6 connectivity. The guest is then given no IPv6",
             "address and the stack answers no IPv6 traffic",
         ],
-        take: Take::Bare(|options| {
-            options.netstack_ipv6 = Some(false);
-        }),
+        take: Take::Bare(off!(netstack_ipv6)),
         ..Flag::DEFAULTS
     },
     Flag {
@@ -2311,10 +2123,7 @@ pub(super) const FLAGS: &[Flag] = &[
             "tap0; 1 to 15 bytes, free of '/', ':', '%', and",
             "whitespace)",
         ],
-        take: Take::One(|options, flag, value| {
-            options.netstack_interface = Some(into_string(flag, value)?);
-            Ok(())
-        }),
+        take: Take::One(text!(netstack_interface)),
         ..Flag::DEFAULTS
     },
     Flag {
@@ -2325,10 +2134,7 @@ pub(super) const FLAGS: &[Flag] = &[
             "Interface MTU for --netstack (default 1500; from 576,",
             "or 1280 while IPv6 is enabled, to 65521)",
         ],
-        take: Take::One(|options, flag, value| {
-            options.netstack_mtu = Some(parse_mtu(flag, &into_string(flag, value)?)?);
-            Ok(())
-        }),
+        take: Take::One(value!(netstack_mtu, parse_mtu)),
         ..Flag::DEFAULTS
     },
     Flag {
@@ -2342,9 +2148,7 @@ pub(super) const FLAGS: &[Flag] = &[
             "another loopback address such as systemd-resolved's",
             "127.0.0.53 stub)",
         ],
-        take: Take::Bare(|options| {
-            options.netstack_host_loopback = Some(true);
-        }),
+        take: Take::Bare(on!(netstack_host_loopback)),
         ..Flag::DEFAULTS
     },
     Flag {
@@ -2356,11 +2160,7 @@ pub(super) const FLAGS: &[Flag] = &[
             "onto the host's loopback, the narrower form of",
             "--netstack-host-loopback (repeatable; TCP and UDP)",
         ],
-        take: Take::One(|options, flag, value| {
-            let port = parse_port(flag, &into_string(flag, value)?)?;
-            options.netstack_host_ports.push(port);
-            Ok(())
-        }),
+        take: Take::One(values!(netstack_host_ports, parse_port)),
         ..Flag::DEFAULTS
     },
     Flag {
@@ -2401,9 +2201,7 @@ pub(super) const FLAGS: &[Flag] = &[
             "host's resolver; the sandbox keeps its rootfs's own",
             "resolv.conf",
         ],
-        take: Take::Bare(|options| {
-            options.netstack_nameserver = Some(false);
-        }),
+        take: Take::Bare(off!(netstack_nameserver)),
         ..Flag::DEFAULTS
     },
     Flag {
@@ -2416,10 +2214,7 @@ pub(super) const FLAGS: &[Flag] = &[
             "brackets (default: the first nameserver of the",
             "host's resolv.conf, a loopback one included)",
         ],
-        take: Take::One(|options, flag, value| {
-            options.netstack_upstream = Some(parse_upstream(flag, &into_string(flag, value)?)?);
-            Ok(())
-        }),
+        take: Take::One(value!(netstack_upstream, parse_upstream)),
         ..Flag::DEFAULTS
     },
     Flag {
@@ -2441,12 +2236,7 @@ pub(super) const FLAGS: &[Flag] = &[
             "link-local and the sandbox's own network stay refused",
             "whatever the rules say",
         ],
-        take: Take::One(|options, flag, value| {
-            options
-                .netstack_allow
-                .push(parsed(flag, &into_string(flag, value)?)?);
-            Ok(())
-        }),
+        take: Take::One(values!(netstack_allow, parsed)),
         ..Flag::DEFAULTS
     },
     Flag {
@@ -2463,12 +2253,7 @@ pub(super) const FLAGS: &[Flag] = &[
             "name or HTTP host it matches, and a QUIC connection",
             "on a UDP flow whose server name it matches",
         ],
-        take: Take::One(|options, flag, value| {
-            options
-                .netstack_deny
-                .push(parsed(flag, &into_string(flag, value)?)?);
-            Ok(())
-        }),
+        take: Take::One(values!(netstack_deny, parsed)),
         ..Flag::DEFAULTS
     },
     Flag {
@@ -2481,9 +2266,7 @@ pub(super) const FLAGS: &[Flag] = &[
             "that decided it. Under --netstack-allow or",
             "--netstack-deny, refusals are written without it",
         ],
-        take: Take::Bare(|options| {
-            options.netstack_log = true;
-        }),
+        take: Take::Bare(switch!(netstack_log)),
         ..Flag::DEFAULTS
     },
     Flag {
@@ -2497,9 +2280,7 @@ pub(super) const FLAGS: &[Flag] = &[
             "refuses nothing. Name rules read the flows they hold",
             "without it",
         ],
-        take: Take::Bare(|options| {
-            options.netstack_report_servers = Some(true);
-        }),
+        take: Take::Bare(on!(netstack_report_servers)),
         ..Flag::DEFAULTS
     },
     Flag {
@@ -2514,10 +2295,7 @@ pub(super) const FLAGS: &[Flag] = &[
             "for none. The run is held to no allow rule, a",
             "profile's own set aside, and still to every deny rule",
         ],
-        take: Take::One(|options, _flag, value| {
-            options.netstack_learn = Some(PathBuf::from(value));
-            Ok(())
-        }),
+        take: Take::One(path!(netstack_learn)),
         ..Flag::DEFAULTS
     },
     Flag {
@@ -2534,10 +2312,7 @@ pub(super) const FLAGS: &[Flag] = &[
             "it is refused. A destination a deny rule matches is",
             "refused unasked. A process of a sandbox cannot connect",
         ],
-        take: Take::One(|options, _flag, value| {
-            options.netstack_ask = Some(PathBuf::from(value));
-            Ok(())
-        }),
+        take: Take::One(path!(netstack_ask)),
         ..Flag::DEFAULTS
     },
     Flag {
@@ -2571,10 +2346,7 @@ pub(super) const FLAGS: &[Flag] = &[
         modes: &[Mode::Approve],
         selects: true,
         needs: "a socket",
-        take: Take::One(|options, _flag, value| {
-            options.approve = Some(PathBuf::from(value));
-            Ok(())
-        }),
+        take: Take::One(path!(approve)),
         ..Flag::DEFAULTS
     },
     Flag {
@@ -2591,9 +2363,7 @@ pub(super) const FLAGS: &[Flag] = &[
         ],
         roster: Some(restriction_flags),
         restriction: true,
-        take: Take::Bare(|options| {
-            options.restrict = true;
-        }),
+        take: Take::Bare(switch!(restrict)),
         ..Flag::DEFAULTS
     },
     Flag {
@@ -2670,9 +2440,7 @@ pub(super) const FLAGS: &[Flag] = &[
             "enforces it. Needs Landlock ABI 9",
         ],
         restriction: true,
-        take: Take::Bare(|options| {
-            options.process.landlock_resolve_unix = Some(true);
-        }),
+        take: Take::Bare(on!(process.landlock_resolve_unix)),
         ..Flag::DEFAULTS
     },
     Flag {
@@ -2745,10 +2513,7 @@ pub(super) const FLAGS: &[Flag] = &[
         ],
         empty: true,
         restriction: true,
-        take: Take::One(|options, flag, value| {
-            options.process.landlock_scope = Some(parse_scopes(flag, &into_string(flag, value)?)?);
-            Ok(())
-        }),
+        take: Take::One(value!(process.landlock_scope, parse_scopes)),
         ..Flag::DEFAULTS
     },
     Flag {
@@ -2818,13 +2583,7 @@ pub(super) const FLAGS: &[Flag] = &[
             "'ioctl arg=1 len=dword op=eq value=0x5413'",
         ],
         restriction: true,
-        take: Take::One(|options, flag, value| {
-            let value = into_string(flag, value)?;
-            options
-                .seccomp_allow_rules
-                .push(parse_seccomp_rule(flag, &value)?);
-            Ok(())
-        }),
+        take: Take::One(values!(seccomp_allow_rules, parse_seccomp_rule)),
         ..Flag::DEFAULTS
     },
     Flag {
@@ -2836,13 +2595,7 @@ pub(super) const FLAGS: &[Flag] = &[
             "same form as --seccomp-allow-rule",
         ],
         restriction: true,
-        take: Take::One(|options, flag, value| {
-            let value = into_string(flag, value)?;
-            options
-                .seccomp_deny_rules
-                .push(parse_seccomp_rule(flag, &value)?);
-            Ok(())
-        }),
+        take: Take::One(values!(seccomp_deny_rules, parse_seccomp_rule)),
         ..Flag::DEFAULTS
     },
     Flag {
@@ -2858,13 +2611,7 @@ pub(super) const FLAGS: &[Flag] = &[
             "back to clone)",
         ],
         restriction: true,
-        take: Take::One(|options, flag, value| {
-            let value = into_string(flag, value)?;
-            options
-                .seccomp_errno
-                .push(parse_seccomp_errno(flag, &value)?);
-            Ok(())
-        }),
+        take: Take::One(values!(seccomp_errno, parse_seccomp_errno)),
         ..Flag::DEFAULTS
     },
     Flag {
@@ -2894,9 +2641,7 @@ pub(super) const FLAGS: &[Flag] = &[
             "hands the reports over",
         ],
         restriction: true,
-        take: Take::Bare(|options| {
-            options.process.seccomp_reports = Some(true);
-        }),
+        take: Take::Bare(on!(process.seccomp_reports)),
         ..Flag::DEFAULTS
     },
     Flag {
@@ -2929,9 +2674,7 @@ pub(super) const FLAGS: &[Flag] = &[
         long: "--share-pid",
         section: Section::Off,
         help: &["Share the host PID namespace (default: isolated)"],
-        take: Take::Bare(|options| {
-            options.pid_namespace = Some(false);
-        }),
+        take: Take::Bare(off!(pid_namespace)),
         ..Flag::DEFAULTS
     },
     Flag {
@@ -2943,9 +2686,7 @@ pub(super) const FLAGS: &[Flag] = &[
             "than refuse the launch",
         ],
         restriction: true,
-        take: Take::Bare(|options| {
-            options.process.cgroup_required = Some(false);
-        }),
+        take: Take::Bare(off!(process.cgroup_required)),
         ..Flag::DEFAULTS
     },
     Flag {
@@ -2957,9 +2698,7 @@ pub(super) const FLAGS: &[Flag] = &[
             "otherwise do not",
         ],
         restriction: true,
-        take: Take::Bare(|options| {
-            options.process.landlock_resolve_unix = Some(false);
-        }),
+        take: Take::Bare(off!(process.landlock_resolve_unix)),
         ..Flag::DEFAULTS
     },
     Flag {
@@ -2967,9 +2706,7 @@ pub(super) const FLAGS: &[Flag] = &[
         section: Section::Off,
         help: &["Do not report the seccomp filter's refusals"],
         restriction: true,
-        take: Take::Bare(|options| {
-            options.process.seccomp_reports = Some(false);
-        }),
+        take: Take::Bare(off!(process.seccomp_reports)),
         ..Flag::DEFAULTS
     },
     Flag {
@@ -2981,27 +2718,21 @@ pub(super) const FLAGS: &[Flag] = &[
             "mount flags establishes its identity map through one --",
             "so a run that sets this supplies its own with --bind",
         ],
-        take: Take::Bare(|options| {
-            options.mount_proc = Some(false);
-        }),
+        take: Take::Bare(off!(mount_proc)),
         ..Flag::DEFAULTS
     },
     Flag {
         long: "--no-dev",
         section: Section::Off,
         help: &["Do not assemble the minimal /dev"],
-        take: Take::Bare(|options| {
-            options.mount_dev = Some(false);
-        }),
+        take: Take::Bare(off!(mount_dev)),
         ..Flag::DEFAULTS
     },
     Flag {
         long: "--no-tmp",
         section: Section::Off,
         help: &["Do not mount a tmpfs on /tmp"],
-        take: Take::Bare(|options| {
-            options.mount_tmp = Some(false);
-        }),
+        take: Take::Bare(off!(mount_tmp)),
         ..Flag::DEFAULTS
     },
     Flag {
@@ -3012,9 +2743,7 @@ pub(super) const FLAGS: &[Flag] = &[
             "--share-net binds nor the one naming --netstack's",
             "nameserver",
         ],
-        take: Take::Bare(|options| {
-            options.resolv_conf = Some(false);
-        }),
+        take: Take::Bare(off!(resolv_conf)),
         ..Flag::DEFAULTS
     },
     Flag {
@@ -3027,9 +2756,7 @@ pub(super) const FLAGS: &[Flag] = &[
             "any managed mount a later release adds. One of the flags",
             "given must supply a procfs; see --no-proc",
         ],
-        take: Take::Bare(|options| {
-            options.managed_mounts = Some(false);
-        }),
+        take: Take::Bare(off!(managed_mounts)),
         ..Flag::DEFAULTS
     },
     Flag {
@@ -3042,9 +2769,7 @@ pub(super) const FLAGS: &[Flag] = &[
             "mount inside a --bind. A command that builds a sandbox",
             "of its own needs it, and can then replace those names",
         ],
-        take: Take::Bare(|options| {
-            options.mount_filter = Some(false);
-        }),
+        take: Take::Bare(off!(mount_filter)),
         ..Flag::DEFAULTS
     },
     Flag {
@@ -3056,9 +2781,7 @@ pub(super) const FLAGS: &[Flag] = &[
             "supplied underneath them",
         ],
         restriction: true,
-        take: Take::Bare(|options| {
-            options.process.base_env = Some(false);
-        }),
+        take: Take::Bare(off!(process.base_env)),
         ..Flag::DEFAULTS
     },
     Flag {
@@ -3072,149 +2795,113 @@ pub(super) const FLAGS: &[Flag] = &[
     Flag {
         long: "--pid-ns",
         section: Section::Counterpart,
-        take: Take::Bare(|options| {
-            options.pid_namespace = Some(true);
-        }),
+        take: Take::Bare(on!(pid_namespace)),
         ..Flag::DEFAULTS
     },
     Flag {
         long: "--proc",
         section: Section::Counterpart,
-        take: Take::Bare(|options| {
-            options.mount_proc = Some(true);
-        }),
+        take: Take::Bare(on!(mount_proc)),
         ..Flag::DEFAULTS
     },
     Flag {
         long: "--dev",
         section: Section::Counterpart,
-        take: Take::Bare(|options| {
-            options.mount_dev = Some(true);
-        }),
+        take: Take::Bare(on!(mount_dev)),
         ..Flag::DEFAULTS
     },
     Flag {
         long: "--tmp",
         section: Section::Counterpart,
-        take: Take::Bare(|options| {
-            options.mount_tmp = Some(true);
-        }),
+        take: Take::Bare(on!(mount_tmp)),
         ..Flag::DEFAULTS
     },
     Flag {
         long: "--resolv-conf",
         section: Section::Counterpart,
-        take: Take::Bare(|options| {
-            options.resolv_conf = Some(true);
-        }),
+        take: Take::Bare(on!(resolv_conf)),
         ..Flag::DEFAULTS
     },
     Flag {
         long: "--managed-mounts",
         section: Section::Counterpart,
-        take: Take::Bare(|options| {
-            options.managed_mounts = Some(true);
-        }),
+        take: Take::Bare(on!(managed_mounts)),
         ..Flag::DEFAULTS
     },
     Flag {
         long: "--no-allow-vsock",
         section: Section::Counterpart,
         restriction: true,
-        take: Take::Bare(|options| {
-            options.process.allow_vsock = Some(false);
-        }),
+        take: Take::Bare(off!(process.allow_vsock)),
         ..Flag::DEFAULTS
     },
     Flag {
         long: "--mount-filter",
         section: Section::Counterpart,
-        take: Take::Bare(|options| {
-            options.mount_filter = Some(true);
-        }),
+        take: Take::Bare(on!(mount_filter)),
         ..Flag::DEFAULTS
     },
     Flag {
         long: "--base-env",
         section: Section::Counterpart,
         restriction: true,
-        take: Take::Bare(|options| {
-            options.process.base_env = Some(true);
-        }),
+        take: Take::Bare(on!(process.base_env)),
         ..Flag::DEFAULTS
     },
     Flag {
         long: "--no-read-only-rootfs",
         section: Section::Counterpart,
-        take: Take::Bare(|options| {
-            options.read_only_rootfs = Some(false);
-        }),
+        take: Take::Bare(off!(read_only_rootfs)),
         ..Flag::DEFAULTS
     },
     Flag {
         long: "--no-noexec-writable",
         section: Section::Counterpart,
-        take: Take::Bare(|options| {
-            options.noexec_writable = Some(false);
-        }),
+        take: Take::Bare(off!(noexec_writable)),
         ..Flag::DEFAULTS
     },
     Flag {
         long: "--no-path-lookup",
         section: Section::Counterpart,
         modes: &[Mode::Launch, Mode::Exec],
-        take: Take::Bare(|options| {
-            options.path_lookup = Some(false);
-        }),
+        take: Take::Bare(off!(path_lookup)),
         ..Flag::DEFAULTS
     },
     Flag {
         long: "--no-stop-with-caller",
         section: Section::Counterpart,
         restriction: true,
-        take: Take::Bare(|options| {
-            options.process.stop_with_caller = Some(false);
-        }),
+        take: Take::Bare(off!(process.stop_with_caller)),
         ..Flag::DEFAULTS
     },
     Flag {
         long: "--netstack-ipv4",
         section: Section::Counterpart,
-        take: Take::Bare(|options| {
-            options.netstack_ipv4 = Some(true);
-        }),
+        take: Take::Bare(on!(netstack_ipv4)),
         ..Flag::DEFAULTS
     },
     Flag {
         long: "--netstack-ipv6",
         section: Section::Counterpart,
-        take: Take::Bare(|options| {
-            options.netstack_ipv6 = Some(true);
-        }),
+        take: Take::Bare(on!(netstack_ipv6)),
         ..Flag::DEFAULTS
     },
     Flag {
         long: "--netstack-nameserver",
         section: Section::Counterpart,
-        take: Take::Bare(|options| {
-            options.netstack_nameserver = Some(true);
-        }),
+        take: Take::Bare(on!(netstack_nameserver)),
         ..Flag::DEFAULTS
     },
     Flag {
         long: "--netstack-no-host-loopback",
         section: Section::Counterpart,
-        take: Take::Bare(|options| {
-            options.netstack_host_loopback = Some(false);
-        }),
+        take: Take::Bare(off!(netstack_host_loopback)),
         ..Flag::DEFAULTS
     },
     Flag {
         long: "--netstack-no-report-servers",
         section: Section::Counterpart,
-        take: Take::Bare(|options| {
-            options.netstack_report_servers = Some(false);
-        }),
+        take: Take::Bare(off!(netstack_report_servers)),
         ..Flag::DEFAULTS
     },
     Flag {
@@ -3293,7 +2980,7 @@ pub(super) const FLAGS: &[Flag] = &[
             "--provision-* names must be there already",
         ],
         restriction: true,
-        take: Take::Bare(|options| options.print_resolved = true),
+        take: Take::Bare(switch!(print_resolved)),
         ..Flag::DEFAULTS
     },
     Flag {
@@ -3313,7 +3000,7 @@ pub(super) const FLAGS: &[Flag] = &[
             Mode::HostReport,
             Mode::PrintProfile,
         ],
-        take: Take::Bare(|options| options.json = true),
+        take: Take::Bare(switch!(json)),
         ..Flag::DEFAULTS
     },
 ];

@@ -109,6 +109,9 @@ consumer upgrading can skip it.
   `scratch::mode_of`.
 - `ferroday_cage_testkit::dns::wire` is public: the wire form of a dotted name,
   for a test that lays out a DNS message by hand.
+- Three quarters of the entries of `fcage`'s flag table name the option they fill
+  through one of nine macros. `tools/check-parity.py` reads them, and fails on a
+  flag that fills another flag's option.
 
 ## [0.8.0] - 2026-12-28
 
