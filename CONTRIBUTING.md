@@ -800,6 +800,7 @@ subjects, so search all of them before concluding that a question is not asked.
 | Decompress a document held in memory, bounded, telling a stream the decoder refuses from one that decodes past the bound | `provision::compress::inflate` |
 | Decode one gzip member, leaving its source on the byte after it, or write a document as one gzip member | `provision::compress::gzip::Member`, which `compress::decoder` walks a stream's members with and an apk's segments are read through, and `gzip::encode`. `compress::gzip_member` where a refusal is to be told from a failure of the source |
 | What time is it, as a Unix timestamp? | `provision::now_epoch` |
+| Is a signed document dated too far ahead of the clock to act on? | `provision::clock::not_valid_yet`, by apt's margin, `MAX_FUTURE_SECONDS` |
 | Name a filesystem entry no concurrent caller can collide with | `host::unique_hex` |
 | Fill a buffer from the kernel's randomness | `host::fill_random` |
 | Declare an enum together with the roster of its own variants | `roster::roster_enum!` |

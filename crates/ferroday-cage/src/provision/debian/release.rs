@@ -15,6 +15,7 @@ use std::path::{Path, PathBuf};
 
 use super::digests::{Digests, RECORDED};
 use super::error::DebianError;
+use crate::provision::clock::{MAX_FUTURE_SECONDS, not_valid_yet};
 use crate::provision::digest::Algorithm;
 use crate::provision::durable::write_atomically;
 use crate::provision::staging::lock_exclusive;
@@ -275,7 +276,7 @@ impl Release {
             return Ok(());
         };
         let now = clock()?;
-        if dated.saturating_sub(now) > MAX_FUTURE_SECONDS {
+        if not_valid_yet(dated, now) {
             return Err(format!(
                 "the release is dated {date:?}, more than {MAX_FUTURE_SECONDS} seconds after \
                  the system clock's {}, so it is not valid yet",
@@ -516,10 +517,6 @@ impl Release {
 /// The architecture of a package that runs on every one, and of the index a
 /// repository may keep such packages in.
 const ALL: &str = "all";
-
-/// How far ahead of the system clock a release's `Date` may be: apt's
-/// `Acquire::Max-FutureTime`, whose default is 10 seconds.
-const MAX_FUTURE_SECONDS: i64 = 10;
 
 /// The newest release a package cache records one mirror having served for one
 /// suite, which a later run keeping the same cache refuses a release dated

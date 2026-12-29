@@ -30,6 +30,10 @@ consumer upgrading can skip it.
 - `hide_matching` over a directory that leads to the root itself hides the names
   it matches in what the profile mounts at the top of the root. It left them in
   view where the root held nothing at the mount's own name.
+- The Gentoo layer refuses a stage3 pointer dated more than 10 seconds after the
+  system clock, with `GentooError::Document`. Such a pointer passed
+  `max_pointer_age` until its date came. The Debian layer allows a release the
+  same margin.
 
 ### Added
 

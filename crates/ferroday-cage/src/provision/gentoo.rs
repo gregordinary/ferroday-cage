@@ -274,7 +274,8 @@ impl Gentoo {
     /// [`GentooError::Signature`] when what one served does not verify,
     /// [`GentooError::Stale`] when the pointer is older than
     /// [`max_pointer_age`](GentooBuilder::max_pointer_age), and
-    /// [`GentooError::Document`] when it names no stage3 this crate can address.
+    /// [`GentooError::Document`] when it is dated more than ten seconds after the
+    /// system clock or names no stage3 this crate can address.
     ///
     /// # Example
     ///

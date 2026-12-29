@@ -8,10 +8,11 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use super::super::clock::{MAX_FUTURE_SECONDS, not_valid_yet};
 use super::super::coordinate::{self, Nesting};
 use super::super::digest::Digest;
 use super::super::rooted::Rooted;
-use super::super::{Failover, Fetched, fetch_first};
+use super::super::{Failover, Fetched, fetch_first, now_epoch};
 use super::error::GentooError;
 use super::pointer::Pointer;
 use super::{Gentoo, GentooObserver, digests, pointer};
@@ -366,13 +367,17 @@ impl Gentoo {
         let suffix = self.url("latest-stage3.txt");
         let served = self.read_signed(&suffix, MAX_POINTER_BYTES, observer)?;
         let pointer = Pointer::parse(&served.url, &served.body)?;
-        self.check_fresh(&pointer, crate::provision::now_epoch())?;
+        self.check_fresh(&served.url, &pointer, now_epoch())?;
         Ok(pointer)
     }
 
-    /// Refuses a pointer older than the configured bound at `now`, the system
-    /// clock's time where it has one
-    /// ([`now_epoch`](crate::provision::now_epoch)).
+    /// Refuses the pointer read from `url` where it is dated more than
+    /// [`MAX_FUTURE_SECONDS`] after `now`, or is older than the configured bound
+    /// then. `now` is the system clock's time where it has one ([`now_epoch`]).
+    ///
+    /// The date ahead of the clock is refused whether or not the age is bounded,
+    /// as the Debian layer refuses a release's. Such a pointer has no age to
+    /// hold to a bound, so one accepted would pass the bound until its date.
     ///
     /// A pointer stating no timestamp is refused on the same terms rather than
     /// waved through: it is the only bound the layer has, so reading its absence
@@ -383,7 +388,23 @@ impl Gentoo {
     /// So is one whose age a clock before the epoch cannot judge, as the Debian
     /// layer refuses a release it cannot date. A deadline that clock evaluates
     /// decides nothing, and a bound that decides nothing is no bound.
-    fn check_fresh(&self, pointer: &Pointer, now: Option<i64>) -> Result<(), GentooError> {
+    fn check_fresh(
+        &self,
+        url: &str,
+        pointer: &Pointer,
+        now: Option<i64>,
+    ) -> Result<(), GentooError> {
+        if let (Some(published), Some(now)) = (pointer.published(), now)
+            && not_valid_yet(published, now)
+        {
+            return Err(GentooError::document(
+                url,
+                format!(
+                    "was regenerated at {published}, more than {MAX_FUTURE_SECONDS} seconds after \
+                     the system clock's {now}, so it is not valid yet",
+                ),
+            ));
+        }
         let Some(limit) = self.max_pointer_age else {
             return Ok(());
         };
@@ -496,7 +517,9 @@ pub(super) fn kept_digests(dir: &Path, file: &str) -> PathBuf {
 mod tests {
     use super::*;
     use crate::provision::gentoo::Silent;
-    use crate::provision::gentoo::fixture::{ARCH, BUILD, archive, provisioner, tarball_sha512};
+    use crate::provision::gentoo::fixture::{
+        ARCH, BUILD, archive, pointer_body, provisioner, tarball_sha512,
+    };
     use crate::provision::openpgp::fixture;
 
     #[test]
@@ -504,16 +527,16 @@ mod tests {
         // A clock before the epoch answers no time at all, and a bound on an age
         // that cannot be measured would admit a pointer of any age.
         let key = fixture::signing_key("releng <releng@test.invalid>");
-        let now = crate::provision::now_epoch().expect("the clock is after the epoch");
+        let now = now_epoch().expect("the clock is after the epoch");
         let mut gentoo = provisioner(&key, Box::new(archive(&key, Some(now))));
         let pointer = gentoo
             .read_pointer(&mut Silent)
             .expect("the pointer verifies");
         gentoo
-            .check_fresh(&pointer, Some(now))
+            .check_fresh("the pointer", &pointer, Some(now))
             .expect("the pointer is current");
         let err = gentoo
-            .check_fresh(&pointer, None)
+            .check_fresh("the pointer", &pointer, None)
             .expect_err("an age that cannot be judged is refused");
         assert!(
             matches!(err, GentooError::Stale { published: Some(at), age: None, .. } if at == now),
@@ -523,8 +546,43 @@ mod tests {
 
         gentoo.max_pointer_age = None;
         gentoo
-            .check_fresh(&pointer, None)
+            .check_fresh("the pointer", &pointer, None)
             .expect("the bound is cleared");
+    }
+
+    #[test]
+    fn a_pointer_dated_ahead_of_the_clock_is_refused_past_the_margin() {
+        // Its age would be read as none at all, and it would pass any bound on
+        // it until its date came, so the margin is held with the bound cleared
+        // too.
+        let key = fixture::signing_key("releng <releng@test.invalid>");
+        let now = now_epoch().expect("the clock is after the epoch");
+        let ahead = now + 86_400;
+        let mut gentoo = provisioner(&key, Box::new(archive(&key, Some(ahead))));
+        let err = gentoo
+            .read_pointer(&mut Silent)
+            .expect_err("the pointer is dated tomorrow");
+        assert!(
+            matches!(&err, GentooError::Document { subject, .. } if subject.ends_with(".txt")),
+            "{err}",
+        );
+        assert!(err.to_string().contains("not valid yet"), "{err}");
+
+        let pointer =
+            Pointer::parse("the pointer", &pointer_body(Some(ahead))).expect("the pointer reads");
+        for bound in [gentoo.max_pointer_age, None] {
+            gentoo.max_pointer_age = bound;
+            gentoo
+                .check_fresh("the pointer", &pointer, Some(ahead - MAX_FUTURE_SECONDS))
+                .expect("within the margin");
+            gentoo
+                .check_fresh(
+                    "the pointer",
+                    &pointer,
+                    Some(ahead - MAX_FUTURE_SECONDS - 1),
+                )
+                .expect_err("past the margin");
+        }
     }
 
     #[test]

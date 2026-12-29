@@ -781,6 +781,9 @@ your clock. Unlike the Debian provisioner, the library doesn't record the newest
 list that it has seen. The index of the binhost has no signed date at all, so
 nothing like this protects it.
 
+A list that's dated more than 10 seconds after your system clock is refused too,
+whatever the limit is. The Debian provisioner has the same margin for a release.
+
 For an archived mirror, you can turn the limit off:
 
 ```rust,no_run
