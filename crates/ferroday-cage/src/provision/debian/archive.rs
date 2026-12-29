@@ -27,7 +27,7 @@ use super::pin::Pins;
 use super::plan::{PlannedPackage, ResolvedArchive};
 use super::release::{Release, ReleasePriority};
 use super::repository::Repository;
-use super::{DEB_CACHE, bootstrap, index, release};
+use super::{DEB_CACHE, index, release};
 use crate::provision::compress::{Inflate, inflate_text};
 use crate::provision::digest::{Algorithm, Digest};
 use crate::provision::openpgp::MAX_SIGNED_DOCUMENT_BYTES;
@@ -580,7 +580,7 @@ pub(super) fn acquire_debs(
         .zip(checks)
         .map(|(package, checked)| Installable {
             name: package.name.clone(),
-            deb_path: format!("{}/{}", bootstrap::ARCHIVES, cache_name(&package.digests)),
+            file_name: cache_name(&package.digests),
             digests: package.digests.clone(),
             checked,
         })
@@ -651,9 +651,9 @@ pub(super) fn private_copy(
     }
     let private = PackageCache::beside(tree, None, DEB_CACHE)?;
     for installable in installables {
-        let name = cache_name(&installable.digests);
-        let from = cache_dir.join(&name);
-        copy_package(&from, &private.path().join(&name))
+        let name = &installable.file_name;
+        let from = cache_dir.join(name);
+        copy_package(&from, &private.path().join(name))
             .map_err(ProvisionError::at("copying a package to install", &from))?;
     }
     Ok(Some(private))
@@ -792,7 +792,6 @@ pub(super) mod fixture {
     use std::path::Path;
 
     use crate::provision::cache;
-    use crate::provision::debian::bootstrap;
     use crate::provision::debian::bootstrap::Installable;
     use crate::provision::debian::digests::Digests;
     use crate::provision::digest::Algorithm;
@@ -829,7 +828,7 @@ pub(super) mod fixture {
                 cache::seed(&archives.join(format!("{sha256}.deb")), bytes);
                 Installable {
                     name: (*name).to_string(),
-                    deb_path: format!("{}/{sha256}.deb", bootstrap::ARCHIVES),
+                    file_name: format!("{sha256}.deb"),
                     digests: Digests::new(Some(sha256), None).unwrap(),
                     checked: None,
                 }

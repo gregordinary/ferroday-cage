@@ -700,12 +700,11 @@ fn remove_signatures(suite_dir: &Path) -> Result<(), DebianError> {
         match std::fs::remove_file(&path) {
             Ok(()) => {}
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
-            Err(source) => {
-                return Err(DebianError::Io {
-                    op: "removing a superseded pool signature",
+            Err(err) => {
+                return Err(DebianError::at(
+                    "removing a superseded pool signature",
                     path,
-                    source,
-                });
+                )(err));
             }
         }
     }
@@ -722,11 +721,8 @@ fn remove_signatures(suite_dir: &Path) -> Result<(), DebianError> {
 /// that meets contention wants the pool rather than an error.
 fn lock_pool(pool_dir: &Path) -> Result<std::os::fd::OwnedFd, DebianError> {
     let lock_path = pool_dir.join(".lock");
-    crate::provision::staging::lock_exclusive(&lock_path).map_err(|source| DebianError::Io {
-        op: "locking the pool",
-        path: lock_path,
-        source,
-    })
+    crate::provision::staging::lock_exclusive(&lock_path)
+        .map_err(DebianError::at("locking the pool", lock_path))
 }
 
 /// Writes an index body under its own digest, the name a reader asks for when
@@ -1733,21 +1729,13 @@ fn read_if_present(tree: &Rooted, rel: &Path, path: &Path) -> Result<Option<Stri
 
 /// Creates a directory and its parents.
 fn mkdir_all(path: &Path) -> Result<(), DebianError> {
-    std::fs::create_dir_all(path).map_err(|source| DebianError::Io {
-        op: "creating a pool directory",
-        path: path.to_path_buf(),
-        source,
-    })
+    std::fs::create_dir_all(path).map_err(DebianError::at("creating a pool directory", path))
 }
 
 /// Writes bytes to a file, replacing any existing content atomically, so a
 /// reader sees either the whole prior content or the whole new content.
 fn write_file(path: &Path, bytes: &[u8]) -> Result<(), DebianError> {
-    write_atomically(path, bytes).map_err(|source| DebianError::Io {
-        op: "writing a pool file",
-        path: path.to_path_buf(),
-        source,
-    })
+    write_atomically(path, bytes).map_err(DebianError::at("writing a pool file", path))
 }
 
 #[cfg(test)]

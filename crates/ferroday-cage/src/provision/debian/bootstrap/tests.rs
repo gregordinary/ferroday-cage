@@ -686,17 +686,14 @@ fn a_wave_that_named_no_package_reports_none() {
 fn a_package_given_as_an_archive_is_named_rather_than_its_path() {
     // dpkg 1.22 lists the path it was given for a package that `--unpack` or
     // `--install` failed on, and the name for one that `--configure` did.
-    let installables = [
-        ("tool", "/fcage-debs/0a1b.deb"),
-        ("udev", "/fcage-debs/2c3d.deb"),
-    ]
-    .map(|(name, path)| Installable {
-        name: name.to_string(),
-        deb_path: path.to_string(),
-        digests: crate::provision::debian::digests::Digests::new(Some("0".repeat(64)), None)
-            .expect("a digest"),
-        checked: None,
-    });
+    let installables =
+        [("tool", "0a1b.deb"), ("udev", "2c3d.deb")].map(|(name, file)| Installable {
+            name: name.to_string(),
+            file_name: file.to_string(),
+            digests: crate::provision::debian::digests::Digests::new(Some("0".repeat(64)), None)
+                .expect("a digest"),
+            checked: None,
+        });
     let stderr = "Errors were encountered while processing:\n /fcage-debs/2c3d.deb\n tool\n";
     assert_eq!(
         failed_packages(stderr.as_bytes(), &installables),

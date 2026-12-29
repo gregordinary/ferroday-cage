@@ -176,16 +176,23 @@ const DBUS_MACHINE_ID: &str = "var/lib/dbus/machine-id";
 /// part of the rootfs.
 pub(crate) const ARCHIVES: &str = "/fcage-debs";
 
-/// A package to install: its name, the path to its `.deb` inside the cage, and
-/// the digests the `.deb` was acquired under, which the file `dpkg` goes on to
-/// read is held to.
+/// A package to install: its name, the file its `.deb` is in the directory the
+/// packages are installed from, and the digests the `.deb` was acquired under,
+/// which the file `dpkg` goes on to read is held to.
 pub(crate) struct Installable {
     pub name: String,
-    pub deb_path: String,
+    pub file_name: String,
     pub digests: super::digests::Digests,
     /// The file the acquisition checked, where it is in a directory of the run's
     /// own, which the extraction does not verify again.
     pub checked: Option<crate::provision::cache::Checked>,
+}
+
+impl Installable {
+    /// The path to the package's `.deb` inside the cage, under [`ARCHIVES`].
+    fn deb_path(&self) -> String {
+        format!("{ARCHIVES}/{}", self.file_name)
+    }
 }
 
 /// The dpkg statoverride a bootstrap derives: one `<user> <group> <mode>
@@ -411,7 +418,8 @@ pub(crate) fn configure(
         // coreutils, so the ownership stubs are reinstalled before
         // configuration runs the maintainer scripts.
         let mut unpack: Vec<&str> = vec!["--force-depends", "--unpack"];
-        unpack.extend(installables.iter().map(|p| p.deb_path.as_str()));
+        let archives: Vec<String> = installables.iter().map(Installable::deb_path).collect();
+        unpack.extend(archives.iter().map(String::as_str));
         run_dpkg("unpack", into, rooting, &unpack, wave, observer)?;
         stand_ins.before_configure(&tree)?;
     }
@@ -613,7 +621,7 @@ fn failed_packages(stderr: &[u8], installables: &[Installable]) -> Vec<String> {
             let named = line.trim();
             installables
                 .iter()
-                .find(|package| package.deb_path == named)
+                .find(|package| package.deb_path() == named)
                 .map_or(named, |package| package.name.as_str())
                 .to_string()
         })
@@ -635,7 +643,7 @@ fn core_install(
             // The core waves are the full bootstrap's alone: a layered build
             // installs no base system, since its base already carries one.
             Rooting::Whole,
-            &["--force-depends", "--install", &package.deb_path],
+            &["--force-depends", "--install", &package.deb_path()],
             wave,
             observer,
         )?;

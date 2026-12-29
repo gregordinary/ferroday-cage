@@ -99,7 +99,8 @@ impl fmt::Debug for Trust {
 ///
 /// `Clone` so a caller that assembles a set of repositories once can hand the
 /// same set to more than one provisioner; the clone copies the keyring bytes.
-#[derive(Clone)]
+/// `Debug` names the trust anchor by its form and length rather than dumping it.
+#[derive(Debug, Clone)]
 #[non_exhaustive]
 pub struct Repository {
     /// The mirror URLs, the primary first and any backstops after it. A fetch
@@ -122,22 +123,6 @@ pub struct Repository {
     /// repository written into the finished rootfs. `None` for the primary,
     /// which owns `sources.list` and the canonical keyring path.
     pub(crate) name: Option<String>,
-}
-
-impl fmt::Debug for Repository {
-    /// Renders the repository, naming its trust anchor by its form and length
-    /// rather than dumping it.
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Repository")
-            .field("mirrors", &self.mirrors)
-            .field("suite", &self.suite)
-            .field("components", &self.components)
-            .field("trust", &self.trust)
-            .field("allow_stale", &self.allow_stale)
-            .field("snapshots", &self.snapshots)
-            .field("name", &self.name)
-            .finish()
-    }
 }
 
 impl Repository {

@@ -383,12 +383,7 @@ fn extract_packages(
         observer.progress(DebianEvent::Extracting {
             package: &installable.name,
         });
-        let filename = installable
-            .deb_path
-            .rsplit('/')
-            .next()
-            .expect("the deb path has a file name");
-        let path = archives_host.join(filename);
+        let path = archives_host.join(&installable.file_name);
         let mut file = cache::open_own_entry(&path)
             .map_err(ProvisionError::at("reading the package", &path))?;
         // Verified against the digest the package was acquired under, unless it
@@ -662,7 +657,7 @@ mod tests {
         let archives = dir.join("archives");
         let deb = deb_of(&data_tar(&[("./usr/bin/tool", 0o755, 0, 0)]));
         let mut install = installables(&archives, &[("tool", deb.clone())]);
-        let path = archives.join(install[0].deb_path.rsplit('/').next().unwrap());
+        let path = archives.join(&install[0].file_name);
         // A package that would not verify again.
         install[0].digests =
             crate::provision::debian::digests::Digests::new(Some("0".repeat(64)), None).unwrap();
