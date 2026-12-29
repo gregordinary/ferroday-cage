@@ -572,7 +572,7 @@ why = "As above: whether a bootstrap may clear a file."
 [[reach]]
 item = "provision::rooted::Rooted::open"
 code = 22
-tests = 13
+tests = 14
 cost = "share"
 operation = "rooted"
 why = "As above."

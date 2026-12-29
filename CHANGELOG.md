@@ -107,6 +107,9 @@ consumer upgrading can skip it.
   offers. What is refused, and what is counted as left out, is unchanged.
 - Staging a Gentoo increment reads its base's package database once, where it
   read it twice.
+- Publishing a `.deb` the Debian pool already holds takes one digest where it
+  took two, and one that differs from the pool's is read only as far as the
+  difference before it is copied.
 
 ### Fixed
 

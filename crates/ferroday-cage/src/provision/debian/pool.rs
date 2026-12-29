@@ -68,7 +68,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs::File;
-use std::io::Seek;
+use std::io::{self, Read, Seek};
 use std::path::{Path, PathBuf};
 
 use super::archive::MAX_INDEX_BYTES;
@@ -1157,10 +1157,11 @@ fn describe(
 /// returning the published file with its digest and size when it does.
 ///
 /// Sizes are compared first, so a `.deb` that changed length is recognised
-/// without reading either file. The digest returned is taken from the published
-/// file rather than from the one the caller offered, so the index names a digest
-/// of what the pool holds, and the file comes back so the stanza is read from
-/// the same descriptor.
+/// without reading either file, and one that did not is read only as far as it
+/// is the same. The digest returned is taken from the published file rather than
+/// from the one the caller offered, so the index names a digest of what the pool
+/// holds, and the file comes back so the stanza is read from the same
+/// descriptor.
 ///
 /// The published file is opened through the pool's [`Rooted`], so only a
 /// regular file is read: a symbolic link at the name is not followed out of the
@@ -1180,9 +1181,41 @@ fn already_published(tree: &Rooted, rel: &str, source: &mut File) -> Option<(Fil
     }
 
     source.rewind().ok()?;
-    let (offered, _) = digest::stream(Algorithm::Sha256, source).ok()?;
-    let (held, size) = digest::stream(Algorithm::Sha256, &mut published).ok()?;
-    (offered == held).then_some((published, held, size))
+    let mut both = Matching {
+        held: &mut published,
+        offered: source,
+        compared: Vec::new(),
+    };
+    let (held, size) = digest::stream(Algorithm::Sha256, &mut both).ok()?;
+    Some((published, held, size))
+}
+
+/// A reader of what `held` yields, which fails where `offered` does not yield
+/// the same.
+struct Matching<'f> {
+    held: &'f mut File,
+    offered: &'f mut File,
+    /// What was last read of `offered`, to compare.
+    compared: Vec<u8>,
+}
+
+impl Read for Matching<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let read = self.held.read(buf)?;
+        // One byte at the end of `held`, where `offered` has to have ended too.
+        self.compared.resize(read.max(1), 0);
+        let same = match read {
+            0 => self.offered.read(&mut self.compared)? == 0,
+            _ => {
+                self.offered.read_exact(&mut self.compared)?;
+                self.compared == buf[..read]
+            }
+        };
+        match same {
+            true => Ok(read),
+            false => Err(io::Error::other("the two files differ")),
+        }
+    }
 }
 
 /// What the pool's other indexes record of the files they name, read the first
@@ -1719,11 +1752,50 @@ fn write_file(path: &Path, bytes: &[u8]) -> Result<(), DebianError> {
 
 #[cfg(test)]
 mod tests {
-    use std::io::Read;
-
     use ferroday_cage_testkit::scratch::Scratch;
 
     use super::*;
+
+    #[test]
+    fn a_published_file_is_the_offered_one_only_where_every_byte_agrees() {
+        let dir = Scratch::for_test("pool", "published");
+        let tree = Rooted::open(&dir).expect("the pool opens");
+        let bytes: Vec<u8> = (0..200_000).map(|i| (i % 251) as u8).collect();
+        std::fs::write(dir.join("held.deb"), &bytes).unwrap();
+        let digest = digest::stream(Algorithm::Sha256, &mut &bytes[..]).unwrap();
+        let published = |offered: &[u8]| {
+            std::fs::write(dir.join("offered.deb"), offered).unwrap();
+            let mut source = File::open(dir.join("offered.deb")).unwrap();
+            // Left part way through, as reading its control member leaves it.
+            source.read_exact(&mut [0; 4096]).unwrap();
+            already_published(&tree, "held.deb", &mut source)
+                .map(|(_, digest, size)| (digest, size))
+        };
+        assert_eq!(published(&bytes), Some(digest));
+        for at in [0, 70_000, bytes.len() - 1] {
+            let mut other = bytes.clone();
+            other[at] ^= 1;
+            assert_eq!(published(&other), None, "differing at {at}");
+        }
+        assert_eq!(published(&bytes[1..]), None, "shorter");
+    }
+
+    #[test]
+    fn the_compared_files_have_to_end_together() {
+        // A file can grow between its size being read and its bytes.
+        let dir = Scratch::for_test("pool", "ends");
+        std::fs::write(dir.join("short"), b"the same").unwrap();
+        std::fs::write(dir.join("long"), b"the same, and more").unwrap();
+        for (held, offered) in [("short", "long"), ("long", "short")] {
+            let mut both = Matching {
+                held: &mut File::open(dir.join(held)).unwrap(),
+                offered: &mut File::open(dir.join(offered)).unwrap(),
+                compared: Vec::new(),
+            };
+            digest::stream(Algorithm::Sha256, &mut both).expect_err(held);
+        }
+    }
+
     #[test]
     fn staging_copies_the_whole_source_from_wherever_it_was_left() {
         // index_deb reads the control member before it stages, so the source's
