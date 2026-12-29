@@ -209,6 +209,57 @@ fn an_extraction_that_ends_early_settles_what_it_carried_up() {
 }
 
 #[test]
+fn an_entry_whose_parent_is_the_last_ones_is_placed_where_the_name_leads_by_then() {
+    let scratch = Scratch::for_test("extract-layered", "last-parent");
+    let (upper, base) = (scratch.join("upper"), scratch.join("base"));
+    fs::create_dir(&upper).unwrap();
+    for held in ["one", "two"] {
+        fs::create_dir_all(base.join("opt").join(held)).unwrap();
+    }
+    let mut tar = Tar::new();
+    tar.symlink("opt/now", "one")
+        .file("opt/now/a", 0o644, b"a")
+        .file("opt/now/b", 0o644, b"b")
+        .symlink("opt/now", "two")
+        .file("opt/now/a", 0o644, b"c")
+        .dir("opt/now/deep", 0o755)
+        .file("opt/now/b", 0o644, b"d");
+    extract_over(&upper, &base, &tar.finish()).expect("every parent is a directory");
+    for (at, holds) in [
+        ("one/a", b"a"),
+        ("one/b", b"b"),
+        ("two/a", b"c"),
+        ("two/b", b"d"),
+    ] {
+        assert_eq!(fs::read(upper.join("opt").join(at)).unwrap(), holds, "{at}");
+    }
+}
+
+#[test]
+fn a_file_that_replaces_a_link_its_own_parent_resolved_through_ends_the_chain_there() {
+    // `d/l` leads to `d`, so the second entry of `d/l` is `d/l` itself: a file
+    // from then on, which the third entry's parent cannot be.
+    let scratch = Scratch::for_test("extract-layered", "own-parent");
+    let (upper, base) = (scratch.join("upper"), scratch.join("base"));
+    fs::create_dir(&upper).unwrap();
+    fs::create_dir_all(base.join("d")).unwrap();
+    let mut tar = Tar::new();
+    tar.symlink("d/l", ".")
+        .file("d/l/a", 0o644, b"a")
+        .file("d/l/l", 0o644, b"l")
+        .file("d/l/b", 0o644, b"b");
+    let err = extract_over(&upper, &base, &tar.finish()).expect_err("the parent is a file");
+    assert!(
+        crate::ErrorChain::new(&err)
+            .to_string()
+            .contains("a parent component is not a directory"),
+        "{err}",
+    );
+    assert_eq!(fs::read(upper.join("d/l")).unwrap(), b"l");
+    assert!(!upper.join("d/b").exists());
+}
+
+#[test]
 fn an_increment_lands_deeper_than_the_descriptor_limit() {
     // The walk through the merged view holds the deepest directories it is in
     // and no more, and goes back up past those it let go, as a link out of the

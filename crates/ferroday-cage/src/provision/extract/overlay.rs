@@ -22,8 +22,8 @@ use super::Tree;
 use super::deferred::{DeferredDirs, DirMeta, apply_dir_meta};
 use super::lists::{Held, ListDisagreement, ListIds};
 use super::place::{
-    Placed, bytes_to_path, create_replacing, join, open_parent, open_root, own_path, place_dir,
-    prepare_dir, refuse_superseding_a_base_directory, split_leaf,
+    LastParent, Placed, bytes_to_path, create_replacing, join, open_parent, open_root, own_path,
+    place_dir, prepare_dir, refuse_superseding_a_base_directory, split_leaf,
 };
 use crate::mechanism::bounds::LINK_BUF;
 
@@ -143,6 +143,7 @@ impl<'a> TreeOverlay<'a> {
             lower: lower_fd.as_ref().map(AsFd::as_fd),
             owed: &owed,
             lists: &lists,
+            last_parent: &LastParent::default(),
         };
         let mut dir_meta = DeferredDirs::default();
         let laid = overlay_dir(tree, source_fd, source, &mut dir_meta);
@@ -328,6 +329,7 @@ fn overlay_file(
         let parent = open_parent(tree, components, &path, dir_meta)?;
         refuse_superseding_a_base_directory(&parent, &leaf, &path)?;
         create_replacing(
+            tree,
             &path,
             || containment::create_file(parent.dir.as_fd(), &leaf),
             &parent.dir,
@@ -364,12 +366,15 @@ fn overlay_symlink(
         let parent = open_parent(tree, components, &path, dir_meta)?;
         refuse_superseding_a_base_directory(&parent, &leaf, &path)?;
         create_replacing(
+            tree,
             &path,
             || rustix::fs::symlinkat(target, &parent.dir, &leaf),
             &parent.dir,
             &leaf,
         )
-    })
+    })?;
+    tree.last_parent.forget();
+    Ok(())
 }
 
 #[cfg(test)]

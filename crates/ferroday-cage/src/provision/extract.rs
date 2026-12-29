@@ -32,6 +32,11 @@
 //! placed as it would be in the mounted overlay, so a directory of the
 //! increment's never hides a link of the base's, and a directory of the base's
 //! it writes beneath keeps the ownership and attributes the base gives it.
+//! That takes a walk of both layers to an entry's parent, so an entry placed
+//! where the one before it was is placed in the directory that walk opened,
+//! held by a descriptor, until an entry that could lead the walk elsewhere
+//! ([`LastParent`]). What the kernel resolved beneath the root is what is held,
+//! and nothing the archive names after it moves it.
 //! [`TreeOverlay`](overlay::TreeOverlay) takes the base the same way.
 
 mod deferred;
@@ -57,7 +62,7 @@ use deferred::{DeferredDirs, DirMeta, apply_dir_meta, apply_meta_fd};
 use entries::{extract_dir, extract_fifo, extract_file, extract_hardlink, extract_symlink};
 pub use lists::ListDisagreement;
 use lists::{Held, ListIds};
-use place::{entry_refused, entry_unsafe, open_root, validate_path};
+use place::{LastParent, entry_refused, entry_unsafe, open_root, validate_path};
 
 /// How every path an extraction writes through is resolved: inside the root,
 /// with an absolute link re-anchored there, as the root filesystem resolves it
@@ -130,6 +135,8 @@ struct Tree<'a> {
     owed: &'a RefCell<Vec<Owed>>,
     /// The ids an entry's access control list names, read across the map.
     lists: &'a ListIds<'a>,
+    /// The directory the entry before was placed in, where the tree is layered.
+    last_parent: &'a LastParent,
 }
 
 /// An extraction into one root directory, across one or more archives.
@@ -308,7 +315,8 @@ impl Extraction {
     /// progress — without a second pass over the archive. It also decides
     /// whether the entry is written at all ([`Placement`]), so a caller that
     /// keeps a record of the tree can hold the tree to it; and its error
-    /// abandons the extraction at an entry boundary.
+    /// abandons the extraction at an entry boundary. It may read the tree and
+    /// writes nothing in it.
     ///
     /// `cancelled` is asked before each header and through each entry's data,
     /// skipped entries included ([`Cancelled`]).
@@ -332,6 +340,7 @@ impl Extraction {
             lower: lower.map(|lower| lower.dir),
             owed: &self.owed,
             lists: &lists,
+            last_parent: &LastParent::default(),
         };
         let mut buffer = vec![0; DATA_BUFFER];
         loop {

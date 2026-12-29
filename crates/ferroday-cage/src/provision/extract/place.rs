@@ -2,11 +2,13 @@
 //! the directory it resolves to inside the root, over a base where there is one
 //! ([`open_parent`]), and what is done with whatever already holds its name.
 
+use std::cell::RefCell;
 use std::ffi::CString;
 use std::io;
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
+use std::rc::Rc;
 
 use rustix::fs::{AtFlags, FileType, Mode, OFlags};
 use rustix::io::Errno;
@@ -79,6 +81,48 @@ pub(super) struct Parent {
     lower: Option<OwnedFd>,
 }
 
+/// The directory the entry before was placed in, where the tree is layered, for
+/// an entry of the same parent to be placed in without the chain being walked
+/// again.
+///
+/// The walk through the merged view ([`overlay::copy_up`]) costs several calls a
+/// component in each layer, and an archive lists what one directory holds
+/// together. The root holds every name on the chain once it is walked, so what
+/// the chain resolves to changes only where one of those names comes to hold
+/// something else. [`forget`](Self::forget) is what every step that could do
+/// that calls: the placing of a directory, of a symbolic link and of a hard
+/// link, and of any entry that takes a name something held
+/// ([`create_replacing`]), which can be a link the chain itself goes through.
+///
+/// It serves one archive, or one host tree, whose entries are all that is
+/// written to the tree meanwhile. An extraction that is not layered has none,
+/// and resolves each entry's parent from the root: there it is the one call.
+#[derive(Default)]
+pub(super) struct LastParent(RefCell<Option<Resolved>>);
+
+/// A chain of directories, and the one it names.
+type Resolved = (Vec<Vec<u8>>, Rc<Parent>);
+
+impl LastParent {
+    /// The directory `chain` names, where the entry before was placed in it.
+    fn at(&self, chain: &[Vec<u8>]) -> Option<Rc<Parent>> {
+        match &*self.0.borrow() {
+            Some((last, parent)) if last == chain => Some(Rc::clone(parent)),
+            _ => None,
+        }
+    }
+
+    /// Holds `parent` as the directory `chain` names.
+    fn hold(&self, chain: &[Vec<u8>], parent: &Rc<Parent>) {
+        *self.0.borrow_mut() = Some((chain.to_vec(), Rc::clone(parent)));
+    }
+
+    /// Lets go of the directory, whose chain may lead elsewhere by now.
+    pub(super) fn forget(&self) {
+        *self.0.borrow_mut() = None;
+    }
+}
+
 /// Opens an entry's parent directory beneath the root, creating missing
 /// intermediate directories.
 ///
@@ -87,7 +131,8 @@ pub(super) struct Parent {
 /// itself resolves it, and nothing resolves outside. Where the tree is layered, the
 /// chain is first walked through the merged view with the root made to hold
 /// what that view holds along it ([`overlay::copy_up`]), so the kernel's
-/// resolution then goes where the mounted overlay would.
+/// resolution then goes where the mounted overlay would, and an entry with the
+/// parent of the one before it is given that one's ([`LastParent`]).
 ///
 /// A directory created here is a parent the archive implied but never named,
 /// and gets the conventional `0755` at once, or, where it stands in for one of
@@ -101,8 +146,11 @@ pub(super) fn open_parent(
     components: &[Vec<u8>],
     entry_path: &[u8],
     dir_meta: &mut DeferredDirs,
-) -> Result<Parent, ProvisionError> {
+) -> Result<Rc<Parent>, ProvisionError> {
     let parent = &components[..components.len() - 1];
+    if let Some(last) = tree.last_parent.at(parent) {
+        return Ok(last);
+    }
     let lower = match walk_merged(tree, parent, dir_meta) {
         Ok(Some(Reached::Directory(found))) => found,
         Ok(Some(Reached::Short) | None) => None,
@@ -112,7 +160,11 @@ pub(super) fn open_parent(
         place_made(made, dir_meta)
     })
     .map_err(|errno| parent_error(errno, entry_path))?;
-    Ok(Parent { dir, lower })
+    let opened = Rc::new(Parent { dir, lower });
+    if tree.lower.is_some() {
+        tree.last_parent.hold(parent, &opened);
+    }
+    Ok(opened)
 }
 
 /// Makes the root hold, along `components`, what the merged view of a layered
@@ -329,6 +381,9 @@ pub(super) enum Placed {
 /// any. The tree's root anchors the contained follow that recognizes the alias,
 /// and an absolute alias (`bin -> /usr/bin`) is one as much as a relative one.
 ///
+/// The tree's [`LastParent`] is let go of, since a chain can lead through the
+/// name to somewhere else once it holds a directory.
+///
 /// A directory made is owner-only until the pass after the walk gives it its
 /// mode, since `mkdirat` honors the umask and the mode may deny its owner the
 /// writes beneath it.
@@ -339,6 +394,7 @@ pub(super) fn place_dir(
     components: &[Vec<u8>],
     entry_path: &[u8],
 ) -> Result<Placed, ProvisionError> {
+    tree.last_parent.forget();
     match rustix::fs::mkdirat(parent, leaf, Mode::from_raw_mode(0o700)) {
         Ok(()) => return Ok(Placed::Made),
         Err(Errno::EXIST) => {}
@@ -406,13 +462,25 @@ pub(super) fn resolve_error(errno: Errno, entry_path: &[u8]) -> ProvisionError {
 /// retries is reported as its own thing: it is not a name that could not be
 /// created but a name that could not be *replaced*, which is what a non-empty
 /// directory standing where a file belongs looks like.
+///
+/// What held the name may be a link another entry's parent resolves through, so
+/// one that is replaced takes the tree's [`LastParent`] with it.
 pub(super) fn create_replacing<T>(
+    tree: Tree<'_>,
     entry_path: &[u8],
-    create: impl FnMut() -> Result<T, Errno>,
+    mut create: impl FnMut() -> Result<T, Errno>,
     parent: &OwnedFd,
     leaf: &CString,
 ) -> Result<T, ProvisionError> {
-    containment::replacing(parent, leaf, create).map_err(|errno| creating_error(errno, entry_path))
+    let mut held = false;
+    containment::replacing(parent, leaf, || {
+        // Asked again only once what held the name is gone.
+        if std::mem::replace(&mut held, true) {
+            tree.last_parent.forget();
+        }
+        create()
+    })
+    .map_err(|errno| creating_error(errno, entry_path))
 }
 
 /// A replacing creation's failure, as [`create_replacing`] reports it.

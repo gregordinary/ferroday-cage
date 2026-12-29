@@ -217,6 +217,8 @@ consumer upgrading can skip it.
   status, which its callers no longer read again.
 - An extraction no longer copies each entry's path for the errors it could be
   named in, or for an event where no observer is attached.
+- A layered build finds an entry's directory through both layers once for a run
+  of entries it holds, rather than once for each entry.
 
 ## [0.8.0] - 2026-12-28
 

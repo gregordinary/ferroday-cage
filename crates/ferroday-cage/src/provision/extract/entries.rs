@@ -103,6 +103,7 @@ pub(super) fn extract_file<R: Read>(
         let parent = open_parent(tree, components, entry.path(), dir_meta)?;
         refuse_superseding_a_base_directory(&parent, &leaf, entry.path())?;
         create_replacing(
+            tree,
             entry.path(),
             || containment::create_file(parent.dir.as_fd(), &leaf),
             &parent.dir,
@@ -193,6 +194,7 @@ pub(super) fn extract_symlink(
         let parent = open_parent(tree, components, entry.path(), dir_meta)?;
         refuse_superseding_a_base_directory(&parent, &leaf, entry.path())?;
         create_replacing(
+            tree,
             entry.path(),
             || rustix::fs::symlinkat(&target, &parent.dir, &leaf),
             &parent.dir,
@@ -200,6 +202,7 @@ pub(super) fn extract_symlink(
         )?;
         Ok::<_, ProvisionError>(parent)
     })?;
+    tree.last_parent.forget();
 
     rustix::fs::utimensat(
         &parent.dir,
@@ -260,7 +263,9 @@ pub(super) fn extract_hardlink(
             &leaf,
         )
         .map_err(|errno| creating_error(errno, entry.path()))
-    })
+    })?;
+    tree.last_parent.forget();
+    Ok(())
 }
 
 /// Extracts a FIFO.
@@ -287,6 +292,7 @@ pub(super) fn extract_fifo(
         let parent = open_parent(tree, components, entry.path(), dir_meta)?;
         refuse_superseding_a_base_directory(&parent, &leaf, entry.path())?;
         create_replacing(
+            tree,
             entry.path(),
             || {
                 rustix::fs::mknodat(
