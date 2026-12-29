@@ -294,6 +294,7 @@ consumer upgrading can skip it.
   checks that compare namespaces one identity.
 - The arm and RISC-V programs of the network, keyring, process and mount filters
   come from one function each. The programs are the same.
+- Removing a tree makes one system call less for each directory in it.
 
 ## [0.8.0] - 2026-12-28
 

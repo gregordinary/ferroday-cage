@@ -6,7 +6,7 @@ use std::ffi::CStr;
 use std::mem::MaybeUninit;
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd};
 
-use rustix::fs::{self, AtFlags, Mode, OFlags, RawDir, SeekFrom};
+use rustix::fs::{self, AtFlags, FileType, Mode, OFlags, RawDir, SeekFrom};
 use rustix::io::Errno;
 
 use super::child::{MapDuty, MapFailure, StackBuf};
@@ -166,7 +166,7 @@ fn delete_tree_by(
             if name == c"." || name == c".." {
                 continue;
             }
-            match remove_entry(start.as_fd(), name)? {
+            match remove_entry(start.as_fd(), name, entry.file_type())? {
                 Removal::Removed => changed = true,
                 Removal::Gone => {}
                 Removal::NotEmpty => {
@@ -271,7 +271,7 @@ fn empty_into(
             if name == c"." || name == c".." {
                 continue;
             }
-            match remove_entry(dir.as_fd(), name)? {
+            match remove_entry(dir.as_fd(), name, entry.file_type())? {
                 Removal::Removed => changed = true,
                 Removal::Gone => {}
                 Removal::NotEmpty => match hoist.up(dir.as_fd(), name)? {
@@ -343,7 +343,21 @@ enum Removal {
 
 /// Removes the entry `name` in `dir` where it is a file, a link, or an empty
 /// directory, or reports it as a directory with entries of its own.
-fn remove_entry(dir: BorrowedFd<'_>, name: &CStr) -> Result<Removal, Errno> {
+///
+/// `listed` is the type the directory was read to give the entry, which says
+/// only which removal to try first: the entry may have been replaced since, and
+/// a filesystem may give no type.
+fn remove_entry(dir: BorrowedFd<'_>, name: &CStr, listed: FileType) -> Result<Removal, Errno> {
+    if listed == FileType::Directory {
+        match fs::unlinkat(dir, name, AtFlags::REMOVEDIR) {
+            Ok(()) => return Ok(Removal::Removed),
+            Err(Errno::NOENT) => return Ok(Removal::Gone),
+            Err(Errno::NOTEMPTY | Errno::EXIST) => return Ok(Removal::NotEmpty),
+            // Something else is there by now, and is removed as what it is.
+            Err(Errno::NOTDIR) => {}
+            Err(errno) => return Err(errno),
+        }
+    }
     match fs::unlinkat(dir, name, AtFlags::empty()) {
         Ok(()) => Ok(Removal::Removed),
         Err(Errno::NOENT) => Ok(Removal::Gone),
