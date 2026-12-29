@@ -12,27 +12,9 @@ use super::*;
 /// left established on the guest's side alone. Returns the sequence number
 /// the stack's next byte to the guest carries, which the guest's own
 /// segments acknowledge.
-fn guest_connects(engine: &mut Engine, guest: &OwnedFd, port: u16) -> u32 {
+pub(super) fn guest_connects(engine: &mut Engine, guest: &OwnedFd, port: u16) -> u32 {
     guest_sends(engine, &resolve_gateway());
-    guest_sends(engine, &syn_v4(GUEST, GATEWAY, port));
-    let sent = sent_to_guest(guest);
-    let syn_ack = sent
-        .iter()
-        .find(|segment| segment.syn)
-        .unwrap_or_else(|| panic!("the stack never answered the guest's SYN: {sent:?}"));
-    let next = syn_ack.seq.wrapping_add(1);
-    guest_sends(
-        engine,
-        &segment_v4(
-            GUEST,
-            GATEWAY,
-            port,
-            TcpControl::None,
-            GUEST_ISN + 1,
-            Some(next),
-            &[],
-        ),
-    );
+    let peer = GuestPeer::connects(engine, guest, GUEST_PORT, to(GATEWAY, port));
     assert_eq!(
         engine
             .sockets
@@ -41,7 +23,7 @@ fn guest_connects(engine: &mut Engine, guest: &OwnedFd, port: u16) -> u32 {
         tcp_socket::State::Established,
         "the guest's side of the connection is established",
     );
-    next
+    peer.stack_next
 }
 
 /// A flow the establish deadline aborts resets the guest, whose side of the
@@ -647,14 +629,8 @@ struct Published {
     handle: SocketHandle,
     /// The host side's peer, which the test reads as the host would.
     peer: OwnedFd,
-    /// The guest's end of the connection, address and port.
-    guest_at: (Ipv4Addr, u16),
-    /// The stack's end of the connection, address and port.
-    stack_at: (Ipv4Addr, u16),
-    /// The sequence number the stack's next byte to the guest carries.
-    stack_next: u32,
-    /// The sequence number the guest's next byte carries.
-    guest_next: u32,
+    /// The guest's end of the connection.
+    guest: GuestPeer,
 }
 
 impl Published {
@@ -671,9 +647,7 @@ impl Published {
         .expect("a socket pair stands in for the host side");
         rustix::net::sockopt::set_socket_send_buffer_size(&host_side, 4096)
             .expect("the buffer is sizable");
-        let (guest_at, stack_at) = ((GUEST, 8000), (GATEWAY, 50_000));
-        let guest_end = IpEndpoint::new(GUEST.into(), guest_at.1);
-        let stack_end = IpEndpoint::new(GATEWAY.into(), stack_at.1);
+        let (guest_end, stack_end) = (from_guest(8000), to(GATEWAY, 50_000));
         let mut socket = tcp::guest_facing_socket();
         socket
             .connect(engine.iface.context(), guest_end, stack_end)
@@ -695,32 +669,20 @@ impl Published {
         let mut published = Published {
             handle,
             peer,
-            guest_at,
-            stack_at,
-            stack_next: syn.seq.wrapping_add(1),
-            guest_next: 1000,
+            guest: GuestPeer {
+                at: (GUEST, guest_end.port),
+                stack_at: (GATEWAY, stack_end.port),
+                next: 1000,
+                stack_next: syn.seq.wrapping_add(1),
+            },
         };
         published.guest_sends(engine, TcpControl::Syn, &[]);
         published
     }
 
-    /// Sends one segment from the guest, acknowledging everything the
-    /// stack has sent, and advances the guest's sequence past it.
+    /// Sends one segment from the guest ([`GuestPeer::sends`]).
     fn guest_sends(&mut self, engine: &mut Engine, control: TcpControl, payload: &[u8]) {
-        guest_sends(
-            engine,
-            &tcp_v4(
-                self.guest_at,
-                self.stack_at,
-                control,
-                self.guest_next,
-                Some(self.stack_next),
-                payload,
-            ),
-        );
-        let flags = u32::from(matches!(control, TcpControl::Syn | TcpControl::Fin));
-        let length = u32::try_from(payload.len()).expect("a segment's payload fits");
-        self.guest_next = self.guest_next.wrapping_add(length + flags);
+        self.guest.sends(engine, control, payload);
     }
 
     /// Uploads more than the host side takes, and returns what was sent.
@@ -747,12 +709,11 @@ impl Published {
         engine.service();
         engine.poll_interface();
         let sent = sent_to_guest(guest);
-        let fin = sent
-            .iter()
-            .find(|segment| segment.fin)
-            .unwrap_or_else(|| panic!("the stack never finished its side: {sent:?}"));
-        let length = u32::try_from(fin.data.len()).expect("a segment's payload fits");
-        self.stack_next = fin.seq.wrapping_add(length + 1);
+        assert!(
+            sent.iter().any(|segment| segment.fin),
+            "the stack never finished its side: {sent:?}"
+        );
+        self.guest.takes(&sent);
     }
 
     /// The guest-facing socket.

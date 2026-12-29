@@ -24,27 +24,8 @@ fn connects_and_sends(
     destination: IpEndpoint,
     bytes: &[u8],
 ) {
-    let syn = syn_from(guest_port, destination);
-    assert!(engine.passes(classify(&syn)), "the attempt is taken");
-    guest_sends(engine, &syn);
-    let sent = sent_to_guest(guest);
-    let stack_next = sent
-        .iter()
-        .find(|segment| segment.syn)
-        .expect("the stack answers the guest's SYN")
-        .seq
-        .wrapping_add(1);
-    let IpAddress::Ipv4(address) = destination.addr else {
-        panic!("an IPv4 destination");
-    };
-    for (control, payload) in [(TcpControl::None, &[][..]), (TcpControl::Psh, bytes)] {
-        let ends = ((GUEST, guest_port), (address, destination.port));
-        let next = GUEST_ISN + 1;
-        guest_sends(
-            engine,
-            &tcp_v4(ends.0, ends.1, control, next, Some(stack_next), payload),
-        );
-    }
+    let mut peer = GuestPeer::connects(engine, guest, guest_port, destination);
+    peer.sends(engine, TcpControl::Psh, bytes);
     let flow = engine.flows.last_mut().expect("the attempt opened a flow");
     assert_connected(flow);
     engine.service();

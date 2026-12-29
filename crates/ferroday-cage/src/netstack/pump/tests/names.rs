@@ -212,15 +212,8 @@ fn a_name_rule_admits_what_its_name_resolved_to_and_answers_the_rest() {
 /// next byte to the guest carries.
 pub(super) fn guest_connects_to_the_nameserver(engine: &mut Engine, guest: &OwnedFd) -> u32 {
     guest_sends(engine, &resolve_gateway());
-    guest_sends(engine, &syn_from(30_000, to(NAMESERVER, nameserver::PORT)));
-    let sent = sent_to_guest(guest);
-    let syn_ack = sent
-        .iter()
-        .find(|segment| segment.syn)
-        .unwrap_or_else(|| panic!("the stack never answered the guest's SYN: {sent:?}"));
-    let next = syn_ack.seq.wrapping_add(1);
-    guest_tells_the_nameserver(engine, TcpControl::None, GUEST_ISN + 1, next, &[]);
-    next
+    let server = to(NAMESERVER, nameserver::PORT);
+    GuestPeer::connects(engine, guest, 30_000, server).stack_next
 }
 
 /// A segment of the guest's on its connection to the nameserver.

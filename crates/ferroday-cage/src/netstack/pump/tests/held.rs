@@ -46,10 +46,8 @@ pub(super) enum PeerEnd {
 pub(super) struct HeldFlow {
     /// The host side's peer, the listener's end of the connection.
     peer: std::net::TcpStream,
-    /// The sequence number the guest's next byte carries.
-    guest_next: u32,
-    /// The sequence number the stack's next byte to the guest carries.
-    stack_next: u32,
+    /// The guest's end of the connection.
+    guest: GuestPeer,
 }
 
 /// The report that a [`HeldFlow`] asks for `server`.
@@ -105,19 +103,8 @@ impl HeldFlow {
         peer.set_read_timeout(Some(PEER_QUIET))
             .expect("the peer's read timeout is set");
         // The attempt finds its flow, as a retransmission would.
-        guest_sends(engine, &syn_from(GUEST_PORT, destination));
-        let sent = sent_to_guest(guest);
-        let syn_ack = sent
-            .iter()
-            .find(|segment| segment.syn)
-            .unwrap_or_else(|| panic!("the stack never answered the guest's SYN: {sent:?}"));
-        let mut held = HeldFlow {
-            peer,
-            guest_next: GUEST_ISN + 1,
-            stack_next: syn_ack.seq.wrapping_add(1),
-        };
-        held.guest_sends(engine, TcpControl::None, &[]);
-        held
+        let guest = GuestPeer::connects(engine, guest, GUEST_PORT, destination);
+        HeldFlow { peer, guest }
     }
 
     /// Concludes the host connect, as poll would report it.
@@ -126,23 +113,9 @@ impl HeldFlow {
         engine.service();
     }
 
-    /// Sends one segment from the guest, acknowledging everything the
-    /// stack has sent, and advances the guest's sequence past it.
+    /// Sends one segment from the guest ([`GuestPeer::sends`]).
     pub(super) fn guest_sends(&mut self, engine: &mut Engine, control: TcpControl, payload: &[u8]) {
-        guest_sends(
-            engine,
-            &tcp_v4(
-                (GUEST, GUEST_PORT),
-                (PINNED, 443),
-                control,
-                self.guest_next,
-                Some(self.stack_next),
-                payload,
-            ),
-        );
-        let flags = u32::from(control == TcpControl::Fin);
-        let length = u32::try_from(payload.len()).expect("a segment's payload fits");
-        self.guest_next = self.guest_next.wrapping_add(length + flags);
+        self.guest.sends(engine, control, payload);
     }
 
     /// What the stack has since sent the guest, with the stack's next
@@ -150,13 +123,7 @@ impl HeldFlow {
     pub(super) fn guest_receives(&mut self, engine: &mut Engine, guest: &OwnedFd) -> Vec<Sent> {
         engine.poll_interface();
         let sent = sent_to_guest(guest);
-        for segment in &sent {
-            let length = u32::try_from(segment.data.len()).expect("a segment's payload fits");
-            let end = segment.seq.wrapping_add(length + u32::from(segment.fin));
-            if end.wrapping_sub(self.stack_next) < u32::MAX / 2 {
-                self.stack_next = end;
-            }
-        }
+        self.guest.takes(&sent);
         sent
     }
 

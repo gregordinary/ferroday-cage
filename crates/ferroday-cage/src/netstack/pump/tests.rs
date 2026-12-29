@@ -420,6 +420,78 @@ fn guest_sends(engine: &mut Engine, frame: &[u8]) {
     deliver(engine, frame);
 }
 
+/// The guest's end of a TCP connection, which a test plays: the connection's two
+/// ends, and the sequence number the next byte of each side carries.
+struct GuestPeer {
+    /// The guest's end, address and port.
+    at: (Ipv4Addr, u16),
+    /// The stack's end, address and port.
+    stack_at: (Ipv4Addr, u16),
+    /// The sequence number the guest's next byte carries.
+    next: u32,
+    /// The sequence number the stack's next byte to the guest carries.
+    stack_next: u32,
+}
+
+impl GuestPeer {
+    /// Connects from the guest's `guest_port` to `destination`: the attempt, the
+    /// stack's answer to it, and the guest's acknowledgement of that.
+    fn connects(
+        engine: &mut Engine,
+        guest: &OwnedFd,
+        guest_port: u16,
+        destination: IpEndpoint,
+    ) -> GuestPeer {
+        let IpAddress::Ipv4(address) = destination.addr else {
+            panic!("an IPv4 destination");
+        };
+        guest_sends(engine, &syn_from(guest_port, destination));
+        let sent = sent_to_guest(guest);
+        let syn_ack = sent
+            .iter()
+            .find(|segment| segment.syn)
+            .unwrap_or_else(|| panic!("the stack never answered the guest's SYN: {sent:?}"));
+        let mut peer = GuestPeer {
+            at: (GUEST, guest_port),
+            stack_at: (address, destination.port),
+            next: GUEST_ISN + 1,
+            stack_next: syn_ack.seq.wrapping_add(1),
+        };
+        peer.sends(engine, TcpControl::None, &[]);
+        peer
+    }
+
+    /// Sends one segment, acknowledging everything the stack has sent, and
+    /// advances the guest's sequence past it.
+    fn sends(&mut self, engine: &mut Engine, control: TcpControl, payload: &[u8]) {
+        let (next, ack) = (self.next, Some(self.stack_next));
+        guest_sends(
+            engine,
+            &tcp_v4(self.at, self.stack_at, control, next, ack, payload),
+        );
+        let flags = u32::from(matches!(control, TcpControl::Syn | TcpControl::Fin));
+        self.next = next.wrapping_add(length_of(payload) + flags);
+    }
+
+    /// Takes `sent`, segments the stack sent the guest, which advances the
+    /// stack's sequence past them.
+    fn takes(&mut self, sent: &[Sent]) {
+        for segment in sent {
+            let end = segment
+                .seq
+                .wrapping_add(length_of(&segment.data) + u32::from(segment.fin));
+            if end.wrapping_sub(self.stack_next) < u32::MAX / 2 {
+                self.stack_next = end;
+            }
+        }
+    }
+}
+
+/// The length of a segment's `payload`, as sequence numbers count it.
+fn length_of(payload: &[u8]) -> u32 {
+    u32::try_from(payload.len()).expect("a segment's payload fits")
+}
+
 // -- Reports -------------------------------------------------------------
 
 /// Every report the engine has queued so far.
