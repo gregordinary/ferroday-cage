@@ -555,7 +555,7 @@ mod tests {
             || std::fs::read_dir(closed).is_ok()
             || std::fs::metadata(closed.join(".")).is_ok()
         {
-            eprintln!("skipping: /root is open to this user");
+            ferroday_cage_testkit::require::premise_unmet("/root is open to this user");
             return;
         }
         let names = [NamePattern::first(b"*").0];

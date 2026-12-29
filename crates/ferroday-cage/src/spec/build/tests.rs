@@ -1658,8 +1658,7 @@ fn a_pattern_that_names_no_entry_is_refused() {
 fn a_directory_the_build_cannot_read_is_refused_by_a_hide_by_pattern() {
     use std::os::unix::fs::PermissionsExt;
 
-    if rustix::process::geteuid().is_root() {
-        eprintln!("skipping: a mode keeps nothing from root");
+    if !ferroday_cage_testkit::require::not_root("a mode keeps nothing from root") {
         return;
     }
     let tree = tree_of_names("matching-unread");
