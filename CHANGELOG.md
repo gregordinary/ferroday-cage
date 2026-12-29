@@ -99,6 +99,12 @@ consumer upgrading can skip it.
   file is known again by its device, inode, size and change time, and one that
   differs in any is checked whole. A cache the caller names
   (`cache_dir`) is checked at every reading, as before.
+- A Debian resolution reads an archive's index in about half the processor
+  time and a third of the memory. Resolving over Ubuntu noble's `main` and
+  `universe`, 82 MB of index text, peaks at 119 MB where it peaked at 394 MB.
+  The index keeps its text and reads a package's stanza when the resolution
+  first asks for the package, rather than building every package the archive
+  offers. What is refused, and what is counted as left out, is unchanged.
 
 ### Fixed
 

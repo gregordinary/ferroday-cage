@@ -127,7 +127,7 @@ fn only_the_assumed_dependency_is_omitted() {
 
 /// An index offering an upgrade of `libcore` to 2.0, `app-new` needing it,
 /// and whatever `extra` adds.
-fn libcore_upgrade(extra: &str) -> Index {
+fn libcore_upgrade(extra: &str) -> Index<'static> {
     index(&format!(
         "{}{}{extra}",
         stanza_at("libcore", "2.0", "", ""),

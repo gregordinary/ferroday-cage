@@ -4,11 +4,10 @@
 //! constraint at the version it is supplied at, and to its architecture
 //! qualifier by the package that supplies it.
 
-use std::collections::BTreeMap;
-
 use super::super::base::{InstalledSet, Supply};
 use super::super::index::{DepAtom, Dependency, Index, Package};
 use super::super::version::Constraint;
+use super::Selected;
 
 /// Whether `package` answers `atom` by its own name: its architecture
 /// qualifier admits the package ([`Qualifier::admits`]) and its constraint
@@ -53,20 +52,20 @@ pub(super) fn answers(version: Option<&str>, constraint: Option<&Constraint>) ->
 /// but those of a package the selection replaces, which takes them away.
 pub(super) fn kept<'s>(
     installed: &'s InstalledSet,
-    selected: &'s BTreeMap<String, Package>,
+    selected: &Selected<'_>,
     name: &str,
 ) -> impl Iterator<Item = &'s Supply> {
     installed
         .supplied(name)
         .iter()
-        .filter(|supply| !selected.contains_key(&supply.provider))
+        .filter(|supply| !selected.contains_key(supply.provider.as_str()))
 }
 
 /// Whether what the base keeps beside `selected` supplies `atom` — the name, at
 /// a version its constraint accepts.
 pub(super) fn base_satisfies(
     installed: &InstalledSet,
-    selected: &BTreeMap<String, Package>,
+    selected: &Selected<'_>,
     atom: &DepAtom,
 ) -> bool {
     kept(installed, selected, &atom.name).any(|supply| supply_answers(installed, supply, atom))
@@ -74,32 +73,33 @@ pub(super) fn base_satisfies(
 
 /// The selected packages answering any alternative of `group`, by name or by
 /// `Provides`.
-pub(super) fn group_answers(
-    index: &Index,
-    selected: &BTreeMap<String, Package>,
+pub(super) fn group_answers<'a>(
+    index: &Index<'_>,
+    selected: &Selected<'a>,
     group: &Dependency,
-) -> Vec<String> {
+) -> Vec<&'a str> {
     group
         .iter()
         .flat_map(|atom| selected_answers(index, selected, atom))
-        .map(|package| package.name.clone())
+        .map(|package| package.name.as_str())
         .collect()
 }
 
 /// The selected packages answering `atom`: the one of its name, at a version
 /// the constraint accepts, then each whose `Provides` answers it.
-fn selected_answers<'s>(
-    index: &'s Index,
-    selected: &'s BTreeMap<String, Package>,
+fn selected_answers<'s, 'a>(
+    index: &'s Index<'_>,
+    selected: &'s Selected<'a>,
     atom: &'s DepAtom,
-) -> impl Iterator<Item = &'s Package> {
+) -> impl Iterator<Item = &'a Package> {
     let real = selected
-        .get(&atom.name)
+        .get(atom.name.as_str())
+        .copied()
         .filter(|package| answers_by_name(atom, package));
     let providers = index
         .providers(&atom.name)
         .iter()
-        .filter_map(|provider| selected.get(provider))
+        .filter_map(|provider| selected.get(provider).copied())
         .filter(|package| provides_satisfies(package, atom));
     real.into_iter().chain(providers)
 }
@@ -107,8 +107,8 @@ fn selected_answers<'s>(
 /// Whether the already-selected packages satisfy `atom`, by real name or by a
 /// selected package's `Provides`.
 pub(super) fn selected_satisfies(
-    index: &Index,
-    selected: &BTreeMap<String, Package>,
+    index: &Index<'_>,
+    selected: &Selected<'_>,
     atom: &DepAtom,
 ) -> bool {
     selected_answers(index, selected, atom).next().is_some()

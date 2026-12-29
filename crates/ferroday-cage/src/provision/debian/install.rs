@@ -14,7 +14,7 @@ use super::super::identity::Ownership;
 use super::super::rooted::Rooted;
 use super::super::stated::StatedOwner;
 use super::super::{PackageCache, PlanKind, cache};
-use super::archive::{Wanted, acquire_debs, merged_index, private_copy, verify_deb};
+use super::archive::{Wanted, acquire_debs, fetch_archives, private_copy, verify_deb};
 use super::base::{Base, InstalledSet};
 use super::bootstrap::{Installable, OwedOwners, StatOverride, StatedOwners};
 use super::error::DebianError;
@@ -251,14 +251,14 @@ fn resolve_over(
     base: Option<&InstalledSet>,
     observer: &mut dyn DebianObserver,
 ) -> Result<(Vec<Package>, Plan), DebianError> {
-    let (index, archives) = merged_index(
+    let archives = fetch_archives(
         debian.fetcher.as_mut(),
         &debian.repositories,
         &debian.architecture,
-        &debian.pin,
         debian.cache_dir.as_deref(),
         observer,
     )?;
+    let index = archives.merged(&debian.architecture, &debian.pin, observer)?;
 
     observer.progress(DebianEvent::Resolving);
     let (packages, refusals) = match base {
@@ -282,7 +282,7 @@ fn resolve_over(
         suite,
         &debian.architecture,
         &packages,
-        &archives,
+        &archives.states,
     );
     observer.progress(DebianEvent::Resolved { plan: &plan });
     Ok((packages, plan))

@@ -5,16 +5,16 @@ use super::*;
 
 /// The pin holding each `(name, origin)` at the entry `index` offers the
 /// name at from that origin, as a plan that resolved it would.
-fn pin_of(index: &Index, held: &[(&str, usize)]) -> Pins {
+fn pin_of(index: &Index<'_>, held: &[(&str, usize)]) -> Pins {
     let packages: Vec<Package> = held
         .iter()
         .map(|(name, origin)| {
-            index
+            let offer = index
                 .offers(name)
                 .iter()
-                .find(|package| package.origin == *origin)
-                .expect("the index offers the name from that origin")
-                .clone()
+                .find(|offer| offer.origin == *origin)
+                .expect("the index offers the name from that origin");
+            index.package(offer).clone()
         })
         .collect();
     Pins::holding(&packages)

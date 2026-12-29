@@ -140,6 +140,7 @@ mod satisfy;
 
 pub(crate) use refusal::{Refusal, Refusals};
 
+use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 
 use super::base::InstalledSet;
@@ -165,7 +166,7 @@ use satisfy::group_answers;
 /// closure holding two packages that clash. The returned packages are sorted by
 /// name.
 pub(crate) fn resolve(
-    index: &Index,
+    index: &Index<'_>,
     base: &[String],
     includes: &[String],
     excludes: &[String],
@@ -248,7 +249,7 @@ pub(crate) fn resolve(
 ///
 /// [another alternative]: self#an-alternative-that-cannot-be-installed
 pub(crate) fn resolve_seeded(
-    index: &Index,
+    index: &Index<'_>,
     base: &[String],
     includes: &[String],
     excludes: &[String],
@@ -265,20 +266,24 @@ pub(crate) fn resolve_seeded(
             passed_over,
         )
     };
+    let owned = |selected: Selected<'_>| selected.into_values().cloned().collect();
     let (selected, refusals, _) = attempt(Unmet::Refused, HashSet::new());
     if refusals.is_empty() {
-        return (selected, refusals);
+        return (owned(selected), refusals);
     }
     let (other, unavoidable, passed_over) = attempt(Unmet::PassedOver, HashSet::new());
     if unavoidable.is_empty() {
-        return (other, unavoidable);
+        return (owned(other), unavoidable);
     }
     if passed_over.is_empty() {
-        return (selected, refusals);
+        return (owned(selected), refusals);
     }
     let (selected, refusals, _) = attempt(Unmet::Refused, passed_over);
-    (selected, refusals)
+    (owned(selected), refusals)
 }
+
+/// The packages a resolution has selected, by name, each the index's own.
+type Selected<'a> = BTreeMap<&'a str, &'a Package>;
 
 /// What an [`attempt`] does with a dependency nothing answers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -292,15 +297,15 @@ enum Unmet {
 
 /// One attempt at [`resolve_seeded`], which returns what it selected, what it
 /// refused, and what it passed over, `passed_over` included.
-fn attempt(
-    index: &Index,
+fn attempt<'a>(
+    index: &'a Index<'a>,
     base: &[String],
-    includes: &[String],
-    excludes: &[String],
-    assume_installed: &InstalledSet,
+    includes: &'a [String],
+    excludes: &'a [String],
+    assume_installed: &'a InstalledSet,
     unmet: Unmet,
-    passed_over: HashSet<String>,
-) -> (Vec<Package>, Refusals, HashSet<String>) {
+    passed_over: HashSet<&'a str>,
+) -> (Selected<'a>, Refusals, HashSet<&'a str>) {
     let excluded: HashSet<&str> = excludes.iter().map(String::as_str).collect();
     let mut candidates = Candidates {
         index,
@@ -311,7 +316,7 @@ fn attempt(
     let mut refusals = Refusals::default();
     // The install list's entries the base answers rather than the increment,
     // which the merged set's check asks about again.
-    let mut answered: Vec<String> = Vec::new();
+    let mut answered: Vec<&str> = Vec::new();
 
     // The entries naming a release switch their names' candidates before
     // anything is selected, as apt switches them when it reads the command
@@ -358,7 +363,7 @@ fn attempt(
             .installed(name)
             .is_some_and(|version| super::version::compare(version, &package.version).is_eq())
         {
-            answered.push(name.to_string());
+            answered.push(name);
             asked.push(None);
             continue;
         }
@@ -406,7 +411,7 @@ fn attempt(
         let held = assume_installed.package(name).is_some()
             || (assume_installed.contains(name) && closure.candidates.of(name).is_none());
         if held && !closure.candidates.is_targeted(name) {
-            closure.answered.push(name.to_string());
+            closure.answered.push(name);
             continue;
         }
         if let Some(package) = closure.candidates.of(name) {
@@ -422,7 +427,7 @@ fn attempt(
         {
             let package = closure
                 .candidates
-                .of(&provider)
+                .of(provider)
                 .expect("a provider is a real package");
             add(&mut closure.selected, &mut closure.queue, package);
         } else {
@@ -432,7 +437,7 @@ fn attempt(
         }
     }
 
-    closure.seeds = closure.selected.keys().cloned().collect();
+    closure.seeds = closure.selected.keys().copied().collect();
     loop {
         closure.walk();
         if !closure.settle() {
@@ -441,7 +446,7 @@ fn attempt(
     }
     closure.sweep();
     (
-        closure.selected.into_values().collect(),
+        closure.selected,
         closure.refusals,
         closure.candidates.passed_over,
     )
@@ -463,50 +468,50 @@ struct Closure<'a> {
     candidates: Candidates<'a>,
     excluded: HashSet<&'a str>,
     unmet: Unmet,
-    selected: BTreeMap<String, Package>,
+    selected: Selected<'a>,
     /// The packages the walk is in the middle of, each selected for a group of
     /// the one before it.
-    walking: Vec<Walking>,
+    walking: Vec<Walking<'a>>,
     /// The selected packages whose groups the walk has still to resolve, in
     /// the order it takes them up: the seeds, and what the merged set's check
     /// upgrades. A package a group selects is walked as it is selected rather
     /// than waiting here; [`walk`](Self::walk) takes it off the back.
-    queue: VecDeque<String>,
+    queue: VecDeque<&'a str>,
     refusals: Refusals,
     /// Every group refused so far, by who declares it and its place among
     /// their groups, so the merged set's check does not refuse a group the
     /// walk already refused a second time.
-    refused: HashSet<(String, usize)>,
+    refused: HashSet<(&'a str, usize)>,
     /// The install list's entries the base answered rather than the
     /// increment, by name.
-    answered: Vec<String>,
+    answered: Vec<&'a str>,
     /// What was selected before the walk began: the base seed and the install
     /// list's entries, which nothing unselects.
-    seeds: HashSet<String>,
+    seeds: HashSet<&'a str>,
     /// Every package a later selection unselected ([`unselect_named`]), which
     /// is unselected once at most and, selected again, unselects nothing.
     ///
     /// [`unselect_named`]: Self::unselect_named
-    unselected: HashSet<String>,
+    unselected: HashSet<&'a str>,
 }
 
 /// A package the walk is in the middle of.
-struct Walking {
-    name: String,
+struct Walking<'a> {
+    name: &'a str,
     /// The groups it has still to resolve, each with its place among them.
-    groups: VecDeque<(usize, Dependency)>,
+    groups: VecDeque<(usize, &'a Dependency)>,
     /// The group whose answer is being walked.
-    asked: Option<(usize, Dependency)>,
+    asked: Option<(usize, &'a Dependency)>,
     /// Whether the next group is that one again, the answer it had having been
     /// passed over.
     again: bool,
 }
 
-impl Walking {
-    fn of(package: &Package) -> Walking {
+impl<'a> Walking<'a> {
+    fn of(package: &'a Package) -> Walking<'a> {
         Walking {
-            name: package.name.clone(),
-            groups: relations(package).into_iter().enumerate().collect(),
+            name: &package.name,
+            groups: relations(package).enumerate().collect(),
             asked: None,
             again: false,
         }
@@ -514,50 +519,50 @@ impl Walking {
 }
 
 /// How [`Closure::resolve`] left a group.
-enum Resolved {
+enum Resolved<'a> {
     /// Answered by what the root already held.
     Held,
     /// Answered by the package named, which it selected.
-    Selected(String),
+    Selected(&'a str),
     /// Refused, or refused already.
     Refused,
     /// Without an answer, and the package that declares it passed over.
     PassedOver,
 }
 
-impl Closure<'_> {
+impl<'a> Closure<'a> {
     /// Resolves every group of every package selected since the walk last
     /// ran, and of every package those select in turn, depth first, as the
     /// module's [order of the walk](self#the-order-of-the-walk) describes.
     fn walk(&mut self) {
         while let Some(name) = self.queue.pop_front() {
-            self.walking.push(Walking::of(&self.selected[&name]));
+            self.walking.push(Walking::of(self.selected[name]));
             while let Some(walking) = self.walking.last_mut() {
                 // A package a later selection unselected has nothing left to
                 // need.
                 let Some((at, group)) = walking
                     .groups
                     .pop_front()
-                    .filter(|_| self.selected.contains_key(walking.name.as_str()))
+                    .filter(|_| self.selected.contains_key(walking.name))
                 else {
                     self.walking.pop();
                     continue;
                 };
-                let name = walking.name.clone();
+                let name = walking.name;
                 // What a package passed over had selected is no answer in its
                 // place, unless it is the next one in turn, as in apt.
                 let again = std::mem::take(&mut walking.again);
                 let resolved = if again {
-                    self.choose(&name, at, &group)
+                    self.choose(name, at, group)
                 } else {
-                    self.resolve(&name, at, &group)
+                    self.resolve(name, at, group)
                 };
                 match resolved {
                     Resolved::Held | Resolved::Refused => {}
                     Resolved::Selected(chosen) => {
                         // Walked here rather than when the queue reaches it.
                         self.queue.retain(|queued| *queued != chosen);
-                        let chosen = Walking::of(&self.selected[&chosen]);
+                        let chosen = Walking::of(self.selected[chosen]);
                         if let Some(walking) = self.walking.last_mut() {
                             walking.asked = Some((at, group));
                         }
@@ -581,7 +586,7 @@ impl Closure<'_> {
     /// Resolves `group`, the `at`th of the groups `required_by` declares:
     /// nothing where the root as it stands satisfies it, and otherwise as
     /// [`choose`](Self::choose) does.
-    fn resolve(&mut self, required_by: &str, at: usize, group: &Dependency) -> Resolved {
+    fn resolve(&mut self, required_by: &'a str, at: usize, group: &Dependency) -> Resolved<'a> {
         if held(&self.candidates, &self.selected, group) {
             return Resolved::Held;
         }
@@ -596,20 +601,20 @@ impl Closure<'_> {
     /// leaves the selection and nothing is refused. What `required_by`
     /// selected before then stays until [`sweep`](Self::sweep), as apt leaves
     /// it marked.
-    fn choose(&mut self, required_by: &str, at: usize, group: &Dependency) -> Resolved {
-        let key = (required_by.to_string(), at);
+    fn choose(&mut self, required_by: &'a str, at: usize, group: &Dependency) -> Resolved<'a> {
+        let key = (required_by, at);
         if self.refused.contains(&key) {
             return Resolved::Refused;
         }
         loop {
             let candidates = &self.candidates;
-            let last_resort = |selected: &BTreeMap<String, Package>, package: &Package| {
+            let last_resort = |selected: &Selected<'a>, package: &Package| {
                 // Any answer serves to report a refusal. Otherwise one does
                 // that leaves no clash once what it names is unselected, which
                 // `unselect_named` does to nothing the walk is in the middle of.
                 self.unmet == Unmet::Refused
-                    || (!candidates.passed_over.contains(&package.name)
-                        && !self.unselected.contains(&package.name)
+                    || (!candidates.passed_over.contains(package.name.as_str())
+                        && !self.unselected.contains(package.name.as_str())
                         && fits_once(candidates, &self.excluded, selected, package, |name| {
                             !self.seeds.contains(name)
                                 && !self.unselected.contains(name)
@@ -639,7 +644,7 @@ impl Closure<'_> {
             }
             // A group selects one package at most, which `add` queued last.
             let chosen = (self.queue.len() > waiting)
-                .then(|| self.queue.back().cloned())
+                .then(|| self.queue.back().copied())
                 .flatten();
             let Some(chosen) = chosen else {
                 return Resolved::Held;
@@ -649,21 +654,21 @@ impl Closure<'_> {
             if self.unmet == Unmet::PassedOver
                 && !self
                     .candidates
-                    .installable(&self.selected[&chosen], &self.excluded)
+                    .installable(self.selected[chosen], &self.excluded)
             {
-                self.pass_over(&chosen);
+                self.pass_over(chosen);
                 continue;
             }
-            self.unselect_named(&chosen);
+            self.unselect_named(chosen);
             return Resolved::Selected(chosen);
         }
     }
 
     /// Takes `name` out of the selection, and answers no group with it again.
-    fn pass_over(&mut self, name: &str) {
+    fn pass_over(&mut self, name: &'a str) {
         self.selected.remove(name);
-        self.queue.retain(|queued| queued != name);
-        self.candidates.passed_over.insert(name.to_string());
+        self.queue.retain(|queued| *queued != name);
+        self.candidates.passed_over.insert(name);
     }
 
     /// Unselects each package `chosen` states a clash against that a
@@ -688,15 +693,15 @@ impl Closure<'_> {
         let Some(package) = self.selected.get(chosen) else {
             return;
         };
-        let named: Vec<String> =
+        let named: Vec<&'a str> =
             stated(&self.candidates, &self.selected, Member::selected(package))
                 .iter()
                 .filter(|clash| !clash.against.in_base)
-                .map(|clash| clash.against.name.to_string())
+                .map(|clash| clash.against.name)
                 .filter(|name| !self.seeds.contains(name) && !self.unselected.contains(name))
                 .collect();
         for name in named {
-            self.selected.remove(&name);
+            self.selected.remove(name);
             self.queue.retain(|queued| *queued != name);
             self.unselected.insert(name);
         }
@@ -720,8 +725,8 @@ impl Closure<'_> {
         }
         let installed = self.candidates.installed;
         let index = self.candidates.index;
-        let mut reached: HashSet<String> = HashSet::new();
-        let mut pending: Vec<String> = Vec::new();
+        let mut reached: HashSet<&str> = HashSet::new();
+        let mut pending: Vec<&str> = Vec::new();
         let answered: Vec<Dependency> = self
             .answered
             .iter()
@@ -730,17 +735,17 @@ impl Closure<'_> {
         let roots = self
             .selected
             .keys()
-            .filter(|name| self.seeds.contains(name.as_str()) || installed.package(name).is_some());
-        pending.extend(roots.cloned());
+            .filter(|name| self.seeds.contains(*name) || installed.package(name).is_some());
+        pending.extend(roots);
         for group in &answered {
             pending.extend(group_answers(index, &self.selected, group));
         }
         while let Some(name) = pending.pop() {
-            if !reached.insert(name.clone()) {
+            if !reached.insert(name) {
                 continue;
             }
-            for group in relations(&self.selected[&name]) {
-                pending.extend(group_answers(index, &self.selected, &group));
+            for group in relations(self.selected[name]) {
+                pending.extend(group_answers(index, &self.selected, group));
             }
         }
         self.selected.retain(|name, _| reached.contains(name));
@@ -769,18 +774,18 @@ impl Closure<'_> {
     /// before it would remove it.
     fn settle(&mut self) -> bool {
         let passed_over = self.candidates.passed_over.len();
-        for (at, name) in self.answered.clone().iter().enumerate() {
+        for (at, name) in self.answered.clone().into_iter().enumerate() {
             self.resolve(THE_INSTALL_LIST, at, &vec![unversioned(name)]);
         }
         // Resolving a group can unselect a package a clash names, one later in
         // this list among them, and an unselected package's groups no longer
         // need answering, so each name is asked of the selection as it comes.
-        let names: Vec<String> = self.selected.keys().cloned().collect();
-        for name in &names {
-            let Some(groups) = self.selected.get(name).map(relations) else {
+        let names: Vec<&'a str> = self.selected.keys().copied().collect();
+        for name in names {
+            let Some(package) = self.selected.get(name).copied() else {
                 continue;
             };
-            for (at, group) in groups.iter().enumerate() {
+            for (at, group) in relations(package).enumerate() {
                 if !self.selected.contains_key(name) {
                     break;
                 }
@@ -844,16 +849,9 @@ impl Closure<'_> {
     }
 }
 
-/// A package's hard dependency groups, its `Pre-Depends` then its `Depends`,
-/// held apart from the package so the selection can change while they are
-/// walked.
-fn relations(package: &Package) -> Vec<Dependency> {
-    package
-        .pre_depends
-        .iter()
-        .chain(package.depends.iter())
-        .cloned()
-        .collect()
+/// A package's hard dependency groups, its `Pre-Depends` then its `Depends`.
+fn relations(package: &Package) -> impl Iterator<Item = &Dependency> {
+    package.pre_depends.iter().chain(package.depends.iter())
 }
 
 /// Splits an install list entry into the package it names and the release it
@@ -869,10 +867,10 @@ pub(super) fn split_release(entry: &str) -> (&str, Option<&str>) {
 }
 
 /// Adds a package to the selection and the work queue if new.
-fn add(selected: &mut BTreeMap<String, Package>, queue: &mut VecDeque<String>, package: &Package) {
-    if !selected.contains_key(&package.name) {
-        selected.insert(package.name.clone(), package.clone());
-        queue.push_back(package.name.clone());
+fn add<'a>(selected: &mut Selected<'a>, queue: &mut VecDeque<&'a str>, package: &'a Package) {
+    if let Entry::Vacant(vacant) = selected.entry(&package.name) {
+        vacant.insert(package);
+        queue.push_back(&package.name);
     }
 }
 

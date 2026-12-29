@@ -191,7 +191,7 @@ impl Pins {
     ///
     /// [`DebianError::Pin`] naming every package that could not be held, in
     /// name order, and for each of them what the archives offer instead.
-    pub(super) fn check(&self, index: &Index) -> Result<(), DebianError> {
+    pub(super) fn check(&self, index: &Index<'_>) -> Result<(), DebianError> {
         let mut unheld: Vec<UnheldPin> = Vec::new();
         for (package, pinned) in &self.by_name {
             let reason = match index.get(package) {

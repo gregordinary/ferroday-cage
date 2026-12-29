@@ -79,8 +79,9 @@ impl Resolution for (Vec<Package>, Refusals) {
     }
 }
 
-fn index(text: &str) -> Index {
-    Index::parse(text, "amd64")
+/// An index over `text`, which a test most often writes in the call.
+fn index(text: &str) -> Index<'static> {
+    Index::parse(fixture::kept(text), "amd64")
 }
 
 fn names(packages: &[Package]) -> Vec<String> {
@@ -95,7 +96,7 @@ fn stanza(name: &str, deps: &str, extra: &str) -> String {
 
 /// Resolves `includes` with nothing seeded besides, as `apt-get install`
 /// with them on its command line on a system with nothing installed.
-fn install(index: &Index, includes: &[&str]) -> (Vec<Package>, Refusals) {
+fn install(index: &Index<'_>, includes: &[&str]) -> (Vec<Package>, Refusals) {
     let includes: Vec<String> = includes.iter().map(|name| name.to_string()).collect();
     resolve(index, &[], &includes, &[])
 }
@@ -140,12 +141,12 @@ fn assumed_at(entries: &[(&str, &str)]) -> InstalledSet {
 
 /// An index over trixie (origin 0), its backports (origin 1), and
 /// experimental (origin 2), each ranked as its release marks it.
-fn ranked(primary: &str, backports: &str, experimental: &str) -> Index {
+fn ranked(primary: &str, backports: &str, experimental: &str) -> Index<'static> {
     ranked_under(primary, backports, experimental, &Pins::none())
 }
 
 /// [`ranked`], merged under `pins`.
-fn ranked_under(primary: &str, backports: &str, experimental: &str, pins: &Pins) -> Index {
+fn ranked_under(primary: &str, backports: &str, experimental: &str, pins: &Pins) -> Index<'static> {
     use super::super::index::Source;
     use super::super::release::ReleasePriority;
     Index::merge(
@@ -154,19 +155,19 @@ fn ranked_under(primary: &str, backports: &str, experimental: &str, pins: &Pins)
                 origin: 0,
                 suite: "trixie",
                 priority: ReleasePriority::Default,
-                text: primary,
+                text: fixture::kept(primary),
             },
             Source {
                 origin: 1,
                 suite: "trixie-backports",
                 priority: ReleasePriority::AutomaticUpgrades,
-                text: backports,
+                text: fixture::kept(backports),
             },
             Source {
                 origin: 2,
                 suite: "experimental",
                 priority: ReleasePriority::NotAutomatic,
-                text: experimental,
+                text: fixture::kept(experimental),
             },
         ],
         "amd64",
@@ -185,7 +186,7 @@ fn chosen(packages: &[Package]) -> Vec<(String, String, usize)> {
 /// An archive where experimental carries a newer `app` that needs a newer
 /// `libfoo` than trixie's, a `libc6` trixie's already satisfies, and an
 /// unversioned `helper`.
-fn experimental_app() -> Index {
+fn experimental_app() -> Index<'static> {
     let (primary, experimental) = experimental_app_texts();
     ranked(&primary, "", &experimental)
 }

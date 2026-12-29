@@ -5,11 +5,12 @@
 //! ([`available_providers`]).
 
 use std::cmp::Reverse;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 
 use super::super::base::InstalledSet;
 use super::super::index::{DepAtom, Dependency, Index, Package};
 use super::satisfy::{answers_by_name, base_satisfies, provides_satisfies};
+use super::{Selected, relations};
 
 /// Which version each name resolves to in one resolution.
 ///
@@ -20,25 +21,25 @@ use super::satisfy::{answers_by_name, base_satisfies, provides_satisfies};
 /// a name the pin holds with its pinned version alone, so no route selects a
 /// pinned name at another version.
 pub(super) struct Candidates<'a> {
-    pub(super) index: &'a Index,
+    pub(super) index: &'a Index<'a>,
     pub(super) installed: &'a InstalledSet,
     /// The versions an entry written `name/release` switched to: its own, and
     /// those of the versioned dependencies it switched to the same release.
-    pub(super) targeted: HashMap<String, Package>,
+    pub(super) targeted: HashMap<&'a str, &'a Package>,
     /// The packages one of whose own dependencies had no answer, which answer
     /// a group only where nothing else does ([`resolve_group`]) and upgrade
     /// nothing.
     ///
     /// [`resolve_group`]: crate::provision::debian::resolve::group::resolve_group
-    pub(super) passed_over: HashSet<String>,
+    pub(super) passed_over: HashSet<&'a str>,
 }
 
 impl<'a> Candidates<'a> {
     /// The version `name` resolves to where it has to be selected, or `None`
     /// where no version is to be: a name nothing offers, or one the base has
     /// installed that apt would not upgrade.
-    pub(super) fn of(&self, name: &str) -> Option<&Package> {
-        if let Some(package) = self.targeted.get(name) {
+    pub(super) fn of(&self, name: &str) -> Option<&'a Package> {
+        if let Some(package) = self.targeted.get(name).copied() {
             return Some(package);
         }
         match self.installed.installed(name) {
@@ -60,7 +61,7 @@ impl<'a> Candidates<'a> {
     /// `None` for a package the caller excluded, for one passed over, and for
     /// one whose installed version the status database does not state, which is
     /// no version to upgrade from.
-    pub(super) fn upgrade(&self, name: &str, excluded: &HashSet<&str>) -> Option<&Package> {
+    pub(super) fn upgrade(&self, name: &str, excluded: &HashSet<&str>) -> Option<&'a Package> {
         if excluded.contains(name)
             || self.passed_over.contains(name)
             || self.installed.installed(name).is_none()
@@ -99,23 +100,16 @@ impl<'a> Candidates<'a> {
         // decides whether a later group is met. On a stack of its own rather
         // than the call stack: a chain of switches is as long as an index
         // makes it.
-        let groups = |package: &'a Package| -> Vec<&'a Dependency> {
-            package
-                .pre_depends
-                .iter()
-                .chain(package.depends.iter())
-                .collect()
-        };
-        self.targeted.insert(package.name.clone(), package.clone());
-        let mut stack = vec![groups(package).into_iter()];
+        self.targeted.insert(&package.name, package);
+        let mut stack = vec![relations(package)];
         while let Some(walking) = stack.last_mut() {
             let Some(group) = walking.next() else {
                 stack.pop();
                 continue;
             };
             if let Some(version) = self.switch_for(group, release, excluded) {
-                self.targeted.insert(version.name.clone(), version.clone());
-                stack.push(groups(version).into_iter());
+                self.targeted.insert(&version.name, version);
+                stack.push(relations(version));
             }
         }
     }
@@ -136,7 +130,7 @@ impl<'a> Candidates<'a> {
                     answers_by_name(atom, candidate) && self.installable(candidate, excluded)
                 })
                 || first_available_provider(self, atom, excluded).is_some_and(|provider| {
-                    self.of(&provider)
+                    self.of(provider)
                         .is_some_and(|candidate| self.installable(candidate, excluded))
                 })
         });
@@ -156,7 +150,7 @@ impl<'a> Candidates<'a> {
             {
                 continue;
             }
-            let switched = self.targeted.get(&atom.name).is_some_and(|held| {
+            let switched = self.targeted.get(atom.name.as_str()).is_some_and(|held| {
                 held.origin == version.origin && held.version == version.version
             });
             return (!switched).then_some(version);
@@ -170,21 +164,17 @@ impl<'a> Candidates<'a> {
     /// asks before it leaves a candidate alone is (its `DepCandMin`), and the
     /// one it asks before it marks a candidate.
     pub(super) fn installable(&self, package: &Package, excluded: &HashSet<&str>) -> bool {
-        package
-            .pre_depends
-            .iter()
-            .chain(package.depends.iter())
-            .all(|group| {
-                group.iter().any(|atom| {
-                    self.base_supplies(atom)
-                        || (!excluded.contains(atom.name.as_str())
-                            && !self.passed_over.contains(&atom.name)
-                            && self
-                                .of(&atom.name)
-                                .is_some_and(|candidate| answers_by_name(atom, candidate)))
-                        || first_available_provider(self, atom, excluded).is_some()
-                })
+        relations(package).all(|group| {
+            group.iter().any(|atom| {
+                self.base_supplies(atom)
+                    || (!excluded.contains(atom.name.as_str())
+                        && !self.passed_over.contains(atom.name.as_str())
+                        && self
+                            .of(&atom.name)
+                            .is_some_and(|candidate| answers_by_name(atom, candidate)))
+                    || first_available_provider(self, atom, excluded).is_some()
             })
+        })
     }
 
     /// Whether the base, whole, supplies `atom`.
@@ -192,7 +182,7 @@ impl<'a> Candidates<'a> {
     /// The question an install list entry's switch asks: it is asked before
     /// anything is selected, so no replacement has taken a supply away yet.
     fn base_supplies(&self, atom: &DepAtom) -> bool {
-        base_satisfies(self.installed, &BTreeMap::new(), atom)
+        base_satisfies(self.installed, &Selected::new(), atom)
     }
 }
 
@@ -200,14 +190,13 @@ impl<'a> Candidates<'a> {
 /// passed over and whose version supplies it at a version the constraint
 /// accepts, or `None` when no provider qualifies: the first
 /// [`available_providers`] ranks.
-pub(super) fn first_available_provider(
-    candidates: &Candidates<'_>,
+pub(super) fn first_available_provider<'a>(
+    candidates: &Candidates<'a>,
     atom: &DepAtom,
     excluded: &HashSet<&str>,
-) -> Option<String> {
+) -> Option<&'a str> {
     available_providers(candidates, atom, excluded)
-        .find(|provider| !candidates.passed_over.contains(provider.as_str()))
-        .cloned()
+        .find(|provider| !candidates.passed_over.contains(provider))
 }
 
 /// Every provider of `atom`'s virtual name that is not excluded and whose
@@ -225,16 +214,17 @@ pub(super) fn first_available_provider(
 /// by `dpkg-dev`'s `Recommends`, long before `sopv-gpgv`'s own stanza.
 ///
 /// [`StatedPriority::rank`]: crate::provision::debian::index::StatedPriority::rank
-pub(super) fn available_providers<'c>(
-    candidates: &'c Candidates<'_>,
-    atom: &'c DepAtom,
-    excluded: &'c HashSet<&str>,
-) -> impl Iterator<Item = &'c String> {
+pub(super) fn available_providers<'a>(
+    candidates: &Candidates<'a>,
+    atom: &DepAtom,
+    excluded: &HashSet<&str>,
+) -> impl Iterator<Item = &'a str> + use<'a> {
     let index = candidates.index;
-    let mut ranked: Vec<(&'c String, &'c Package)> = index
+    let mut ranked: Vec<(&'a str, &'a Package)> = index
         .providers(&atom.name)
         .iter()
-        .filter(|provider| !excluded.contains(provider.as_str()))
+        .copied()
+        .filter(|provider| !excluded.contains(provider))
         .filter_map(|provider| Some((provider, candidates.of(provider)?)))
         .filter(|(_, package)| provides_satisfies(package, atom))
         .collect();

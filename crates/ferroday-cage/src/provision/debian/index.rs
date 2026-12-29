@@ -7,8 +7,17 @@
 //! is [`crate::provision::document`], which every layer's plan documents are
 //! written in as well; [`Index`] is the package set built from a `Packages`
 //! file, deduplicated to the highest version of each name.
+//!
+//! An archive offers tens of thousands of packages, and a resolution reads the
+//! relations of a few hundred. So an [`Index`] borrows the text it was merged
+//! from and holds an [`Offer`] for each stanza it keeps: what the merge ranks
+//! and seeds by, and the stanza itself. The [`Package`] a stanza states is read
+//! when it is first asked for. Whether a stanza can be read as one is settled as
+//! the index is merged, so nothing is refused or left out later than that.
 
 use crate::number;
+use std::borrow::Cow;
+use std::cell::OnceCell;
 use std::cmp::Ordering;
 use std::collections::HashMap;
 use std::fmt;
@@ -22,7 +31,8 @@ use crate::provision::document::{self, Stanza};
 use crate::provision::fetch::percent_decode;
 use crate::roster::{roster_enum, roster_text};
 
-/// One package's metadata from a `Packages` index.
+/// One package's metadata from a `Packages` index, every field of its stanza
+/// this layer acts on.
 #[derive(Debug, Clone)]
 pub(crate) struct Package {
     /// The package's name, one [`is_package_name`] admits.
@@ -321,22 +331,76 @@ impl StatedPriority {
     }
 }
 
+/// The fields a stanza has to state, each in a form this layer can act on, for
+/// it to be read as a package at all.
+struct Required<'a> {
+    /// The name, one [`is_package_name`] admits.
+    name: &'a str,
+    /// The version, one [`version::is_version`] admits.
+    version: &'a str,
+    architecture: Cow<'a, str>,
+    /// The pool path, one [`is_safe_pool_path`] admits.
+    filename: &'a str,
+    digests: Digests,
+}
+
+impl<'a> Required<'a> {
+    /// The fields [`read`](Self::read) takes, in its order.
+    const FIELDS: [&'static str; 6] = [
+        "Package",
+        "Version",
+        "Architecture",
+        "Filename",
+        "SHA256",
+        "SHA512",
+    ];
+
+    /// Reads the values of [`FIELDS`](Self::FIELDS), or `None` where one a
+    /// package cannot do without is missing or malformed.
+    ///
+    /// A digest becomes a cache filename and a value the fetch is verified
+    /// against, and the pool path becomes a fetch URL and (for a `file://`
+    /// mirror) a local path. Neither is trusted until the archive signature is
+    /// checked, so their shape is validated here, at the boundary where the
+    /// index is parsed, rather than at each use site: a stanza stating no
+    /// SHA-256 and no SHA-512, stating either other than as lowercase hex of its
+    /// width, or whose pool path could traverse out of a mirror root is
+    /// malformed.
+    fn read(
+        [name, version, architecture, filename, sha256, sha512]: [Option<Cow<'a, str>>; 6],
+    ) -> Option<Required<'a>> {
+        // A folded value holds a newline, which none of the three alphabets
+        // admits, so each of these borrows the index or is malformed.
+        let admitted = |value: Option<Cow<'a, str>>, admits: fn(&str) -> bool| match value? {
+            Cow::Borrowed(value) if admits(value) => Some(value),
+            _ => None,
+        };
+        Some(Required {
+            name: admitted(name, is_package_name)?,
+            version: admitted(version, version::is_version)?,
+            architecture: architecture?,
+            filename: admitted(filename, is_safe_pool_path)?,
+            digests: Digests::from_fields(sha256.as_deref(), sha512.as_deref()).ok()??,
+        })
+    }
+}
+
 impl Package {
-    /// Builds a package from a `Packages` stanza, or `None` when a required
-    /// field is missing or malformed: among them a name [`is_package_name`]
-    /// does not admit, and a version [`version::is_version`] does not.
+    /// Builds a package from a `Packages` stanza of the repository at `origin`,
+    /// or `None` where [`Required::read`] refuses it.
     ///
     /// `native` is the architecture the bootstrap installs, which an
     /// architecture qualifier on a `Conflicts` or `Breaks` entry is read
     /// against.
-    fn from_stanza(stanza: &Stanza<'_>, native: &str) -> Option<Package> {
-        let [
+    fn from_stanza(stanza: &Stanza<'_>, native: &str, origin: usize) -> Option<Package> {
+        let Required {
             name,
             version,
             architecture,
             filename,
-            sha256,
-            sha512,
+            digests,
+        } = Required::read(stanza.get_each(Required::FIELDS))?;
+        let [
             size,
             installed_size,
             source,
@@ -351,12 +415,6 @@ impl Package {
             protected,
             priority,
         ] = stanza.get_each([
-            "Package",
-            "Version",
-            "Architecture",
-            "Filename",
-            "SHA256",
-            "SHA512",
             "Size",
             "Installed-Size",
             "Source",
@@ -371,45 +429,22 @@ impl Package {
             "Protected",
             "Priority",
         ]);
-        let name = name?.into_owned();
-        if !is_package_name(&name) {
-            return None;
-        }
-        let version = version?.into_owned();
-        if !version::is_version(&version) {
-            return None;
-        }
-        let architecture = architecture?.into_owned();
-        // A digest becomes a cache filename and a value the fetch is verified
-        // against, and the pool path becomes a fetch URL and (for a `file://`
-        // mirror) a local path. Neither is trusted until the archive signature
-        // is checked, so validate their shape here, at the boundary where the
-        // index is parsed, rather than at each use site: a stanza stating no
-        // SHA-256 and no SHA-512, stating either other than as lowercase hex of
-        // its width, or whose pool path could traverse out of a mirror root is
-        // malformed and dropped.
-        let filename = filename?.into_owned();
-        if !is_safe_pool_path(&filename) {
-            return None;
-        }
-        let digests = Digests::from_fields(sha256.as_deref(), sha512.as_deref()).ok()??;
         // A stanza that states no size, or states one that does not parse,
         // leaves the download bounded by the fetcher's own ceiling rather than
         // being dropped: the digest is what decides whether the bytes are the
         // package, and a missing bound is a weaker fetch, not a wrong one.
         let size = size.and_then(|value| number::digits::<u64>(value.as_bytes()));
-        // Read before the literal below moves `name`, which the source name is
-        // compared against. Neither field is required: a stanza missing or
+        // Neither this nor the source name is required: a stanza missing or
         // malforming one is reported as carrying no value rather than dropped,
         // since nothing the bootstrap does depends on either.
         let installed_size =
             installed_size.and_then(|value| number::digits::<u64>(value.as_bytes()));
-        let source = source.and_then(|value| source_name(&value, &name));
+        let source = source.and_then(|value| source_name(&value, name));
         Some(Package {
-            name,
-            version,
-            architecture,
-            filename,
+            name: name.to_string(),
+            version: version.to_string(),
+            architecture: architecture.into_owned(),
+            filename: filename.to_string(),
             size,
             digests,
             depends: depends
@@ -431,9 +466,7 @@ impl Package {
             priority: StatedPriority::of(priority.as_deref()),
             installed_size,
             source,
-            // Set by the caller as the stanza is folded into an index; the
-            // repository this stanza came from is not known here.
-            origin: 0,
+            origin,
         })
     }
 }
@@ -546,6 +579,35 @@ pub(crate) struct Source<'a> {
     pub(crate) text: &'a str,
 }
 
+/// One package an index offers: a stanza [`Required::read`] admits, with what the
+/// merge ranks and seeds by taken out of it, and the rest read when it is first
+/// asked for.
+pub(crate) struct Offer<'a> {
+    name: &'a str,
+    pub(crate) version: &'a str,
+    /// The index of the repository the stanza came from.
+    pub(crate) origin: usize,
+    essential: bool,
+    priority: StatedPriority,
+    /// Whether the stanza has a `Provides`, `Conflicts` or `Breaks` field, whose
+    /// names the index lists the package under.
+    listed: bool,
+    stanza: Stanza<'a>,
+    /// The package the stanza states, once something has asked for it.
+    package: OnceCell<Box<Package>>,
+}
+
+impl Offer<'_> {
+    /// The package the stanza states, for a bootstrap installing the `native`
+    /// architecture.
+    fn package(&self, native: &str) -> &Package {
+        self.package.get_or_init(|| {
+            let package = Package::from_stanza(&self.stanza, native, self.origin);
+            Box::new(package.expect("an offer is made only of a stanza that reads as a package"))
+        })
+    }
+}
+
 /// The package set the configured repositories offer: every version kept of
 /// each real name, at most one per repository, with the one a resolution takes
 /// by default first; plus a virtual-package index mapping each provided name to
@@ -562,17 +624,23 @@ pub(crate) struct Source<'a> {
 /// with honours it: a name the pin holds is answered with its pinned version
 /// by [`get`](Self::get), [`in_release`](Self::in_release), and
 /// [`upgrade_over`](Self::upgrade_over) alike.
-pub(crate) struct Index {
-    by_name: HashMap<String, Vec<Package>>,
-    providers: HashMap<String, Vec<String>>,
+///
+/// The index borrows the texts it was merged from, for `'a`.
+pub(crate) struct Index<'a> {
+    by_name: HashMap<&'a str, Vec<Offer<'a>>>,
+    /// The real packages one of whose versions provides each name, in name
+    /// order.
+    providers: HashMap<String, Vec<&'a str>>,
     /// The real packages one of whose versions states a [`Clash`] on each
     /// name, in name order.
-    clashing: HashMap<String, Vec<String>>,
+    clashing: HashMap<String, Vec<&'a str>>,
     /// Where each name is first mentioned in the indexes, as [`mentions`]
     /// counts it.
     mentioned: HashMap<String, usize>,
     /// The suite and the rank of each repository, by origin.
-    releases: HashMap<usize, (String, ReleasePriority)>,
+    releases: HashMap<usize, (&'a str, ReleasePriority)>,
+    /// The architecture the bootstrap installs.
+    architecture: String,
     /// The pin the index was merged under.
     pins: Pins,
     /// How many stanzas were read but not kept, as [`merge`](Self::merge)
@@ -580,12 +648,12 @@ pub(crate) struct Index {
     skipped: usize,
 }
 
-impl Index {
+impl<'a> Index<'a> {
     /// Parses a single `Packages` index, keeping the highest version of each
     /// name and filtering to the requested architecture plus `all`. Every
     /// package is tagged with origin zero, of a default-ranked release.
     #[cfg(any(test, fuzzing))]
-    pub(crate) fn parse(text: &str, architecture: &str) -> Index {
+    pub(crate) fn parse(text: &'a str, architecture: &str) -> Index<'a> {
         Index::merge(sources([(0, text)]), architecture, &Pins::none())
     }
 
@@ -609,73 +677,77 @@ impl Index {
     /// rather than only that something is missing; that check runs before
     /// anything resolves against the index.
     ///
-    /// A stanza this layer cannot act on, one [`Package::from_stanza`] reads as
-    /// no package, is left out and counted in [`skipped`](Self::skipped) rather
-    /// than refusing the index: a package the closure needs and the mirror
-    /// malformed is still refused, by name, when nothing else answers it, and
-    /// one it does not need costs nothing. A stanza this layer can read that is
+    /// A stanza this layer cannot act on, one [`Required::read`] refuses, is left
+    /// out and counted in [`skipped`](Self::skipped) rather than refusing the
+    /// index: a package the closure needs and the mirror malformed is still
+    /// refused, by name, when nothing else answers it, and one it does not need
+    /// costs nothing. A stanza this layer can read that is
     /// for another architecture is neither kept nor counted, since it is not
     /// this bootstrap's. One it cannot read is counted whatever architecture it
     /// states, since the architecture is one of the fields it could not read.
-    pub(crate) fn merge<'a>(
+    pub(crate) fn merge(
         sources: impl IntoIterator<Item = Source<'a>>,
         architecture: &str,
         pins: &Pins,
-    ) -> Index {
-        let mut by_name: HashMap<String, Vec<Package>> = HashMap::new();
+    ) -> Index<'a> {
+        let mut by_name: HashMap<&'a str, Vec<Offer<'a>>> = HashMap::new();
         let mut releases = HashMap::new();
         let mut skipped = 0;
         let mut mentioned: HashMap<String, usize> = HashMap::new();
         for source in sources {
-            releases.insert(source.origin, (source.suite.to_string(), source.priority));
+            releases.insert(source.origin, (source.suite, source.priority));
             for stanza in document::parse(source.text) {
-                mentions(&stanza, |name| {
+                let read = Read::of(stanza, source.origin, architecture, |name| {
                     // Most mentions are of a name already met, so the name is
                     // copied only where it is not.
                     if !mentioned.contains_key(name) {
                         mentioned.insert(name.to_string(), mentioned.len());
                     }
                 });
-                let Some(mut package) = Package::from_stanza(&stanza, architecture) else {
-                    skipped += 1;
-                    continue;
+                let offer = match read {
+                    Read::Offered(offer) => offer,
+                    Read::Foreign => continue,
+                    Read::Malformed => {
+                        skipped += 1;
+                        continue;
+                    }
                 };
-                if package.architecture != architecture && package.architecture != "all" {
-                    continue;
-                }
-                package.origin = source.origin;
-                let offers = by_name.entry(package.name.clone()).or_default();
-                match offers.iter_mut().find(|held| held.origin == package.origin) {
-                    None => offers.push(package),
+                // Room for one: most names have one version, and a list that
+                // grows on its own starts with room for four.
+                let offers = by_name
+                    .entry(offer.name)
+                    .or_insert_with(|| Vec::with_capacity(1));
+                match offers.iter_mut().find(|held| held.origin == offer.origin) {
+                    None => offers.push(offer),
                     // One repository, so one rank: the entry closest to the
                     // pin is kept, and otherwise the higher version.
                     Some(held) => {
-                        if pin_closer(pins, &package, held)
-                            .unwrap_or_else(|| higher(&package, held))
+                        if pin_closer(pins, &offer, held, architecture)
+                            .unwrap_or_else(|| higher(&offer, held))
                         {
-                            *held = package;
+                            *held = offer;
                         }
                     }
                 }
             }
         }
 
-        let rank = |package: &Package| {
+        let rank = |offer: &Offer<'_>| {
             releases
-                .get(&package.origin)
+                .get(&offer.origin)
                 .map_or(ReleasePriority::Default, |(_, priority)| *priority)
         };
         for offers in by_name.values_mut() {
             // Repository order first, so a tie below goes to the earlier one
             // and the versions after the candidate read in a stable order.
-            offers.sort_by_key(|package| package.origin);
+            offers.sort_by_key(|offer| offer.origin);
             let candidate = (1..offers.len()).fold(0, |best, at| {
                 let (offered, held) = (&offers[at], &offers[best]);
                 // The entry closest to the pin is the candidate whatever its
                 // rank: the pinned version with the pinned bytes, then the
                 // pinned version. A later repository displaces an earlier one
                 // only by being closer, so among equals the first is kept.
-                let displaces = pin_closer(pins, offered, held)
+                let displaces = pin_closer(pins, offered, held, architecture)
                     .unwrap_or_else(|| outranks((rank(offered), offered), (rank(held), held)));
                 if displaces { at } else { best }
             });
@@ -687,36 +759,29 @@ impl Index {
         // install list asks for by release can provide what its candidate does
         // not. The resolver asks each provider's own version whether it
         // supplies the name, so listing a name here promises nothing.
-        let mut providers: HashMap<String, Vec<String>> = HashMap::new();
-        for package in by_name.values().flatten() {
-            for provided in &package.provides {
-                providers
-                    .entry(provided.name.clone())
+        let mut providers: HashMap<String, Vec<&'a str>> = HashMap::new();
+        // The same for what states a clash on each name, which the resolver
+        // asks about a candidate before it selects one.
+        let mut clashing: HashMap<String, Vec<&'a str>> = HashMap::new();
+        for offer in by_name.values().flatten().filter(|offer| offer.listed) {
+            let [provides, conflicts, breaks] =
+                offer.stanza.get_each(["Provides", "Conflicts", "Breaks"]);
+            for provided in provides.as_deref().map(parse_provides).unwrap_or_default() {
+                providers.entry(provided.name).or_default().push(offer.name);
+            }
+            for clash in parse_clashes(conflicts.as_deref(), breaks.as_deref(), architecture) {
+                clashing
+                    .entry(clash.atom.name)
                     .or_default()
-                    .push(package.name.clone());
+                    .push(offer.name);
             }
         }
         // The lists are built by iterating a HashMap, so their order is not
         // reproducible; sort each into a stable order, so what is built from
         // them reads alike across runs. The resolver ranks the providers it
         // chooses among itself.
-        for names in providers.values_mut() {
-            names.sort();
-            names.dedup();
-        }
-        // The same for what states a clash on each name, which the resolver
-        // asks about a candidate before it selects one.
-        let mut clashing: HashMap<String, Vec<String>> = HashMap::new();
-        for package in by_name.values().flatten() {
-            for clash in &package.clashes {
-                clashing
-                    .entry(clash.atom.name.clone())
-                    .or_default()
-                    .push(package.name.clone());
-            }
-        }
-        for names in clashing.values_mut() {
-            names.sort();
+        for names in providers.values_mut().chain(clashing.values_mut()) {
+            names.sort_unstable();
             names.dedup();
         }
 
@@ -726,8 +791,32 @@ impl Index {
             clashing,
             mentioned,
             releases,
+            architecture: architecture.to_string(),
             pins: pins.clone(),
             skipped,
+        }
+    }
+
+    /// Reads the package of every offer, as a resolution reads those it walks,
+    /// holding each to what the merge took out of its stanza.
+    #[cfg(any(test, fuzzing))]
+    pub(crate) fn read_all(&self) {
+        for (name, offer) in self
+            .by_name
+            .iter()
+            .flat_map(|(name, offers)| offers.iter().map(move |offer| (name, offer)))
+        {
+            let package = self.package(offer);
+            assert_eq!(package.name, *name);
+            assert_eq!(package.version, offer.version);
+            assert_eq!(package.essential, offer.essential);
+            assert_eq!(package.priority, offer.priority);
+            for provided in &package.provides {
+                assert!(self.providers(&provided.name).contains(name));
+            }
+            for clash in &package.clashes {
+                assert!(self.clashing(&clash.atom.name).contains(name));
+            }
         }
     }
 
@@ -745,23 +834,28 @@ impl Index {
     /// The candidate for `name`, if it is a real package in this index: the
     /// version a resolution takes when nothing asks for another.
     pub(crate) fn get(&self, name: &str) -> Option<&Package> {
-        self.by_name.get(name).and_then(|offers| offers.first())
+        self.offers(name).first().map(|offer| self.package(offer))
+    }
+
+    /// The package `offer`, one of this index's, states.
+    pub(crate) fn package<'i>(&'i self, offer: &'i Offer<'a>) -> &'i Package {
+        offer.package(&self.architecture)
     }
 
     /// Every version kept of `name`, the candidate first and then the others
     /// in repository order. Empty for a name no repository offers.
-    pub(crate) fn offers(&self, name: &str) -> &[Package] {
+    pub(crate) fn offers(&self, name: &str) -> &[Offer<'a>] {
         self.by_name.get(name).map_or(&[], Vec::as_slice)
     }
 
     /// The real packages whose versions provide the virtual package `name`.
-    pub(crate) fn providers(&self, name: &str) -> &[String] {
+    pub(crate) fn providers(&self, name: &str) -> &[&'a str] {
         self.providers.get(name).map_or(&[], Vec::as_slice)
     }
 
     /// The real packages whose versions state a `Conflicts` or `Breaks` entry
     /// naming `name`, in name order.
-    pub(crate) fn clashing(&self, name: &str) -> &[String] {
+    pub(crate) fn clashing(&self, name: &str) -> &[&'a str] {
         self.clashing.get(name).map_or(&[], Vec::as_slice)
     }
 
@@ -776,9 +870,7 @@ impl Index {
 
     /// The suite the repository at `origin` publishes, as configured.
     pub(crate) fn suite(&self, origin: usize) -> &str {
-        self.releases
-            .get(&origin)
-            .map_or("", |(suite, _)| suite.as_str())
+        self.releases.get(&origin).map_or("", |(suite, _)| suite)
     }
 
     /// The pin the index was merged under, for the resolver to hold a
@@ -811,16 +903,17 @@ impl Index {
         let Some(offered) = self
             .offers(name)
             .iter()
-            .filter(|package| self.suite(package.origin) == release)
-            .fold(None, |best: Option<&Package>, package| match best {
+            .filter(|offer| self.suite(offer.origin) == release)
+            .fold(None, |best: Option<&Offer<'a>>, offer| match best {
                 Some(held)
-                    if !pin_closer(&self.pins, package, held)
-                        .unwrap_or_else(|| higher(package, held)) =>
+                    if !pin_closer(&self.pins, offer, held, &self.architecture)
+                        .unwrap_or_else(|| higher(offer, held)) =>
                 {
                     Some(held)
                 }
-                _ => Some(package),
+                _ => Some(offer),
             })
+            .map(|offer| self.package(offer))
         else {
             return Ok(None);
         };
@@ -854,6 +947,7 @@ impl Index {
         if self.pins.names(name) {
             return offers
                 .iter()
+                .map(|offer| self.package(offer))
                 .find(|package| self.pins.matching(package) == PinMatch::VersionAndBytes)
                 .filter(|pinned| {
                     version::compare(&pinned.version, installed) == Ordering::Greater
@@ -861,24 +955,25 @@ impl Index {
         }
         let standing = offers
             .iter()
-            .filter(|package| version::compare(&package.version, installed).is_eq())
-            .map(|package| self.priority(package.origin))
+            .filter(|offer| version::compare(offer.version, installed).is_eq())
+            .map(|offer| self.priority(offer.origin))
             .fold(ReleasePriority::AutomaticUpgrades, Ord::max);
         offers
             .iter()
-            .filter(|package| version::compare(&package.version, installed) == Ordering::Greater)
-            .fold(None, |best: Option<&Package>, package| match best {
+            .filter(|offer| version::compare(offer.version, installed) == Ordering::Greater)
+            .fold(None, |best: Option<&Offer<'a>>, offer| match best {
                 Some(held)
                     if !outranks(
-                        (self.priority(package.origin), package),
+                        (self.priority(offer.origin), offer),
                         (self.priority(held.origin), held),
                     ) =>
                 {
                     Some(held)
                 }
-                _ => Some(package),
+                _ => Some(offer),
             })
             .filter(|best| self.priority(best.origin) >= standing)
+            .map(|best| self.package(best))
     }
 
     /// The rank of the release the repository at `origin` publishes.
@@ -890,22 +985,25 @@ impl Index {
 
     /// Projects the index into the names it offers, consuming it.
     ///
-    /// The parsed packages go: what a caller asking about availability wants is
-    /// the name set and the provider map, and retaining tens of megabytes of
-    /// relation vectors to back a membership question would be the wrong trade.
+    /// The texts go: what a caller asking about availability wants is the name
+    /// set and the provider map, and retaining tens of megabytes of stanzas to
+    /// back a membership question would be the wrong trade.
     /// A virtual name is offered where a candidate provides it, since a name
     /// asked for without a release resolves to its candidate.
     pub(crate) fn into_available(self) -> Available {
         let mut providers: HashMap<String, Vec<String>> = HashMap::new();
-        for package in self.by_name.values().filter_map(|offers| offers.first()) {
-            for provided in &package.provides {
+        let candidates = self.by_name.values().filter_map(|offers| offers.first());
+        for offer in candidates.filter(|offer| offer.listed) {
+            let provides = offer.stanza.get("Provides");
+            for provided in provides.as_deref().map(parse_provides).unwrap_or_default() {
                 providers
-                    .entry(provided.name.clone())
+                    .entry(provided.name)
                     .or_default()
-                    .push(package.name.clone());
+                    .push(offer.name.to_string());
             }
         }
-        Available::new(self.by_name.into_keys().collect(), providers)
+        let names = self.by_name.into_keys().map(str::to_string);
+        Available::new(names.collect(), providers)
     }
 
     /// The base seed: every essential package and every package whose priority
@@ -929,12 +1027,10 @@ impl Index {
             .filter(|(_, offers)| {
                 offers
                     .iter()
-                    .find(|package| package.origin == 0)
-                    .is_some_and(|package| {
-                        package.essential || package.priority.reaches(floor)
-                    })
+                    .find(|offer| offer.origin == 0)
+                    .is_some_and(|offer| offer.essential || offer.priority.reaches(floor))
             })
-            .map(|(name, _)| name.clone())
+            .map(|(name, _)| name.to_string())
             .collect();
         seed.sort();
         seed
@@ -947,25 +1043,15 @@ impl Index {
 /// `Replaces`, `Enhances`, then `Provides`, each left to right. `Built-Using`
 /// names a source and mentions nothing.
 ///
-/// The order is apt's whatever order the stanza writes its fields in, and was
-/// measured pair by pair, as the name a provider is ranked by
-/// ([`Index::mentioned`]).
-fn mentions(stanza: &Stanza<'_>, mut meet: impl FnMut(&str)) {
-    const FIELDS: [&str; 9] = [
-        "Pre-Depends",
-        "Depends",
-        "Conflicts",
-        "Breaks",
-        "Recommends",
-        "Suggests",
-        "Replaces",
-        "Enhances",
-        "Provides",
-    ];
-    if let Some(name) = stanza.get("Package") {
+/// `name` is the value of the stanza's `Package` field, and `relations` those of
+/// the other nine, in that order. The order is apt's whatever order the stanza
+/// writes its fields in, and was measured pair by pair, as the name a provider
+/// is ranked by ([`Index::mentioned`]).
+fn mentions(name: Option<&str>, relations: &[Option<Cow<'_, str>>; 9], mut meet: impl FnMut(&str)) {
+    if let Some(name) = name {
         meet(name.trim());
     }
-    for value in stanza.get_each(FIELDS).into_iter().flatten() {
+    for value in relations.iter().flatten() {
         value
             .split([',', '|'])
             .filter_map(atom_name)
@@ -973,26 +1059,107 @@ fn mentions(stanza: &Stanza<'_>, mut meet: impl FnMut(&str)) {
     }
 }
 
+/// What a merge makes of one stanza.
+enum Read<'a> {
+    /// A package for the architecture the bootstrap installs, or for every one.
+    Offered(Offer<'a>),
+    /// A package for another architecture.
+    Foreign,
+    /// A stanza [`Required::read`] refuses, whatever architecture it states.
+    Malformed,
+}
+
+impl<'a> Read<'a> {
+    /// Reads `stanza` of the repository at `origin`, for a bootstrap installing
+    /// `architecture`, handing `meet` the names it [`mentions`]. A stanza that
+    /// offers nothing mentions names all the same.
+    ///
+    /// One walk of the stanza answers all of it, and nothing a kept stanza
+    /// states beyond what an [`Offer`] holds is read.
+    fn of(
+        stanza: Stanza<'a>,
+        origin: usize,
+        architecture: &str,
+        meet: impl FnMut(&str),
+    ) -> Read<'a> {
+        let [
+            name,
+            version,
+            of_architecture,
+            filename,
+            sha256,
+            sha512,
+            essential,
+            priority,
+            relations @ ..,
+        ] = stanza.get_each([
+            "Package",
+            "Version",
+            "Architecture",
+            "Filename",
+            "SHA256",
+            "SHA512",
+            "Essential",
+            "Priority",
+            // What `mentions` takes, in its order.
+            "Pre-Depends",
+            "Depends",
+            "Conflicts",
+            "Breaks",
+            "Recommends",
+            "Suggests",
+            "Replaces",
+            "Enhances",
+            "Provides",
+        ]);
+        mentions(name.as_deref(), &relations, meet);
+        let required = [name, version, of_architecture, filename, sha256, sha512];
+        let Some(required) = Required::read(required) else {
+            return Read::Malformed;
+        };
+        if required.architecture != architecture && required.architecture != "all" {
+            return Read::Foreign;
+        }
+        let [_, _, conflicts, breaks, .., provides] = &relations;
+        Read::Offered(Offer {
+            name: required.name,
+            version: required.version,
+            origin,
+            essential: essential.is_some_and(|value| value.eq_ignore_ascii_case("yes")),
+            priority: StatedPriority::of(priority.as_deref()),
+            listed: [conflicts, breaks, provides]
+                .into_iter()
+                .any(Option::is_some),
+            stanza,
+            package: OnceCell::new(),
+        })
+    }
+}
+
 /// Whether `offered` is a higher version than `held`.
-fn higher(offered: &Package, held: &Package) -> bool {
-    version::compare(&offered.version, &held.version) == Ordering::Greater
+fn higher(offered: &Offer<'_>, held: &Offer<'_>) -> bool {
+    version::compare(offered.version, held.version) == Ordering::Greater
 }
 
 /// Whether `offered`, from a release of the given rank, is preferred to `held`
 /// as a name's candidate: a higher rank, or the same rank and a higher
 /// version. Neither is preferred in an exact tie, so the one held stays.
-fn outranks(offered: (ReleasePriority, &Package), held: (ReleasePriority, &Package)) -> bool {
+fn outranks(offered: (ReleasePriority, &Offer<'_>), held: (ReleasePriority, &Offer<'_>)) -> bool {
     offered.0 > held.0 || (offered.0 == held.0 && higher(offered.1, held.1))
 }
 
 /// Whether `offered` answers a pin on its name more closely than `held`, or
 /// `None` where the pin does not decide: a name it does not hold, or two
-/// entries neither of which is at the pinned version.
-fn pin_closer(pins: &Pins, offered: &Package, held: &Package) -> Option<bool> {
-    if !pins.names(&offered.name) {
+/// entries neither of which is at the pinned version. `native` is the
+/// architecture the bootstrap installs.
+fn pin_closer(pins: &Pins, offered: &Offer<'_>, held: &Offer<'_>, native: &str) -> Option<bool> {
+    if !pins.names(offered.name) {
         return None;
     }
-    let (offered, held) = (pins.matching(offered), pins.matching(held));
+    let (offered, held) = (
+        pins.matching(offered.package(native)),
+        pins.matching(held.package(native)),
+    );
     (offered != PinMatch::Neither || held != PinMatch::Neither).then_some(offered > held)
 }
 
@@ -1350,6 +1517,12 @@ pub(crate) mod fixture {
         }
         text.push('\n');
         text
+    }
+
+    /// A copy of `text` that lives as long as the process, for an index over
+    /// text a test writes where it asks for the index.
+    pub(crate) fn kept(text: &str) -> &'static str {
+        text.to_string().leak()
     }
 
     /// A digest standing in for a real SHA-256: `seed`'s bytes in hex, cut or

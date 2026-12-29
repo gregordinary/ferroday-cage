@@ -1,10 +1,10 @@
 //! What the layer fetches and holds to the chain. Each repository's release
 //! is fetched from the first mirror that serves it and verified against the
-//! repository's keyring, its indexes against the release's digests, and the
-//! indexes merged into one ([`merged_index`]). Each package is fetched into the
-//! cache and held there to every digest its index records ([`acquire_debs`]),
-//! and copied out of a cache the caller named before it is installed
-//! ([`private_copy`]).
+//! repository's keyring, its indexes against the release's digests
+//! ([`fetch_archives`]), and the indexes merged into one ([`Archives::merged`]).
+//! Each package is fetched into the cache and held there to every digest its
+//! index records ([`acquire_debs`]), and copied out of a cache the caller named
+//! before it is installed ([`private_copy`]).
 
 use std::fs::File;
 use std::io;
@@ -31,36 +31,77 @@ use super::{DEB_CACHE, bootstrap, index, release};
 use crate::provision::digest::{Algorithm, Digest};
 use crate::provision::openpgp::MAX_SIGNED_DOCUMENT_BYTES;
 
-/// Fetches and verifies every repository's release and index and merges them
-/// into one package set, downloading no package.
+/// What every configured repository offers, fetched and verified: the texts an
+/// [`Index`] is merged from, which it borrows, and the archive states a plan
+/// records.
+pub(super) struct Archives<'r> {
+    /// One text for each index of each component, tagged with its repository's
+    /// index, so the merged index knows where each package came from, with the
+    /// suite the repository is configured with, and with how its release ranks
+    /// its versions.
+    texts: Vec<(usize, &'r str, ReleasePriority, String)>,
+    /// The archive state, in repository order, so a package's origin tag
+    /// indexes straight into it.
+    pub(super) states: Vec<ResolvedArchive>,
+}
+
+impl Archives<'_> {
+    /// Merges the indexes into one ranked package set for `architecture`, held
+    /// to `pins`.
+    ///
+    /// # Errors
+    ///
+    /// The refusal of a pin the archives have moved past, before anything
+    /// resolves against the index, rather than have it quietly resolved around.
+    pub(super) fn merged(
+        &self,
+        architecture: &str,
+        pins: &Pins,
+        observer: &mut dyn DebianObserver,
+    ) -> Result<Index<'_>, DebianError> {
+        let sources = self
+            .texts
+            .iter()
+            .map(|(origin, suite, priority, text)| index::Source {
+                origin: *origin,
+                suite,
+                priority: *priority,
+                text,
+            });
+        let index = Index::merge(sources, architecture, pins);
+        observer.progress(DebianEvent::Index {
+            packages: index.package_count(),
+            skipped: index.skipped(),
+        });
+        pins.check(&index)?;
+        Ok(index)
+    }
+}
+
+/// Fetches and verifies every repository's release and indexes, downloading no
+/// package.
 ///
-/// The fetch-and-merge half of a resolution, `install::resolve_over`'s, so a
-/// whole root and an increment draw from an identically built and verified
-/// index. Each repository's release is verified against its own keyring and
-/// bound to its own suite; the per-component indexes are tagged with their
-/// repository's index and the rank its release marks itself with, and merged
-/// into one ranked set.
+/// With [`Archives::merged`], the fetch-and-merge half of a resolution,
+/// `install::resolve_over`'s, so a whole root and an increment draw from an
+/// identically built and verified index. Each repository's release is verified
+/// against its own keyring and bound to its own suite.
 ///
 /// Where the caller keeps a package cache, `cache_dir`, a release held to
 /// freshness is also held to the newest the cache records its mirror serving
 /// for the suite ([`release::Newest`]), and recorded there where it is newer.
 /// A snapshot backstop's release is held to the series the cache records for
 /// any mirror of the repository, and to no date.
-pub(super) fn merged_index(
+pub(super) fn fetch_archives<'r>(
     fetcher: &mut dyn Fetch,
-    repositories: &[Repository],
+    repositories: &'r [Repository],
     architecture: &str,
-    pins: &Pins,
     cache_dir: Option<&Path>,
     observer: &mut dyn DebianObserver,
-) -> Result<(Index, Vec<ResolvedArchive>), DebianError> {
-    // Each repository contributes one text for each index of each component,
-    // tagged with the repository's index so the merged index knows where each
-    // package came from, and with how its release ranks its versions.
-    let mut index_inputs: Vec<(usize, ReleasePriority, String)> = Vec::new();
-    // The archive state, in repository order, so a package's origin tag indexes
-    // straight into it.
-    let mut archives: Vec<ResolvedArchive> = Vec::new();
+) -> Result<Archives<'r>, DebianError> {
+    let mut archives = Archives {
+        texts: Vec::new(),
+        states: Vec::new(),
+    };
     for (origin, repository) in repositories.iter().enumerate() {
         let (release, served) = fetch_release(fetcher, repository, observer)?;
         release
@@ -104,7 +145,7 @@ pub(super) fn merged_index(
             signing_key,
             ..
         } = served;
-        archives.push(ResolvedArchive {
+        archives.states.push(ResolvedArchive {
             mirror,
             suite: repository.suite.clone(),
             components: repository.components.clone(),
@@ -118,29 +159,13 @@ pub(super) fn merged_index(
             carried: Carried::new(),
         });
         let priority = release.priority();
-        index_inputs.extend(texts.into_iter().map(|text| (origin, priority, text)));
+        let suite = repository.suite.as_str();
+        let tagged = texts
+            .into_iter()
+            .map(|text| (origin, suite, priority, text));
+        archives.texts.extend(tagged);
     }
-
-    let index = Index::merge(
-        index_inputs
-            .iter()
-            .map(|(origin, priority, text)| index::Source {
-                origin: *origin,
-                suite: &repositories[*origin].suite,
-                priority: *priority,
-                text,
-            }),
-        architecture,
-        pins,
-    );
-    observer.progress(DebianEvent::Index {
-        packages: index.package_count(),
-        skipped: index.skipped(),
-    });
-    // Before the closure is computed, so a pin the archives have moved past
-    // refuses the resolution rather than being quietly resolved around.
-    pins.check(&index)?;
-    Ok((index, archives))
+    Ok(archives)
 }
 
 /// Fetches and verifies a repository's release, returning its parsed form.

@@ -138,7 +138,7 @@ fn a_dependency_s_qualifier_is_answered_as_apt_answers_it() {
             &fixture::digest_of("wanting"),
             &format!("Depends: {dependency}"),
         );
-        let index = Index::parse(&format!("{text}{wanting}"), "amd64");
+        let index = super::index(&format!("{text}{wanting}"));
         let (packages, refusals) = install(&index, &["wanting"]);
         refusals.is_empty().then(|| names(&packages))
     };
@@ -178,7 +178,7 @@ fn a_dependency_s_qualifier_is_answered_as_apt_answers_it() {
     base.install("plain", Some("1.0"), Vec::new());
     base.install("allowed", Some("1.0"), Vec::new());
     base.clash("allowed", Vec::new(), true);
-    let wanting = |dependency: &str| Index::parse(&stanza("wanting", dependency, ""), "amd64");
+    let wanting = |dependency: &str| super::index(&stanza("wanting", dependency, ""));
     resolve_seeded(
         &wanting("allowed:any"),
         &[],

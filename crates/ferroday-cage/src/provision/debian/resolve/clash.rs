@@ -4,10 +4,11 @@
 //! without one ([`fits`]), and the clashes the root is left holding
 //! ([`root_conflicts`]).
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::HashSet;
 
 use super::super::base::Installed;
 use super::super::index::{Clash, Package, Provided};
+use super::Selected;
 use super::candidates::Candidates;
 use super::refusal::Conflict;
 use super::satisfy::{answers, kept};
@@ -99,8 +100,8 @@ impl Clashing<'_> {
 /// then each package the base keeps supplying it. A package is listed once
 /// however many ways it supplies the name.
 fn supplying<'r>(
-    candidates: &'r Candidates<'_>,
-    selected: &'r BTreeMap<String, Package>,
+    candidates: &Candidates<'r>,
+    selected: &Selected<'r>,
     name: &str,
 ) -> Vec<Member<'r>> {
     let mut members: Vec<Member<'r>> = Vec::new();
@@ -130,8 +131,8 @@ fn supplying<'r>(
 /// The members of the root stating a clash on `name`: the selected ones, then
 /// those the base keeps.
 fn stating<'r>(
-    candidates: &'r Candidates<'_>,
-    selected: &'r BTreeMap<String, Package>,
+    candidates: &Candidates<'r>,
+    selected: &Selected<'r>,
     name: &str,
 ) -> Vec<Member<'r>> {
     let installed = candidates.installed;
@@ -140,7 +141,7 @@ fn stating<'r>(
         .clashing(name)
         .iter()
         .filter_map(|stater| selected.get(stater))
-        .map(Member::selected);
+        .map(|package| Member::selected(package));
     let base = installed
         .clashing(name)
         .iter()
@@ -158,8 +159,8 @@ fn stating<'r>(
 /// A member never clashes with a package of its own name, which is itself or
 /// the base package it replaces.
 pub(super) fn stated<'r>(
-    candidates: &'r Candidates<'_>,
-    selected: &'r BTreeMap<String, Package>,
+    candidates: &Candidates<'r>,
+    selected: &Selected<'r>,
     member: Member<'r>,
 ) -> Vec<Clashing<'r>> {
     let mut found = Vec::new();
@@ -180,8 +181,8 @@ pub(super) fn stated<'r>(
 /// Every clash between `member` and the rest of the root, in either direction:
 /// those it states, then those stated against it.
 pub(super) fn clashes<'r>(
-    candidates: &'r Candidates<'_>,
-    selected: &'r BTreeMap<String, Package>,
+    candidates: &Candidates<'r>,
+    selected: &Selected<'r>,
     member: Member<'r>,
 ) -> Vec<Clashing<'r>> {
     let mut found = stated(candidates, selected, member);
@@ -224,7 +225,7 @@ pub(super) fn clashes<'r>(
 pub(super) fn fits(
     candidates: &Candidates<'_>,
     excluded: &HashSet<&str>,
-    selected: &BTreeMap<String, Package>,
+    selected: &Selected<'_>,
     package: &Package,
 ) -> bool {
     fits_once(candidates, excluded, selected, package, |_| false)
@@ -235,7 +236,7 @@ pub(super) fn fits(
 pub(super) fn fits_once(
     candidates: &Candidates<'_>,
     excluded: &HashSet<&str>,
-    selected: &BTreeMap<String, Package>,
+    selected: &Selected<'_>,
     package: &Package,
     unselects: impl Fn(&str) -> bool,
 ) -> bool {
@@ -271,10 +272,10 @@ fn clash_between(one: Member<'_>, other: Member<'_>) -> bool {
 /// party in name order.
 pub(super) fn root_conflicts(
     candidates: &Candidates<'_>,
-    selected: &BTreeMap<String, Package>,
+    selected: &Selected<'_>,
 ) -> Vec<Conflict> {
     let installed = candidates.installed;
-    let chosen = selected.values().map(Member::selected);
+    let chosen = selected.values().map(|package| Member::selected(package));
     let base = installed
         .members()
         .filter(|(name, _)| !selected.contains_key(*name))

@@ -209,7 +209,8 @@ fn a_stanza_naming_a_package_outside_policy_is_dropped() {
     for name in [
         hostile, "Upper", "lib_c", "x", "-lead", ".dot", "a/b", "a b",
     ] {
-        let index = Index::parse(&format!("{}{}", stanza(name), stanza("kept")), "amd64");
+        let text = format!("{}{}", stanza(name), stanza("kept"));
+        let index = Index::parse(&text, "amd64");
         assert!(index.get(name).is_none(), "{name:?} was kept");
         assert!(
             index.get("kept").is_some(),
@@ -232,7 +233,8 @@ fn a_stanza_stating_a_version_outside_policy_is_dropped() {
     };
     let hostile = ferroday_cage_testkit::hostile::TEXT;
     for version in [hostile, "1.0_1", "1.0/1", "1 0"] {
-        let index = Index::parse(&format!("{}{}", stanza(version), stanza("1.0")), "amd64");
+        let text = format!("{}{}", stanza(version), stanza("1.0"));
+        let index = Index::parse(&text, "amd64");
         let kept = index.get("held").expect("the well-formed stanza is kept");
         assert_eq!(kept.version, "1.0", "{version:?}");
         assert_eq!(index.offers("held").len(), 1, "{version:?}");
@@ -315,11 +317,44 @@ fn relations_parse_alternatives_and_keep_constraints() {
 }
 
 #[test]
+fn what_a_stanza_states_is_settled_as_the_index_is_merged() {
+    // A package is read from its stanza when it is first asked for, so what the
+    // merge ranks, seeds and lists it by has to be what that read finds, and a
+    // stanza that reads as no package has to be left out by the merge.
+    let foreign = |fields: &str| {
+        offer("foreign", "1.0", fields).replace("Architecture: amd64", "Architecture: arm64")
+    };
+    let text = [
+        offer(
+            "folded",
+            "1.0",
+            "Provides: aa,\n bb (= 2)\nBreaks: cc,\n dd (<< 1)",
+        ),
+        offer("seeded", "1.0", "Essential: YES\nPriority: Required"),
+        offer("weird", "1.0", "Priority: weird\nConflicts: aa | dd"),
+        offer("weird", "2.0", "Provides: ee"),
+        foreign("Provides: ff"),
+        // Counted, whatever architecture it states.
+        foreign("").replace("SHA256: ", "SHA256: not-"),
+        offer("folded-version", "1.0", "").replace("Version: 1.0", "Version: 1.0\n 2.0"),
+    ]
+    .concat();
+    let index = Index::parse(&text, "amd64");
+    index.read_all();
+    assert_eq!((index.package_count(), index.skipped()), (3, 2));
+    assert_eq!(index.providers("bb"), ["folded"]);
+    assert_eq!(index.clashing("dd"), ["folded"], "weird 1.0 is not kept");
+    assert_eq!(index.providers("ee"), ["weird"]);
+    assert!(index.providers("ff").is_empty());
+    assert_eq!(index.base_seed(Priority::Required), ["seeded"]);
+}
+
+#[test]
 fn a_stanza_mentions_the_names_its_relations_parse_to() {
     let mentioned = |text: &str| -> Vec<String> {
         let mut names = Vec::new();
         let stanza = document::parse(text).next().expect("a stanza");
-        mentions(&stanza, |name| names.push(name.to_string()));
+        Read::of(stanza, 0, "amd64", |name| names.push(name.to_string()));
         names
     };
     // The package's own name, then each field's in apt's order rather than the
@@ -740,31 +775,31 @@ fn offer(name: &str, version: &str, extra: &str) -> String {
 
 /// An index over the primary trixie (origin 0) and, at origins 1 and 2, a
 /// backports suite and experimental, ranked as their releases mark them.
-fn ranked(primary: &str, backports: &str, experimental: &str) -> Index {
+fn ranked(primary: &str, backports: &str, experimental: &str) -> Index<'static> {
     ranked_under(primary, backports, experimental, &Pins::none())
 }
 
 /// [`ranked`], merged under `pins`.
-fn ranked_under(primary: &str, backports: &str, experimental: &str, pins: &Pins) -> Index {
+fn ranked_under(primary: &str, backports: &str, experimental: &str, pins: &Pins) -> Index<'static> {
     Index::merge(
         [
             Source {
                 origin: 0,
                 suite: "trixie",
                 priority: ReleasePriority::Default,
-                text: primary,
+                text: fixture::kept(primary),
             },
             Source {
                 origin: 1,
                 suite: "trixie-backports",
                 priority: ReleasePriority::AutomaticUpgrades,
-                text: backports,
+                text: fixture::kept(backports),
             },
             Source {
                 origin: 2,
                 suite: "experimental",
                 priority: ReleasePriority::NotAutomatic,
-                text: experimental,
+                text: fixture::kept(experimental),
             },
         ],
         "amd64",
@@ -773,13 +808,13 @@ fn ranked_under(primary: &str, backports: &str, experimental: &str, pins: &Pins)
 }
 
 /// The pin holding `name` at the entry `index` offers it at from `origin`.
-fn pin_of(index: &Index, name: &str, origin: usize) -> Pins {
+fn pin_of(index: &Index<'_>, name: &str, origin: usize) -> Pins {
     let held = index
         .offers(name)
         .iter()
-        .find(|package| package.origin == origin)
+        .find(|offer| offer.origin == origin)
         .expect("the index offers the name from that origin");
-    Pins::holding(std::slice::from_ref(held))
+    Pins::holding(std::slice::from_ref(index.package(held)))
 }
 
 #[test]
@@ -1164,14 +1199,12 @@ fn build_depend_names_tolerates_absent_fields_and_empty_input() {
 /// provider once.
 #[test]
 fn a_name_provided_twice_by_one_package_lists_it_once() {
-    let index = Index::parse(
-        &format!(
-            "Package: mawk\nVersion: 1.3\nArchitecture: amd64\nProvides: awk, awk (= 1.3)\n\
-                 Filename: pool/m.deb\nSHA256: {}\n\n",
-            "a".repeat(64),
-        ),
-        "amd64",
+    let text = format!(
+        "Package: mawk\nVersion: 1.3\nArchitecture: amd64\nProvides: awk, awk (= 1.3)\n\
+             Filename: pool/m.deb\nSHA256: {}\n\n",
+        "a".repeat(64),
     );
+    let index = Index::parse(&text, "amd64");
     let available = index.into_available();
     assert_eq!(available.providers("awk").collect::<Vec<_>>(), ["mawk"]);
 }

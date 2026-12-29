@@ -80,7 +80,7 @@ use super::layer::{Staging, refuse_overlap};
 use super::observe::layer_observer;
 use super::{Available, BuildLayer, Delegate, Fetch, PlanKind, ProvisionRequest, Provisioner};
 use crate::{IdMapper, IdentityMap};
-use archive::merged_index;
+use archive::fetch_archives;
 use base::Base;
 use install::{install, preflight, resolution};
 use pin::Pins;
@@ -521,14 +521,14 @@ impl Observed<'_> {
         // Unpinned whatever the builder holds: this reports what the archives
         // offer, and a pin describes a selection from it rather than a bound on
         // what may be asked about.
-        let (index, _archives) = merged_index(
+        let archives = fetch_archives(
             self.debian.fetcher.as_mut(),
             &self.debian.repositories,
             &self.debian.architecture,
-            &Pins::none(),
             self.debian.cache_dir.as_deref(),
             self.sink,
         )?;
+        let index = archives.merged(&self.debian.architecture, &Pins::none(), self.sink)?;
         Ok(index.into_available())
     }
 
@@ -581,7 +581,7 @@ pub(super) fn exercise_indexes(text: &[u8]) {
             let _ = release.check("trixie", "amd64", &["main".to_string()], valid_until);
         }
     }
-    let _ = index::Index::parse(text, "amd64");
+    index::Index::parse(text, "amd64").read_all();
 }
 
 /// Reads `text` as a base's dpkg status database, for a fuzz target: it may not

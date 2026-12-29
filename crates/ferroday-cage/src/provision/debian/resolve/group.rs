@@ -7,11 +7,11 @@ use std::collections::{BTreeMap, HashSet, VecDeque};
 use super::super::base::InstalledSet;
 use super::super::index::{Dependency, Package};
 use super::super::pin::UnheldPin;
-use super::add;
 use super::candidates::{Candidates, available_providers};
 use super::clash::fits;
 use super::refusal::{Refusal, Replacement};
 use super::satisfy::{answers_by_name, base_satisfies, kept, selected_satisfies, supply_answers};
+use super::{Selected, add};
 
 /// Satisfies one dependency group (a set of alternatives) of `required_by`.
 ///
@@ -57,18 +57,18 @@ use super::satisfy::{answers_by_name, base_satisfies, kept, selected_satisfies, 
 /// its refusals accepts any: the merged set's check then refuses the clash the
 /// answer brings, naming both packages and the entry, or its own dependency is
 /// refused, and either says more than refusing the group would.
-pub(super) fn resolve_group(
-    candidates: &Candidates<'_>,
+pub(super) fn resolve_group<'a>(
+    candidates: &Candidates<'a>,
     group: &Dependency,
     excluded: &HashSet<&str>,
     required_by: &str,
-    selected: &mut BTreeMap<String, Package>,
-    queue: &mut VecDeque<String>,
-    last_resort: impl Fn(&BTreeMap<String, Package>, &Package) -> bool,
+    selected: &mut Selected<'a>,
+    queue: &mut VecDeque<&'a str>,
+    last_resort: impl Fn(&Selected<'a>, &Package) -> bool,
 ) -> Option<Refusal> {
     let index = candidates.index;
-    let stands = |selected: &BTreeMap<String, Package>, package: &Package| {
-        !candidates.passed_over.contains(&package.name)
+    let stands = |selected: &Selected<'a>, package: &Package| {
+        !candidates.passed_over.contains(package.name.as_str())
             && fits(candidates, excluded, selected, package)
     };
     // Try each alternative in order, preferring the real package named then a
@@ -79,7 +79,7 @@ pub(super) fn resolve_group(
     let mut pinned: Option<UnheldPin> = None;
     // The first answer the last resort accepts, where every answer is passed
     // over.
-    let mut fallback: Option<&Package> = None;
+    let mut fallback: Option<&'a Package> = None;
     for atom in group {
         if excluded.contains(atom.name.as_str()) {
             // The real package is excluded. One name can be both a real
@@ -131,9 +131,9 @@ pub(super) fn resolve_group(
         if let Some(provider) = index
             .providers(&atom.name)
             .iter()
-            .find(|provider| excluded.contains(provider.as_str()))
+            .find(|provider| excluded.contains(*provider))
         {
-            blocked.get_or_insert_with(|| provider.clone());
+            blocked.get_or_insert_with(|| provider.to_string());
         }
     }
     if let Some(package) = fallback {
@@ -187,7 +187,7 @@ pub(super) fn resolve_group(
 /// present.
 pub(super) fn held(
     candidates: &Candidates<'_>,
-    selected: &BTreeMap<String, Package>,
+    selected: &Selected<'_>,
     group: &Dependency,
 ) -> bool {
     group.iter().any(|atom| {
@@ -201,7 +201,7 @@ pub(super) fn held(
 /// answer the group had in the base.
 pub(super) fn replacements(
     installed: &InstalledSet,
-    selected: &BTreeMap<String, Package>,
+    selected: &Selected<'_>,
     group: &Dependency,
 ) -> Vec<Replacement> {
     let mut replaced: BTreeMap<&str, Replacement> = BTreeMap::new();
@@ -210,7 +210,7 @@ pub(super) fn replacements(
             if !supply_answers(installed, supply, atom) {
                 continue;
             }
-            let Some(package) = selected.get(&supply.provider) else {
+            let Some(package) = selected.get(supply.provider.as_str()) else {
                 continue;
             };
             replaced
@@ -245,7 +245,7 @@ pub(super) fn render_group(group: &Dependency) -> String {
 /// `None` when the group's names are simply absent everywhere.
 fn describe_available(
     candidates: &Candidates<'_>,
-    selected: &BTreeMap<String, Package>,
+    selected: &Selected<'_>,
     group: &Dependency,
 ) -> Option<String> {
     let index = candidates.index;
@@ -279,13 +279,13 @@ fn describe_available(
 /// `Provides`, and what the base keeps. `None` where it holds none of them.
 pub(super) fn describe_merged(
     candidates: &Candidates<'_>,
-    selected: &BTreeMap<String, Package>,
+    selected: &Selected<'_>,
     group: &Dependency,
 ) -> Option<String> {
     let mut found: Vec<String> = Vec::new();
     for atom in group {
         let mut versions: Vec<&str> = Vec::new();
-        if let Some(package) = selected.get(&atom.name) {
+        if let Some(package) = selected.get(atom.name.as_str()) {
             versions.push(&package.version);
         }
         for provider in candidates.index.providers(&atom.name) {
@@ -314,11 +314,7 @@ pub(super) fn describe_merged(
 
 /// The versions the base keeps `name` at beside `selected`, as an evidence line
 /// names them, or `None` where it keeps none.
-fn base_kept(
-    installed: &InstalledSet,
-    selected: &BTreeMap<String, Package>,
-    name: &str,
-) -> Option<String> {
+fn base_kept(installed: &InstalledSet, selected: &Selected<'_>, name: &str) -> Option<String> {
     let versions: Vec<&str> = kept(installed, selected, name)
         .map(|supply| supply.version.as_deref().unwrap_or("no version"))
         .collect();
