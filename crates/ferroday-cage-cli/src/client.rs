@@ -51,21 +51,20 @@
 use std::io;
 use std::ops::ControlFlow;
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
-use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
 use ferroday_cage::Pty;
 use ferroday_cage::relay::{Remote, Signals};
-use rustix::event::{PollFd, PollFlags};
 use rustix::process::Signal;
+use serde::Serialize;
 use serde_json::{Map, Value, json};
 
 use crate::events::Fault;
 use crate::exit::{Diagnostic, FAILED, Failure, fail};
-use crate::session::{self, Disposition, ExecParams, Framed, Reader, TerminalParams};
+use crate::session::{self, Disposition, ExecParams, Framed, Peer, Sent, TerminalParams};
 use crate::streams::{self, StreamRelay};
-use crate::{output, poll, terminal};
+use crate::{output, terminal};
 
 /// The signals the client forwards to the command.
 const FORWARDED: [Signal; 4] = [Signal::INT, Signal::TERM, Signal::HUP, Signal::QUIT];
@@ -124,8 +123,8 @@ pub fn run(call: Call) -> ExitCode {
     };
     // Connected before a relay starts, so a session that cannot be reached
     // leaves the client's input unread.
-    let stream = match session::connect(&CALLER, &call.socket) {
-        Ok(stream) => stream,
+    let mut peer = match session::connect(&CALLER, &call.socket) {
+        Ok(peer) => peer,
         Err(fault) => return fail(Diagnostic(fault)),
     };
     let mut relay = match judged.start() {
@@ -133,8 +132,8 @@ pub fn run(call: Call) -> ExitCode {
         Err(error) => return fail(error),
     };
     let answer = match passed_streams(&mut relay, inherited) {
-        Ok(passed) => send_exec(&stream, params, passed)
-            .and_then(|()| Conversation::new(&stream, false).converse(&signals)),
+        Ok(passed) => send_exec(&peer, params, passed)
+            .and_then(|()| Conversation::new(&mut peer, false).converse(&signals)),
         Err(error) => Err(lost(Fault::doing(
             "fcage",
             "passing the standard streams",
@@ -142,7 +141,7 @@ pub fn run(call: Call) -> ExitCode {
         ))),
     };
     // The connection's close is what ends a command the client gave up on.
-    drop(stream);
+    drop(peer);
     let undelivered = relay.finish();
     let code = conclude(answer);
     crate::exit::undelivered_code(&undelivered).unwrap_or(code)
@@ -159,14 +158,14 @@ fn run_on_a_terminal(mut call: Call, signals: &Signals) -> ExitCode {
         rows: Some(rows),
         cols: Some(cols),
     });
-    let stream = match session::connect(&CALLER, &call.socket) {
-        Ok(stream) => stream,
+    let mut peer = match session::connect(&CALLER, &call.socket) {
+        Ok(peer) => peer,
         Err(fault) => return fail(Diagnostic(fault)),
     };
-    let answer = send_exec(&stream, &call.params, Vec::new())
-        .and_then(|()| Conversation::new(&stream, true).converse_on_a_terminal(signals));
+    let answer = send_exec(&peer, &call.params, Vec::new())
+        .and_then(|()| Conversation::new(&mut peer, true).converse_on_a_terminal(signals));
     // The connection's close is what ends a command the client gave up on.
-    drop(stream);
+    drop(peer);
     conclude(answer)
 }
 
@@ -187,31 +186,32 @@ fn passed_streams(relay: &mut StreamRelay, inherited: [bool; 3]) -> io::Result<V
 /// copies, so a relay's pipe reaches its end once the command closes its own.
 ///
 /// A session that closed the connection first is read as its answer; see
-/// [`session::send_to_server`].
-fn send_exec(
-    stream: &UnixStream,
-    params: &ExecParams,
-    passed: Vec<OwnedFd>,
-) -> Result<(), Failure> {
-    let params = serde_json::to_value(params).unwrap_or(Value::Null);
-    let line = session::line(&json!({"id": EXEC_ID, "method": "exec", "params": params}));
+/// [`Peer::ask`].
+fn send_exec(peer: &Peer, params: &ExecParams, passed: Vec<OwnedFd>) -> Result<(), Failure> {
     let fds: Vec<BorrowedFd<'_>> = passed.iter().map(AsFd::as_fd).collect();
-    session::send_to_server(stream, &line, &fds).map_err(|error| {
-        lost(Fault::doing(
-            "fcage",
-            "sending the request to the session",
-            &error,
-        ))
-    })
+    peer.ask(EXEC_ID, "exec", Some(params), &fds)
+        .map_err(|error| {
+            lost(Fault::doing(
+                "fcage",
+                "sending the request to the session",
+                &error,
+            ))
+        })
+}
+
+/// A `signal` request's parameters.
+#[derive(Serialize)]
+struct Forwarded {
+    /// The request that started the exec.
+    exec: u64,
+    signal: i32,
 }
 
 /// The client's side of its connection, from the `exec` it sent to the
 /// answer.
 struct Conversation<'a> {
-    /// The connection.
-    stream: &'a UnixStream,
-    /// What has arrived of the message being read.
-    reader: Reader,
+    /// The session, at the other end of the connection.
+    peer: &'a mut Peer,
     /// The id the next `signal` request takes.
     next_id: u64,
     /// Whether the command runs on a terminal the client relays its own to.
@@ -229,12 +229,11 @@ struct Conversation<'a> {
 }
 
 impl<'a> Conversation<'a> {
-    /// A conversation about the exec just sent on `stream`, which asked for a
+    /// A conversation about the exec just asked of `peer`, which asked for a
     /// terminal where `terminal`.
-    fn new(stream: &'a UnixStream, terminal: bool) -> Conversation<'a> {
+    fn new(peer: &'a mut Peer, terminal: bool) -> Conversation<'a> {
         Conversation {
-            stream,
-            reader: Reader::default(),
+            peer,
             next_id: EXEC_ID + 1,
             on_a_terminal: terminal,
             awaits_terminal: terminal,
@@ -287,23 +286,21 @@ impl<'a> Conversation<'a> {
     /// the conversation has ended, or `sooner` holds of it.
     fn wait_until(&mut self, signals: &Signals, sooner: impl Fn(&Conversation<'_>) -> bool) {
         while self.outcome.is_none() && !sooner(self) {
-            let mut fds = [
-                PollFd::new(signals, PollFlags::IN),
-                PollFd::new(self.stream, PollFlags::IN),
-            ];
-            if let Err(errno) = poll::wait(&mut fds, None) {
-                self.outcome = Some(Err(lost(Fault::doing(
-                    "fcage",
-                    "waiting on the session",
-                    &io::Error::from(errno),
-                ))));
-                return;
-            }
-            let [signalled, sent] = fds.map(|fd| !fd.revents().is_empty());
-            if signalled {
+            let ready = match self.peer.wait(signals) {
+                Ok(ready) => ready,
+                Err(error) => {
+                    self.outcome = Some(Err(lost(Fault::doing(
+                        "fcage",
+                        "waiting on the session",
+                        &error,
+                    ))));
+                    return;
+                }
+            };
+            if ready.beside {
                 self.forward_pending(signals);
             }
-            if sent {
+            if ready.sent {
                 let _ = self.read();
             }
         }
@@ -313,7 +310,7 @@ impl<'a> Conversation<'a> {
     /// breaks once the conversation has ended, however long ago.
     fn read(&mut self) -> ControlFlow<()> {
         while self.outcome.is_none() {
-            let ended = match self.reader.next(self.stream) {
+            let ended = match self.peer.next() {
                 Ok(Framed::Message(message, fds)) => match self.take(&message, fds) {
                     Ok(None) => continue,
                     Ok(Some(answer)) => Ok(answer),
@@ -363,26 +360,28 @@ impl<'a> Conversation<'a> {
 
     /// Forwards `signal` to the command, as a `signal` request.
     fn forward(&mut self, signal: i32) {
-        let params = json!({"exec": EXEC_ID, "signal": signal});
-        let line =
-            session::line(&json!({"id": self.next_id, "method": "signal", "params": params}));
-        self.next_id += 1;
+        let params = Forwarded {
+            exec: EXEC_ID,
+            signal,
+        };
         // A session that has gone is read as the connection's end, which is
         // what the client reports.
-        let _ = session::send_message(self.stream, &line, &[]);
+        let _ = self.peer.ask(self.next_id, "signal", Some(params), &[]);
+        self.next_id += 1;
     }
 
     /// Takes one message of the session's: says it where it is an event,
     /// keeps the terminal a terminal exec's `started` hands over, and answers
-    /// the exec's answer where it is that.
+    /// the exec's answer where it is that. A message of a kind the client does
+    /// not know is passed over.
     fn take(&mut self, message: &[u8], mut fds: Vec<OwnedFd>) -> Result<Option<Answer>, Failure> {
         let unexpected =
             |what: &str| lost(Fault::plain("fcage", format!("the session sent {what}")));
-        let Ok(Value::Object(mut message)) = serde_json::from_slice::<Value>(message) else {
+        let Ok(sent) = Sent::of(message) else {
             return Err(unexpected("a message that is not a JSON object"));
         };
-        let hands_over =
-            self.awaits_terminal && message.get("event").and_then(Value::as_str) == Some("started");
+        let hands_over = self.awaits_terminal
+            && matches!(&sent, Sent::Event(event) if event["event"] == "started");
         match (hands_over, fds.len()) {
             (false, 0) => {}
             (true, 1) => {
@@ -400,22 +399,30 @@ impl<'a> Conversation<'a> {
                 ));
             }
         }
-        if message.contains_key("event") {
-            // The exec's own events are the client's run's, so the member
-            // naming the exec, which is the connection's, does not go with
-            // them.
-            message.remove("exec");
-            output::say_received(&message).map_err(|_| Failure::ReaderGone)?;
-            return Ok(None);
-        }
-        let id = message.get("id").cloned().unwrap_or(Value::Null);
-        match (message.remove("result"), message.remove("error")) {
-            (Some(Value::Object(result)), None) if id == EXEC_ID => Ok(Some(Answer::Ended(result))),
-            (None, Some(Value::Object(error))) if id == EXEC_ID => Ok(Some(Answer::Refused(error))),
+        match sent {
+            Sent::Event(mut event) => {
+                // The exec's own events are the client's run's, so the member
+                // naming the exec, which is the connection's, does not go with
+                // them.
+                event.remove("exec");
+                output::say_received(&event).map_err(|_| Failure::ReaderGone)?;
+                Ok(None)
+            }
+            Sent::Result {
+                id,
+                result: Value::Object(result),
+            } if id == EXEC_ID => Ok(Some(Answer::Ended(result))),
+            Sent::Error {
+                id,
+                error: Value::Object(error),
+            } if id == EXEC_ID => Ok(Some(Answer::Refused(error))),
             // A signal's answer. A signal that crossed the command's end names
             // no exec of the connection's any more, and the end's answer
             // follows.
-            (_, Some(Value::Object(error))) if id.is_u64() => {
+            Sent::Error {
+                id,
+                error: Value::Object(error),
+            } if id.is_u64() => {
                 if error.get("code").and_then(Value::as_str) != Some("no-such-exec") {
                     output::report(format_args!(
                         "fcage: the session did not forward a signal: {}",
@@ -424,13 +431,15 @@ impl<'a> Conversation<'a> {
                 }
                 Ok(None)
             }
-            (Some(_), None) if id.is_u64() => Ok(None),
+            Sent::Result { id, .. } if id.is_u64() => Ok(None),
             // An error answering no request: the session refused the
             // connection, or what the client sent.
-            (None, Some(Value::Object(error))) => {
-                Err(lost(Fault::plain("fcage", text_of(&error).to_string())))
-            }
-            _ => Err(unexpected(
+            Sent::Error {
+                error: Value::Object(error),
+                ..
+            } => Err(lost(Fault::plain("fcage", text_of(&error).to_string()))),
+            Sent::Request(_) | Sent::Other => Ok(None),
+            Sent::Error { .. } | Sent::Result { .. } => Err(unexpected(
                 "a message that is neither an event nor an answer",
             )),
         }
@@ -439,7 +448,7 @@ impl<'a> Conversation<'a> {
 
 impl AsFd for Conversation<'_> {
     fn as_fd(&self) -> BorrowedFd<'_> {
-        self.stream.as_fd()
+        self.peer.as_fd()
     }
 }
 
@@ -527,12 +536,21 @@ fn lost(fault: Fault) -> Failure {
 
 #[cfg(test)]
 mod tests {
+    use std::net::Shutdown;
+    use std::os::unix::net::UnixStream;
+
     use super::*;
     use crate::session::fixture::descriptor;
 
     /// `value` as the session writes a message, without its newline.
     fn message(value: &Value) -> Vec<u8> {
         serde_json::to_vec(value).expect("JSON")
+    }
+
+    /// A client's connection, and the session's end of it.
+    fn peer() -> (Peer, UnixStream) {
+        let (stream, session) = UnixStream::pair().expect("a socket pair");
+        (Peer::over(stream), session)
     }
 
     /// What a message the client refuses is refused for.
@@ -558,13 +576,13 @@ mod tests {
 
     #[test]
     fn a_terminal_arrives_with_the_start_of_an_exec_that_asked_for_one_and_nowhere_else() {
-        let (stream, _session) = UnixStream::pair().expect("a socket pair");
+        let (mut peer, _session) = peer();
         let started = message(&json!({"event": "started", "exec": 1, "pid": 7}));
         let other = message(&json!({"event": "dropped", "exec": 1, "count": 2}));
         let answer = message(&json!({"id": 1, "result": {"code": 0}}));
 
         // Asked for: the start hands it over, once.
-        let mut conversation = Conversation::new(&stream, true);
+        let mut conversation = Conversation::new(&mut peer, true);
         assert!(matches!(conversation.take(&other, Vec::new()), Ok(None)));
         assert!(conversation.terminal.is_none() && conversation.awaits_terminal);
         assert!(refusal(conversation.take(&other, vec![descriptor()])).contains("descriptors"));
@@ -577,12 +595,12 @@ mod tests {
 
         // Asked for, and the start carries none, or more than the one.
         for fds in [Vec::new(), vec![descriptor(), descriptor()]] {
-            let mut conversation = Conversation::new(&stream, true);
+            let mut conversation = Conversation::new(&mut peer, true);
             assert!(refusal(conversation.take(&started, fds)).contains("without the one terminal"));
         }
 
         // Not asked for: nothing carries a descriptor, the answer included.
-        let mut conversation = Conversation::new(&stream, false);
+        let mut conversation = Conversation::new(&mut peer, false);
         assert!(refusal(conversation.take(&started, vec![descriptor()])).contains("descriptors"));
         assert!(matches!(conversation.take(&started, Vec::new()), Ok(None)));
         assert!(conversation.terminal.is_none());
@@ -591,5 +609,52 @@ mod tests {
             conversation.take(&answer, Vec::new()),
             Ok(Some(Answer::Ended(_)))
         ));
+    }
+
+    #[test]
+    fn what_the_session_adds_is_passed_over_and_an_answer_that_cannot_be_read_is_refused() {
+        let (mut peer, _session) = peer();
+        let mut conversation = Conversation::new(&mut peer, false);
+        for added in [
+            json!({"event": "other", "exec": 1}),
+            json!({"id": "x", "method": "other", "params": {}}),
+            json!({"other": true}),
+            json!([]),
+        ] {
+            let taken = conversation.take(&message(&added), Vec::new());
+            assert!(matches!(taken, Ok(None)), "{added}");
+        }
+        assert!(refusal(conversation.take(b"not JSON", Vec::new())).contains("not a JSON object"));
+        for unread in [
+            json!({"id": 1, "error": "no"}),
+            json!({"id": "x", "result": {}}),
+            json!({"result": {}}),
+        ] {
+            let taken = conversation.take(&message(&unread), Vec::new());
+            assert!(
+                refusal(taken).contains("neither an event nor an answer"),
+                "{unread}"
+            );
+        }
+    }
+
+    /// A session that ends with a signal of the client's on its way to it resets
+    /// the connection.
+    #[test]
+    fn a_session_that_goes_with_a_signal_unread_has_closed_the_connection() {
+        let (mut peer, session) = peer();
+        let mut conversation = Conversation::new(&mut peer, false);
+        conversation.forward(Signal::INT.as_raw());
+        // Shut first, so the end comes whatever copy of the session's end a test
+        // beside this one that forks holds; the close with the signal unread is
+        // what resets.
+        session.shutdown(Shutdown::Write).expect("the session ends");
+        drop(session);
+        assert!(conversation.read().is_break());
+        let ended = conversation.ended();
+        assert_eq!(
+            refusal(ended.map(Some)),
+            "the session closed the connection before the command ended"
+        );
     }
 }

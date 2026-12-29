@@ -1,22 +1,27 @@
-//! A client's connection to a socket `fcage` serves: the way there, and the
-//! check of what serves.
+//! A client's connection to a socket `fcage` serves: the way there, the check of
+//! what serves, and the client's half of the protocol.
 //!
 //! Two clients take it. `fcage --exec` passes a session's server its standard
 //! streams, and `fcage --approve` puts what a run's network stack asks to a
 //! person. Neither has anything to do with a server that is not the user's own
-//! `fcage`, and [`connect`] refuses one.
+//! `fcage`, and [`connect`] refuses one. Each holds its connection as a [`Peer`],
+//! and says itself what a message means to it.
 
 use std::io;
-use std::os::fd::BorrowedFd;
+use std::os::fd::{AsFd, BorrowedFd};
 use std::os::unix::net::UnixStream;
 use std::path::Path;
 
+use rustix::event::{PollFd, PollFlags};
 use rustix::io::Errno;
 use rustix::net::{AddressFamily, SocketFlags, SocketType};
+use serde::Serialize;
 
+use super::protocol::line;
 use super::socket::{open_directory, place, socket_in};
-use super::wire::send_message;
+use super::wire::{Framed, Reader, send_message};
 use crate::events::Fault;
+use crate::poll;
 
 /// A client of a socket `fcage` serves, in the words its refusals take.
 pub(crate) struct Caller {
@@ -36,7 +41,7 @@ pub(crate) struct Caller {
 /// directory, as the server binds it, so a path longer than a socket's address
 /// is reached all the same. A server that is not the user's own is refused; see
 /// [`check_server`].
-pub(crate) fn connect(caller: &Caller, path: &Path) -> Result<UnixStream, Fault> {
+pub(crate) fn connect(caller: &Caller, path: &Path) -> Result<Peer, Fault> {
     let Caller {
         flag,
         server,
@@ -78,7 +83,7 @@ pub(crate) fn connect(caller: &Caller, path: &Path) -> Result<UnixStream, Fault>
     })?;
     let stream = UnixStream::from(connection);
     check_server(caller, path, &stream)?;
-    Ok(stream)
+    Ok(Peer::over(stream))
 }
 
 /// Refuses a server of another user's, or in another user namespace than the
@@ -125,16 +130,98 @@ fn check_server(caller: &Caller, path: &Path, stream: &UnixStream) -> Result<(),
     }
 }
 
+/// The server at the other end of a client's connection, and what has arrived of
+/// the message it is sending.
+pub(crate) struct Peer {
+    stream: UnixStream,
+    reader: Reader,
+}
+
+/// What a client's [wait](Peer::wait) found ready.
+pub(crate) struct Ready {
+    /// What the client waits on beside its server.
+    pub(crate) beside: bool,
+    /// The server has sent something, or gone.
+    pub(crate) sent: bool,
+}
+
+/// A client's request.
+#[derive(Serialize)]
+struct Asking<'a, P> {
+    id: u64,
+    method: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    params: Option<P>,
+}
+
+/// A client's response to a request of the server's.
+#[derive(Serialize)]
+struct Answering<'a, R> {
+    id: &'a str,
+    result: R,
+}
+
+impl Peer {
+    /// The server at the other end of `stream`.
+    pub(crate) fn over(stream: UnixStream) -> Peer {
+        Peer {
+            stream,
+            reader: Reader::default(),
+        }
+    }
+
+    /// Waits until the server has sent something, or `beside` is ready to read.
+    pub(crate) fn wait(&self, beside: &impl AsFd) -> io::Result<Ready> {
+        let mut fds = [
+            PollFd::new(beside, PollFlags::IN),
+            PollFd::new(&self.stream, PollFlags::IN),
+        ];
+        poll::wait(&mut fds, None)?;
+        let [beside, sent] = fds.map(|fd| !fd.revents().is_empty());
+        Ok(Ready { beside, sent })
+    }
+
+    /// Reads the server's next message, without waiting.
+    ///
+    /// A connection reset is one the server closed with something of the
+    /// client's unread, which is the connection's end as any other close is.
+    pub(crate) fn next(&mut self) -> io::Result<Framed> {
+        match self.reader.next(&self.stream) {
+            Err(error) if error.kind() == io::ErrorKind::ConnectionReset => Ok(Framed::Closed),
+            next => next,
+        }
+    }
+
+    /// Asks the server for `method` under `id`, with `fds` attached.
+    pub(crate) fn ask(
+        &self,
+        id: u64,
+        method: &str,
+        params: Option<impl Serialize>,
+        fds: &[BorrowedFd<'_>],
+    ) -> io::Result<()> {
+        let request = Asking { id, method, params };
+        send_to_server(&self.stream, &line(&request), fds)
+    }
+
+    /// Answers the request of the server's that `id` names with `result`.
+    pub(crate) fn answer(&self, id: &str, result: impl Serialize) -> io::Result<()> {
+        send_to_server(&self.stream, &line(&Answering { id, result }), &[])
+    }
+}
+
+impl AsFd for Peer {
+    fn as_fd(&self) -> BorrowedFd<'_> {
+        self.stream.as_fd()
+    }
+}
+
 /// Sends `line` to the server, `fds` attached to its first byte.
 ///
 /// A server that closed the connection first is not a failure to send: it has
 /// said why, as it says it to a connection it does not serve, or has ended, and
 /// either is read from the connection.
-pub(crate) fn send_to_server(
-    stream: &UnixStream,
-    line: &[u8],
-    fds: &[BorrowedFd<'_>],
-) -> io::Result<()> {
+fn send_to_server(stream: &UnixStream, line: &[u8], fds: &[BorrowedFd<'_>]) -> io::Result<()> {
     match send_message(stream, line, fds) {
         Err(error)
             if matches!(

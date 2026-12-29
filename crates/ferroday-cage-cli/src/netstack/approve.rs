@@ -31,22 +31,20 @@
 //!   whatever it says, and only then is another request shown.
 
 use std::io;
-use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::process::ExitCode;
 
-use rustix::event::{PollFd, PollFlags};
 use rustix::io::Errno;
 use rustix::termios::QueueSelector;
-use serde::Deserialize;
-use serde_json::{Value, json};
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
 
 use super::ask::MAX_LATE;
 use crate::events::Fault;
 use crate::exit::{Diagnostic, fail};
 use crate::line::Line;
-use crate::session::{self, Framed, Reader};
-use crate::{output, poll, terminal};
+use crate::session::{self, Framed, Peer, Sent};
+use crate::{output, terminal};
 
 /// The client, as its refusals of a server name it.
 const CALLER: session::Caller = session::Caller {
@@ -74,8 +72,7 @@ pub(crate) fn run(socket: &Path) -> ExitCode {
              both be a terminal. A program connects to the socket itself"
         ));
     }
-    let outcome =
-        session::connect(&CALLER, socket).and_then(|stream| Approval::default().hold(&stream));
+    let outcome = session::connect(&CALLER, socket).and_then(|peer| Approval::default().hold(peer));
     match outcome {
         Ok(()) => ExitCode::SUCCESS,
         Err(fault) => fail(Diagnostic(fault)),
@@ -121,6 +118,12 @@ enum Facing {
     Withdrawn { said: bool },
 }
 
+/// The client's answer to a request.
+#[derive(Serialize)]
+struct Verdict {
+    allow: bool,
+}
+
 /// A request in the run's words, whose other members are the run's to add to.
 #[derive(Deserialize)]
 struct Asked {
@@ -159,28 +162,23 @@ struct Approval {
 }
 
 impl Approval {
-    /// Watches the run at the other end of `stream`, and puts its requests to
-    /// the person, until either is done.
-    fn hold(mut self, stream: &UnixStream) -> Result<(), Fault> {
-        send(stream, &json!({"id": WATCH_ID, "method": "watch"}))?;
-        let mut reader = Reader::default();
+    /// Watches the run, and puts its requests to the person, until either is
+    /// done.
+    fn hold(mut self, mut run: Peer) -> Result<(), Fault> {
+        run.ask(WATCH_ID, "watch", None::<()>, &[])
+            .map_err(unsent)?;
         loop {
             self.show()?;
-            let stdin = rustix::stdio::stdin();
-            let mut fds = [
-                PollFd::new(&stdin, PollFlags::IN),
-                PollFd::new(stream, PollFlags::IN),
-            ];
-            poll::wait(&mut fds, None)
-                .map_err(|errno| failed("waiting on the run", &errno.into()))?;
-            let [typed, sent] = fds.map(|fd| !fd.revents().is_empty());
+            let ready = run
+                .wait(&rustix::stdio::stdin())
+                .map_err(|error| failed("waiting on the run", &error))?;
             // First, so an answer typed before the run's news is shown is taken
             // for the request it was typed at.
-            if typed {
+            if ready.beside {
                 match read_line()? {
                     Typed::Line(line) => {
                         if let Some((id, allow)) = self.typed(&line) {
-                            send(stream, &json!({"id": id, "result": {"allow": allow}}))?;
+                            run.answer(&id, Verdict { allow }).map_err(unsent)?;
                         }
                     }
                     Typed::Nothing => {}
@@ -190,7 +188,7 @@ impl Approval {
                     }
                 }
             }
-            if sent && self.read(&mut reader, stream)? {
+            if ready.sent && self.read(&mut run)? {
                 self.prompt = None;
                 self.lines.push(Line::of(
                     "fcage: the run closed the connection, as it does when it ends",
@@ -203,17 +201,15 @@ impl Approval {
 
     /// Takes every message the run has sent, and answers whether it has closed
     /// the connection.
-    fn read(&mut self, reader: &mut Reader, stream: &UnixStream) -> Result<bool, Fault> {
+    fn read(&mut self, run: &mut Peer) -> Result<bool, Fault> {
         loop {
-            match reader.next(stream) {
+            match run.next() {
                 // The protocol passes a client of this socket no descriptor,
                 // and one that comes all the same is closed.
                 Ok(Framed::Message(message, _)) => self.take(&message)?,
                 Ok(Framed::Pending) => return Ok(false),
                 Ok(Framed::Closed) => return Ok(true),
                 Ok(Framed::Refused(why)) => return Err(unexpected(why)),
-                // It closed with an answer of this client's unread.
-                Err(error) if error.kind() == io::ErrorKind::ConnectionReset => return Ok(true),
                 Err(error) => return Err(failed("reading what the run asks", &error)),
             }
         }
@@ -222,18 +218,16 @@ impl Approval {
     /// Takes one message of the run's. One of a kind this client does not know
     /// is passed over, as the protocol has a reader do.
     fn take(&mut self, message: &[u8]) -> Result<(), Fault> {
-        let message: Value =
-            serde_json::from_slice(message).map_err(|error| unexpected(&error.to_string()))?;
-        if message["event"] == "answered" {
-            self.settled(read_as(message)?);
-        } else if message["method"] == "allow-destination" {
-            self.asked(read_as(message)?);
-        } else if message.get("error").is_some() {
-            return self.refused(&message["id"], &message["error"]);
-        } else if message.get("result").is_some() {
-            self.lines.push(Line::of(
+        match Sent::of(message).map_err(|error| unexpected(&error.to_string()))? {
+            Sent::Event(event) if event["event"] == "answered" => self.settled(read_as(event)?),
+            Sent::Request(request) if request["method"] == "allow-destination" => {
+                self.asked(read_as(request)?);
+            }
+            Sent::Error { id, error } => return self.refused(&id, &error),
+            Sent::Result { .. } => self.lines.push(Line::of(
                 "fcage: waiting for what the run asks about; end with ^D",
-            ));
+            )),
+            Sent::Event(_) | Sent::Request(_) | Sent::Other => {}
         }
         Ok(())
     }
@@ -467,14 +461,13 @@ fn read_line() -> Result<Typed, Fault> {
     }
 }
 
-/// Sends the run `message`.
-fn send(stream: &UnixStream, message: &Value) -> Result<(), Fault> {
-    session::send_to_server(stream, &session::line(message), &[])
-        .map_err(|error| failed("sending to the run", &error))
+/// The failure to send the run something.
+fn unsent(error: io::Error) -> Fault {
+    failed("sending to the run", &error)
 }
 
 /// `message`, read as `T`.
-fn read_as<T: for<'de> Deserialize<'de>>(message: Value) -> Result<T, Fault> {
+fn read_as<T: for<'de> Deserialize<'de>>(message: Map<String, Value>) -> Result<T, Fault> {
     T::deserialize(message).map_err(|error| unexpected(&error.to_string()))
 }
 
@@ -493,7 +486,10 @@ fn failed(doing: &str, error: &io::Error) -> Fault {
 
 #[cfg(test)]
 mod tests {
+    use std::os::unix::net::UnixStream;
     use std::time::Duration;
+
+    use serde_json::json;
 
     use super::*;
 
@@ -751,16 +747,17 @@ mod tests {
     #[test]
     fn a_run_that_ends_with_an_answer_unread_has_ended() {
         let (stream, run) = UnixStream::pair().expect("a socket pair");
-        send(&stream, &json!({"id": "ask-1", "result": {"allow": true}})).expect("it is sent");
+        let mut peer = Peer::over(stream);
+        peer.answer("ask-1", Verdict { allow: true })
+            .expect("it is sent");
         let last = session::line(&asks("ask-2", "b.example"));
         session::send_message(&run, &last, &[]).expect("the run's last words are sent");
         drop(run);
         let mut approval = Approval::default();
-        let mut reader = Reader::default();
         // A test beside this one that forks holds a copy of the run's end until
         // its child executes, and the connection ends once no copy is left.
         ferroday_cage_testkit::wait::until(Duration::from_secs(60), "the end", || {
-            approval.read(&mut reader, &stream).expect("no failure")
+            approval.read(&mut peer).expect("no failure")
         });
         assert_eq!(approval.requests.len(), 1);
     }

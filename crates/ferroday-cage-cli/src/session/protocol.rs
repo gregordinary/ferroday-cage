@@ -479,6 +479,46 @@ impl Refusal {
     }
 }
 
+/// What a server sends a client, as each of its clients reads it.
+///
+/// A client passes over what it does not know, so a server can add to what it
+/// says: a member, a kind of event, a method. The first of `event`, `method`,
+/// `error` and `result` that a message has says what it is.
+pub(crate) enum Sent {
+    /// An event, with all its members.
+    Event(serde_json::Map<String, Value>),
+    /// A request of the server's, with all its members.
+    Request(serde_json::Map<String, Value>),
+    /// The refusal of the request `id` names, or, under a null id, of the client
+    /// or of something it sent.
+    Error { id: Value, error: Value },
+    /// The answer to the request `id` names.
+    Result { id: Value, result: Value },
+    /// None of these.
+    Other,
+}
+
+impl Sent {
+    /// Reads `message`, which fails only where it is not JSON.
+    pub(crate) fn of(message: &[u8]) -> serde_json::Result<Sent> {
+        let Value::Object(mut members) = serde_json::from_slice(message)? else {
+            return Ok(Sent::Other);
+        };
+        if members.contains_key("event") {
+            return Ok(Sent::Event(members));
+        }
+        if members.contains_key("method") {
+            return Ok(Sent::Request(members));
+        }
+        let id = members.remove("id").unwrap_or_default();
+        Ok(match (members.remove("error"), members.remove("result")) {
+            (Some(error), _) => Sent::Error { id, error },
+            (None, Some(result)) => Sent::Result { id, result },
+            (None, None) => Sent::Other,
+        })
+    }
+}
+
 /// The response answering the request `id` names with `value`.
 pub(crate) fn result(id: &Value, value: Value) -> Vec<u8> {
     line(&json!({"id": id, "result": value}))
@@ -494,8 +534,8 @@ pub(super) fn exec_event(event: &Event, id: &Value) -> Vec<u8> {
 }
 
 /// `value` as one line of a connection: its JSON and a newline.
-pub fn line(value: &Value) -> Vec<u8> {
-    // A value built of maps with string keys always writes.
+pub(crate) fn line(value: &impl Serialize) -> Vec<u8> {
+    // What the protocol writes has string keys alone, and so always writes.
     let mut line = serde_json::to_vec(value).unwrap_or_default();
     line.push(b'\n');
     line
@@ -558,6 +598,33 @@ mod tests {
         );
         assert_eq!(read(r#"{"result": true}"#), invalid(Value::Null));
         assert_eq!(read("[]"), invalid(Value::Null));
+    }
+
+    #[test]
+    fn what_a_server_sends_is_told_by_the_first_member_that_says() {
+        let kind = |message: &str| match Sent::of(message.as_bytes()) {
+            Ok(Sent::Event(members)) => format!("event of {}", members.len()),
+            Ok(Sent::Request(members)) => format!("request of {}", members.len()),
+            Ok(Sent::Error { id, error }) => format!("error {id} {error}"),
+            Ok(Sent::Result { id, result }) => format!("result {id} {result}"),
+            Ok(Sent::Other) => "other".to_string(),
+            Err(_) => "not JSON".to_string(),
+        };
+        for (message, expected) in [
+            (
+                r#"{"event": "e", "method": "m", "error": 1, "result": 2}"#,
+                "event of 4",
+            ),
+            (r#"{"id": 1, "method": "m", "error": 1}"#, "request of 3"),
+            (r#"{"id": 1, "error": {}, "result": 2}"#, "error 1 {}"),
+            (r#"{"error": {}}"#, "error null {}"),
+            (r#"{"id": 1, "result": {}, "more": 3}"#, "result 1 {}"),
+            (r#"{"id": 1}"#, "other"),
+            ("[]", "other"),
+            ("{", "not JSON"),
+        ] {
+            assert_eq!(kind(message), expected, "{message}");
+        }
     }
 
     #[test]

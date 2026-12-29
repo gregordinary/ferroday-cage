@@ -124,13 +124,16 @@ mod socket;
 mod wire;
 
 pub(crate) use clients::{Clients, Kept};
-pub(crate) use connect::{Caller, connect, send_to_server};
+pub(crate) use connect::{Caller, Peer, connect};
 pub(crate) use connection::{BATCH, Heard};
 pub(crate) use protocol::{
-    Disposition, ExecParams, Message, Refusal, Request, Response, TerminalParams, line, result,
+    Disposition, ExecParams, Message, Refusal, Request, Response, Sent, TerminalParams, line,
+    result,
 };
 pub(crate) use socket::{Place, Socket, open_directory, open_until_closed, place, socket_in};
-pub(crate) use wire::{Framed, Reader, send_message};
+pub(crate) use wire::Framed;
+#[cfg(test)]
+pub(crate) use wire::send_message;
 
 use std::fs::File;
 use std::io::{self, Read as _};

@@ -41,6 +41,12 @@ consumer upgrading can skip it.
 - `--netstack-ask` refuses a blank message that comes with a descriptor, as
   `--serve` does. A client of its socket that has gone no longer counts
   against the 16 it serves when another connects at the same moment.
+- `fcage --exec` says that the session closed the connection where the session
+  ends with a signal of the client's still unread. It used to report a failed
+  read, `Connection reset by peer`.
+- `fcage --exec` passes over a message of a kind it doesn't know, as `fcage
+  --approve` does and as the protocol asks of a reader. It used to end, and the
+  command with it.
 
 ## [0.8.0] - 2026-12-28
 

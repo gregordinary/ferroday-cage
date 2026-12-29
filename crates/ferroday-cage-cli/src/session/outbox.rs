@@ -544,7 +544,7 @@ mod tests {
     use serde_json::json;
 
     use super::*;
-    use crate::session::{Framed, Reader};
+    use crate::session::wire::{Framed, Reader};
 
     /// How long a test waits for any one thing a writer does.
     const PATIENCE: Duration = Duration::from_secs(30);
