@@ -56,6 +56,8 @@ consumer upgrading can skip it.
   name.
 - A line that `fcage` says is escaped as it is formatted, rather than copied
   three times on its way out.
+- A path as bytes, the names of the standard streams and the signals that ask
+  a program to end are each stated once in `fcage`.
 
 ## [0.8.0] - 2026-12-28
 

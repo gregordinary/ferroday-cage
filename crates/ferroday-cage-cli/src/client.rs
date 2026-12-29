@@ -66,9 +66,6 @@ use crate::session::{self, Disposition, ExecParams, Framed, Peer, Sent, Terminal
 use crate::streams::{self, StreamRelay};
 use crate::{output, terminal};
 
-/// The signals the client forwards to the command.
-const FORWARDED: [Signal; 4] = [Signal::INT, Signal::TERM, Signal::HUP, Signal::QUIT];
-
 /// The id of the client's one `exec` request. Each `signal` request takes the
 /// number after the last one sent.
 const EXEC_ID: u64 = 1;
@@ -336,16 +333,13 @@ impl<'a> Conversation<'a> {
         ControlFlow::Break(())
     }
 
-    /// Passes each pending signal of [`FORWARDED`] on to the command, and drops
-    /// the others.
+    /// Passes each pending signal that [asks a program to
+    /// end](session::asks_to_end) on to the command, and drops the others.
     fn forward_pending(&mut self, signals: &Signals) {
         loop {
             match signals.read() {
                 Ok(Some(signal)) => {
-                    if FORWARDED
-                        .iter()
-                        .any(|forwarded| forwarded.as_raw() == signal)
-                    {
+                    if session::asks_to_end(signal) {
                         self.interrupt(signal);
                     }
                 }

@@ -38,6 +38,7 @@
 
 use std::net::SocketAddr;
 use std::os::unix::ffi::OsStrExt as _;
+use std::path::Path;
 use std::time::Duration;
 
 use ferroday_cage::provision::Stream;
@@ -619,6 +620,13 @@ impl Fault {
 #[derive(Debug, Clone)]
 pub struct Bytes(pub Vec<u8>);
 
+impl Bytes {
+    /// `path` as the byte string it is.
+    pub fn of_path(path: &Path) -> Bytes {
+        Bytes(path.as_os_str().as_bytes().to_vec())
+    }
+}
+
 impl Serialize for Bytes {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         match std::str::from_utf8(&self.0) {
@@ -882,9 +890,9 @@ impl Event {
 
     /// `serving`: the session's server listens on `socket`, and its sandbox's
     /// init is `pid`.
-    pub fn serving(socket: &std::path::Path, pid: u32) -> Event {
+    pub fn serving(socket: &Path, pid: u32) -> Event {
         Event::Serving(Serving {
-            socket: Bytes(socket.as_os_str().as_bytes().to_vec()),
+            socket: Bytes::of_path(socket),
             pid,
             text: Line::of(format_args!("fcage: serving on {}", socket.display())),
         })
@@ -917,9 +925,9 @@ impl Event {
 
     /// `asking`: the clients that answer the network stack's requests are
     /// served on `socket`.
-    pub fn asking(socket: &std::path::Path) -> Event {
+    pub fn asking(socket: &Path) -> Event {
         Event::Asking(Asking {
-            socket: Bytes(socket.as_os_str().as_bytes().to_vec()),
+            socket: Bytes::of_path(socket),
             text: Line::of(format_args!(
                 "fcage: asking on {} before a destination is refused",
                 socket.display()
@@ -1096,13 +1104,9 @@ pub fn network(report: &NetStackReport) -> Event {
             event.server_name = Some(server.clone());
             event.server_resolved = Some(*resolved);
         }
-        NetStackReport::DestinationAsked {
-            destination, rule, ..
-        } => {
-            event.report = "destination-asked";
-            event.requested(destination);
-            event.rule = Some(rule.to_string());
-        }
+        // A run says what the stack asks as an `asked` of its own, from the
+        // request itself, and writes no `network` event of this.
+        NetStackReport::DestinationAsked { .. } => event.report = "destination-asked",
         NetStackReport::FlowCut {
             guest,
             destination,
@@ -1136,28 +1140,9 @@ impl Network {
         name: Option<&str>,
     ) {
         self.guest = Some(guest.to_string());
-        self.toward(transport, destination, name);
-    }
-
-    /// Fills in where a flow goes.
-    fn toward(&mut self, transport: Transport, destination: SocketAddr, name: Option<&str>) {
         self.transport = Some(transport_name(transport));
         self.destination = Some(destination.to_string());
         self.name = name.map(str::to_owned);
-    }
-
-    /// Fills in what the stack asks about.
-    fn requested(&mut self, destination: &RequestedDestination) {
-        match destination {
-            RequestedDestination::Name { name, .. } => self.name = Some(name.clone()),
-            RequestedDestination::Flow {
-                transport,
-                destination,
-                name,
-                ..
-            } => self.toward(*transport, *destination, name.as_deref()),
-            _ => {}
-        }
     }
 
     /// Fills in a question's members.

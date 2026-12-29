@@ -114,6 +114,10 @@ const _: () = assert!(READ_AHEAD == 64 * 1024);
 /// The standard streams, by number, as a diagnostic names them.
 const STREAMS: [&str; 3] = ["standard input", "standard output", "standard error"];
 
+/// The standard streams, by number, as a profile's keys and a session's request
+/// name them.
+pub const NAMES: [&str; 3] = ["stdin", "stdout", "stderr"];
+
 /// What `fcage` does with one of its own standard streams that a launch would
 /// hand to the command.
 pub enum Handling {
@@ -262,10 +266,10 @@ impl Judged {
         Ok(Judged { judged })
     }
 
-    /// The streams the launch relays through a pipe of `fcage`'s, named as the
-    /// stream keys a profile spells them: `stdin`, `stdout`, `stderr`.
+    /// The streams the launch relays through a pipe of `fcage`'s, by their
+    /// [`NAMES`].
     pub fn relayed(&self) -> Vec<&'static str> {
-        ["stdin", "stdout", "stderr"]
+        NAMES
             .into_iter()
             .zip(&self.judged)
             .filter(|(_, judged)| matches!(judged, Some(Handling::Relay(_))))

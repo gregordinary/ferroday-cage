@@ -184,9 +184,18 @@ const MAX_CONNECTIONS: usize = 69;
 /// guide's chapter on driving `fcage` from a program.
 const _: () = assert!(MAX_CONNECTIONS == 69);
 
-/// The signals that end a session. Each is blocked and read as data, as the
-/// relay reads them; the others of the relay's set are dropped.
-const ENDING_SIGNALS: [Signal; 4] = [Signal::INT, Signal::TERM, Signal::HUP, Signal::QUIT];
+/// Whether `signal` is one of the four that ask a program to end: they end a
+/// session, and `fcage --exec` forwards them to its command. Each is blocked and
+/// read as data, as the relay reads them, and the others of the relay's set are
+/// dropped.
+///
+/// The relay passes the same four on to its command. It is the library's, and
+/// `fcage` is a crate apart.
+pub(crate) fn asks_to_end(signal: i32) -> bool {
+    [Signal::INT, Signal::TERM, Signal::HUP, Signal::QUIT]
+        .iter()
+        .any(|ending| ending.as_raw() == signal)
+}
 
 // ---------------------------------------------------------------------------
 // The session
@@ -395,10 +404,7 @@ impl<'a> Session<'a> {
                     return;
                 }
             };
-            if !ENDING_SIGNALS
-                .iter()
-                .any(|ending| ending.as_raw() == signal)
-            {
+            if !asks_to_end(signal) {
                 continue;
             }
             match self.ending {

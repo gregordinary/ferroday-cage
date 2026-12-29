@@ -324,9 +324,6 @@ pub enum Disposition {
     Passed,
 }
 
-/// The streams by the names a refusal gives them, in stream order.
-const STREAM_NAMES: [&str; 3] = ["stdin", "stdout", "stderr"];
-
 impl ExecParams {
     /// The exec the parameters describe, its streams the descriptors `fds`
     /// passed in stream order, or its terminal, with its timeout and the grace
@@ -365,7 +362,8 @@ impl ExecParams {
         }
         let mut fds = fds.into_iter();
         let mut streams: [Stdio; 3] = [Stdio::Null, Stdio::Null, Stdio::Null];
-        for ((stream, disposition), name) in streams.iter_mut().zip(dispositions).zip(STREAM_NAMES)
+        for ((stream, disposition), name) in
+            streams.iter_mut().zip(dispositions).zip(streams::NAMES)
         {
             if disposition == Disposition::Passed {
                 let fd = fds.next().expect("counted above");
