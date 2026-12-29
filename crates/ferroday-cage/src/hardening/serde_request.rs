@@ -59,7 +59,6 @@ use std::path::PathBuf;
 use serde::de::Error as _;
 use serde::ser::Error as _;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
-use syscalls::Sysno;
 
 use super::capability::Capability;
 use super::landlock::{FsAccess, LandlockScope, NetAccess};
@@ -669,18 +668,15 @@ fn resolve_errno(name: &str) -> Result<u16, String> {
 
 /// Names one errno, for serialization.
 fn name_errno(errno: u16) -> Result<String, String> {
-    syscalls::Errno::new(i32::from(errno))
-        .name()
+    super::seccomp::errno_name(i32::from(errno))
         .map(str::to_string)
         .ok_or_else(|| format!("errno {errno} has no name a profile can spell"))
 }
 
 /// Names one syscall number for the host architecture, for serialization.
 fn name_syscall(number: i64) -> Result<String, String> {
-    usize::try_from(number)
-        .ok()
-        .and_then(Sysno::new)
-        .map(|sysno| sysno.name().to_string())
+    super::seccomp::syscall_name(number)
+        .map(str::to_string)
         .ok_or_else(|| format!("syscall number {number} has no name on this architecture"))
 }
 

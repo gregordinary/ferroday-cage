@@ -915,6 +915,7 @@ subjects, so search all of them before concluding that a question is not asked.
 | The question | The answer |
 | --- | --- |
 | Which syscall number, or which errno, does a name spell for a seccomp policy? | `SeccompRules::syscall`, `SeccompRules::errno` |
+| What name does an errno, or a syscall of this architecture, have, from its number? | `hardening::seccomp::errno_name`, `hardening::seccomp::syscall_name`, whose caller says what stands in for a name there is none of. The CLI's `events::errno_name` asks the same table of its own, since the library's is private to it |
 | Does a seccomp policy let no call of a syscall run, whatever its arguments? | `SeccompPolicy::never_runs` |
 | Write a classic-BPF seccomp program by hand, or install one | `mechanism::seccomp`, where every program the crate writes by hand is, the prologues a compiled policy carries among them: its `stmt` and `jump`, `branch` and `call`, which take positions rather than distances, its `bpf` opcodes and offsets, its audit architectures, and `seccomp::install` |
 | Run a seccomp program over a syscall in a unit test | `mechanism::seccomp::eval` |

@@ -107,9 +107,23 @@ fn check_errno(answering: &str, errno: u16) -> Result<(), ConfigError> {
 pub(super) fn errno_named(name: &str) -> Option<u16> {
     let wanted = name.to_ascii_uppercase();
     (1..=i32::from(MAX_ERRNO))
-        .map(syscalls::Errno::new)
-        .find(|errno| errno.name() == Some(wanted.as_str()))
-        .and_then(|errno| u16::try_from(errno.into_raw()).ok())
+        .find(|errno| errno_name(*errno) == Some(wanted.as_str()))
+        .and_then(|errno| u16::try_from(errno).ok())
+}
+
+/// The name of the errno `number`, such as `ENOSYS`, or `None` for a number no
+/// errno has: [`errno_named`] the other way. What stands in for a name there is
+/// none of is the caller's to choose.
+pub(crate) fn errno_name(number: i32) -> Option<&'static str> {
+    syscalls::Errno::new(number).name()
+}
+
+/// The name of syscall `number` on this architecture, or `None` for a number
+/// its table does not hold: [`SeccompRules::syscall`] the other way.
+#[cfg(feature = "serde")]
+pub(crate) fn syscall_name(number: i64) -> Option<&'static str> {
+    let number = usize::try_from(number).ok()?;
+    syscalls::Sysno::new(number).map(|syscall| syscall.name())
 }
 
 /// The width of a syscall argument to compare: the low 32 bits (`Dword`) or

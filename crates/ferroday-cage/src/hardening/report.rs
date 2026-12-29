@@ -74,7 +74,7 @@ impl fmt::Display for SeccompReport {
                 if let Some(command) = command {
                     write!(f, " ({})", command.escape_debug())?;
                 }
-                match syscalls::Errno::new(i32::from(*errno)).name() {
+                match super::seccomp::errno_name(i32::from(*errno)) {
                     Some(errno) => write!(f, ": {errno}"),
                     None => write!(f, ": errno {errno}"),
                 }
