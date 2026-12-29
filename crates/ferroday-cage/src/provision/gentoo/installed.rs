@@ -43,6 +43,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsStr;
 use std::io;
+use std::ops::ControlFlow;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
@@ -595,6 +596,40 @@ impl Listed {
 
 /// Every entry directory the database holds, those that name a package in a
 /// stable order and the paths of the rest.
+fn entries(rooted: &Rooted, at: &Path, budget: &mut Budget) -> Result<Listing, GentooError> {
+    let mut listing = Listing {
+        entries: Vec::new(),
+        skipped: Vec::new(),
+    };
+    each_entry(rooted, at, budget, &mut |entry| {
+        match entry {
+            Ok(entry) => listing.entries.push(entry),
+            Err(path) => listing.skipped.push(path),
+        }
+        ControlFlow::Continue(())
+    })?;
+    Ok(listing)
+}
+
+/// Whether the database of the root at `root` holds an entry that names a
+/// package: what [`Installed::is_empty`] denies, for a caller that asks nothing
+/// else of it. No entry is read, and nothing past the first is listed.
+pub(super) fn holds_any(root: &Path) -> Result<bool, GentooError> {
+    let rooted = Rooted::open(root).map_err(GentooError::at("opening the root", root))?;
+    let mut held = false;
+    each_entry(&rooted, root, &mut Budget::new(), &mut |entry| {
+        held = entry.is_ok();
+        match held {
+            true => ControlFlow::Break(()),
+            false => ControlFlow::Continue(()),
+        }
+    })?;
+    Ok(held)
+}
+
+/// Hands `take` each entry directory the database holds, in a stable order: the
+/// entry it names, or its path in the tree where it names no package. Stops
+/// where `take` breaks.
 ///
 /// An interrupted merge's entry is passed over: see [`MERGING_PREFIX`]. Every
 /// other one listed is charged to `budget` at what holding its two names costs,
@@ -603,11 +638,12 @@ impl Listed {
 /// category's and an entry's alike, is charged as it is read, so a directory
 /// of more names than the budget holds is refused part way through listing it
 /// rather than once it is listed.
-fn entries(rooted: &Rooted, at: &Path, budget: &mut Budget) -> Result<Listing, GentooError> {
-    let mut listing = Listing {
-        entries: Vec::new(),
-        skipped: Vec::new(),
-    };
+fn each_entry(
+    rooted: &Rooted,
+    at: &Path,
+    budget: &mut Budget,
+    take: &mut dyn FnMut(Result<Listed, PathBuf>) -> ControlFlow<()>,
+) -> Result<(), GentooError> {
     let categories = listed(
         rooted,
         Path::new(DB_DIR),
@@ -632,13 +668,13 @@ fn entries(rooted: &Rooted, at: &Path, budget: &mut Budget) -> Result<Listing, G
                 size_of::<(String, String)>() + category.len() + pf.len(),
                 at,
             )?;
-            match Listed::of(&category, &pf) {
-                Some(entry) => listing.entries.push(entry),
-                None => listing.skipped.push(dir.join(OsStr::from_bytes(&pf))),
+            let entry = Listed::of(&category, &pf).ok_or_else(|| dir.join(OsStr::from_bytes(&pf)));
+            if take(entry).is_break() {
+                return Ok(());
             }
         }
     }
-    Ok(listing)
+    Ok(())
 }
 
 /// The subdirectories of `dir`, each name charged to `budget` at what holding
@@ -1297,6 +1333,22 @@ mod tests {
                 .contains(&format!("costs more than the {MAX_DATABASE_BYTES} bytes")),
             "{err}",
         );
+    }
+
+    #[test]
+    fn a_root_holds_a_package_where_one_entry_names_one() {
+        let root = Scratch::for_test("gentoo-installed", "holds");
+        let holds = || holds_any(&root).expect("the database lists");
+        assert!(!holds(), "no database");
+        // An entry naming no package and an interrupted merge's are none.
+        entry(&root, "app-misc", "noversion", Some("0"), "amd64");
+        entry(&root, "app-misc", "-MERGING-tool-1.0", Some("0"), "amd64");
+        assert!(!holds());
+        assert!(installed(&*root).expect("the database reads").is_empty());
+        // The entry is not read, so one a read refuses is still held.
+        entry(&root, "sys-libs", "zlib-1.3.1", None, "amd64");
+        assert!(holds());
+        installed(&*root).expect_err("an entry with no SLOT");
     }
 
     #[test]

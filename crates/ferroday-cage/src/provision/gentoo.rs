@@ -636,7 +636,7 @@ impl Gentoo {
         // one, and is what an upper given in the base's place usually is; the
         // root given in the upper's would then be installed into, and removed
         // with the layer.
-        if installed::installed(base)?.is_empty() {
+        if !installed::holds_any(base)? {
             return Err(GentooError::config(format!(
                 "the base {} holds no installed package, so it is no root to stage a layer \
                  over: an increment is resolved against what its base has",

@@ -105,6 +105,8 @@ consumer upgrading can skip it.
   The index keeps its text and reads a package's stanza when the resolution
   first asks for the package, rather than building every package the archive
   offers. What is refused, and what is counted as left out, is unchanged.
+- Staging a Gentoo increment reads its base's package database once, where it
+  read it twice.
 
 ### Fixed
 
