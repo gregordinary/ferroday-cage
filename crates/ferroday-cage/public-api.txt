@@ -837,8 +837,6 @@ impl core::panic::unwind_safe::UnwindSafe for ferroday_cage::provision::debian::
 impl ferroday_cage::provision::debian::Repository
 pub fn ferroday_cage::provision::debian::Repository::builder(impl core::convert::Into<alloc::string::String>) -> ferroday_cage::provision::debian::RepositoryBuilder
 pub fn ferroday_cage::provision::debian::Repository::keyring_horizon(&self) -> core::option::Option<alloc::vec::Vec<ferroday_cage::provision::debian::CertificateHorizon>>
-impl core::fmt::Debug for ferroday_cage::provision::debian::Repository
-pub fn ferroday_cage::provision::debian::Repository::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 impl core::marker::Freeze for ferroday_cage::provision::debian::Repository
 impl core::marker::Send for ferroday_cage::provision::debian::Repository
 impl core::marker::Sync for ferroday_cage::provision::debian::Repository
@@ -3042,6 +3040,7 @@ impl core::panic::unwind_safe::UnwindSafe for ferroday_cage::Bind
 impl ferroday_cage::Cage
 pub fn ferroday_cage::Cage::builder() -> ferroday_cage::CageBuilder
 pub fn ferroday_cage::Cage::output(&self) -> core::result::Result<ferroday_cage::Output, ferroday_cage::Error>
+pub fn ferroday_cage::Cage::resolved_cgroup(&self) -> core::option::Option<ferroday_cage::ResolvedCgroup>
 pub fn ferroday_cage::Cage::resolved_inputs(&self) -> ferroday_cage::ResolvedInputs
 pub fn ferroday_cage::Cage::run(&self) -> core::result::Result<ferroday_cage::ExitStatus, ferroday_cage::Error>
 pub fn ferroday_cage::Cage::run_with(&self, &mut dyn ferroday_cage::Observer) -> core::result::Result<ferroday_cage::ExitStatus, ferroday_cage::Error>
@@ -4108,6 +4107,7 @@ impl !core::panic::unwind_safe::UnwindSafe for ferroday_cage::RestrictedProfile
 impl ferroday_cage::Restriction
 pub fn ferroday_cage::Restriction::builder() -> ferroday_cage::RestrictionBuilder
 pub fn ferroday_cage::Restriction::output(&self) -> core::result::Result<ferroday_cage::Output, ferroday_cage::Error>
+pub fn ferroday_cage::Restriction::resolved_cgroup(&self) -> core::option::Option<ferroday_cage::ResolvedCgroup>
 pub fn ferroday_cage::Restriction::resolved_inputs(&self) -> ferroday_cage::ResolvedInputs
 pub fn ferroday_cage::Restriction::run(&self) -> core::result::Result<ferroday_cage::ExitStatus, ferroday_cage::Error>
 pub fn ferroday_cage::Restriction::run_with(&self, &mut dyn ferroday_cage::Observer) -> core::result::Result<ferroday_cage::ExitStatus, ferroday_cage::Error>
@@ -4144,7 +4144,13 @@ pub fn ferroday_cage::RestrictionBuilder::get_cgroup_required(&self) -> bool
 pub fn ferroday_cage::RestrictionBuilder::get_command(&self) -> core::option::Option<&std::path::Path>
 pub fn ferroday_cage::RestrictionBuilder::get_current_dir(&self) -> core::option::Option<&std::path::Path>
 pub fn ferroday_cage::RestrictionBuilder::get_envs(&self) -> impl core::iter::traits::iterator::Iterator<Item = (&std::ffi::os_str::OsStr, &std::ffi::os_str::OsStr)>
+pub fn ferroday_cage::RestrictionBuilder::get_landlock_fs(&self) -> impl core::iter::traits::iterator::Iterator<Item = (ferroday_cage::FsAccess, &std::path::Path)>
+pub fn ferroday_cage::RestrictionBuilder::get_landlock_net(&self) -> impl core::iter::traits::iterator::Iterator<Item = (ferroday_cage::NetAccess, u16)>
+pub fn ferroday_cage::RestrictionBuilder::get_landlock_resolve_unix(&self) -> bool
+pub fn ferroday_cage::RestrictionBuilder::get_landlock_scope(&self) -> impl core::iter::traits::iterator::Iterator<Item = ferroday_cage::LandlockScope>
 pub fn ferroday_cage::RestrictionBuilder::get_rlimits(&self) -> impl core::iter::traits::iterator::Iterator<Item = (ferroday_cage::limits::Resource, ferroday_cage::limits::Limit, ferroday_cage::limits::Limit)>
+pub fn ferroday_cage::RestrictionBuilder::get_seccomp(&self) -> core::option::Option<&ferroday_cage::SeccompPolicy>
+pub fn ferroday_cage::RestrictionBuilder::get_seccomp_reports(&self) -> bool
 pub fn ferroday_cage::RestrictionBuilder::get_stderr(&self) -> &ferroday_cage::Stdio
 pub fn ferroday_cage::RestrictionBuilder::get_stdin(&self) -> &ferroday_cage::Stdio
 pub fn ferroday_cage::RestrictionBuilder::get_stdout(&self) -> &ferroday_cage::Stdio

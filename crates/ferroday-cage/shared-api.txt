@@ -22,6 +22,7 @@ provision::compress::Codec::Plain
 provision::compress::Codec::Xz
 provision::compress::Codec::Zstd
 fn provision::compress::Codec::of(head: &[u8]) -> provision::compress::Codec
+const provision::compress::GZIP_BUFFER: usize
 #[non_exhaustive] enum provision::compress::Inflate
 impl core::fmt::Debug for provision::compress::Inflate
 impl core::marker::Send for provision::compress::Inflate
@@ -29,6 +30,7 @@ impl core::marker::Sync for provision::compress::Inflate
 provision::compress::Inflate::Overlong
 provision::compress::Inflate::Undecodable
 provision::compress::Inflate::Undecodable::0: core::io::error::Error
+fn provision::compress::Inflate::refusal(self, limit: u64) -> (alloc::string::String, core::option::Option<core::io::error::Error>)
 struct provision::compress::gzip::Member<R>
 impl<R: std::io::BufRead> std::io::Read for provision::compress::gzip::Member<R>
 impl<R> core::marker::Send for provision::compress::gzip::Member<R> where R: core::marker::Send
@@ -36,10 +38,12 @@ impl<R> core::marker::Sync for provision::compress::gzip::Member<R> where R: cor
 fn provision::compress::gzip::Member<R>::into_inner(self) -> R where R: std::io::BufRead
 fn provision::compress::gzip::Member<R>::new(source: R) -> provision::compress::gzip::Member<R> where R: std::io::BufRead
 fn provision::compress::gzip::encode(data: &[u8], level: u8) -> alloc::vec::Vec<u8>
-fn provision::compress::gzip_member(what: &'static str, source: impl std::io::Read) -> impl std::io::Read
+fn provision::compress::gzip_member<'r>(what: &'static str, source: impl std::io::Read + 'r) -> alloc::boxed::Box<dyn std::io::Read + 'r>
 fn provision::compress::inflate(bytes: &[u8], limit: u64) -> core::result::Result<alloc::vec::Vec<u8>, provision::compress::Inflate>
+fn provision::compress::inflate_text(bytes: &[u8], limit: u64) -> core::result::Result<alloc::string::String, provision::compress::Inflate>
 fn provision::compress::lzma<'r>(source: impl std::io::Read + 'r) -> alloc::boxed::Box<dyn std::io::Read + 'r>
 fn provision::containment::create_dirs_unlinked<C: core::convert::AsRef<[u8]>>(root: std::os::fd::owned::BorrowedFd<'_>, components: &[C], mode: u32) -> core::io::error::Result<std::os::fd::owned::OwnedFd>
+fn provision::containment::hold_top(path: impl core::convert::AsRef<std::path::Path>) -> core::io::error::Result<std::os::fd::owned::OwnedFd>
 fn provision::containment::lies_within(dir: std::os::fd::owned::BorrowedFd<'_>, tree: std::os::fd::owned::BorrowedFd<'_>) -> core::io::error::Result<bool>
 fn provision::error::ProvisionError::archive(path: impl core::convert::Into<std::path::PathBuf>, offset: u64, reason: impl core::convert::Into<alloc::string::String>) -> provision::error::ProvisionError
 fn provision::error::ProvisionError::entry_refused(path: impl core::convert::Into<std::path::PathBuf>, reason: impl core::convert::Into<alloc::string::String>) -> provision::error::ProvisionError
@@ -78,10 +82,17 @@ fn provision::extract::overlay::TreeOverlay<'a>::run(self) -> core::result::Resu
 struct provision::identity::Ownership
 impl core::clone::Clone for provision::identity::Ownership
 impl core::default::Default for provision::identity::Ownership
+impl core::fmt::Debug for provision::identity::Ownership
 impl core::marker::Send for provision::identity::Ownership
 impl core::marker::Sync for provision::identity::Ownership
-fn provision::identity::Ownership::establishable(&self) -> core::result::Result<(), error::config::ConfigError>
+fn provision::identity::Ownership::entered_by(&self, cage: spec::CageBuilder) -> spec::CageBuilder
+fn provision::identity::Ownership::is_single(&self) -> bool
+fn provision::identity::Ownership::map(&self) -> &idmap::IdentityMap
 fn provision::identity::Ownership::new(map: &idmap::IdentityMap, mapper: core::option::Option<&alloc::sync::Arc<dyn idmap::IdMapper>>) -> provision::identity::Ownership
+fn provision::identity::Ownership::render<'r, 'a, 'b>(&self, out: &'r mut core::fmt::builders::DebugStruct<'a, 'b>) -> &'r mut core::fmt::builders::DebugStruct<'a, 'b>
+fn provision::identity::Ownership::set_map(&mut self, map: idmap::IdentityMap)
+fn provision::identity::Ownership::set_mapper(&mut self, mapper: impl idmap::IdMapper + 'static)
+fn provision::identity::Ownership::settle(&self) -> core::result::Result<provision::identity::Ownership, error::config::ConfigError>
 #[non_exhaustive] enum provision::overlay::AncestorLink
 impl core::clone::Clone for provision::overlay::AncestorLink
 impl core::cmp::Eq for provision::overlay::AncestorLink
@@ -99,6 +110,7 @@ impl core::marker::Sync for provision::overlay::Merged
 provision::overlay::Merged::Absent
 provision::overlay::Merged::Entry
 provision::overlay::Merged::Entry::layer: usize
+provision::overlay::Merged::Entry::status: provision::status::Status
 provision::overlay::Merged::Hidden
 provision::overlay::Merged::Hidden::layer: usize
 provision::overlay::Merged::Hidden::whiteout: bool
@@ -199,11 +211,22 @@ impl core::clone::Clone for provision::status::EntryId
 impl core::cmp::Eq for provision::status::EntryId
 impl core::cmp::PartialEq for provision::status::EntryId
 impl core::fmt::Debug for provision::status::EntryId
+impl core::hash::Hash for provision::status::EntryId
 impl core::marker::Copy for provision::status::EntryId
 impl core::marker::Send for provision::status::EntryId
 impl core::marker::Sync for provision::status::EntryId
+struct provision::status::FileVersion
+impl core::clone::Clone for provision::status::FileVersion
+impl core::cmp::Eq for provision::status::FileVersion
+impl core::cmp::PartialEq for provision::status::FileVersion
+impl core::fmt::Debug for provision::status::FileVersion
+impl core::marker::Copy for provision::status::FileVersion
+impl core::marker::Send for provision::status::FileVersion
+impl core::marker::Sync for provision::status::FileVersion
+fn provision::status::FileVersion::of_open(file: &std::fs::File) -> core::io::error::Result<provision::status::FileVersion>
 struct provision::status::Status
 impl core::clone::Clone for provision::status::Status
+impl core::fmt::Debug for provision::status::Status
 impl core::marker::Copy for provision::status::Status
 impl core::marker::Send for provision::status::Status
 impl core::marker::Sync for provision::status::Status
@@ -227,3 +250,4 @@ fn provision::tar::decoded<'r>(source: impl std::io::Read + 'r, path: &std::path
 fn provision::tar::into_io(err: provision::error::ProvisionError) -> core::io::error::Error
 fn provision::tar::read_failure(path: &std::path::Path, offset: u64, err: core::io::error::Error) -> provision::error::ProvisionError
 fn provision::tarball::Tarball::from_file(file: std::fs::File, path: impl core::convert::Into<std::path::PathBuf>) -> Self
+fn spec::CageBuilder::overlay_probed(self) -> Self

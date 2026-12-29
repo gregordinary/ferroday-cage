@@ -133,7 +133,8 @@ consumer upgrading can skip it.
 - When the helper process of a `CopyIn`, an `Export` or a removal is killed
   before it can report, the error names what the process was doing, such as
   "copying the tree", and says that the process ended without saying why. It
-  read as a failure to fork, with a broken pipe or a protocol error.
+  read as a failure to fork, with a broken pipe or a protocol error, or as
+  "failed to fill whole buffer" where an export was partway.
 - An `Export` that cannot fork its helper process fails at "spawning the export
   process" rather than at "exporting".
 - The channels a `CopyIn`, an `Export` and a removal share with their helper
@@ -142,9 +143,6 @@ consumer upgrading can skip it.
 - A process the library forks closes the descriptors it inherited with
   `close_range`, in a call or two where it made one for each descriptor the
   caller had open. Below Linux 5.9 it closes them one at a time, as before.
-- An `Export` whose helper process is killed partway says that the process ended
-  without saying why. It read as "failed to fill whole buffer", or as a broken
-  pipe.
 - **Breaking.** `Debian::stage_layer` refuses an upper that already holds an
   increment's dpkg database, with `DebianError::Config`, as `Alpine::stage_layer`
   does for apk's. A second increment was resolved against the base alone, so it
@@ -327,7 +325,11 @@ consumer upgrading can skip it.
 - The launch's two forking stages share how they hand the command its half of
   the nested identity map's gate, and every child that makes its mounts private
   does it through one function.
-- The plan's frozen paths are read back as paths by `mechanism::frozen_path`.
+- The plan's frozen paths are read back as paths by `mechanism::frozen_path`, and
+  any other bytes by `path::from_bytes`, which the idiom check holds the rest to.
+- The build's walk through the mounts of a profile goes through a path by
+  `containment::Follow`, as every walk that resolves its links itself does before
+  the fork.
 - `wire_enum!` generates the test that each step decodes back to itself.
 - The unit tests of a running sandbox share one stand-in for a launch.
 - `provision::settings` holds the refusals every layer's builder makes of a plan
