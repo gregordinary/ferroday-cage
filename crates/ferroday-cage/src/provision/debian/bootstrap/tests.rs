@@ -8,6 +8,8 @@ use crate::provision::debian::repository::fixture::signed_repo;
 #[cfg(feature = "subid")]
 use crate::provision::extract::{Extraction, Placement};
 use crate::provision::layer::scratch_tree;
+#[cfg(feature = "subid")]
+use crate::provision::stated::{StatedOwner, StatedOwners};
 
 /// An increment's upper over a base, each a scratch tree, the base holding
 /// `base_files` and the upper `upper_files` as the extraction left them,
@@ -226,7 +228,7 @@ fn a_cancelled_bootstrap_stops_before_the_next_wave() {
         archives_host: &scratch.join("archives"),
         installables: &[],
         statoverride: &StatOverride::default(),
-        owed: &OwedOwners::default(),
+        stated: &[],
         identity_map: &IdentityMap::Single,
         id_mapper: None,
         env: &[],
@@ -871,14 +873,14 @@ fn an_entry_dpkg_leaves_as_it_found_is_given_the_owner_its_package_states() {
     // The extraction as a bootstrap makes it, recording what it lays down.
     let deb = work.join("tool.deb");
     fs::write(&deb, &package).unwrap();
-    let mut stated = StatedOwners::default();
+    let mut stated = StatedOwners::new();
     let mut extraction = Extraction::new(&root).unwrap();
     crate::provision::debian::deb::extract_deb(
         &deb,
         &mut fs::File::open(&deb).unwrap(),
         &mut extraction,
         &mut |entry, components| {
-            stated.record(entry, components);
+            stated.record(components.join(&b'/'), StatedOwner::of(entry), ());
             Ok(Placement::Write)
         },
         &mut || false,
@@ -886,7 +888,12 @@ fn an_entry_dpkg_leaves_as_it_found_is_given_the_owner_its_package_states() {
     .expect("the package extracts");
     extraction.finalize().unwrap();
     let tree = open_tree(&root).unwrap();
-    let owed = stated.laid(&tree, None).expect("the entries are read");
+    let laid: Vec<Stated> = stated
+        .laid(&tree, None)
+        .expect("the entries are read")
+        .into_iter()
+        .map(|(entry, ())| entry)
+        .collect();
 
     let map = IdentityMap::Subordinate;
     let deb = deb.to_str().unwrap();
@@ -896,7 +903,7 @@ fn an_entry_dpkg_leaves_as_it_found_is_given_the_owner_its_package_states() {
         .unwrap();
     tree.write("etc/group", b"root:x:0:\nbatch:x:301:\n")
         .unwrap();
-    owed.give(&root, &tree, None, &Ownership::new(&map, None))
+    give_owners(&laid, &root, &tree, None, &Ownership::new(&map, None))
         .expect("the owners are given");
     host_dpkg(&work, &root, &map, &CONFIGURE_ARGS);
 

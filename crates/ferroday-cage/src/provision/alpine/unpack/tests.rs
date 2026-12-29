@@ -10,6 +10,7 @@ use crate::provision::alpine::base::Base;
 use crate::provision::alpine::fixtures::{provisioned_base, published};
 use crate::provision::alpine::install::install;
 use crate::provision::alpine::{Alpine, Silent, pkginfo, sign};
+use crate::provision::stated::Found;
 
 #[test]
 fn the_database_written_is_the_one_apk_writes() {
@@ -133,12 +134,12 @@ fn an_entry_stating_another_owner_is_laid_down_as_root_and_declared() {
         .map(|entry| {
             format!(
                 "{}{} {}:{} {}:{}",
-                String::from_utf8_lossy(&entry.path),
+                String::from_utf8_lossy(&entry.stated.path),
                 if entry.directory { "/" } else { "" },
-                String::from_utf8_lossy(&entry.owner.uname),
-                String::from_utf8_lossy(&entry.owner.gname),
-                entry.owner.uid,
-                entry.owner.gid,
+                String::from_utf8_lossy(&entry.stated.owner.uname),
+                String::from_utf8_lossy(&entry.stated.owner.gname),
+                entry.stated.owner.uid,
+                entry.stated.owner.gid,
             )
         })
         .collect();
@@ -157,8 +158,8 @@ fn an_entry_stating_another_owner_is_laid_down_as_root_and_declared() {
         .expect("the staging tree reads")
         .expect("the helper is laid down");
     assert_eq!(
-        helper.laid,
-        Some(on_disk.id()),
+        helper.stated.laid,
+        Some(Found::of(&on_disk)),
         "the entry is named as it lies on disk",
     );
 }
@@ -986,7 +987,10 @@ fn a_directory_its_owner_cannot_search_holds_what_the_packages_ship_in_it() {
     .expect("the packages lay down");
     for subject in &subjects {
         assert!(
-            subject.declared.iter().all(|entry| entry.laid.is_some()),
+            subject
+                .declared
+                .iter()
+                .all(|entry| entry.stated.laid.is_some()),
             "{}",
             subject.name
         );
@@ -1037,8 +1041,12 @@ fn a_package_s_record_states_the_owner_it_does_whoever_the_directory_has() {
         for (at, subject) in subjects.iter().enumerate() {
             for entry in &subject.declared {
                 assert_eq!(entry.record, at);
-                assert_eq!(entry.path, b"srv/shared");
-                declared.push((subject.name.clone(), entry.owner.uid, entry.laid.is_some()));
+                assert_eq!(entry.stated.path, b"srv/shared");
+                declared.push((
+                    subject.name.clone(),
+                    entry.stated.owner.uid,
+                    entry.stated.laid.is_some(),
+                ));
             }
         }
         declared

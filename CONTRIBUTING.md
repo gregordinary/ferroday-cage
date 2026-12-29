@@ -850,6 +850,7 @@ subjects, so search all of them before concluding that a question is not asked.
 | Which identity map, and which delegate, is a tree owned through? | `provision::identity::Ownership` |
 | Which id does a root's `/etc/passwd` or `/etc/group` give a name? | `provision::accounts::ids` |
 | What owner other than root does a package's archive state for an entry, and which ids is it in the root? | `provision::stated::StatedOwner`, by the names first, as dpkg and apk both read it |
+| Which entries of an extraction state an owner, what was each laid down as, and is it still that when it is given its owner? | `provision::stated::StatedOwners` as the entries go past, `StatedOwners::laid` once they are written, and `provision::stated::give` once the root has its accounts |
 | Write a forked child's own identity map, or take the child into a mapped user namespace of its own | `mechanism::postfork::child::userns::establish_map`, and `child::enter_mapped_namespace` for the whole entry, other namespaces beside it included |
 | Keep what a forked child mounts from propagating out of its mount namespace | `mechanism::postfork::child::privatize_mounts`, once the namespace is entered |
 | Resolve a range identity map into the extents a delegate writes, validated | `idmap::resolve_delegate`, through the configured delegate or the bundled chain |

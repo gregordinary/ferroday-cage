@@ -840,7 +840,8 @@ a package gives to somebody else. It does this between the package's
 - **By id otherwise.** If the root has no such name, it uses the id in the
   package.
 - **Only for files from the package.** If a pre-configure overlay or an earlier
-  script has replaced a file, the replacement keeps its owner.
+  script has replaced a file, or has given it an owner, the file keeps the owner
+  it has.
 - **Once for a shared directory.** If several packages have the directory, [the
   package that decides](#two-packages-one-path) sets its owner.
 

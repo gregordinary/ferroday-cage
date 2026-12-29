@@ -12,11 +12,11 @@ use super::super::error::ProvisionError;
 use super::super::extract::{Extraction, Placement};
 use super::super::identity::Ownership;
 use super::super::rooted::Rooted;
-use super::super::stated::StatedOwner;
+use super::super::stated::{Stated, StatedOwner, StatedOwners};
 use super::super::{PackageCache, PlanKind, cache};
 use super::archive::{Wanted, acquire_debs, fetch_archives, private_copy, verify_deb};
 use super::base::{Base, InstalledSet};
-use super::bootstrap::{Installable, OwedOwners, StatOverride, StatedOwners};
+use super::bootstrap::{Installable, StatOverride};
 use super::error::DebianError;
 use super::event::{DebianEvent, DebianObserver};
 use super::index::Package;
@@ -115,7 +115,10 @@ pub(super) fn install(
     )?;
     let private = private_copy(into, cache_dir, &installables)?;
     let installing = private.as_ref().unwrap_or(&archives).path();
-    let LaidDown { statoverride, owed } = extract_packages(
+    let LaidDown {
+        statoverride,
+        stated,
+    } = extract_packages(
         into,
         base.map(|base| (base.path(), ownership.clone())),
         architecture,
@@ -132,7 +135,7 @@ pub(super) fn install(
         archives_host: installing,
         installables: &installables,
         statoverride: &statoverride,
-        owed: &owed,
+        stated: &stated,
         identity_map: ownership.map(),
         id_mapper: ownership.mapper(),
         env: &env,
@@ -337,8 +340,8 @@ struct LaidDown {
     /// One record per path a package ships with an owner other than root, which
     /// the single-identity map cannot express.
     statoverride: StatOverride,
-    /// The same entries, and the owner each is owed under a range map.
-    owed: OwedOwners,
+    /// The same entries, and the owner each is given under a range map.
+    stated: Vec<Stated>,
 }
 
 /// Lays every package's files into `staging`, returning what the configuration
@@ -388,7 +391,7 @@ fn extract_packages(
         .map(|base| Rooted::open(base).map_err(ProvisionError::at("opening the base", base)))
         .transpose()?;
     let mut statoverride = StatOverride::default();
-    let mut stated = StatedOwners::default();
+    let mut stated = StatedOwners::new();
     // A statoverride record is one newline-terminated line; a path component
     // carrying an embedded newline would split into a second, forged record
     // (a setuid grant on an unrelated path, say). A conforming .deb never
@@ -441,8 +444,10 @@ fn extract_packages(
             &mut file,
             &mut extraction,
             &mut |entry, components| {
-                stated.record(entry, components);
-                if StatedOwner::of(entry).is_some() {
+                let owner = StatedOwner::of(entry);
+                let owned = owner.is_some();
+                stated.record(components.join(&b'/'), owner, ());
+                if owned {
                     if components
                         .iter()
                         .any(|component| component.contains(&b'\n'))
@@ -482,14 +487,21 @@ fn extract_packages(
     let tree = Rooted::open(staging)
         .map(Rooted::building)
         .map_err(ProvisionError::at("opening the tree", staging))?;
-    let owed = stated
+    let stated = stated
         .laid(&tree, beneath.as_ref())
-        .map_err(ProvisionError::from)?;
+        .map_err(DebianError::from)
+        .map_err(ProvisionError::from)?
+        .into_iter()
+        .map(|(entry, ())| entry)
+        .collect();
     extraction.finalize()?;
     if whole {
         init_dpkg_database(staging)?;
     }
-    Ok(LaidDown { statoverride, owed })
+    Ok(LaidDown {
+        statoverride,
+        stated,
+    })
 }
 
 /// Whether a layered build's `base` holds anything but a directory at the path

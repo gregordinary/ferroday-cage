@@ -57,7 +57,6 @@
 
 use std::borrow::Cow;
 use std::ffi::OsStr;
-use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -65,14 +64,12 @@ use super::error::AlpineError;
 use super::event::{AlpineEvent, AlpineObserver};
 use super::installed::{DB_DIR, Database, EXEC_DIR};
 use super::repository::Repository;
-use crate::provision::accounts;
 use crate::provision::identity::Ownership;
 use crate::provision::layer::{Forward, Rooting};
-use crate::provision::reown::{Owed, Owner, Reown};
 use crate::provision::rooted::Rooted;
 use crate::provision::shadow;
-use crate::provision::stated::StatedOwner;
-use crate::provision::status::{EntryId, Status};
+use crate::provision::stated::{self, Stated};
+use crate::provision::status::Status;
 use crate::{IdMapper, IdentityMap, number};
 use trigger::fire_triggers;
 
@@ -248,13 +245,13 @@ fn run_script(
 /// has. So is every owner under the single-identity map, which can represent no
 /// other, and nothing is given there.
 ///
-/// An entry is given its owner only while its name still holds what the
-/// package laid down, which is checked here and again by the child that
-/// applies it ([`Reown`]). A caller's pre-configure overlay or an
-/// earlier script may have replaced it, and the replacement is not the entry
-/// the owner was stated for. A directory another package's statement holds for
-/// is given nothing, and the record of the package that states this one says
-/// so, which is what apk's record says of it.
+/// An entry is given its owner only while it is what the package laid down, still
+/// the owner's it was laid down as ([`stated::give`]): a caller's pre-configure
+/// overlay or an earlier script may have replaced it or given it an owner of its
+/// own. One left alone for that keeps the record of root it was laid down with. A
+/// directory another package's statement holds for is given nothing, and the
+/// record of the package that states this one says so, which is what apk's record
+/// says of it.
 fn reown_declared(
     site: Site<'_>,
     tree: &Rooted,
@@ -265,39 +262,23 @@ fn reown_declared(
     if declared.is_empty() || matches!(site.identity_map, IdentityMap::Single) {
         return Ok(false);
     }
-    let [passwd, group] = accounts::ACCOUNTS;
-    let users = accounts::ids(tree, state.beneath, passwd).map_err(AlpineError::from)?;
-    let groups = accounts::ids(tree, state.beneath, group).map_err(AlpineError::from)?;
-    let mut owed = Vec::new();
+    let given = stated::give(
+        declared.iter().map(|entry| &entry.stated),
+        site.staging,
+        tree,
+        state.beneath,
+        state.ownership,
+        AlpineError::Ownership,
+    )?;
     let mut recorded = false;
-    for entry in declared {
-        let (uid, gid) = entry.owner.ids(&users, &groups);
-        if (uid, gid) == (0, 0) {
+    for (entry, ids) in declared.iter().zip(given) {
+        let Some((uid, gid)) = ids else {
             continue;
-        }
-        if let Some(laid) = entry.laid {
-            let relative = Path::new(OsStr::from_bytes(&entry.path));
-            let held = tree
-                .stat(relative)
-                .map_err(AlpineError::at("inspecting an entry", tree.path(relative)))?;
-            if !held.is_some_and(|stat| stat.id() == laid) {
-                continue;
-            }
-            owed.push(Owed::new(
-                entry.path.clone(),
-                Owner::Tree { uid, gid },
-                laid,
-            ));
-        }
+        };
         database
             .record(entry.record)
-            .own(&entry.path, entry.directory, uid, gid);
+            .own(&entry.stated.path, entry.directory, uid, gid);
         recorded = true;
-    }
-    if !owed.is_empty() {
-        Reown::new(site.staging, state.ownership)
-            .run(&owed)
-            .map_err(AlpineError::Ownership)?;
     }
     Ok(recorded)
 }
@@ -565,16 +546,11 @@ pub(super) struct ScriptSubject<'a> {
 pub(super) struct Declared {
     /// The installed record of the package that laid it down.
     pub(super) record: usize,
-    /// Its path, as the package spells it.
-    pub(super) path: Vec<u8>,
     /// Whether it is a directory, which the database records apart from files.
     pub(super) directory: bool,
-    /// The owner its package states.
-    pub(super) owner: StatedOwner,
-    /// The entry as it was laid down, which is given the owner, or `None` for a
-    /// directory whose owner another package states, or a base holds. Its
-    /// record states the owner its package does all the same, as apk's does.
-    pub(super) laid: Option<EntryId>,
+    /// The entry and its owner. Where nothing was laid down for it, its record
+    /// states the owner its package does all the same, as apk's does.
+    pub(super) stated: Stated,
 }
 
 impl ScriptSubject<'_> {
@@ -598,6 +574,7 @@ mod tests {
 
     use super::*;
     use crate::provision::layer::scratch_tree;
+    use crate::provision::stated::{Found, StatedOwner};
 
     #[test]
     fn a_script_cage_is_launched_through_the_callers_delegate() {
@@ -665,15 +642,17 @@ mod tests {
             .expect("the entry is there");
         Declared {
             record: 0,
-            path: path.as_bytes().to_vec(),
             directory: false,
-            owner: StatedOwner {
-                uname: uname.as_bytes().to_vec(),
-                gname: gname.as_bytes().to_vec(),
-                uid,
-                gid,
+            stated: Stated {
+                path: path.as_bytes().to_vec(),
+                owner: StatedOwner {
+                    uname: uname.as_bytes().to_vec(),
+                    gname: gname.as_bytes().to_vec(),
+                    uid,
+                    gid,
+                },
+                laid: Some(Found::of(&stat)),
             },
-            laid: Some(stat.id()),
         }
     }
 
@@ -794,11 +773,9 @@ mod tests {
             .unwrap();
         tree.write("etc/group", b"svc:x:101:\n").unwrap();
         std::fs::create_dir_all(staging.join("var/lib/svc")).unwrap();
-        let declared = [Declared {
-            directory: true,
-            laid: None,
-            ..stated(&tree, "var/lib/svc", ("svc", "svc"), 0, 0)
-        }];
+        let mut declared = [stated(&tree, "var/lib/svc", ("svc", "svc"), 0, 0)];
+        declared[0].directory = true;
+        declared[0].stated.laid = None;
         let mut database = holding(&[]);
         database.record(0).directory(b"var/lib/svc", 0, 0, 0o750);
         let site = Site {
@@ -822,6 +799,67 @@ mod tests {
         let installed = String::from_utf8(database.installed()).expect("the database is text");
         assert!(
             installed.contains("F:var/lib/svc\nM:100:101:750\n"),
+            "{installed}"
+        );
+    }
+
+    #[cfg(feature = "subid")]
+    #[test]
+    fn an_entry_a_script_gave_an_owner_keeps_it() {
+        // An earlier script owns a file of a package that is not configured
+        // yet. The file is still the one the package laid down, and the owner is
+        // no longer the one it was laid down as, so the script's holds and the
+        // database keeps the root it was laid down with.
+        use std::os::unix::fs::MetadataExt as _;
+
+        use crate::provision::reown::{Owed, Owner, Reown};
+
+        if !ferroday_cage_testkit::require::userns() || !ferroday_cage_testkit::require::range_map()
+        {
+            return;
+        }
+        let (staging, tree) = scratch_tree("alpine-bootstrap", "owners-scripted");
+        tree.write("etc/passwd", b"").unwrap();
+        tree.write("etc/group", b"").unwrap();
+        tree.write("srv/scripted", b"").unwrap();
+        tree.write("srv/untouched", b"").unwrap();
+        let declared = [
+            stated(&tree, "srv/scripted", ("", ""), 7, 8),
+            stated(&tree, "srv/untouched", ("", ""), 7, 8),
+        ];
+        let ownership = Ownership::new(&IdentityMap::Subordinate, None);
+        let scripted = tree.stat("srv/scripted").unwrap().unwrap();
+        Reown::new(&staging, &ownership)
+            .run(&[Owed::new(
+                b"srv/scripted".to_vec(),
+                Owner::Tree { uid: 5, gid: 6 },
+                scripted.id(),
+            )])
+            .expect("the script's owner is given");
+
+        let mut database = holding(&[("srv/scripted", 0o644), ("srv/untouched", 0o644)]);
+        let site = Site {
+            staging: &staging,
+            rooting: Rooting::over(None),
+            identity_map: &IdentityMap::Subordinate,
+            id_mapper: None,
+            source_date_epoch: None,
+        };
+        let state = owned_through(&ownership);
+        assert!(
+            reown_declared(site, &tree, &state, &mut database, &declared).expect("owners given")
+        );
+
+        let host = |path: &str| {
+            let held = std::fs::symlink_metadata(staging.join(path)).unwrap();
+            (held.uid(), held.gid())
+        };
+        let (scripted, untouched) = (host("srv/scripted"), host("srv/untouched"));
+        assert_eq!(untouched.0 - scripted.0, 7 - 5, "the script's user holds");
+        assert_eq!(untouched.1 - scripted.1, 8 - 6, "the script's group holds");
+        let installed = String::from_utf8(database.installed()).expect("the database is text");
+        assert!(
+            installed.contains("R:scripted\nR:untouched\na:7:8:644\n"),
             "{installed}"
         );
     }

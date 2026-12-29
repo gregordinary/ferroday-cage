@@ -11,7 +11,7 @@
 //! are met. Under a range map the system ids are real: every `chown` a
 //! maintainer script or a compiled tool performs genuinely happens, and all
 //! that is left to the host side is the owner of what the extraction made and
-//! `dpkg` keeps ([`owners`]). Under the default single-identity map no id
+//! `dpkg` keeps ([`give_owners`]). Under the default single-identity map no id
 //! but root exists, so the host-side preparation between waves reconciles
 //! the difference — a statoverride seed, ownership stubs, and shadow-file
 //! pre-creation, each documented where it happens — at the cost of
@@ -27,10 +27,8 @@
 //! within the tree — which is what it means to dpkg reading it from inside the
 //! cage — and the write lands there.
 
-mod owners;
 mod sources;
 
-pub(crate) use owners::{OwedOwners, StatedOwners};
 pub(crate) use sources::{PACKAGE_KEYRING_STEM, TRUST_ANCHOR_STEM, keyring_path};
 
 use std::collections::{BTreeMap, HashSet};
@@ -46,6 +44,7 @@ use crate::provision::extract::overlay::TreeOverlay;
 use crate::provision::identity::Ownership;
 use crate::provision::layer::{Forward, Rooting};
 use crate::provision::rooted::Rooted;
+use crate::provision::stated::{self, Stated};
 use crate::provision::status::Status;
 use crate::provision::{Stream, document, shadow};
 use crate::{IdMapper, IdentityMap};
@@ -285,9 +284,9 @@ pub(crate) struct Configure<'a> {
     pub(crate) installables: &'a [Installable],
     /// The ownership and mode records dpkg is seeded with.
     pub(crate) statoverride: &'a StatOverride,
-    /// The entries the extraction laid down that a range map gives an owner
-    /// other than root.
-    pub(crate) owed: &'a OwedOwners,
+    /// The entries the extraction laid down whose packages state an owner
+    /// other than root, which [`give_owners`] gives them under a range map.
+    pub(crate) stated: &'a [Stated],
     /// The map the wave's cages run under, deciding whether the
     /// single-identity ownership reconciliation happens at all.
     pub(crate) identity_map: &'a IdentityMap,
@@ -323,7 +322,7 @@ pub(crate) struct Configure<'a> {
 /// carries the base's records as well as the increment's.
 ///
 /// Under a range map the entries the waves keep as the extraction made them are
-/// given the owners their packages state ([`OwedOwners::give`]), between the
+/// given the owners their packages state ([`give_owners`]), between the
 /// overlay and the configure wave.
 ///
 /// The [stand-ins](StandIns) are the same for both, over the upper for an
@@ -360,7 +359,7 @@ pub(crate) fn configure(
     let &Configure {
         installables,
         statoverride,
-        owed,
+        stated,
         identity_map,
         source_date_epoch,
         id_mapper,
@@ -442,7 +441,7 @@ pub(crate) fn configure(
         // write beneath a directory given to another id, and before any
         // remaining postinst runs, which finds the owners dpkg gives.
         if !single {
-            owed.give(into, &tree, beneath.as_ref(), &ownership)?;
+            give_owners(stated, into, &tree, beneath.as_ref(), &ownership)?;
         }
         run_dpkg("configure", into, rooting, &CONFIGURE_ARGS, wave, observer)?;
 
@@ -479,6 +478,40 @@ pub(crate) fn configure(
             .map(|p| p.name.clone())
             .collect::<Vec<_>>(),
     )
+}
+
+/// Gives the entries of `entries` that `dpkg` keeps as the extraction made them
+/// the owners their packages state, in the tree `into`, which `tree` holds open
+/// over a layered build's `beneath`.
+///
+/// The extraction lays every package's files as the calling user, who is root
+/// inside the map, and `dpkg` lays them again in its waves, as root of the map,
+/// giving each file the owner its package states. Two kinds of entry keep the
+/// owner they were found with: a directory that exists already, and a conffile
+/// whose content is the package's. The extraction made both, so they are given
+/// the owner `dpkg` would have made them with, once the packages are unpacked: a
+/// `preinst` can create the account its own package's files name, as `dpkg`
+/// looks it up after that script has run. What `dpkg` laid again is no longer
+/// the entry the extraction made, and is left as it is ([`stated::give`]).
+///
+/// Under the single-identity map root is the only owner there is, and the
+/// statoverride is what reconciles the rest; see [`StatOverride`].
+fn give_owners(
+    entries: &[Stated],
+    into: &Path,
+    tree: &Rooted,
+    beneath: Option<&Rooted>,
+    ownership: &Ownership,
+) -> Result<(), DebianError> {
+    stated::give(
+        entries,
+        into,
+        tree,
+        beneath,
+        ownership,
+        DebianError::Ownership,
+    )
+    .map(drop)
 }
 
 /// Primes a whole root's base system before its unpack wave: the core packages
@@ -684,7 +717,7 @@ fn run_dpkg(
         // which is what dpkg is told to act on. Read here to name what failed.
         installables,
         statoverride: _,
-        owed: _,
+        stated: _,
         // The scripts read it from `env`; the dates are the caller's to fix.
         source_date_epoch: _,
     } = wave;

@@ -210,21 +210,21 @@ why = "As above, in a cache directory the caller holds."
 
 [[reach]]
 item = "provision::accounts::ACCOUNTS"
-code = 2
+code = 1
 cost = "share"
 operation = "rooted"
 why = "The account files a root names users and groups in, which extraction reads too."
 
 [[reach]]
 item = "provision::accounts::Failure"
-code = 3
+code = 4
 cost = "share"
 operation = "rooted"
 why = "An account file that does not read, as `accounts::ids` answers it to the extraction too, which `layer_error!` turns into each layer's error."
 
 [[reach]]
 item = "provision::accounts::ids"
-code = 4
+code = 2
 tests = 1
 cost = "share"
 operation = "rooted"
@@ -317,35 +317,40 @@ why = "The top of a tree the caller names, opened by the path it named, which ev
 
 [[reach]]
 item = "provision::reown::Owed"
-code = 2
+code = 1
+tests = 1
 cost = "share"
 operation = "re-owning"
 why = "The owner an Alpine or Debian bootstrap's entries are owed, which copy-in pays too."
 
 [[reach]]
 item = "provision::reown::Owed::new"
-code = 2
+code = 1
+tests = 1
 cost = "share"
 operation = "re-owning"
 why = "As above."
 
 [[reach]]
 item = "provision::reown::Owner"
-code = 4
+code = 2
+tests = 2
 cost = "share"
 operation = "re-owning"
 why = "As above."
 
 [[reach]]
 item = "provision::reown::Reown"
-code = 2
+code = 1
+tests = 1
 cost = "share"
 operation = "re-owning"
 why = "As above: the re-owning pass itself."
 
 [[reach]]
 item = "provision::reown::Reown::new"
-code = 2
+code = 1
+tests = 1
 cost = "share"
 operation = "re-owning"
 why = "As above."
@@ -463,7 +468,7 @@ why = "As above."
 [[reach]]
 item = "provision::identity::Ownership::new"
 code = 4
-tests = 2
+tests = 3
 cost = "share"
 operation = "identity"
 why = "As above."
@@ -536,7 +541,7 @@ why = "Confined reads and writes inside a root, which the launch checks use too.
 
 [[reach]]
 item = "provision::status::EntryId"
-code = 2
+code = 1
 cost = "share"
 operation = "rooted"
 why = "Which entry a package laid down, which a bootstrap owes its owner to only while the name still holds it."

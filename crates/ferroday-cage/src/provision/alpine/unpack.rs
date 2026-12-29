@@ -4,7 +4,6 @@
 //! against the packages laid before it and the base beneath.
 
 use std::borrow::Cow;
-use std::collections::HashMap;
 use std::ffi::OsStr;
 use std::io::Seek as _;
 use std::mem;
@@ -18,7 +17,7 @@ use super::super::extract::{Cancelled, Extraction, Placement};
 use super::super::identity::Ownership;
 use super::super::overlay::{AncestorLink, Merged, merged_lookup};
 use super::super::rooted::Rooted;
-use super::super::stated::StatedOwner;
+use super::super::stated::{Stated, StatedOwner, StatedOwners};
 use super::super::status::Status;
 use super::super::tar::TarReader;
 use super::super::{cache, digest};
@@ -98,10 +97,9 @@ pub(super) fn lay_down(
         .owned_through(ownership.unwrap_or_default());
     let mut database = Database::carrying(carried);
     let mut subjects = Vec::with_capacity(order.len());
-    // The entries that state an owner other than root, by path: the last entry
-    // written at a path is the one on disk, so it is the one whose owner holds,
-    // and an entry stating root clears an earlier one's.
-    let mut stated: HashMap<Vec<u8>, Declared> = HashMap::new();
+    // The entries that state an owner other than root, each with the record of
+    // its package and whether it is a directory.
+    let mut stated: StatedOwners<(usize, bool)> = StatedOwners::new();
     // The directories a package states an owner for and another describes.
     let mut unapplied: Vec<Declared> = Vec::new();
     let tree = Rooted::open(staging)
@@ -170,19 +168,20 @@ pub(super) fn lay_down(
             &mut archive,
             beneath,
             &mut |entry, path, placement| {
-                let declared = stated_owner(at, entry, &path);
+                let directory = entry.kind() == EntryKind::Directory;
+                let owner = StatedOwner::of(entry);
                 if placement != Placement::Write {
-                    unapplied.extend(declared);
+                    unapplied.extend(owner.map(|owner| nothing_laid(at, directory, path, owner)));
                     return;
                 }
-                let superseded = match declared {
-                    Some(declared) => stated.insert(path, declared),
-                    None => stated.remove(&path),
-                };
                 // A directory an earlier package described until this one did:
                 // its record still holds it, and states the owner it stated.
-                unapplied
-                    .extend(superseded.filter(|earlier| earlier.directory && earlier.record != at));
+                if let Some((path, owner, (record, true))) =
+                    stated.record(path, owner, (at, directory))
+                    && record != at
+                {
+                    unapplied.push(nothing_laid(record, true, path, owner));
+                }
             },
             &mut || observer.cancelled(),
         )?;
@@ -203,25 +202,23 @@ pub(super) fn lay_down(
         });
     }
 
-    // Each entry's device and inode as it was laid down, read through the same
-    // in-root resolution the extraction placed it by. They are what the
-    // configure wave tells the entry apart from a replacement by. Read before
-    // the directories are given their modes, one of which may deny its owner
-    // the way to what is in it.
-    let mut stated: Vec<Declared> = stated.into_values().collect();
-    stated.sort_by(|a, b| a.path.cmp(&b.path));
-    for mut declared in stated {
-        let relative = Path::new(OsStr::from_bytes(&declared.path));
-        let Some(stat) = tree
-            .stat(relative)
-            .map_err(ProvisionError::at("inspecting", tree.path(relative)))?
-        else {
-            continue;
-        };
-        declared.laid = Some(stat.id());
+    // Each entry as it was laid down, read through the same in-root resolution
+    // the extraction placed it by. It is what the configure wave tells the entry
+    // apart from a replacement by. Read before the directories are given their
+    // modes, one of which may deny its owner the way to what is in it. No base is
+    // named: a directory the base holds was laid down by no package.
+    let laid = stated
+        .laid(&tree, None)
+        .map_err(AlpineError::from)
+        .map_err(ProvisionError::from)?;
+    for (stated, (record, directory)) in laid {
         // A subject was pushed for every record added, in the same pass, so a
         // record's number is its subject's place.
-        subjects[declared.record].declared.push(declared);
+        subjects[record].declared.push(Declared {
+            record,
+            directory,
+            stated,
+        });
     }
     for declared in unapplied {
         subjects[declared.record].declared.push(declared);
@@ -360,16 +357,19 @@ fn is_kind(entry: &Entry, stat: &Status) -> bool {
     }
 }
 
-/// The owner `entry` states, where it is anyone but root, as a [`Declared`]
-/// for the record numbered `at`, not yet read as it was laid down.
-fn stated_owner(at: usize, entry: &Entry, path: &[u8]) -> Option<Declared> {
-    Some(Declared {
-        record: at,
-        path: path.to_vec(),
-        directory: entry.kind() == EntryKind::Directory,
-        owner: StatedOwner::of(entry)?,
-        laid: None,
-    })
+/// The `owner` the package recorded as `record` states for the entry at `path`,
+/// where nothing is laid down for it: a directory another package describes, or
+/// the base holds.
+fn nothing_laid(record: usize, directory: bool, path: Vec<u8>, owner: StatedOwner) -> Declared {
+    Declared {
+        record,
+        directory,
+        stated: Stated {
+            path,
+            owner,
+            laid: None,
+        },
+    }
 }
 
 /// Lays one package's file tree into `tree` through the collision policy,

@@ -154,6 +154,9 @@ consumer upgrading can skip it.
   as `AlpineEvent::Resolved`, as the Debian and Gentoo layers do. An observer of
   any layer now sees the event once for every call that returns a plan or
   installs one.
+- Under a range identity map, the Alpine layer no longer overrules an owner that
+  an earlier install script gave a file of a later package. The file keeps the
+  script's owner, as it does in the Debian layer.
 
 ### Fixed
 
