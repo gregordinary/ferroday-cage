@@ -162,9 +162,9 @@ impl CageBuilder {
             && (self.noexec_writable || rests_on_a_name(&lowering.ops, &root, &landings));
         if cgroup.is_some() {
             ensure_cgroup_kept(
-                &host_views(&root, &lowering.ops),
                 mount_filter || self.clone3_never_runs(),
-                crate::host::mount_table().as_deref(),
+                || host_views(&root, &lowering.ops),
+                crate::host::mount_table,
             )?;
         }
         created.keep();
@@ -854,32 +854,36 @@ fn host_views(root: &RootPlan, ops: &[MountOp]) -> Vec<HostView> {
 /// makes so. [`ConfigError::CgroupHierarchyInView`] says why each condition is
 /// the one that matters.
 ///
+/// The views and the table are each read once they decide something, since a
+/// view costs a resolution and the table can hold thousands of mounts.
+///
 /// A table that cannot be read leaves every view in doubt, and the first one
 /// is named. A view that cannot be resolved is one that may reach the first
 /// mount by the launch.
 fn ensure_cgroup_kept(
-    views: &[HostView],
     clone3_refused: bool,
-    mountinfo: Option<&[u8]>,
+    views: impl FnOnce() -> Vec<HostView>,
+    mountinfo: impl FnOnce() -> Option<Vec<u8>>,
 ) -> Result<(), ConfigError> {
     if clone3_refused {
         return Ok(());
     }
-    let Some(mountinfo) = mountinfo else {
-        return match views.first() {
-            Some(view) => Err(ConfigError::CgroupHierarchyInView {
-                view: view.named.clone(),
-                mount: None,
-            }),
-            None => Ok(()),
-        };
+    let views = views();
+    let Some(first) = views.first() else {
+        return Ok(());
     };
-    let mounts: Vec<_> = crate::host::cgroup2_mounts(mountinfo).collect();
+    let Some(mountinfo) = mountinfo() else {
+        return Err(ConfigError::CgroupHierarchyInView {
+            view: first.named.clone(),
+            mount: None,
+        });
+    };
+    let mounts: Vec<_> = crate::host::cgroup2_mounts(&mountinfo).collect();
     if mounts.iter().any(|mount| mount.has_option(b"nsdelegate")) {
         return Ok(());
     }
     let points: Vec<PathBuf> = mounts.into_iter().map(|mount| mount.mount_point).collect();
-    for view in views {
+    for view in &views {
         let reached = match &view.resolved {
             Some(resolved) => crate::cgroup::hierarchy_reached(resolved, &points),
             None => points.first(),

@@ -4666,8 +4666,11 @@ fn a_view_of_an_undelegated_cgroup_hierarchy_is_refused_unless_clone3_is() {
         named: PathBuf::from(path),
         resolved: Some(PathBuf::from(path)),
     };
+    let judged = |views: Vec<HostView>, clone3_refused: bool, table: Option<&[u8]>| {
+        ensure_cgroup_kept(clone3_refused, || views, || table.map(<[u8]>::to_vec))
+    };
     let kept = |view: &str, clone3_refused: bool, table: &[u8]| {
-        ensure_cgroup_kept(&[view_of(view)], clone3_refused, Some(table))
+        judged(vec![view_of(view)], clone3_refused, Some(table))
     };
     let mount_of = |result: Result<(), ConfigError>| match result {
         Err(ConfigError::CgroupHierarchyInView { mount, .. }) => mount,
@@ -4699,21 +4702,26 @@ fn a_view_of_an_undelegated_cgroup_hierarchy_is_refused_unless_clone3_is() {
     }
     // A table that cannot be read leaves the first view in doubt, and no view
     // leaves nothing to doubt.
-    let unread = ensure_cgroup_kept(&[view_of("/srv/root")], false, None);
+    let unread = judged(vec![view_of("/srv/root")], false, None);
     assert!(
         matches!(&unread, Err(ConfigError::CgroupHierarchyInView { view, mount: None })
             if view == Path::new("/srv/root")),
         "{unread:?}"
     );
-    assert!(ensure_cgroup_kept(&[], false, None).is_ok());
+    assert!(judged(Vec::new(), false, None).is_ok());
+    // Neither is read where a policy that lets no clone3 run has decided it,
+    // nor the table where there is no view for it to decide.
+    let unasked = || panic!("nothing the table says is wanted");
+    assert!(ensure_cgroup_kept(true, || panic!("no view is wanted"), unasked).is_ok());
+    assert!(ensure_cgroup_kept(false, Vec::new, unasked).is_ok());
     // A path that cannot be resolved could name anything by the launch.
     let unresolved = || HostView {
         named: PathBuf::from("/srv/gone"),
         resolved: None,
     };
-    let refused = ensure_cgroup_kept(&[unresolved()], false, Some(&undelegated));
+    let refused = judged(vec![unresolved()], false, Some(&undelegated));
     assert_eq!(mount_of(refused), Some(PathBuf::from("/sys/fs/cgroup")));
-    assert!(ensure_cgroup_kept(&[unresolved()], false, Some(&delegated)).is_ok());
+    assert!(judged(vec![unresolved()], false, Some(&delegated)).is_ok());
 }
 
 #[test]

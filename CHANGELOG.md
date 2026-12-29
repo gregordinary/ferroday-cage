@@ -69,6 +69,9 @@ consumer upgrading can skip it.
 - `hide_matching` walks a tree through the directories it holds open, not from
   the root again at each directory.
 - The error for an unknown Debian priority lists the names that are accepted.
+- A build with a cgroup whose policy lets no `clone3` run no longer resolves the
+  host paths the sandbox shows, or reads the mount table, to hold the command in
+  the cgroup.
 
 ### Fixed
 

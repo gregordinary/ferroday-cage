@@ -953,7 +953,7 @@ const PROCFS_MOUNT_POINTS: [&str; 2] = ["sys/fs/binfmt_misc", "fs/nfsd"];
 /// except one on a [permanently empty directory](PROCFS_MOUNT_POINTS). A mount
 /// stacked on such a mount covers that mount and not the procfs.
 fn procfs_covers(mountinfo: &[u8]) -> Option<Vec<PathBuf>> {
-    let mounts: Vec<MountEntry> = mount_entries(mountinfo).collect();
+    let mounts: Vec<MountEntry> = mount_entries(mountinfo, |_| true).collect();
     let mut covering = Vec::new();
     let mut found = false;
     for procfs in mounts
@@ -988,7 +988,7 @@ fn procfs_covers(mountinfo: &[u8]) -> Option<Vec<PathBuf>> {
 /// `/proc/self/mountinfo` table, in the table's order: the hierarchy's own
 /// mount and every bind of a directory of it.
 pub(crate) fn cgroup2_mounts(mountinfo: &[u8]) -> impl Iterator<Item = MountEntry> + '_ {
-    mount_entries(mountinfo).filter(|entry| entry.fstype == b"cgroup2")
+    mount_entries(mountinfo, |fstype| fstype == b"cgroup2")
 }
 
 /// This process's mount table, `/proc/self/mountinfo`, read whole, or `None`
@@ -1006,11 +1006,14 @@ pub(crate) fn mount_table() -> Option<Vec<u8>> {
 }
 
 /// The lines of `mountinfo`, a `/proc/self/mountinfo` table, that read as
-/// mounts, in the table's order.
-fn mount_entries(mountinfo: &[u8]) -> impl Iterator<Item = MountEntry> + '_ {
+/// mounts of a filesystem type `wanted` takes, in the table's order.
+fn mount_entries(
+    mountinfo: &[u8],
+    wanted: impl Fn(&[u8]) -> bool,
+) -> impl Iterator<Item = MountEntry> {
     mountinfo
         .split(|&byte| byte == b'\n')
-        .filter_map(MountEntry::parse)
+        .filter_map(move |line| MountEntry::parse(line, &wanted))
 }
 
 /// One line of a `/proc/self/mountinfo` table: the fields of it the crate
@@ -1033,30 +1036,32 @@ pub(crate) struct MountEntry {
 }
 
 impl MountEntry {
-    /// Reads one line, or `None` where it is not one the kernel writes.
+    /// Reads one line, or `None` where it is not one the kernel writes or its
+    /// filesystem type is not one `wanted` takes, which is asked before
+    /// anything of the line is copied: a host can hold thousands of mounts.
     ///
     /// The fields are space-separated, with optional fields before a lone `-`
     /// and the filesystem type after it. A path is written with a space, a tab,
     /// a newline and a backslash as three-digit octal escapes, and every other
     /// byte as it is.
-    fn parse(line: &[u8]) -> Option<MountEntry> {
+    fn parse(line: &[u8], wanted: impl Fn(&[u8]) -> bool) -> Option<MountEntry> {
         let number = |field: &[u8]| std::str::from_utf8(field).ok()?.parse().ok();
         let mut fields = line.split(|&byte| byte == b' ');
         let id = number(fields.next()?)?;
         let parent = number(fields.next()?)?;
         let _device = fields.next()?;
-        let root = unescape_mount_path(fields.next()?)?;
-        let mount_point = unescape_mount_path(fields.next()?)?;
+        let root = fields.next()?;
+        let mount_point = fields.next()?;
         let mut filesystem = fields.skip_while(|field| *field != b"-").skip(1);
-        let fstype = filesystem.next()?.to_vec();
+        let fstype = filesystem.next().filter(|fstype| wanted(fstype))?;
         let _source = filesystem.next();
         let super_options = filesystem.next().unwrap_or_default().to_vec();
         Some(MountEntry {
             id,
             parent,
-            root,
-            mount_point,
-            fstype,
+            root: unescape_mount_path(root)?,
+            mount_point: unescape_mount_path(mount_point)?,
+            fstype: fstype.to_vec(),
             super_options,
         })
     }
@@ -1931,7 +1936,7 @@ mod tests {
         );
         // A byte past ASCII and an escape side by side, and a FUSE subtype
         // that is not UTF-8.
-        let fuse = mount_entries(UNREADABLE_AS_TEXT)
+        let fuse = mount_entries(UNREADABLE_AS_TEXT, |_| true)
             .find(|entry| entry.id == 91)
             .expect("the FUSE mount reads");
         assert_eq!(
