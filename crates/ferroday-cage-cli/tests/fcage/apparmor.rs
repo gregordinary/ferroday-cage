@@ -488,6 +488,46 @@ fn a_built_fcage_reports_the_profile_not_in_force() {
     );
 }
 
+/// An `fcage` whose path another file now stands at says of that file the one
+/// thing: it is an `fcage` other than the one running, and it is the one to run.
+///
+/// The path the kernel names the running binary by still leads somewhere, to a
+/// file mounted over it since, so only the binary itself tells the two apart.
+#[test]
+fn a_file_mounted_over_the_running_fcage_is_another_fcage() {
+    let needed = ["/usr/bin/unshare", "/usr/bin/mount", "/usr/local/bin"];
+    if !require::userns() || !tools(&needed) {
+        return;
+    }
+    let script = r#"
+        mount -t tmpfs tmpfs /usr/local/bin && : > /usr/local/bin/fcage &&
+        mount --bind "$1" /usr/local/bin/fcage && exec 3< /usr/local/bin/fcage &&
+        mount --bind /bin/true /usr/local/bin/fcage && exec /proc/self/fd/3 --host-report --json
+    "#;
+    let output = common::run_bounded(
+        Command::new("/usr/bin/unshare")
+            .args(["--user", "--map-root-user", "--mount", "/bin/sh", "-c"])
+            .args([script, "sh", common::BUILT])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped()),
+        PATIENCE,
+    );
+    assert!(output.status.success(), "{output:?}");
+    let report: Value = serde_json::from_slice(&output.stdout).expect("the host report is JSON");
+    let report = &report["apparmor-profile"];
+    let path = "/usr/local/bin/fcage";
+    assert_eq!(report["binary"], path, "{report}");
+    let others = report["other-installed"].as_array().expect("a list");
+    assert!(others.iter().any(|other| other == path), "{report}");
+    // What it says to do, where no other profile confines the test binary.
+    let held = report["commands-held"].to_string();
+    assert!(!held.contains("is not loaded for it"), "{held}");
+    if held.contains("under no AppArmor profile") {
+        assert!(held.contains("attaches to: run that one"), "{held}");
+    }
+}
+
 /// An `fcage` that runs as a command of the installed one is under the child
 /// profile, which refuses it the user namespace its launch begins with, and
 /// it names that profile rather than leaving the refusal unattributed.

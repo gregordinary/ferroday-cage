@@ -58,6 +58,10 @@ consumer upgrading can skip it.
   bound: 259, or 260 to a unix socket, rather than 257.
 - The `agent-tools` example goes on serving when a connection to its service
   ends before it is taken.
+- `fcage --host-report`, and the remedy a refused launch suggests, tell the
+  `fcage` that is running from the ones installed by the program the process
+  runs, not by what stands at its path now. Where another file is mounted over
+  that path, the two disagreed.
 
 ### Internal
 

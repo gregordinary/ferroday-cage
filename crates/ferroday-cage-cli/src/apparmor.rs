@@ -132,6 +132,9 @@ pub(crate) struct Install {
     pub(crate) statically_linked: Option<bool>,
     /// The C library this binary is built against, as [`C_LIBRARY`] names it.
     pub(crate) c_library: &'static str,
+    /// The path the profile attaches to at which this process's binary stands,
+    /// where one does.
+    installed_at: Option<PathBuf>,
     /// The binaries at the paths the profile attaches to that are not this
     /// process's.
     pub(crate) other_installed: Vec<PathBuf>,
@@ -148,6 +151,7 @@ impl Install {
     /// Reads what this process can of the install.
     pub(crate) fn read() -> Install {
         let confinement = host::confinement();
+        let (installed_at, other_installed) = installed_binaries();
         Install {
             binary: std::env::current_exe().ok(),
             in_force: is_the_profile(confinement.as_ref()),
@@ -158,7 +162,8 @@ impl Install {
                 .and_then(|auxv| loader_base(&auxv))
                 .map(|base| base == 0),
             c_library: C_LIBRARY,
-            other_installed: other_installed(),
+            installed_at,
+            other_installed,
             writable_by_others: writable_by_others(attached_paths().map(Path::new)),
             unconfined_restriction: host::apparmor_unconfined_restriction(),
             ptrace_scope: host::ptrace_scope(),
@@ -298,19 +303,11 @@ impl Install {
     /// one, load the profile for this one where it is the installed one, or
     /// install the profile.
     fn remedy(&self) -> String {
-        let running = self
-            .binary
-            .as_deref()
-            .and_then(|binary| std::fs::metadata(binary).ok())
-            .map(|found| (found.dev(), found.ino()));
-        if let Some(path) = attached_paths().find(|path| {
-            std::fs::metadata(path)
-                .ok()
-                .is_some_and(|found| Some((found.dev(), found.ino())) == running)
-        }) {
+        if let Some(path) = &self.installed_at {
             return format!(
-                "the profile, which attaches to {path}, is not loaded for it: load it as {CHAPTER} \
-                 says"
+                "the profile, which attaches to {}, is not loaded for it: load it as {CHAPTER} \
+                 says",
+                path.display()
             );
         }
         if !self.other_installed.is_empty() {
@@ -431,21 +428,32 @@ fn writable_by_others<'a>(paths: impl Iterator<Item = &'a Path>) -> Vec<PathBuf>
     found
 }
 
-/// The binaries at the paths the profile attaches to that are not the one
-/// this process runs, compared by device and inode, so a link to this binary
-/// is this binary.
-fn other_installed() -> Vec<PathBuf> {
-    let running = std::fs::metadata("/proc/self/exe")
-        .ok()
-        .map(|found| (found.dev(), found.ino()));
-    attached_paths()
-        .filter(|path| {
-            std::fs::metadata(path)
-                .ok()
-                .is_some_and(|found| found.is_file() && Some((found.dev(), found.ino())) != running)
-        })
+/// The device and inode of the file at `path`, links followed, which are the
+/// same for one file by any of its names.
+fn identity(path: &Path) -> Option<(u64, u64)> {
+    let found = std::fs::metadata(path).ok()?;
+    found.is_file().then(|| (found.dev(), found.ino()))
+}
+
+/// The identity of the binary this process runs, from the kernel's own link to
+/// it rather than by its path, at which another file may stand by now.
+fn running_identity() -> Option<(u64, u64)> {
+    identity(Path::new("/proc/self/exe"))
+}
+
+/// The path the profile attaches to at which the binary this process runs
+/// stands, where one does, and the paths at which another binary does.
+fn installed_binaries() -> (Option<PathBuf>, Vec<PathBuf>) {
+    let running = running_identity();
+    let (own, others): (Vec<_>, Vec<_>) = attached_paths()
         .map(PathBuf::from)
-        .collect()
+        .filter_map(|path| identity(&path).map(|found| (path, found)))
+        .partition(|(_, found)| Some(*found) == running);
+    let path = |(path, _)| path;
+    (
+        own.into_iter().map(path).next(),
+        others.into_iter().map(path).collect(),
+    )
 }
 
 /// The base address the kernel loaded this process's ELF interpreter at, read
@@ -542,6 +550,7 @@ mod tests {
             file: InstalledFile::Current,
             statically_linked: Some(true),
             c_library: "musl",
+            installed_at: Some(PathBuf::from("/usr/local/bin/fcage")),
             other_installed: Vec::new(),
             writable_by_others: Vec::new(),
             unconfined_restriction: SysctlReading::Value(1),
@@ -728,6 +737,7 @@ mod tests {
             binary: Some(PathBuf::from("/nonexistent/fcage")),
             in_force: false,
             statically_linked: Some(false),
+            installed_at: None,
             other_installed: vec![PathBuf::from("/usr/local/bin/fcage")],
             ..held()
         };
@@ -742,5 +752,18 @@ mod tests {
             "{reasons:?}"
         );
         assert!(matches!(install.other_code_kept_off(), Verdict::Unknown(_)));
+
+        // The installed binary itself is told to load the profile.
+        let install = Install {
+            in_force: false,
+            ..held()
+        };
+        let Verdict::Fails(reasons) = install.commands_held() else {
+            panic!("a binary under no profile holds its commands");
+        };
+        assert!(
+            reasons[0].contains("which attaches to /usr/local/bin/fcage, is not loaded"),
+            "{reasons:?}"
+        );
     }
 }
