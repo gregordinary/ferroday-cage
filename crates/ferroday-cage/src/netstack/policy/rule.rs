@@ -106,7 +106,8 @@ impl fmt::Display for Transport {
 /// ```
 // A rule's parts are shared rather than owned, so a clone costs no allocation:
 // the stack clones the rule that decides a flow into the flow's report, and it
-// decides a flow at each datagram the guest sends.
+// decides a UDP flow it does not carry, one a rule refuses among them, at each
+// datagram the guest sends on it.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct DestinationRule {
     /// The transport the rule covers, or `None` for every transport its target
