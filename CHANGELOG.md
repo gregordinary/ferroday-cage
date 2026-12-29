@@ -138,6 +138,9 @@ consumer upgrading can skip it.
 - A process the library forks closes the descriptors it inherited with
   `close_range`, in a call or two where it made one for each descriptor the
   caller had open. Below Linux 5.9 it closes them one at a time, as before.
+- An `Export` whose helper process is killed partway says that the process ended
+  without saying why. It read as "failed to fill whole buffer", or as a broken
+  pipe.
 
 ### Fixed
 

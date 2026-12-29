@@ -40,7 +40,7 @@ use crate::failure::ErrorChain;
 use crate::mechanism::bounds::DATA_BUF;
 use crate::mechanism::{
     DATA_FAILED, ExportStep, FRAME_DIR, FRAME_END, FRAME_ERROR, FRAME_FILE, FRAME_LEAVE,
-    FRAME_SYMLINK, REPLY_SEND, REPLY_SKIP, asks_for_file, kill_export, start_export,
+    FRAME_SYMLINK, REPLY_SEND, REPLY_SKIP, asks_for_file, kill_export, outcome, start_export,
 };
 use crate::{IdMapper, IdentityMap};
 use encode::{EncodeError, Overflow, TarWriter};
@@ -553,7 +553,15 @@ fn drive(
     let filtered = filter.is_some();
     let mut tar = TarWriter::new(BufWriter::new(writer), clamp_mtime, filter).overflow(overflow);
 
-    let read_err = |e: io::Error| ProvisionError::io("reading the exported tree", rootfs, e);
+    // The child ends the stream with a frame that says so, so one that stops
+    // short is a child that was lost.
+    let read_err = |e: io::Error| {
+        let source = match e.kind() {
+            io::ErrorKind::UnexpectedEof => outcome::lost(),
+            _ => e,
+        };
+        ProvisionError::io("reading the exported tree", rootfs, source)
+    };
     // A failure of the child's own, met on `entry` in the directory the stream
     // has reached, or on that directory itself where it names none.
     let child_failed = |reported: Reported, tar: &TarWriter<'_, _>| {
@@ -577,12 +585,16 @@ fn drive(
         FrameError::Stream(e) => read_err(e),
         FrameError::Reported(reported) => child_failed(reported, tar),
     };
-    // A reply the child cannot take is a child that is gone, which the stream
-    // reports in its own words where it can.
+    // A reply the child cannot take is a child that is gone.
     let reply = |send: bool| {
         let reply = if send { REPLY_SEND } else { REPLY_SKIP };
-        crate::mechanism::frame::write_full(replies, &[reply])
-            .map_err(ProvisionError::at("answering the export process", rootfs))
+        crate::mechanism::frame::write_full(replies, &[reply]).map_err(|errno| {
+            let source = match errno {
+                rustix::io::Errno::PIPE => outcome::lost(),
+                errno => errno.into(),
+            };
+            ProvisionError::io("answering the export process", rootfs, source)
+        })
     };
     let write_err = |e: io::Error| ProvisionError::io("writing the archive", rootfs, e);
     // A failure of an entry's own names the entry, as the tree holds it.
@@ -829,19 +841,25 @@ mod tests {
         drive_frames_answering(frames, filter, overflow).0
     }
 
+    /// The frame a stream starts with, which enters the tree's top directory.
+    fn top_frame() -> Vec<u8> {
+        let mut frame = vec![FRAME_DIR];
+        frame.extend_from_slice(&1u16.to_le_bytes());
+        frame.push(b'.');
+        frame.extend_from_slice(&0o40_755u32.to_le_bytes());
+        frame.extend_from_slice(&[0; 8]);
+        frame.extend_from_slice(&1_700_000_000i64.to_le_bytes());
+        frame.extend_from_slice(&0u16.to_le_bytes());
+        frame
+    }
+
     /// [`drive_frames_through`], with the replies the encoder gave the child.
     fn drive_frames_answering(
         frames: &[u8],
         filter: Option<&EntryPredicate<'_>>,
         overflow: Overflow,
     ) -> (Result<(), ProvisionError>, Vec<u8>) {
-        let mut stream = vec![FRAME_DIR];
-        stream.extend_from_slice(&1u16.to_le_bytes());
-        stream.push(b'.');
-        stream.extend_from_slice(&0o40_755u32.to_le_bytes());
-        stream.extend_from_slice(&[0; 8]);
-        stream.extend_from_slice(&1_700_000_000i64.to_le_bytes());
-        stream.extend_from_slice(&0u16.to_le_bytes());
+        let mut stream = top_frame();
         stream.extend_from_slice(frames);
         stream.push(FRAME_LEAVE);
         stream.push(FRAME_END);
@@ -868,6 +886,45 @@ mod tests {
             .read_to_end(&mut answered)
             .expect("the replies read back");
         (outcome, answered)
+    }
+
+    /// A stream that stops before the frame that ends it is a child that was
+    /// lost, whether it stops between two frames or within one, and so is one
+    /// that takes no reply.
+    #[test]
+    fn a_child_lost_while_it_exports_is_said_to_be_lost() {
+        let run = |frames: &[u8], filter: Option<&EntryPredicate<'_>>, takes_replies: bool| {
+            let (read, replies) = std::os::unix::net::UnixStream::pair().expect("a pair opens");
+            if !takes_replies {
+                drop(read);
+            }
+            let failed = drive(
+                frames,
+                std::os::fd::AsFd::as_fd(&replies),
+                &mut io::sink(),
+                Path::new("/srv/rootfs"),
+                None,
+                filter,
+                Overflow::default(),
+            );
+            match failed.expect_err("the export fails") {
+                ProvisionError::Io { op, source, .. } => (op, source.to_string()),
+                other => panic!("an I/O failure, not {other:?}"),
+            }
+        };
+        let said = "the process doing it ended without saying why".to_owned();
+        for stopped in [&[][..], &[FRAME_DIR], &[FRAME_DIR, 1]] {
+            assert_eq!(
+                run(stopped, None, true),
+                ("reading the exported tree", said.clone())
+            );
+        }
+        // The top directory, which the child asks about where there is a filter.
+        let top = top_frame();
+        assert_eq!(
+            run(&top, Some(&|_: &ExportEntry<'_>| true), false),
+            ("answering the export process", said)
+        );
     }
 
     #[test]

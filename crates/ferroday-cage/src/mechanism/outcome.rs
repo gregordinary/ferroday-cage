@@ -121,19 +121,21 @@ impl<S: MappedStep> ChildFailure<S> {
             ChildFailure::Step { step, errno, entry } => {
                 (step.describe(), entry, io::Error::from_raw_os_error(errno))
             }
-            ChildFailure::Lost { during } => (
-                during.describe(),
-                Vec::new(),
-                io::Error::new(
-                    io::ErrorKind::BrokenPipe,
-                    "the process doing it ended without saying why",
-                ),
-            ),
+            ChildFailure::Lost { during } => (during.describe(), Vec::new(), lost()),
             ChildFailure::Malformed => (reading, Vec::new(), Errno::PROTO.into()),
             ChildFailure::Map(err) => return Err(err),
         };
         Ok(FailedWork { op, entry, source })
     }
+}
+
+/// What stands in for the OS error of a child that ended without a word, for a
+/// caller that learns of it from the child's own stream.
+pub(crate) fn lost() -> io::Error {
+    io::Error::new(
+        io::ErrorKind::BrokenPipe,
+        "the process doing it ended without saying why",
+    )
 }
 
 /// What a child failed at, in the terms a caller's own error states it.

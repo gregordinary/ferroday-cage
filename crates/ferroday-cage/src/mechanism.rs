@@ -133,7 +133,7 @@ mod launch;
 mod listener;
 mod namespace;
 pub(crate) mod netns;
-mod outcome;
+pub(crate) mod outcome;
 mod overlay;
 pub(crate) mod peer;
 mod plan;
