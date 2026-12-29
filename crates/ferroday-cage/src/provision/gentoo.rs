@@ -685,10 +685,8 @@ layer_observer! {
 impl Observed<'_> {
     /// Reports what the architecture publishes. See [`Gentoo::variants`].
     pub fn variants(&mut self) -> Result<Variants, GentooError> {
-        let pointer = self.gentoo.read_pointer(self.sink)?;
         Ok(Variants {
-            published: pointer.published(),
-            entries: pointer.entries().to_vec(),
+            pointer: self.gentoo.read_pointer(self.sink)?,
         })
     }
 

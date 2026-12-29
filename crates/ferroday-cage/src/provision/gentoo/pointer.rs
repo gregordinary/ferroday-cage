@@ -44,7 +44,7 @@ const TARBALL_PREFIX: &str = "stage3-";
 
 /// One entry of the pointer: a variant, the build it points at, where that
 /// build's tarball sits, and what it weighs.
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub(super) struct Entry {
     /// The variant as the document spells it — the whole compound between
     /// `stage3-` and the build id, such as `amd64-openrc` or `x32-openrc`.
@@ -130,13 +130,9 @@ impl Pointer {
         self.entries.iter().find(|entry| entry.variant == variant)
     }
 
-    /// Every variant the document names, in the order it names them, for a
-    /// refusal that says what is on offer.
-    pub(super) fn variants(&self) -> Vec<&str> {
-        self.entries
-            .iter()
-            .map(|entry| entry.variant.as_str())
-            .collect()
+    /// Every variant the document names, in the order it names them.
+    pub(super) fn variants(&self) -> impl Iterator<Item = &str> {
+        self.entries.iter().map(|entry| entry.variant.as_str())
     }
 }
 
@@ -199,7 +195,7 @@ mod tests {
         // lists `amd64-openrc` and `x32-openrc` as siblings, so a spelling
         // relative to `amd64` could not name the second at all.
         assert_eq!(
-            parsed().variants(),
+            parsed().variants().collect::<Vec<_>>(),
             ["amd64-openrc", "amd64-openrc-splitusr", "x32-openrc"],
         );
         assert_eq!(parsed().published(), Some(1_786_404_601));
@@ -255,7 +251,7 @@ mod tests {
              20260810T204554Z/stage3-evil-20260810T204554Z.tar.gz 1\n\
              20260810T204554Z/stage3-good-20260810T204554Z.tar.xz 7\n";
         let pointer = Pointer::parse("the pointer", hostile).expect("one entry survives");
-        assert_eq!(pointer.variants(), ["good"]);
+        assert_eq!(pointer.variants().collect::<Vec<_>>(), ["good"]);
     }
 
     #[test]
@@ -274,7 +270,8 @@ mod tests {
         assert_eq!(
             Pointer::parse("the pointer", odd)
                 .expect("one entry survives")
-                .variants(),
+                .variants()
+                .collect::<Vec<_>>(),
             ["good"],
         );
     }

@@ -15,7 +15,7 @@ use super::super::rooted::Rooted;
 use super::super::{Failover, Fetched, fetch_first, now_epoch};
 use super::error::GentooError;
 use super::pointer::Pointer;
-use super::{Gentoo, GentooObserver, digests, pointer};
+use super::{Gentoo, GentooObserver, digests};
 
 /// The ceiling on a pointer document, which declares no size of its own.
 ///
@@ -159,8 +159,7 @@ fn file_name_of(path: &str) -> &str {
 /// on a schedule, so a build id reported here is the one that was current when
 /// it was read.
 pub struct Variants {
-    pub(super) published: Option<i64>,
-    pub(super) entries: Vec<pointer::Entry>,
+    pub(super) pointer: Pointer,
 }
 
 impl fmt::Debug for Variants {
@@ -170,8 +169,8 @@ impl fmt::Debug for Variants {
     /// can act on.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Variants")
-            .field("variants", &self.entries.len())
-            .field("published", &self.published)
+            .field("variants", &self.pointer.entries().len())
+            .field("published", &self.pointer.published())
             .finish()
     }
 }
@@ -180,12 +179,12 @@ impl Variants {
     /// Every variant the architecture publishes, as the document spells them,
     /// in the order it lists them.
     pub fn names(&self) -> impl Iterator<Item = &str> {
-        self.entries.iter().map(|entry| entry.variant.as_str())
+        self.pointer.variants()
     }
 
     /// Whether `variant` is one of them, matched exactly.
     pub fn contains(&self, variant: &str) -> bool {
-        self.entries.iter().any(|entry| entry.variant == variant)
+        self.pointer.entry(variant).is_some()
     }
 
     /// The build `variant` currently points at, such as `20260810T204554Z`.
@@ -194,12 +193,14 @@ impl Variants {
     /// own cadence, so one document routinely points different variants at
     /// different builds.
     pub fn build_id(&self, variant: &str) -> Option<&str> {
-        self.entry(variant).map(|entry| entry.build_id.as_str())
+        self.pointer
+            .entry(variant)
+            .map(|entry| entry.build_id.as_str())
     }
 
     /// The size in bytes of the tarball `variant` currently points at.
     pub fn size(&self, variant: &str) -> Option<u64> {
-        self.entry(variant).map(|entry| entry.size)
+        self.pointer.entry(variant).map(|entry| entry.size)
     }
 
     /// The epoch the pointer states it was regenerated at, or `None` where it
@@ -209,12 +210,7 @@ impl Variants {
     /// measures the document rather than the builds it names, being rebuilt on a
     /// schedule whether or not anything new landed.
     pub fn published(&self) -> Option<i64> {
-        self.published
-    }
-
-    /// The entry for `variant`.
-    fn entry(&self, variant: &str) -> Option<&pointer::Entry> {
-        self.entries.iter().find(|entry| entry.variant == variant)
+        self.pointer.published()
     }
 }
 
@@ -259,7 +255,7 @@ impl Gentoo {
                     return Err(GentooError::config(format!(
                         "the architecture {} publishes no stage3 variant {variant:?}; it offers {}",
                         self.architecture,
-                        pointer.variants().join(", "),
+                        pointer.variants().collect::<Vec<_>>().join(", "),
                     )));
                 };
                 (entry.build_id.clone(), entry.path.clone(), entry.size)
