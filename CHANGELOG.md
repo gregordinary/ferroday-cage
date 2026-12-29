@@ -95,6 +95,9 @@ consumer upgrading can skip it.
   `fcage` that is running from the ones installed by the program the process
   runs, not by what stands at its path now. Where another file is mounted over
   that path, the two disagreed.
+- A number in `/etc/subuid` or `/etc/subgid` with a leading `+` is no longer read
+  as though the sign were not there. Its line is no entry, as any other line that
+  does not spell one.
 
 ### Internal
 

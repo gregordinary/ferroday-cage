@@ -1734,7 +1734,7 @@ fn read_words(dir: &OwnedFd, file: &str) -> Result<Vec<String>, Errno> {
 /// A file of a cgroup's interface holding one number, or `None` where the
 /// kernel offers no such file or it holds none.
 fn read_number(dir: &OwnedFd, file: &str) -> Option<u64> {
-    read_text(dir, file).ok()?.trim().parse().ok()
+    crate::number::digits(read_text(dir, file).ok()?.trim())
 }
 
 /// The value of `key` in a flat-keyed file such as `cpu.stat`, one
@@ -1742,7 +1742,7 @@ fn read_number(dir: &OwnedFd, file: &str) -> Option<u64> {
 fn keyed(text: &str, key: &str) -> Option<u64> {
     text.lines().find_map(|line| {
         let (name, value) = line.split_once(' ')?;
-        (name == key).then(|| value.trim().parse().ok())?
+        (name == key).then(|| crate::number::digits(value.trim()))?
     })
 }
 

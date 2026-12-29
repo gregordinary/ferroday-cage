@@ -8,6 +8,7 @@ use rustix::io::Errno;
 
 use super::text::format_map;
 use super::{IdMapError, IdMapper, IdRange, IdentityMap, ResolvedMap};
+use crate::number;
 
 /// Opens `path` and writes `data` in a single `write`, as the map files
 /// require: they accept the whole map in one write and nothing else. The write
@@ -185,10 +186,10 @@ fn read_own_map(path: &str) -> Option<Vec<(u32, u32)>> {
         else {
             continue;
         };
-        let (Ok(inside), Ok(_outside), Ok(count)) = (
-            inside.parse::<u32>(),
-            outside.parse::<u64>(),
-            count.parse::<u32>(),
+        let (Some(inside), Some(_outside), Some(count)) = (
+            number::digits::<u32>(inside),
+            number::digits::<u64>(outside),
+            number::digits::<u32>(count),
         ) else {
             continue;
         };

@@ -514,8 +514,7 @@ fn parse_subid_file(text: &[u8], keys: &[String]) -> Vec<(u32, u32)> {
         if !keys.iter().any(|key| owner == Some(key.as_bytes())) {
             continue;
         }
-        let mut number = || fields.next().and_then(|field| str::from_utf8(field).ok());
-        ranges.extend(entry(number(), number()));
+        ranges.extend(entry(fields.next(), fields.next()));
     }
     ranges
 }
@@ -532,9 +531,9 @@ const LAST_ID: u32 = u32::MAX - 1;
 /// shadow keeps both numbers wider than an id, so an entry may run far past the
 /// last one. It grants the ids up to there, and its count is cut to what an id
 /// space holds at most; [`span`] cuts the entry at its end.
-fn entry(start: Option<&str>, count: Option<&str>) -> Option<(u32, u32)> {
-    let start: u32 = start?.parse().ok()?;
-    let count: u64 = count?.parse().ok()?;
+fn entry<T: AsRef<[u8]>>(start: Option<T>, count: Option<T>) -> Option<(u32, u32)> {
+    let start: u32 = crate::number::digits(start?)?;
+    let count: u64 = crate::number::digits(count?)?;
     Some((start, u32::try_from(count).unwrap_or(u32::MAX)))
 }
 
@@ -942,6 +941,18 @@ mod tests {
         assert_eq!(
             parse_subid_file(text, &["alice".to_string()]),
             [(100_000, u32::MAX), (300_000, 10)],
+        );
+    }
+
+    /// A sign Rust's own parser takes makes a line no entry, on either number.
+    #[test]
+    fn an_entry_s_numbers_are_digits_alone() {
+        let text = b"alice:+100000:65536\n\
+             alice:200000:+65536\n\
+             alice:300000:65536\n";
+        assert_eq!(
+            parse_subid_file(text, &["alice".to_string()]),
+            [(300_000, 65_536)],
         );
     }
 

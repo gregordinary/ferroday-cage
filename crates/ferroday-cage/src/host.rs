@@ -1045,10 +1045,9 @@ impl MountEntry {
     /// a newline and a backslash as three-digit octal escapes, and every other
     /// byte as it is.
     fn parse(line: &[u8], wanted: impl Fn(&[u8]) -> bool) -> Option<MountEntry> {
-        let number = |field: &[u8]| std::str::from_utf8(field).ok()?.parse().ok();
         let mut fields = line.split(|&byte| byte == b' ');
-        let id = number(fields.next()?)?;
-        let parent = number(fields.next()?)?;
+        let id = number::digits(fields.next()?)?;
+        let parent = number::digits(fields.next()?)?;
         let _device = fields.next()?;
         let root = fields.next()?;
         let mount_point = fields.next()?;
