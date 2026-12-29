@@ -58,6 +58,7 @@ use super::apk::Member;
 use super::base64;
 use super::error::AlpineError;
 use super::keyring::KeySet;
+use crate::provision::digest;
 
 /// The prefix every signature member's name carries.
 const SIGN_PREFIX: &str = ".SIGN.";
@@ -99,19 +100,9 @@ pub(super) fn sha1(bytes: &[u8]) -> IdentityDigest {
 /// Beside `digest::stream`, which takes the digests an archive binds a download
 /// by: this is apk's name for what a file holds, and is none of those.
 pub(super) fn sha1_of(reader: &mut impl std::io::Read) -> std::io::Result<IdentityDigest> {
-    struct Hashed(Sha1);
-    impl std::io::Write for Hashed {
-        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-            self.0.update(bytes);
-            Ok(bytes.len())
-        }
-        fn flush(&mut self) -> std::io::Result<()> {
-            Ok(())
-        }
-    }
-    let mut hashed = Hashed(Sha1::new());
-    std::io::copy(reader, &mut hashed)?;
-    Ok(hashed.0.finalize())
+    let mut hasher = Sha1::new();
+    digest::each_chunk(reader, |chunk| hasher.update(chunk))?;
+    Ok(hasher.finalize())
 }
 
 /// The same spelling over a SHA-1 that is already in hand: `Q1` and its base64.
@@ -154,7 +145,7 @@ pub(super) fn identity_for_test(seed: &str) -> String {
 pub(super) fn control_identity_hex(payload: &[u8]) -> String {
     format!(
         "{IDENTITY_HEX_PREFIX}{}",
-        crate::provision::digest::hex(&Sha1::digest(payload)),
+        digest::hex(&Sha1::digest(payload)),
     )
 }
 
@@ -167,7 +158,7 @@ pub(super) fn control_identity_hex(payload: &[u8]) -> String {
 /// is how `apk` itself finds the record an archived script belongs to.
 pub(super) fn identity_of_hex(spelled: &str) -> Option<String> {
     let hex = spelled.strip_prefix(IDENTITY_HEX_PREFIX)?.as_bytes();
-    let digest: IdentityDigest = crate::provision::digest::unhex(hex)?;
+    let digest: IdentityDigest = digest::unhex(hex)?;
     Some(identity(&digest))
 }
 
