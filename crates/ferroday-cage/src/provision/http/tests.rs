@@ -7,6 +7,31 @@ use super::deadline::DEADLINE_ELAPSED;
 use super::*;
 use crate::failure::ErrorChain;
 
+/// A listener on a loopback port, and a URL a client reaches it by.
+fn listening() -> (std::net::TcpListener, String) {
+    let listener = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
+        .expect("a loopback listener binds");
+    let url = format!(
+        "http://{}/x",
+        listener.local_addr().expect("the listener is bound"),
+    );
+    (listener, url)
+}
+
+/// Reads one request off `stream` through its blank separator line, and
+/// answers the lines of its head, without their endings.
+fn read_request(stream: &TcpStream) -> Vec<String> {
+    let mut request = BufReader::new(stream);
+    let mut lines = Vec::new();
+    loop {
+        let mut line = String::new();
+        if request.read_line(&mut line).unwrap_or(0) == 0 || line == "\r\n" {
+            return lines;
+        }
+        lines.push(line.trim_end().to_string());
+    }
+}
+
 /// Serves one canned response to each of `connections` requests on a
 /// loopback port, and answers the URL to fetch from it.
 ///
@@ -17,25 +42,13 @@ use crate::failure::ErrorChain;
 /// count part of the assertion — a client that made more requests than the
 /// test expected meets a closed port.
 fn serving(connections: usize, response: Vec<u8>) -> (String, std::thread::JoinHandle<()>) {
-    let listener = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
-        .expect("a loopback listener binds");
-    let url = format!(
-        "http://{}/x",
-        listener.local_addr().expect("the listener is bound"),
-    );
+    let (listener, url) = listening();
     let served = std::thread::spawn(move || {
         for _ in 0..connections {
             let Ok((mut stream, _)) = listener.accept() else {
                 return;
             };
-            let mut request = BufReader::new(stream.try_clone().expect("the stream clones"));
-            let mut line = String::new();
-            while request.read_line(&mut line).is_ok_and(|read| read > 0) {
-                if line == "\r\n" {
-                    break;
-                }
-                line.clear();
-            }
+            read_request(&stream);
             let _ = stream.write_all(&response);
         }
     });
@@ -55,12 +68,7 @@ fn serving_one_connection(
     std::sync::Arc<std::sync::atomic::AtomicUsize>,
     std::thread::JoinHandle<()>,
 ) {
-    let listener = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
-        .expect("a loopback listener binds");
-    let url = format!(
-        "http://{}/x",
-        listener.local_addr().expect("the listener is bound"),
-    );
+    let (listener, url) = listening();
     let accepted = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let counter = std::sync::Arc::clone(&accepted);
     let served = std::thread::spawn(move || {
@@ -128,10 +136,8 @@ impl Serving {
     /// count of requests already answered on this listener.
     fn answering(respond: impl FnMut(usize) -> Option<Vec<u8>> + Send + 'static) -> Serving {
         let mut respond = respond;
-        let listener = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
-            .expect("a loopback listener binds");
-        let addr = listener.local_addr().expect("the listener is bound");
-        let url = format!("http://{addr}/x");
+        let (listener, url) = listening();
+        let port = listener.local_addr().expect("the listener is bound").port();
         let accepted = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let (counter, halt) = (
@@ -187,7 +193,7 @@ impl Serving {
         });
         Serving {
             url,
-            port: addr.port(),
+            port,
             accepted,
             stop,
             served: Some(served),
@@ -364,12 +370,7 @@ fn a_read_with_no_timeout_of_its_own_is_held_to_the_deadline() {
     // A peer that accepts the request and never answers. With no per-read
     // timeout, the read waits on the fetch's deadline alone, which has to
     // end it: one checked only between reads would wait forever.
-    let listener = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
-        .expect("a loopback listener binds");
-    let url = format!(
-        "http://{}/x",
-        listener.local_addr().expect("the listener is bound"),
-    );
+    let (listener, url) = listening();
     let (done, waited) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         let mut fetcher = HttpFetch::new()
@@ -392,12 +393,7 @@ fn a_read_that_outlasts_its_own_timeout_is_reported_as_one() {
     // timeout of its own well inside the fetch's deadline. The socket
     // reports the timeout as `EAGAIN`, "Resource temporarily unavailable",
     // which says nothing of a timeout to the reader of the error.
-    let listener = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
-        .expect("a loopback listener binds");
-    let url = format!(
-        "http://{}/x",
-        listener.local_addr().expect("the listener is bound"),
-    );
+    let (listener, url) = listening();
     let err = HttpFetch::new()
         .timeouts(Duration::from_secs(5), Duration::from_millis(100))
         .request_timeout(Some(Duration::from_secs(60)))
@@ -731,26 +727,14 @@ fn a_batch_fetches_several_at_once() {
     const AT_ONCE: usize = 4;
     const JOBS: usize = 8;
 
-    let listener = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
-        .expect("a loopback listener binds");
-    let url = format!(
-        "http://{}/x",
-        listener.local_addr().expect("the listener is bound"),
-    );
+    let (listener, url) = listening();
     let gate = std::sync::Arc::new((std::sync::Mutex::new(0usize), std::sync::Condvar::new()));
     let held = std::sync::Arc::clone(&gate);
     let served = std::thread::spawn(move || {
         let mut streams = Vec::new();
         for _ in 0..AT_ONCE {
             let (stream, _) = listener.accept().expect("a connection arrives");
-            let mut request = BufReader::new(stream.try_clone().expect("the stream clones"));
-            let mut line = String::new();
-            while request.read_line(&mut line).is_ok_and(|read| read > 0) {
-                if line == "\r\n" {
-                    break;
-                }
-                line.clear();
-            }
+            read_request(&stream);
             streams.push(stream);
         }
         // Every worker is now blocked on a response, which is the thing
@@ -768,14 +752,7 @@ fn a_batch_fetches_several_at_once() {
             let Ok((mut stream, _)) = listener.accept() else {
                 return;
             };
-            let mut request = BufReader::new(stream.try_clone().expect("the stream clones"));
-            let mut line = String::new();
-            while request.read_line(&mut line).is_ok_and(|read| read > 0) {
-                if line == "\r\n" {
-                    break;
-                }
-                line.clear();
-            }
+            read_request(&stream);
             let _ = stream.write_all(response);
         }
     });
@@ -814,9 +791,7 @@ fn one_batch_after_another_goes_down_the_same_connections() {
     // workers of each take up the connections the last left open, and so does a
     // fetch between two batches.
     let response = b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok";
-    let listener = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
-        .expect("a loopback listener binds");
-    let url = format!("http://{}/x", listener.local_addr().expect("it is bound"));
+    let (listener, url) = listening();
     let accepted = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let counter = std::sync::Arc::clone(&accepted);
     // One thread to a connection, so that each worker of a batch is answered.
@@ -1313,23 +1288,10 @@ fn a_redirect_target_reaches_an_error_with_its_control_characters_escaped() {
 /// Serves one response to one request, and hands back the request's header
 /// lines.
 fn serving_and_recording(response: Vec<u8>) -> (String, std::thread::JoinHandle<Vec<String>>) {
-    let listener = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
-        .expect("a loopback listener binds");
-    let url = format!(
-        "http://{}/x",
-        listener.local_addr().expect("the listener is bound"),
-    );
+    let (listener, url) = listening();
     let served = std::thread::spawn(move || {
         let (mut stream, _) = listener.accept().expect("the client connects");
-        let mut request = BufReader::new(stream.try_clone().expect("the stream clones"));
-        let mut lines = Vec::new();
-        loop {
-            let mut line = String::new();
-            if request.read_line(&mut line).unwrap_or(0) == 0 || line == "\r\n" {
-                break;
-            }
-            lines.push(line.trim_end().to_string());
-        }
+        let lines = read_request(&stream);
         let _ = stream.write_all(&response);
         lines
     });
