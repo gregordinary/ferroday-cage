@@ -35,6 +35,10 @@ consumer upgrading can skip it.
 - `--forward-loopback` no longer reads the quiet side of a connection each time
   the other side wakes it. Round trips and bulk copies each take about a tenth
   less time.
+- `fcage` names the flag in every refusal of a value. A `--landlock-scope` or
+  `--keep-caps` item it does not know was refused with no word of which flag
+  held it. Every comma-separated value may have a space after its commas:
+  `--run-as` refused one before a supplementary group.
 
 ### Fixed
 

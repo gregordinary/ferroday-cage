@@ -923,7 +923,7 @@ name = "a run of digits tested by hand"
 # The test for every byte of a text, by the method's path or a closure of one
 # call. A test of a wider class, digits or uppercase letters say, is another
 # question and does not match.
-pattern = '''\ball\((?:u8::is_ascii_digit|\|&?\w+\| \w+\.is_ascii_digit\(\))\)'''
+pattern = '''\ball\((?:u8::is_ascii_digit|\|&?\w+\| \w+\.is_(?:ascii_digit\(\)|digit\(\w+\)))\)'''
 answer = """\
 `number::is_digits` for the test, and `number::digits` for the number the run \
 spells. Rust's integer parsers take a leading `+`, so a number read by a test \
@@ -937,12 +937,12 @@ why = "The answer."
 
 [[idiom.site]]
 path = "crates/ferroday-cage-cli/src/args/values.rs"
-count = 1
+count = 2
 why = """\
 `fcage`'s reading of a number on its command line, by the same rule. The \
 library's `number` is not part of its interface, so the CLI answers the \
-question again in `args::values::number`, and the shared vocabulary names the \
-two together."""
+question again in `args::values::number`, and in `args::values::number_in` for \
+a number in another base, and the shared vocabulary names them together."""
 
 [[idiom]]
 name = "an identity map's extent written out"

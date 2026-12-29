@@ -4,20 +4,20 @@
 //! source, ports, capabilities, durations, and environment variable names.
 
 use std::ffi::{OsStr, OsString};
+use std::fmt::Display;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::os::unix::ffi::OsStrExt;
 use std::path::PathBuf;
+use std::str::FromStr;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use ferroday_cage::provision::Protected;
-use ferroday_cage::provision::debian::{DebianError, Priority, Repository};
+use ferroday_cage::provision::debian::{DebianError, Repository};
 use ferroday_cage::{
-    Capability, CgroupLimit, DestinationRule, IdRange, Identity, IdentityMap, LandlockScope, Limit,
-    RawMount, Resource, Stdio,
+    Capability, IdRange, Identity, IdentityMap, LandlockScope, Limit, RawMount, Resource, Stdio,
 };
 
 use super::extend_comma;
-use super::seccomp::parse_u64_literal;
 use crate::launch::DNS_PORT;
 
 /// A path relative to an apply's target that `flag` takes: one that names
@@ -59,12 +59,51 @@ pub(super) fn protected_name(flag: &str, value: OsString) -> Result<Protected, S
 /// same rule through a module that is not part of its interface, so `fcage`
 /// answers the question again here, for its command line; the vocabulary
 /// table names the two.
-pub(super) fn number<T: std::str::FromStr>(text: &str) -> Option<T> {
+pub(super) fn number<T: FromStr>(text: &str) -> Option<T> {
     let digits = text.strip_prefix('-').unwrap_or(text);
     if digits.is_empty() || !digits.bytes().all(|byte| byte.is_ascii_digit()) {
         return None;
     }
     text.parse().ok()
+}
+
+/// `text` as an unsigned number written in `radix`, the digits of that base and
+/// nothing else, by the rule [`number`] reads a decimal one by.
+fn number_in(text: &str, radix: u32) -> Option<u64> {
+    if text.is_empty() || !text.chars().all(|digit| digit.is_digit(radix)) {
+        return None;
+    }
+    u64::from_str_radix(text, radix).ok()
+}
+
+/// Reads `field` of what `flag` takes: a number, decimal or `0x`-prefixed
+/// hexadecimal.
+pub(super) fn parse_u64_literal(flag: &str, field: &str, raw: &str) -> Result<u64, String> {
+    let (digits, radix) = match raw.strip_prefix("0x").or_else(|| raw.strip_prefix("0X")) {
+        Some(hex) => (hex, 16),
+        None => (raw, 10),
+    };
+    number_in(digits, radix)
+        .ok_or_else(|| format!("{flag}: {field} must be a number (decimal or 0x hex), not {raw:?}"))
+}
+
+/// Parses the value `flag` takes, or one part of it, by the type's own
+/// `FromStr`, naming the flag in what it refuses.
+///
+/// The grammar and the wording of a refusal are the type's, so a value is
+/// spelled as a profile spells it, and a name the library gains is taken here
+/// without a change.
+pub(super) fn parsed<T: FromStr<Err: Display>>(flag: &str, value: &str) -> Result<T, String> {
+    value.parse().map_err(|error| format!("{flag}: {error}"))
+}
+
+/// The items of a comma-separated value, each trimmed, with the empty ones left
+/// out.
+pub(super) fn comma_items(value: &str) -> impl Iterator<Item = &str> {
+    value
+        .split(',')
+        .map(str::trim)
+        .filter(|item| !item.is_empty())
 }
 
 /// Parses the size in bytes that `flag` takes. The library refuses a size it
@@ -122,13 +161,12 @@ pub(super) fn parse_source_date_epoch(flag: &str, value: &str) -> Result<i64, St
 }
 
 /// Parses `--gentoo-max-pointer-age`: a count of days, or `none` for no bound.
-pub(super) fn parse_pointer_age(value: &str) -> Result<Option<u64>, String> {
+pub(super) fn parse_pointer_age(flag: &str, value: &str) -> Result<Option<u64>, String> {
     if value == "none" {
         return Ok(None);
     }
-    let days: u64 = number(value).ok_or_else(|| {
-        format!("--gentoo-max-pointer-age expects a number of days or 'none', not {value:?}")
-    })?;
+    let days: u64 = number(value)
+        .ok_or_else(|| format!("{flag} expects a number of days or 'none', not {value:?}"))?;
     Ok(Some(days))
 }
 
@@ -161,29 +199,6 @@ pub(super) fn parse_upstream(flag: &str, value: &str) -> Result<SocketAddr, Stri
         .map_err(|_| format!("{flag} expects ADDRESS or ADDRESS:PORT, not {value:?}"))
 }
 
-/// Parses a destination rule for `--netstack-allow` or `--netstack-deny`, in
-/// the grammar [`DestinationRule`] reads.
-pub(super) fn parse_destination_rule(flag: &str, value: &str) -> Result<DestinationRule, String> {
-    value
-        .parse::<DestinationRule>()
-        .map_err(|error| format!("{flag}: {error}"))
-}
-
-/// Parses the guest's subnet for `--netstack-cidr` or `--netstack-cidr6`, as
-/// [`GuestSubnetV4`] and [`GuestSubnetV6`] read one, holding it to what the
-/// stack's address plan can take.
-///
-/// [`GuestSubnetV4`]: ferroday_cage::GuestSubnetV4
-/// [`GuestSubnetV6`]: ferroday_cage::GuestSubnetV6
-pub(super) fn parse_subnet<T>(flag: &str, value: &str) -> Result<T, String>
-where
-    T: std::str::FromStr<Err = ferroday_cage::ParseGuestSubnetError>,
-{
-    value
-        .parse::<T>()
-        .map_err(|error| format!("{flag}: {error}"))
-}
-
 /// Parses what `--tar-list-disagreement` gives a member whose mode and access
 /// control list disagree.
 pub(super) fn parse_list_disagreement(
@@ -202,8 +217,8 @@ pub(super) fn parse_list_disagreement(
 }
 
 /// Parses an interface MTU for `--netstack-mtu`.
-pub(super) fn parse_mtu(value: &str) -> Result<u16, String> {
-    number::<u16>(value).ok_or_else(|| format!("--netstack-mtu: {value:?} is not a valid MTU"))
+pub(super) fn parse_mtu(flag: &str, value: &str) -> Result<u16, String> {
+    number::<u16>(value).ok_or_else(|| format!("{flag}: {value:?} is not a valid MTU"))
 }
 
 /// Splits a space-separated `key=value` specification into its pairs.
@@ -246,28 +261,28 @@ fn spec_pairs<'a>(
 
 /// Parses a `--raw-mount` specification:
 /// `target=/sys fstype=sysfs flags=0xE [source=...] [data=...]`.
-pub(super) fn parse_raw_mount(spec: &str) -> Result<RawMount, String> {
+pub(super) fn parse_raw_mount(flag: &str, spec: &str) -> Result<RawMount, String> {
     let mut target = None;
     let mut source = None;
     let mut fstype = None;
     let mut data = None;
     let mut flags = 0u64;
-    for (key, value) in spec_pairs("--raw-mount", spec, &[])? {
+    for (key, value) in spec_pairs(flag, spec, &[])? {
         match key {
             "target" => target = Some(PathBuf::from(value)),
             "source" => source = Some(PathBuf::from(value)),
             "fstype" => fstype = Some(value.to_string()),
             "data" => data = Some(value.to_string()),
-            "flags" => flags = parse_u64_literal("--raw-mount", "flags", value)?,
+            "flags" => flags = parse_u64_literal(flag, "flags", value)?,
             other => {
                 return Err(format!(
-                    "--raw-mount: unknown field {other:?}; expected target, source, fstype, \
+                    "{flag}: unknown field {other:?}; expected target, source, fstype, \
                      flags, or data"
                 ));
             }
         }
     }
-    let target = target.ok_or("--raw-mount requires a target= field".to_string())?;
+    let target = target.ok_or_else(|| format!("{flag} requires a target= field"))?;
     let mut mount = RawMount::new(target).flags(flags);
     if let Some(source) = source {
         mount = mount.source(source);
@@ -301,7 +316,7 @@ pub(super) fn parse_identity_map(flag: &str, spec: &str) -> Result<IdentityMap, 
                 ));
             }
         };
-        for extent in value.split(',').filter(|extent| !extent.is_empty()) {
+        for extent in comma_items(value) {
             target.push(parse_id_range(flag, extent)?);
         }
     }
@@ -332,13 +347,13 @@ fn parse_id_range(flag: &str, extent: &str) -> Result<IdRange, String> {
 }
 
 /// Parses a `--run-as` identity: `UID:GID[:GROUP[,GROUP...]]`.
-pub(super) fn parse_run_as(spec: &str) -> Result<Identity, String> {
+pub(super) fn parse_run_as(flag: &str, spec: &str) -> Result<Identity, String> {
     let mut fields = spec.splitn(3, ':');
     let id = |name: &str, text: Option<&str>| match text {
         Some(text) => {
-            number::<u32>(text).ok_or_else(|| format!("--run-as: {text:?} is not a valid {name}"))
+            number::<u32>(text).ok_or_else(|| format!("{flag}: {text:?} is not a valid {name}"))
         }
-        None => Err(format!("--run-as requires UID:GID, not {spec:?}")),
+        None => Err(format!("{flag} requires UID:GID, not {spec:?}")),
     };
     let uid = id("uid", fields.next().filter(|field| !field.is_empty()))?;
     let gid = id("gid", fields.next())?;
@@ -346,12 +361,10 @@ pub(super) fn parse_run_as(spec: &str) -> Result<Identity, String> {
     match fields.next().filter(|groups| !groups.is_empty()) {
         None => Ok(identity),
         Some(groups) => {
-            let groups = groups
-                .split(',')
-                .filter(|group| !group.is_empty())
+            let groups = comma_items(groups)
                 .map(|group| {
                     number::<u32>(group)
-                        .ok_or_else(|| format!("--run-as: {group:?} is not a valid group id"))
+                        .ok_or_else(|| format!("{flag}: {group:?} is not a valid group id"))
                 })
                 .collect::<Result<Vec<_>, _>>()?;
             Ok(identity.groups(groups))
@@ -362,21 +375,15 @@ pub(super) fn parse_run_as(spec: &str) -> Result<Identity, String> {
 /// Parses a `--rlimit` setting: `RESOURCE=SOFT[:HARD]`, where a value of
 /// `unlimited` is the kernel's `RLIM_INFINITY` and an omitted hard limit
 /// repeats the soft one.
-pub(super) fn parse_rlimit(spec: &str) -> Result<(Resource, Limit, Limit), String> {
+pub(super) fn parse_rlimit(flag: &str, spec: &str) -> Result<(Resource, Limit, Limit), String> {
     let (name, values) = spec
         .split_once('=')
-        .ok_or_else(|| format!("--rlimit expects RESOURCE=SOFT[:HARD], not {spec:?}"))?;
-    // Read by the library's own `FromStr`, which takes the names a profile's
-    // `[rlimit]` keys use. A resource added to the library is then spelled
-    // identically here without a change, and its refusal lists the accepted
-    // names.
-    let resource = name
-        .trim()
-        .parse::<Resource>()
-        .map_err(|error| format!("--rlimit: {error}"))?;
+        .ok_or_else(|| format!("{flag} expects RESOURCE=SOFT[:HARD], not {spec:?}"))?;
+    // The names a profile's `[rlimit]` keys use, which the refusal lists.
+    let resource = parsed::<Resource>(flag, name.trim())?;
     let limit = |text: &str| -> Result<Limit, String> {
         text.parse::<Limit>()
-            .map_err(|_| format!("--rlimit: {text:?} is not a limit value or 'unlimited'"))
+            .map_err(|_| format!("{flag}: {text:?} is not a limit value or 'unlimited'"))
     };
     let (soft, hard) = match values.split_once(':') {
         Some((soft, hard)) => (limit(soft)?, limit(hard)?),
@@ -386,24 +393,6 @@ pub(super) fn parse_rlimit(spec: &str) -> Result<(Resource, Limit, Limit), Strin
         }
     };
     Ok((resource, soft, hard))
-}
-
-/// Parses one `--cgroup LIMIT=VALUE`: a cgroup limit named as the profile
-/// format's `[cgroup]` table names it, in the units of the file it is written
-/// to, as [`CgroupLimit`]'s own parse reads one.
-pub(super) fn parse_cgroup_limit(spec: &str) -> Result<CgroupLimit, String> {
-    spec.parse().map_err(|error| format!("--cgroup: {error}"))
-}
-
-/// Parses a Debian priority floor for `--debian-base-priority`.
-///
-/// The library owns the name table — it is the same one that reads a
-/// `Priority:` field out of an index — so this only prefixes the flag onto the
-/// refusal.
-pub(super) fn parse_priority(value: &str) -> Result<Priority, String> {
-    value
-        .parse()
-        .map_err(|err| format!("--debian-base-priority: {err}"))
 }
 
 /// The mirrors a repository specification names: its primary, and its backstops
@@ -535,7 +524,7 @@ impl DebianRepositorySpec {
 ///
 /// A `snapshot-fallback=` backstop is tried after every `mirror-fallback=`
 /// one, as `--debian-snapshot-fallback` is after `--debian-mirror-fallback`.
-pub(super) fn parse_repository(spec: &str) -> Result<DebianRepositorySpec, String> {
+pub(super) fn parse_repository(flag: &str, spec: &str) -> Result<DebianRepositorySpec, String> {
     let mut suite = None;
     let mut mirrors = MirrorSpec::default();
     let mut snapshots: Vec<String> = Vec::new();
@@ -545,13 +534,13 @@ pub(super) fn parse_repository(spec: &str) -> Result<DebianRepositorySpec, Strin
     let mut trust_unsigned = false;
     let mut allow_stale = false;
     let bare = ["trust-unsigned", "allow-stale-release"];
-    for (key, value) in spec_pairs("--debian-repository", spec, &bare)? {
+    for (key, value) in spec_pairs(flag, spec, &bare)? {
         match key {
             "suite" => suite = Some(value.to_string()),
-            "mirror" => mirrors.primary("--debian-repository", value)?,
-            "mirror-fallback" => mirrors.fallback("--debian-repository", value)?,
+            "mirror" => mirrors.primary(flag, value)?,
+            "mirror-fallback" => mirrors.fallback(flag, value)?,
             "snapshot-fallback" => {
-                snapshots.push(fetchable_mirror("--debian-repository", value.to_string())?);
+                snapshots.push(fetchable_mirror(flag, value.to_string())?);
             }
             "components" => extend_comma(&mut components, value),
             "keyring" => keyring = Some(PathBuf::from(value)),
@@ -560,21 +549,20 @@ pub(super) fn parse_repository(spec: &str) -> Result<DebianRepositorySpec, Strin
             "allow-stale-release" => allow_stale = true,
             other => {
                 return Err(format!(
-                    "--debian-repository: unknown field {other:?}; expected suite, mirror, \
+                    "{flag}: unknown field {other:?}; expected suite, mirror, \
                      mirror-fallback, snapshot-fallback, components, keyring, name, \
                      trust-unsigned, or allow-stale-release"
                 ));
             }
         }
     }
-    let suite = suite.ok_or("--debian-repository requires a suite= field".to_string())?;
-    let (primary, fallbacks) = mirrors.finish("--debian-repository")?;
+    let suite = suite.ok_or_else(|| format!("{flag} requires a suite= field"))?;
+    let (primary, fallbacks) = mirrors.finish(flag)?;
     if primary.is_none() && !snapshots.is_empty() {
-        return Err(
-            "--debian-repository: snapshot-fallback= names a backstop for a mirror= that was \
-             not given; a repository is fetched from its primary mirror first"
-                .to_string(),
-        );
+        return Err(format!(
+            "{flag}: snapshot-fallback= names a backstop for a mirror= that was not given; a \
+             repository is fetched from its primary mirror first"
+        ));
     }
     Ok(DebianRepositorySpec {
         suite,
@@ -646,51 +634,55 @@ pub(super) fn parse_alpine_keys(flag: &str, value: &str) -> Result<AlpineKeys, S
 
 /// Parses an `--alpine-repository` specification:
 /// `release=R mirror=URL keys=SOURCE [mirror-fallback=URL] [components=a,b]`.
-pub(super) fn parse_alpine_repository(spec: &str) -> Result<AlpineRepositorySpec, String> {
+pub(super) fn parse_alpine_repository(
+    flag: &str,
+    spec: &str,
+) -> Result<AlpineRepositorySpec, String> {
     let mut release = None;
     let mut mirrors = MirrorSpec::default();
     let mut components: Vec<String> = Vec::new();
     let mut keys = None;
-    for (key, value) in spec_pairs("--alpine-repository", spec, &[])? {
+    for (key, value) in spec_pairs(flag, spec, &[])? {
         match key {
             "release" => release = Some(value.to_string()),
-            "mirror" => mirrors.primary("--alpine-repository", value)?,
-            "mirror-fallback" => mirrors.fallback("--alpine-repository", value)?,
+            "mirror" => mirrors.primary(flag, value)?,
+            "mirror-fallback" => mirrors.fallback(flag, value)?,
             "components" => extend_comma(&mut components, value),
-            "keys" => keys = Some(parse_alpine_keys("--alpine-repository", value)?),
+            "keys" => keys = Some(parse_alpine_keys(flag, value)?),
             other => {
                 return Err(format!(
-                    "--alpine-repository: unknown field {other:?}; expected release, mirror, \
+                    "{flag}: unknown field {other:?}; expected release, mirror, \
                      mirror-fallback, components, or keys"
                 ));
             }
         }
     }
-    let (primary, fallbacks) = mirrors.finish("--alpine-repository")?;
+    let (primary, fallbacks) = mirrors.finish(flag)?;
     Ok(AlpineRepositorySpec {
-        release: release.ok_or("--alpine-repository requires a release= field".to_string())?,
+        release: release.ok_or_else(|| format!("{flag} requires a release= field"))?,
         mirror: primary,
         fallbacks,
         components,
         // Unlike the primary, an additional repository has no default: its
         // signing key is its own, and the library refuses one without keys.
-        keys: keys.ok_or(
-            "--alpine-repository requires a keys= field, one of 'alpine', 'postmarketos', or a \
-             directory of PEM public keys"
-                .to_string(),
-        )?,
+        keys: keys.ok_or_else(|| {
+            format!(
+                "{flag} requires a keys= field, one of 'alpine', 'postmarketos', or a directory \
+                 of PEM public keys"
+            )
+        })?,
     })
 }
 
 /// Parses a `--stdin` mode.
-pub(super) fn parse_stdin(value: &OsStr) -> Result<Stdio, String> {
+pub(super) fn parse_stdin(flag: &str, value: &OsStr) -> Result<Stdio, String> {
     if value == "inherit" {
         Ok(Stdio::Inherit)
     } else if value == "null" {
         Ok(Stdio::Null)
     } else {
         Err(format!(
-            "--stdin accepts 'inherit' or 'null', not {}",
+            "{flag} accepts 'inherit' or 'null', not {}",
             value.to_string_lossy()
         ))
     }
@@ -698,13 +690,8 @@ pub(super) fn parse_stdin(value: &OsStr) -> Result<Stdio, String> {
 
 /// Parses a comma-separated `--landlock-scope` list into scopes; an empty
 /// list is no scope at all.
-pub(super) fn parse_scopes(value: &str) -> Result<Vec<LandlockScope>, String> {
-    value
-        .split(',')
-        .map(str::trim)
-        .filter(|name| !name.is_empty())
-        .map(|name| name.parse::<LandlockScope>().map_err(|err| err.to_string()))
-        .collect()
+pub(super) fn parse_scopes(flag: &str, value: &str) -> Result<Vec<LandlockScope>, String> {
+    comma_items(value).map(|name| parsed(flag, name)).collect()
 }
 
 /// Parses a port number: a `--landlock-bind` or `--landlock-connect` grant's
@@ -726,17 +713,14 @@ pub(super) fn parse_port(flag: &str, value: &str) -> Result<u16, String> {
 /// (`net-bind-service`, `CAP_SYS_ADMIN`). A list that names none is refused,
 /// as an empty `keep-caps` in a profile is: keeping nothing is dropping every
 /// capability, which `--drop-caps` says.
-pub(super) fn parse_caps(value: &str) -> Result<Vec<Capability>, String> {
-    let caps = value
-        .split(',')
-        .map(str::trim)
-        .filter(|name| !name.is_empty())
-        .map(|name| name.parse::<Capability>().map_err(|err| err.to_string()))
+pub(super) fn parse_caps(flag: &str, value: &str) -> Result<Vec<Capability>, String> {
+    let caps = comma_items(value)
+        .map(|name| parsed(flag, name))
         .collect::<Result<Vec<_>, _>>()?;
     if caps.is_empty() {
-        return Err(
-            "--keep-caps names no capability to keep; --drop-caps drops every one".to_string(),
-        );
+        return Err(format!(
+            "{flag} names no capability to keep; --drop-caps drops every one"
+        ));
     }
     Ok(caps)
 }
@@ -792,6 +776,8 @@ pub(super) fn check_env_name(flag: &str, name: &OsStr) -> Result<(), String> {
 mod tests {
     use std::path::Path;
 
+    use ferroday_cage::provision::debian::Priority;
+
     use super::*;
     use crate::args::fixture::{parse_error, run_options};
     use crate::launch::fixture::flags_stack;
@@ -825,8 +811,19 @@ mod tests {
     }
 
     #[test]
+    fn u64_literals_accept_decimal_and_hex() {
+        assert_eq!(parse_u64_literal("--f", "value", "42").unwrap(), 42);
+        assert_eq!(parse_u64_literal("--f", "value", "0x2a").unwrap(), 42);
+        assert_eq!(parse_u64_literal("--f", "value", "0X2A").unwrap(), 42);
+        // No sign is a digit in either base, though Rust's parsers take one.
+        for bad in ["", "+42", "-42", "0x", "0xzz", "0x+2a", "2a"] {
+            assert!(parse_u64_literal("--f", "value", bad).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
     fn rlimit_parses_a_shared_and_a_split_value() {
-        let (resource, soft, hard) = parse_rlimit("processes=64").unwrap();
+        let (resource, soft, hard) = parse_rlimit("--rlimit", "processes=64").unwrap();
         assert_eq!(resource, Resource::Processes);
         assert_eq!(soft, Limit::of(64));
         assert_eq!(
@@ -835,7 +832,7 @@ mod tests {
             "an omitted hard limit repeats the soft"
         );
 
-        let (resource, soft, hard) = parse_rlimit("cpu-time=10:unlimited").unwrap();
+        let (resource, soft, hard) = parse_rlimit("--rlimit", "cpu-time=10:unlimited").unwrap();
         assert_eq!(resource, Resource::CpuTime);
         assert_eq!(soft, Limit::of(10));
         assert_eq!(hard, Limit::UNLIMITED);
@@ -843,10 +840,10 @@ mod tests {
 
     #[test]
     fn rlimit_reads_a_name_trimmed_and_a_value_as_an_integer() {
-        let (resource, soft, hard) = parse_rlimit(" processes =5").unwrap();
+        let (resource, soft, hard) = parse_rlimit("--rlimit", " processes =5").unwrap();
         assert_eq!(resource, Resource::Processes);
         assert_eq!((soft, hard), (Limit::of(5), Limit::of(5)));
-        let refused = |spec: &str| parse_rlimit(spec).unwrap_err();
+        let refused = |spec: &str| parse_rlimit("--rlimit", spec).unwrap_err();
         assert_eq!(
             refused("processes"),
             "--rlimit expects RESOURCE=SOFT[:HARD], not \"processes\""
@@ -874,7 +871,10 @@ mod tests {
     #[test]
     fn rlimit_rejects_bad_input() {
         for bad in ["processes", "nonsense=1", "processes=x", "processes=1:x"] {
-            assert!(parse_rlimit(bad).is_err(), "{bad:?} must be rejected");
+            assert!(
+                parse_rlimit("--rlimit", bad).is_err(),
+                "{bad:?} must be rejected"
+            );
         }
     }
 
@@ -882,37 +882,44 @@ mod tests {
     fn rlimit_names_the_resources_it_accepts() {
         // The list comes from the library's own `ParseResourceError`, so it
         // stays correct as resources are added rather than being restated here.
-        let error = parse_rlimit("nonsense=1").unwrap_err();
+        let error = parse_rlimit("--rlimit", "nonsense=1").unwrap_err();
         assert!(error.contains("address-space"), "{error}");
         assert!(error.contains("stack"), "{error}");
     }
 
     #[test]
     fn run_as_parses_ids_and_groups() {
-        let identity = parse_run_as("250:250").unwrap();
+        let identity = parse_run_as("--run-as", "250:250").unwrap();
         assert_eq!(identity, Identity::new(250, 250));
-        let with_groups = parse_run_as("250:250:10,20").unwrap();
+        let with_groups = parse_run_as("--run-as", "250:250:10,20").unwrap();
         assert_eq!(with_groups, Identity::new(250, 250).groups([10, 20]));
+        // A list is read as every flag's is, a space after a comma or not.
+        let spaced = parse_run_as("--run-as", "250:250:10, 20").unwrap();
+        assert_eq!(spaced, with_groups);
         for bad in ["", "250", "250:", "x:1", "250:250:x"] {
-            assert!(parse_run_as(bad).is_err(), "{bad:?} must be rejected");
+            assert!(
+                parse_run_as("--run-as", bad).is_err(),
+                "{bad:?} must be rejected"
+            );
         }
     }
 
     #[test]
     fn raw_mount_parses_its_fields() {
-        let mount = parse_raw_mount("target=/sys fstype=sysfs flags=0xE").unwrap();
+        let mount = parse_raw_mount("--raw-mount", "target=/sys fstype=sysfs flags=0xE").unwrap();
         assert_eq!(mount.get_target(), Path::new("/sys"));
         assert_eq!(mount.get_fstype(), Some("sysfs"));
         assert_eq!(mount.get_flags(), 0xE);
         assert_eq!(mount.get_source(), None);
         // A target is the one required field, and an unknown field is named.
-        assert!(parse_raw_mount("fstype=sysfs").is_err());
-        assert!(parse_raw_mount("target=/sys nonsense=1").is_err());
+        assert!(parse_raw_mount("--raw-mount", "fstype=sysfs").is_err());
+        assert!(parse_raw_mount("--raw-mount", "target=/sys nonsense=1").is_err());
     }
 
     #[test]
     fn repository_requires_a_suite_and_orders_its_mirrors() {
         let repository = parse_repository(
+            "--debian-repository",
             "suite=trixie mirror=file:///srv/pool mirror-fallback=file:///srv/snapshot \
              components=main,contrib trust-unsigned name=local",
         )
@@ -922,12 +929,13 @@ mod tests {
         let rendered = format!("{repository:?}");
         assert!(rendered.contains("file:///srv/pool"), "{rendered}");
         assert!(rendered.contains("trust: Unsigned"), "{rendered}");
-        assert!(parse_repository("mirror=file:///srv/pool").is_err());
+        assert!(parse_repository("--debian-repository", "mirror=file:///srv/pool").is_err());
     }
 
     #[test]
     fn a_snapshot_backstop_is_tried_after_the_others_and_needs_a_primary() {
         let repository = parse_repository(
+            "--debian-repository",
             "suite=trixie mirror=file:///srv/live snapshot-fallback=file:///srv/snapshot \
              mirror-fallback=file:///srv/other trust-unsigned",
         )
@@ -945,8 +953,11 @@ mod tests {
             rendered.contains("snapshots: [\"file:///srv/snapshot\"]"),
             "{rendered}"
         );
-        let refused =
-            parse_repository("suite=trixie snapshot-fallback=file:///srv/snapshot").unwrap_err();
+        let refused = parse_repository(
+            "--debian-repository",
+            "suite=trixie snapshot-fallback=file:///srv/snapshot",
+        )
+        .unwrap_err();
         assert!(refused.contains("snapshot-fallback="), "{refused}");
     }
 
@@ -962,20 +973,30 @@ mod tests {
             "suite=trixie mirror=file:///srv/pool trust-unsigned=",
             "suite=trixie mirror=file:///srv/pool allow-stale-release=",
         ] {
-            let error = parse_repository(spec).expect_err("a value on a bare field is refused");
+            let error = parse_repository("--debian-repository", spec)
+                .expect_err("a value on a bare field is refused");
             assert!(error.contains("takes no value"), "{error}");
         }
         // Bare is the spelling, and it still means what it says.
-        let repository = parse_repository("suite=trixie mirror=file:///srv/pool trust-unsigned")
-            .expect("the bare field parses");
+        let repository = parse_repository(
+            "--debian-repository",
+            "suite=trixie mirror=file:///srv/pool trust-unsigned",
+        )
+        .expect("the bare field parses");
         assert!(repository.trust_unsigned && !repository.allow_stale);
     }
 
     #[test]
     fn priority_parses_the_archive_bands() {
-        assert_eq!(parse_priority("required").unwrap(), Priority::Required);
-        assert_eq!(parse_priority("optional").unwrap(), Priority::Optional);
-        assert!(parse_priority("urgent").is_err());
+        assert_eq!(
+            parsed::<Priority>("--debian-base-priority", "required").unwrap(),
+            Priority::Required
+        );
+        assert_eq!(
+            parsed::<Priority>("--debian-base-priority", "optional").unwrap(),
+            Priority::Optional
+        );
+        assert!(parsed::<Priority>("--debian-base-priority", "urgent").is_err());
     }
 
     #[test]
@@ -1039,8 +1060,8 @@ mod tests {
     fn netstack_subnet_and_mtu_reject_bad_values() {
         use ferroday_cage::{GuestSubnetV4, GuestSubnetV6};
 
-        let v4 = |value: &str| parse_subnet::<GuestSubnetV4>("--netstack-cidr", value);
-        let v6 = |value: &str| parse_subnet::<GuestSubnetV6>("--netstack-cidr6", value);
+        let v4 = |value: &str| parsed::<GuestSubnetV4>("--netstack-cidr", value);
+        let v6 = |value: &str| parsed::<GuestSubnetV6>("--netstack-cidr6", value);
         assert_eq!(
             v4("10.0.2.0/24")
                 .expect("a well-formed subnet parses")
@@ -1084,8 +1105,11 @@ mod tests {
                 "{bad:?}: {error}"
             );
         }
-        assert!(parse_mtu("70000").is_err(), "an MTU must fit a u16");
-        parse_mtu("1500").expect("a valid MTU parses");
+        assert!(
+            parse_mtu("--netstack-mtu", "70000").is_err(),
+            "an MTU must fit a u16"
+        );
+        parse_mtu("--netstack-mtu", "1500").expect("a valid MTU parses");
     }
 
     #[test]

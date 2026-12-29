@@ -7,17 +7,17 @@ use ferroday_cage::{
     SeccompArg, SeccompArgLen, SeccompCompare, SeccompCompareError, SeccompPolicy, SeccompRules,
 };
 
-use super::values::number;
+use super::values::{comma_items, number, parse_u64_literal, parsed};
 
 /// Parses a `--seccomp` value, which selects the curated posture.
-pub(super) fn parse_seccomp(value: &str, curated: &mut bool) -> Result<(), String> {
+pub(super) fn parse_seccomp(flag: &str, value: &str, curated: &mut bool) -> Result<(), String> {
     match value {
         "curated" => {
             *curated = true;
             Ok(())
         }
         other => Err(format!(
-            "--seccomp accepts 'curated', not {other:?}; name syscalls with \
+            "{flag} accepts 'curated', not {other:?}; name syscalls with \
              --seccomp-allow/--seccomp-deny or condition them with \
              --seccomp-allow-rule/--seccomp-deny-rule"
         )),
@@ -36,11 +36,7 @@ pub(super) fn parse_seccomp_names(
     value: &str,
     target: &mut Vec<i64>,
 ) -> Result<(), String> {
-    let names: Vec<&str> = value
-        .split(',')
-        .map(str::trim)
-        .filter(|name| !name.is_empty())
-        .collect();
+    let names: Vec<&str> = comma_items(value).collect();
     if names.is_empty() {
         return Err(format!(
             "{flag} requires at least one syscall name, and {value:?} names none; an empty \
@@ -75,10 +71,7 @@ pub(super) fn parse_seccomp_rule(
         return Err(format!("{flag} requires a syscall name"));
     }
     let syscall = resolve_syscall_name(flag, name)?;
-    let conditions = rest
-        .split(',')
-        .map(str::trim)
-        .filter(|clause| !clause.is_empty())
+    let conditions = comma_items(rest)
         .map(|clause| parse_seccomp_condition(flag, clause))
         .collect::<Result<Vec<_>, _>>()?;
     Ok((syscall, conditions))
@@ -106,10 +99,7 @@ fn parse_seccomp_condition(flag: &str, clause: &str) -> Result<SeccompArg, Strin
                     .ok_or_else(|| format!("{flag}: arg must be 0 through 5, not {raw:?}"))?;
                 index = Some(parsed);
             }
-            "len" => {
-                let parsed = raw.parse::<SeccompArgLen>();
-                len = Some(parsed.map_err(|refusal| format!("{flag}: {refusal}"))?);
-            }
+            "len" => len = Some(parsed::<SeccompArgLen>(flag, raw)?),
             "op" => op = Some(raw.to_string()),
             "value" => value = Some(parse_u64_literal(flag, "value", raw)?),
             "mask" => mask = Some(parse_u64_literal(flag, "mask", raw)?),
@@ -133,19 +123,6 @@ fn parse_seccomp_condition(flag: &str, clause: &str) -> Result<SeccompArg, Strin
     })?;
 
     Ok(SeccompArg::new(index, len, compare, value))
-}
-
-/// Parses a decimal or `0x`-prefixed hexadecimal `u64` for a condition field.
-pub(super) fn parse_u64_literal(flag: &str, field: &str, raw: &str) -> Result<u64, String> {
-    let parsed = match raw.strip_prefix("0x").or_else(|| raw.strip_prefix("0X")) {
-        Some(hex) if !hex.is_empty() && hex.bytes().all(|byte| byte.is_ascii_hexdigit()) => {
-            u64::from_str_radix(hex, 16).ok()
-        }
-        Some(_) => None,
-        None => number::<u64>(raw),
-    };
-    parsed
-        .ok_or_else(|| format!("{flag}: {field} must be a number (decimal or 0x hex), not {raw:?}"))
 }
 
 /// Resolves a syscall name to its number for the host architecture, through
@@ -450,15 +427,6 @@ mod tests {
                 "error {err:?} for {input:?} should mention {needle:?}"
             );
         }
-    }
-
-    #[test]
-    fn u64_literals_accept_decimal_and_hex() {
-        assert_eq!(parse_u64_literal("--f", "value", "42").unwrap(), 42);
-        assert_eq!(parse_u64_literal("--f", "value", "0x2a").unwrap(), 42);
-        assert_eq!(parse_u64_literal("--f", "value", "0X2A").unwrap(), 42);
-        assert!(parse_u64_literal("--f", "value", "").is_err());
-        assert!(parse_u64_literal("--f", "value", "0xzz").is_err());
     }
 
     #[test]

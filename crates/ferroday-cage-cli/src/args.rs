@@ -13,6 +13,7 @@ mod values;
 
 pub(crate) use help::usage;
 pub(crate) use seccomp::{Joining, compose_seccomp};
+use values::comma_items;
 pub(crate) use values::{
     AlpineKeys, AlpineRepositorySpec, DebianRepositorySpec, duration_of_seconds,
 };
@@ -1087,13 +1088,7 @@ fn into_string(name: &str, value: OsString) -> Result<String, String> {
 
 /// Appends comma-separated items to `target`, trimming and dropping empties.
 fn extend_comma(target: &mut Vec<String>, value: &str) {
-    target.extend(
-        value
-            .split(',')
-            .map(str::trim)
-            .filter(|item| !item.is_empty())
-            .map(str::to_string),
-    );
+    target.extend(comma_items(value).map(str::to_string));
 }
 
 /// Splits `--flag=value` syntax, preserving non-UTF-8 values.

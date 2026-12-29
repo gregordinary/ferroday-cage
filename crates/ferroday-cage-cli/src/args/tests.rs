@@ -2043,6 +2043,29 @@ fn landlock_scopes_parse_as_a_list() {
     assert!(parse_error(&["--landlock-scope", "signals", "/bin/true"]).contains("signals"));
 }
 
+/// Whatever a flag's value is refused for, the refusal says which flag was
+/// given it, so a command line with several is one to correct.
+#[test]
+fn a_refused_value_names_the_flag_it_was_given_to() {
+    let junk = ["bogus", "bogus=1", "ptrace, bogus", "-1", ",", "suite=s=1"];
+    let mut refused = 0;
+    for flag in FLAGS {
+        for value in junk {
+            let (mut options, value) = (Options::default(), OsString::from(value));
+            let taken = match flag.take {
+                Take::One(set) => set(&mut options, flag.long, value.clone()),
+                Take::Two(set) => set(&mut options, flag.long, value.clone(), value.clone()),
+                Take::Bare(_) | Take::Refused(_) => continue,
+            };
+            if let Err(error) = taken {
+                assert!(error.contains(flag.long), "{value:?}: {error}");
+                refused += 1;
+            }
+        }
+    }
+    assert!(refused > 100, "{refused} refusals were held to it");
+}
+
 #[test]
 fn profile_flags_set_the_trust_mode() {
     // --profile loads fully trusted.

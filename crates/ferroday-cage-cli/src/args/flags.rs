@@ -8,19 +8,18 @@ use std::path::PathBuf;
 
 use ferroday_cage::provision::Protected;
 use ferroday_cage::{
-    Bind, FsAccess, Hide, HideMatching, Mount, NetAccess, Network, Overlay, OverlayMount,
-    PresentedIdentity, ReadOnly, Resource, Symlink,
+    Bind, FsAccess, Hide, HideMatching, Mount, NetAccess, Network, Overlay, OverlayMount, ReadOnly,
+    Resource, Symlink,
 };
 
 use super::seccomp::{parse_seccomp, parse_seccomp_errno, parse_seccomp_names, parse_seccomp_rule};
 use super::values::check_env_name;
 use super::values::{
     fetchable_mirror, parse_alpine_keys, parse_alpine_repository, parse_bytes, parse_caps,
-    parse_cgroup_limit, parse_destination_rule, parse_epoch, parse_host_address,
-    parse_identity_map, parse_list_disagreement, parse_mtu, parse_pointer_age, parse_port,
-    parse_priority, parse_raw_mount, parse_repository, parse_rlimit, parse_run_as, parse_scopes,
-    parse_seconds, parse_since, parse_source_date_epoch, parse_stdin, parse_subnet, parse_upstream,
-    protected_name, relative_value,
+    parse_epoch, parse_host_address, parse_identity_map, parse_list_disagreement, parse_mtu,
+    parse_pointer_age, parse_port, parse_raw_mount, parse_repository, parse_rlimit, parse_run_as,
+    parse_scopes, parse_seconds, parse_since, parse_source_date_epoch, parse_stdin, parse_upstream,
+    parsed, protected_name, relative_value,
 };
 use super::{CapsChoice, Options, extend_comma, into_string, set_profile};
 use crate::forward;
@@ -579,7 +578,7 @@ pub(super) const FLAGS: &[Flag] = &[
             "or extra",
         ],
         take: Take::One(|options, flag, value| {
-            options.debian_base_priority = Some(parse_priority(&into_string(flag, value)?)?);
+            options.debian_base_priority = Some(parsed(flag, &into_string(flag, value)?)?);
             Ok(())
         }),
         ..Flag::DEFAULTS
@@ -669,7 +668,7 @@ pub(super) const FLAGS: &[Flag] = &[
         take: Take::One(|options, flag, value| {
             options
                 .debian_repositories
-                .push(parse_repository(&into_string(flag, value)?)?);
+                .push(parse_repository(flag, &into_string(flag, value)?)?);
             Ok(())
         }),
         ..Flag::DEFAULTS
@@ -909,7 +908,7 @@ pub(super) const FLAGS: &[Flag] = &[
         take: Take::One(|options, flag, value| {
             options
                 .alpine_repositories
-                .push(parse_alpine_repository(&into_string(flag, value)?)?);
+                .push(parse_alpine_repository(flag, &into_string(flag, value)?)?);
             Ok(())
         }),
         ..Flag::DEFAULTS
@@ -1103,7 +1102,8 @@ pub(super) const FLAGS: &[Flag] = &[
         ],
         modes: &[Mode::Launch, Mode::GentooVariants],
         take: Take::One(|options, flag, value| {
-            options.gentoo_max_pointer_age = Some(parse_pointer_age(&into_string(flag, value)?)?);
+            options.gentoo_max_pointer_age =
+                Some(parse_pointer_age(flag, &into_string(flag, value)?)?);
             Ok(())
         }),
         ..Flag::DEFAULTS
@@ -1732,9 +1732,10 @@ pub(super) const FLAGS: &[Flag] = &[
             "builds a directory the sandbox owns outright",
         ],
         take: Take::One(|options, flag, value| {
-            options
-                .mounts
-                .push(Mount::Raw(parse_raw_mount(&into_string(flag, value)?)?));
+            options.mounts.push(Mount::Raw(parse_raw_mount(
+                flag,
+                &into_string(flag, value)?,
+            )?));
             Ok(())
         }),
         ..Flag::DEFAULTS
@@ -1795,7 +1796,7 @@ pub(super) const FLAGS: &[Flag] = &[
             "gid map wider than the caller's own gid",
         ],
         take: Take::One(|options, flag, value| {
-            options.run_as = Some(parse_run_as(&into_string(flag, value)?)?);
+            options.run_as = Some(parse_run_as(flag, &into_string(flag, value)?)?);
             Ok(())
         }),
         ..Flag::DEFAULTS
@@ -1812,11 +1813,7 @@ pub(super) const FLAGS: &[Flag] = &[
             "the host it is still you. A uid of 0 is refused",
         ],
         take: Take::One(|options, flag, value| {
-            let text = into_string(flag, value)?;
-            options.present_as = Some(
-                text.parse::<PresentedIdentity>()
-                    .map_err(|error| format!("{flag}: {error}"))?,
-            );
+            options.present_as = Some(parsed(flag, &into_string(flag, value)?)?);
             Ok(())
         }),
         ..Flag::DEFAULTS
@@ -1838,7 +1835,7 @@ pub(super) const FLAGS: &[Flag] = &[
             options
                 .process
                 .rlimits
-                .push(parse_rlimit(&into_string(flag, value)?)?);
+                .push(parse_rlimit(flag, &into_string(flag, value)?)?);
             Ok(())
         }),
         ..Flag::DEFAULTS
@@ -1877,7 +1874,7 @@ pub(super) const FLAGS: &[Flag] = &[
             options
                 .process
                 .cgroup_limits
-                .push(parse_cgroup_limit(&into_string(flag, value)?)?);
+                .push(parsed(flag, &into_string(flag, value)?)?);
             Ok(())
         }),
         ..Flag::DEFAULTS
@@ -1966,8 +1963,8 @@ pub(super) const FLAGS: &[Flag] = &[
         ],
         restriction: true,
         modes: &[Mode::Launch, Mode::Exec],
-        take: Take::One(|options, _flag, value| {
-            options.process.stdin = Some(parse_stdin(&value)?);
+        take: Take::One(|options, flag, value| {
+            options.process.stdin = Some(parse_stdin(flag, &value)?);
             Ok(())
         }),
         ..Flag::DEFAULTS
@@ -2260,7 +2257,7 @@ pub(super) const FLAGS: &[Flag] = &[
             "gateway is host 2, the guest host 15)",
         ],
         take: Take::One(|options, flag, value| {
-            options.netstack_cidr = Some(parse_subnet(flag, &into_string(flag, value)?)?);
+            options.netstack_cidr = Some(parsed(flag, &into_string(flag, value)?)?);
             Ok(())
         }),
         ..Flag::DEFAULTS
@@ -2274,7 +2271,7 @@ pub(super) const FLAGS: &[Flag] = &[
             "gateway is host 2, the guest host 15)",
         ],
         take: Take::One(|options, flag, value| {
-            options.netstack_cidr6 = Some(parse_subnet(flag, &into_string(flag, value)?)?);
+            options.netstack_cidr6 = Some(parsed(flag, &into_string(flag, value)?)?);
             Ok(())
         }),
         ..Flag::DEFAULTS
@@ -2329,7 +2326,7 @@ pub(super) const FLAGS: &[Flag] = &[
             "or 1280 while IPv6 is enabled, to 65521)",
         ],
         take: Take::One(|options, flag, value| {
-            options.netstack_mtu = Some(parse_mtu(&into_string(flag, value)?)?);
+            options.netstack_mtu = Some(parse_mtu(flag, &into_string(flag, value)?)?);
             Ok(())
         }),
         ..Flag::DEFAULTS
@@ -2447,7 +2444,7 @@ pub(super) const FLAGS: &[Flag] = &[
         take: Take::One(|options, flag, value| {
             options
                 .netstack_allow
-                .push(parse_destination_rule(flag, &into_string(flag, value)?)?);
+                .push(parsed(flag, &into_string(flag, value)?)?);
             Ok(())
         }),
         ..Flag::DEFAULTS
@@ -2469,7 +2466,7 @@ pub(super) const FLAGS: &[Flag] = &[
         take: Take::One(|options, flag, value| {
             options
                 .netstack_deny
-                .push(parse_destination_rule(flag, &into_string(flag, value)?)?);
+                .push(parsed(flag, &into_string(flag, value)?)?);
             Ok(())
         }),
         ..Flag::DEFAULTS
@@ -2652,9 +2649,8 @@ pub(super) const FLAGS: &[Flag] = &[
         take: Take::Two(|options, flag, value, second| {
             let access = value
                 .to_str()
-                .ok_or_else(|| format!("{flag}: invalid access set {value:?}"))?
-                .parse::<FsAccess>()
-                .map_err(|err| format!("{flag}: {err}"))?;
+                .ok_or_else(|| format!("{flag}: invalid access set {value:?}"))?;
+            let access = parsed::<FsAccess>(flag, access)?;
             options
                 .process
                 .landlock
@@ -2750,7 +2746,7 @@ pub(super) const FLAGS: &[Flag] = &[
         empty: true,
         restriction: true,
         take: Take::One(|options, flag, value| {
-            options.process.landlock_scope = Some(parse_scopes(&into_string(flag, value)?)?);
+            options.process.landlock_scope = Some(parse_scopes(flag, &into_string(flag, value)?)?);
             Ok(())
         }),
         ..Flag::DEFAULTS
@@ -2766,7 +2762,11 @@ pub(super) const FLAGS: &[Flag] = &[
         ],
         restriction: true,
         take: Take::One(|options, flag, value| {
-            parse_seccomp(&into_string(flag, value)?, &mut options.seccomp_curated)?;
+            parse_seccomp(
+                flag,
+                &into_string(flag, value)?,
+                &mut options.seccomp_curated,
+            )?;
             Ok(())
         }),
         ..Flag::DEFAULTS
@@ -2917,7 +2917,10 @@ pub(super) const FLAGS: &[Flag] = &[
             "e.g. sys-chroot,setuid); --drop-caps drops every one",
         ],
         take: Take::One(|options, flag, value| {
-            options.caps = Some(CapsChoice::Keep(parse_caps(&into_string(flag, value)?)?));
+            options.caps = Some(CapsChoice::Keep(parse_caps(
+                flag,
+                &into_string(flag, value)?,
+            )?));
             Ok(())
         }),
         ..Flag::DEFAULTS
