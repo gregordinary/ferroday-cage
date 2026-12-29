@@ -3,7 +3,7 @@
 //! replayed, and each package fetched into the cache, held to the plan's record
 //! of it, and merged.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::fs::File;
 use std::ops::RangeInclusive;
 use std::os::fd::{AsFd as _, OwnedFd};
@@ -97,8 +97,7 @@ impl Gentoo {
         // not install it; the rest is held to the root once the containers say
         // what they are, which only the install wave reads.
         if let Some(plan) = &self.plan {
-            let mut replay = plan.clone();
-            replay.packages = resolve::missing(installed, &plan.packages);
+            let replay = plan.with_packages(resolve::missing(installed, &plan.packages));
             observer.progress(GentooEvent::Resolved { plan: &replay });
             return Ok(replay);
         }
@@ -345,9 +344,8 @@ impl Gentoo {
                 });
             }
             let defined = package
-                .metadata_files()
-                .find(|(name, _)| *name == DEFINED_PHASES_FILE)
-                .map_or(&[][..], |(_, bytes)| bytes);
+                .metadata_file(DEFINED_PHASES_FILE)
+                .unwrap_or_default();
             let phases = merge_phases_defined(defined);
             if !phases.is_empty() {
                 observer.progress(GentooEvent::PhasesNotRun {
@@ -474,10 +472,9 @@ impl Gentoo {
             if targets.is_empty() {
                 targets.insert(package.chost().to_string());
             }
-            let files: BTreeMap<&str, &[u8]> = package.metadata_files().collect();
             let (described, requires) =
                 InstalledPackage::from_metadata(&planned.name, &planned.version, |name| {
-                    files.get(name).copied()
+                    package.metadata_file(name)
                 })
                 .map_err(|reason| GentooError::Container {
                     subject: cached.path.display().to_string(),

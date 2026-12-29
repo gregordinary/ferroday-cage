@@ -375,6 +375,11 @@ impl Package {
             .map(|(name, bytes)| (name.as_str(), bytes.as_slice()))
     }
 
+    /// The metadata file `name`, where the package carries one.
+    pub(super) fn metadata_file(&self, name: &str) -> Option<&[u8]> {
+        self.metadata.get(name).map(Vec::as_slice)
+    }
+
     /// Opens the image archive for reading, decompressed.
     ///
     /// The second pass, over the descriptor the first one verified: `path` names

@@ -296,6 +296,25 @@ impl Plan {
         }
     }
 
+    /// This plan, resolved against the same index, naming `packages` in place of
+    /// its own.
+    pub(super) fn with_packages(&self, packages: Vec<PlannedPackage>) -> Plan {
+        let Plan {
+            architecture,
+            binhost,
+            index_timestamp,
+            packages: _,
+            carried,
+        } = self;
+        Plan {
+            architecture: architecture.clone(),
+            binhost: binhost.clone(),
+            index_timestamp: *index_timestamp,
+            packages,
+            carried: carried.clone(),
+        }
+    }
+
     /// What the plan's packages weigh on the wire in total, from the sizes the
     /// index published: what a run fetches where its cache holds none of them.
     ///
