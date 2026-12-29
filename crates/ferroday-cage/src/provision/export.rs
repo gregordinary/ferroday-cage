@@ -330,10 +330,10 @@ impl<'a> Export<'a> {
     /// hold the overflow id either, and for one carrying an attribute no archive
     /// records as the tree holds it; and [`ProvisionError::Io`] for a failure of
     /// the export machinery, of the in-map reader, or of `writer`.
-    pub fn write_to<W: Write>(self, writer: W) -> Result<(), ProvisionError> {
+    pub fn write_to<W: Write>(self, mut writer: W) -> Result<(), ProvisionError> {
         export_inner(
             &self.rootfs,
-            writer,
+            &mut writer,
             &self.identity_map,
             self.id_mapper.as_ref(),
             self.clamp_mtime,
@@ -392,12 +392,12 @@ impl<'a> Export<'a> {
         // Unique to this call, so two exports to one destination -- two
         // threads of one process included -- stage separately and the later
         // rename wins, which is what two shell redirections to one path do.
-        let (staged, file) = super::Staged::beside(path)
+        let (staged, mut file) = super::Staged::beside(path)
             .map_err(ProvisionError::at("creating the staging file for", path))?;
 
         export_inner(
             &self.rootfs,
-            &file,
+            &mut file,
             &self.identity_map,
             self.id_mapper.as_ref(),
             self.clamp_mtime,
@@ -480,9 +480,13 @@ pub fn export_tar<W: Write>(
 
 /// Exports `rootfs`, resolving a range map through `mapper` when given and the
 /// bundled delegate chain otherwise.
-fn export_inner<W: Write>(
+///
+/// The writer is a trait object, so the export is compiled once rather than
+/// once for each sink a caller writes to. [`drive`] buffers what it writes, so
+/// that costs a call through a pointer for each buffer written.
+fn export_inner(
     rootfs: &Path,
-    writer: W,
+    writer: &mut dyn Write,
     map: &IdentityMap,
     mapper: Option<&Arc<dyn IdMapper>>,
     clamp_mtime: Option<i64>,
@@ -539,10 +543,10 @@ fn export_inner<W: Write>(
 /// Reads the child's frame stream and encodes the archive into `writer`,
 /// answering the child on `replies` where it asks whether an entry's data or
 /// contents go into the archive.
-fn drive<W: Write>(
+fn drive(
     stream: impl io::Read,
     replies: BorrowedFd<'_>,
-    writer: W,
+    writer: &mut dyn Write,
     rootfs: &Path,
     clamp_mtime: Option<i64>,
     filter: Option<&EntryPredicate<'_>>,
@@ -855,7 +859,7 @@ mod tests {
         let outcome = drive(
             std::fs::File::from(read),
             std::os::fd::AsFd::as_fd(&replies),
-            io::sink(),
+            &mut io::sink(),
             Path::new("/srv/rootfs"),
             None,
             filter,

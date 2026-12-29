@@ -188,6 +188,8 @@ consumer upgrading can skip it.
   kind of source a layer reads an archive from, which takes 152 KB off a
   release `fcage`. An `.apk`'s data segment is read through a 32 KiB buffer in
   place of an 8 KiB one.
+- An export's driver is compiled once rather than once for each writer it is
+  given.
 
 ## [0.8.0] - 2026-12-28
 
