@@ -10,16 +10,20 @@
 use std::collections::{BTreeSet, HashSet};
 use std::ffi::{CStr, CString, OsStr};
 use std::io;
+use std::os::fd::{AsFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
+use std::rc::Rc;
 
+use rustix::fs::{FileType, OFlags};
 use rustix::io::Errno;
 
 use super::{Entry, Found, Landing, Landings, Leaf, Lost, Opened, Shows, names};
 use crate::glob::NamePattern;
 use crate::mechanism::{MountAction, MountOp};
+use crate::provision::containment::{dir_entries, open_child_dir};
 use crate::provision::rooted::Rooted;
-use crate::spec::target::{beneath, join_target};
+use crate::spec::target::{beneath, covers, join_target};
 
 /// Why the entries a pattern names could not all be told.
 #[derive(Debug, PartialEq, Eq)]
@@ -58,6 +62,42 @@ impl Wanted<'_> {
     }
 }
 
+/// The names a directory holds, in order, each with whether the listing says it
+/// is a directory.
+type Names = Vec<(Vec<u8>, bool)>;
+
+/// A directory of a walk that is still to be listed.
+struct Pending {
+    /// Its root-relative path, with no link on it.
+    path: CString,
+    /// How it is reached, where it is known that the profile makes nothing
+    /// beneath it.
+    alone: Option<Alone>,
+}
+
+/// How a walk reaches a directory the profile makes nothing beneath, which is
+/// by its path where nothing better is known.
+#[derive(Clone, Default)]
+struct Alone {
+    /// The directory above it, where that one was listed this way and said that
+    /// this is a directory.
+    above: Option<Above>,
+}
+
+/// A directory a walk has listed, for those it found in it.
+#[derive(Clone)]
+struct Above {
+    /// The directory, held open, or `None` deeper than [`MOST_HELD`], where
+    /// those in it are reached by their paths.
+    dir: Option<Rc<OwnedFd>>,
+    /// How many directories the walk has listed from descriptors down to it.
+    depth: usize,
+}
+
+/// How many directories a walk holds open at once, one at each level it is
+/// beneath. The descriptors are the calling program's.
+const MOST_HELD: usize = 64;
+
 impl Landings {
     /// The root-relative paths of the entries beneath `directory` that `wanted`
     /// takes, sorted, with all of `ops` in place, which are those placed.
@@ -89,23 +129,69 @@ impl Landings {
             Entry::Other => return Err(unread(directory, NOT_A_DIRECTORY)),
             Entry::Link(_) | Entry::Unknown => return Err(unread(directory, NOT_SEARCHABLE)),
         }
+        // What the profile itself puts beneath the directory. A directory of the
+        // walk with none of it beneath has one tree for all that is beneath it.
+        let made: Vec<&CStr> = self
+            .made()
+            .filter(|made| lies_beneath(made, &top.path))
+            .collect();
         let mut matched = Vec::new();
         let mut leads_to = HashSet::new();
-        let mut pending = vec![top.path];
-        while let Some(directory) = pending.pop() {
-            let listed = match self.listed(ops, &directory, wanted) {
-                Ok(listed) => listed,
-                Err(NOT_SEARCHABLE) if self.is_closed(ops, &directory, wanted) => continue,
-                Err(reason) => return Err(unread(&directory, reason)),
+        let mut pending = vec![Pending {
+            path: top.path,
+            alone: None,
+        }];
+        while let Some(Pending {
+            path: directory,
+            alone,
+        }) = pending.pop()
+        {
+            let alone = alone.or_else(|| {
+                let beneath = |made: &&CStr| lies_beneath(made, &directory);
+                (!made.iter().any(beneath)).then(Alone::default)
+            });
+            let directly = alone
+                .as_ref()
+                .and_then(|alone| self.listed_directly(ops.len(), &directory, alone, wanted));
+            let (listed, beneath) = match directly {
+                Some((listed, beneath)) => (listed, Some(beneath)),
+                None => {
+                    // The directory above said that this is one, and has not
+                    // been asked whether it lets this process look.
+                    if alone.is_some_and(|alone| alone.above.is_some()) {
+                        let above = above(&directory);
+                        match self.entry(ops.len(), &directory) {
+                            Entry::Directory => {}
+                            Entry::Unknown if !self.is_closed(ops, &above, wanted) => {
+                                return Err(unread(&above, NOT_SEARCHABLE));
+                            }
+                            _ => continue,
+                        }
+                    }
+                    match self.listed(ops, &directory, wanted) {
+                        Ok(listed) => {
+                            (listed.into_iter().map(|name| (name, false)).collect(), None)
+                        }
+                        Err(NOT_SEARCHABLE) if self.is_closed(ops, &directory, wanted) => continue,
+                        Err(reason) => return Err(unread(&directory, reason)),
+                    }
+                }
             };
-            for name in listed {
+            for (name, is_directory) in listed {
                 let takes = wanted.takes(&name);
                 let name = CString::new(name).expect("a directory entry's name holds no NUL");
                 let path = join_target(&directory, &name);
+                if is_directory && !takes {
+                    pending.push(Pending {
+                        path,
+                        alone: beneath.clone(),
+                    });
+                    continue;
+                }
                 match self.entry(ops.len(), &path) {
                     // Gone since it was listed, or not in the merged view.
                     Entry::Missing { .. } => {}
-                    Entry::Directory if !takes => pending.push(path),
+                    Entry::Directory if !takes => pending.push(Pending { path, alone: None }),
                     Entry::Unknown if self.is_closed(ops, &directory, wanted) => {}
                     Entry::Unknown => return Err(unread(&directory, NOT_SEARCHABLE)),
                     _ if !takes => {}
@@ -131,6 +217,69 @@ impl Landings {
         }
         matched.sort();
         Ok(matched)
+    }
+
+    /// The paths the profile itself makes something at: each mount's, and each
+    /// link's.
+    fn made(&self) -> impl Iterator<Item = &CStr> {
+        self.placed.iter().flat_map(|placed| {
+            let link = placed.link.as_ref().map(|(link, _)| link.as_c_str());
+            link.into_iter().chain(placed.landing.path())
+        })
+    }
+
+    /// [`listed`](Self::listed) for a directory the profile makes nothing
+    /// beneath, reached as `alone` says: the names, and how a directory among
+    /// them is reached.
+    ///
+    /// Everything beneath such a directory is in the one tree it is in, so where
+    /// that tree is one directory of the host's, the walk can go on from the
+    /// directory's own descriptor, and takes an entry to be what its directory
+    /// says it is. `None` for any other tree, and where the directory could not
+    /// be opened or read, whose reason is `listed`'s to give.
+    fn listed_directly(
+        &self,
+        before: usize,
+        directory: &CStr,
+        alone: &Alone,
+        wanted: &Wanted<'_>,
+    ) -> Option<(Names, Alone)> {
+        let (tree, rest) = self.holder(before, directory);
+        if !matches!(tree.shows, Shows::Layers { merged: false, .. }) {
+            return None;
+        }
+        let dir = match &alone.above {
+            Some(Above { dir: Some(dir), .. }) => {
+                let name = names(directory.to_bytes()).next_back()?;
+                open_child_dir(&**dir, &*name, OFlags::RDONLY).ok()?
+            }
+            _ => {
+                let layer = tree.opened()?.layers.first()?;
+                layer.open_to_list(as_path(rest)).ok()?
+            }
+        };
+        let mut listed = Vec::new();
+        for entry in dir_entries(dir.as_fd()).ok()? {
+            let entry = entry.ok()?;
+            let name = entry.file_name().to_bytes();
+            let (is, may_be) = match entry.file_type() {
+                FileType::Directory => (true, true),
+                FileType::Unknown => (false, true),
+                _ => (false, false),
+            };
+            if may_be || wanted.takes(name) {
+                listed.push((name.to_vec(), is));
+            }
+        }
+        listed.sort_unstable();
+        let depth = alone.above.as_ref().map_or(0, |above| above.depth) + 1;
+        let beneath = Alone {
+            above: Some(Above {
+                dir: (depth <= MOST_HELD).then(|| Rc::new(dir)),
+                depth,
+            }),
+        };
+        Some((listed, beneath))
     }
 
     /// The names in `directory`, a path with no link on it, that may be ones to
@@ -170,15 +319,11 @@ impl Landings {
         }
         // What the profile itself puts there: a mount's target, a link, and the
         // directories on the way to either.
-        for placed in &self.placed {
-            let link = placed.link.as_ref().map(|(link, _)| link.as_c_str());
-            found.extend(
-                link.into_iter()
-                    .chain(placed.landing.path())
-                    .filter_map(|made| beneath(directory, made))
-                    .filter_map(|made| names(made.to_bytes()).next()),
-            );
-        }
+        found.extend(
+            self.made()
+                .filter_map(|made| beneath(directory, made))
+                .filter_map(|made| names(made.to_bytes()).next()),
+        );
         Ok(found)
     }
 
@@ -222,6 +367,19 @@ impl Landings {
 /// Whether `err` is a permission refused.
 fn is_denied(err: &io::Error) -> bool {
     Errno::from_io_error(err) == Some(Errno::ACCESS)
+}
+
+/// Whether the root-relative `path` is beneath `directory`, whose path is empty
+/// where it is the root itself.
+fn lies_beneath(path: &CStr, directory: &CStr) -> bool {
+    path != directory && (directory.is_empty() || covers(directory, path))
+}
+
+/// The root-relative path of the directory `path` is in.
+fn above(path: &CStr) -> CString {
+    let bytes = path.to_bytes();
+    let end = bytes.iter().rposition(|&byte| byte == b'/').unwrap_or(0);
+    CString::new(&bytes[..end]).expect("a part of a C string holds no NUL")
 }
 
 /// A frozen path as the host's calls take one.
@@ -291,6 +449,99 @@ mod tests {
             merged(&upper.join("later"), &[&base], "?.pem"),
             ["work/a.pem", "work/dir/b.pem", "work/linked/c.pem"],
         );
+    }
+
+    /// The plan of a root that is `tree`.
+    fn plain(tree: &Path) -> RootPlan {
+        RootPlan::Bind {
+            rootfs: CString::new(tree.as_os_str().as_bytes()).unwrap(),
+            read_only: false,
+        }
+    }
+
+    /// The entries of `tree` named `key`, with `ops` over it.
+    fn keys(tree: &Path, ops: &[MountOp]) -> Result<Vec<String>, Unmatched> {
+        let root = plain(tree);
+        let names = [NamePattern::first(b"key").0];
+        let wanted = Wanted {
+            names: &names,
+            most: 256,
+            as_caller: true,
+        };
+        let found = Landings::read(ops, &root).matching(ops, c"", &wanted)?;
+        Ok(found
+            .into_iter()
+            .map(|path| path.into_string().unwrap())
+            .collect())
+    }
+
+    /// A walk finds the same names whether a directory is reached from the one
+    /// above it, as one the profile makes nothing beneath is, or by its path,
+    /// as the directories above a mount are, however deep the tree is.
+    #[test]
+    fn a_tree_is_walked_to_the_bottom_whatever_is_mounted_in_it() {
+        let tree = Scratch::new("matching-deep");
+        let deepest = MOST_HELD + 6;
+        let mut expected = Vec::new();
+        let mut path = String::new();
+        for _ in 0..deepest {
+            // Two directories at each level, so the walk leaves one behind to
+            // come back to.
+            for name in ["a", "b"] {
+                std::fs::create_dir_all(tree.join(format!("{path}{name}"))).unwrap();
+            }
+            std::fs::write(tree.join(format!("{path}a/key")), b"").unwrap();
+            expected.push(format!("{path}a/key"));
+            path.push_str("b/");
+        }
+        // A link that leads to an entry found already is that entry again, and
+        // so is one found before it.
+        symlink("key", tree.join("a/also")).unwrap();
+        symlink("a/key", tree.join("key")).unwrap();
+        expected[0] = "key".to_string();
+        expected.sort();
+        assert_eq!(keys(&tree, &[]).unwrap(), expected);
+
+        // A mount at the bottom has every directory above it asked what the
+        // profile puts in it.
+        let over = MountOp {
+            dirs: Vec::new(),
+            create_file: None,
+            action: MountAction::Hide {
+                target: CString::new(format!("{path}a")).unwrap(),
+                required: false,
+            },
+        };
+        std::fs::create_dir(tree.join(format!("{path}a"))).unwrap();
+        assert_eq!(keys(&tree, &[over]).unwrap(), expected);
+    }
+
+    /// What keeps the walk from a directory names the directory: the one that
+    /// cannot be listed, or the one above it where that cannot be searched.
+    #[test]
+    fn a_walk_names_the_directory_it_is_kept_from() {
+        use ferroday_cage_testkit::require;
+        use std::os::unix::fs::PermissionsExt;
+
+        if !require::not_root("a mode keeps nothing from root") {
+            return;
+        }
+        let tree = Scratch::new("matching-kept-out");
+        std::fs::create_dir_all(tree.join("a/b/c")).unwrap();
+        for (mode, named) in [(0o300, c"a/b"), (0o600, c"a/b"), (0o000, c"a/b")] {
+            let closed = tree.join("a/b");
+            std::fs::set_permissions(&closed, std::fs::Permissions::from_mode(mode)).unwrap();
+            let walked = keys(&tree, &[]);
+            std::fs::set_permissions(&closed, std::fs::Permissions::from_mode(0o700)).unwrap();
+            assert_eq!(
+                walked,
+                Err(Unmatched::Unread {
+                    directory: named.to_owned(),
+                    reason: NOT_SEARCHABLE,
+                }),
+                "{mode:o}",
+            );
+        }
     }
 
     /// A directory another user closed to the caller is closed to a command that

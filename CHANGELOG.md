@@ -60,6 +60,8 @@ consumer upgrading can skip it.
 - A build with several overlays on one filesystem probes that filesystem once,
   and a maintainer script's sandbox over a layered build does not probe again what
   the build's preflight did.
+- `hide_matching` walks a tree through the directories it holds open, not from
+  the root again at each directory.
 
 ### Fixed
 

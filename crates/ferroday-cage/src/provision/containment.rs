@@ -471,7 +471,7 @@ pub(super) fn modified_at(time: rustix::fs::Timespec) -> rustix::fs::Timestamps 
 ///
 /// It allocates, so a post-fork child reads a directory through
 /// `rustix::fs::RawDir` and a buffer of its own instead.
-pub(super) fn dir_entries(
+pub(crate) fn dir_entries(
     dir: BorrowedFd<'_>,
 ) -> Result<impl Iterator<Item = Result<rustix::fs::DirEntry, Errno>>, Errno> {
     let listing = rustix::fs::Dir::new(open_child_dir(dir, c".", OFlags::RDONLY)?)?;

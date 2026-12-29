@@ -660,6 +660,17 @@ impl Rooted {
         Ok(names.unwrap_or_default())
     }
 
+    /// The directory `relative`, or the tree's top for an empty path, open to be
+    /// listed: where a walk that goes on from a descriptor begins.
+    pub(crate) fn open_to_list(&self, relative: impl AsRef<Path>) -> io::Result<OwnedFd> {
+        let relative = relative.as_ref();
+        let components = match relative.as_os_str().is_empty() {
+            true => Vec::new(),
+            false => components(relative)?,
+        };
+        Ok(self.open_read_dir(&components)?)
+    }
+
     /// The names of the entries of `relative` that `wanted` takes, sorted, each
     /// asked of `admit` first, and none where no directory is there.
     fn listed(
