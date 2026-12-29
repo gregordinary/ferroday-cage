@@ -1,7 +1,7 @@
 //! What wakes the pump and what it reads when woken: a stop, a reply the guest
-//! cannot take yet, and a UDP flow's host socket, read where the poll reported
-//! it.
+//! cannot take yet, and a flow's host socket, read where the poll reported it.
 
+use super::endings::guest_connects;
 use super::*;
 
 /// A host UDP socket on `address` that answers each datagram it receives
@@ -109,6 +109,44 @@ fn a_udp_flow_is_read_where_the_poll_reported_it() {
 
     poll_once(&mut engine);
     assert_eq!(round(&mut engine, &guest), [&b"first"[..], b"third"]);
+}
+
+/// A TCP flow's host socket is read once a poll reports it, until a read finds
+/// it dry. What comes after that waits for the next poll, which reports it.
+#[test]
+fn a_tcp_flow_is_read_where_the_poll_reported_it() {
+    use std::io::Write as _;
+
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("a listener binds");
+    let port = listener.local_addr().expect("an address").port();
+    let (tap, guest) = tap_pair();
+    let mut engine = engine(tap, mapping(port), Vec::new());
+    guest_connects(&mut engine, &guest, port);
+    let (mut peer, _) = listener.accept().expect("the stack's connect arrives");
+    peer.set_nodelay(true).expect("the option is settable");
+    assert_connected(&mut engine.flows[0]);
+    engine.service();
+    let mut sends = |engine: &Engine, bytes: &[u8]| {
+        peer.write_all(bytes).expect("the host sends");
+        assert_arrived(
+            engine.flows[0]
+                .host()
+                .expect("the flow holds its host socket"),
+        );
+    };
+    let round = |engine: &mut Engine| {
+        engine.service();
+        engine.poll_interface();
+        payload_of(&sent_to_guest(&guest))
+    };
+
+    sends(&engine, b"first");
+    poll_once(&mut engine);
+    assert_eq!(round(&mut engine), b"first");
+    sends(&engine, b"second");
+    assert_eq!(round(&mut engine), b"", "read unreported");
+    poll_once(&mut engine);
+    assert_eq!(round(&mut engine), b"second");
 }
 
 /// A flow the poll set left out, its port's ring full, is owed the room an

@@ -307,7 +307,8 @@ pub(super) struct TcpFlow {
     host: Option<OwnedFd>,
     /// Whether the host connect has completed.
     connected: bool,
-    /// The host poll events of the current pump iteration.
+    /// The host poll events of the current pump iteration, less the
+    /// readability a read has since used up.
     pub(super) events: PollFlags,
     /// The host delivered end of stream.
     host_eof: bool,
@@ -1252,7 +1253,12 @@ impl TcpFlow {
             });
             match outcome {
                 Ok(Copy::Moved(_)) => progress = true,
-                Ok(Copy::Blocked) => break,
+                // Nothing more to read until a poll reports it, which the next
+                // one does of whatever comes from here on.
+                Ok(Copy::Blocked) => {
+                    self.events.remove(PollFlags::IN);
+                    break;
+                }
                 Ok(Copy::Finished) => {
                     self.host_eof = true;
                     progress = true;

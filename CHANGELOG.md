@@ -78,6 +78,8 @@ consumer upgrading can skip it.
   head and an answer's.
 - The network stack no longer copies each packet it reads from the sandbox before
   it handles it. The guide's memory table gives the memory these packets take.
+- The network stack makes about half as many empty reads of a TCP flow's host
+  socket while the host is slower than the command.
 
 ### Fixed
 
