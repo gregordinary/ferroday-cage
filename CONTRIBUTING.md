@@ -948,6 +948,7 @@ subjects, so search all of them before concluding that a question is not asked.
 | Which server does a ClientHello ask for, from the handshake messages that open a connection? | `netstack::server_name::client_hello`, which the records of TLS over TCP and the CRYPTO frames of QUIC both carry them to |
 | Which server does each QUIC connection on a UDP flow ask for, and which of the flow's datagrams wait until it is decided? | `netstack::quic::QuicReader`, which opens a client's Initial packets as a server does |
 | Read bytes in order: a TLS vector, or a QUIC variable-length integer | `netstack::server_name::Cursor` |
+| Read an HTTP message's head by its lines as it arrives in pieces, from where the last read left off | `netstack::server_name::HeadLines`, which the readers of a request's head and of an answer's share |
 | Which of a held TCP flow's bytes may be forwarded, where does each HTTP request on it end, and has the host granted one that asks to leave HTTP? | `netstack::held_stream::HeldStream` |
 | Which servers does a TCP flow that nothing holds ask for? | `netstack::held_stream::WatchedStream`, which reads the bytes as they are forwarded, over the same `HeldStream` |
 | Which of the servers a flow asks for has it not asked for before? | `netstack::asked::Asked` |

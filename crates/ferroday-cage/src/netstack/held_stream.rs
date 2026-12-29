@@ -65,7 +65,8 @@ use crate::number;
 
 use super::report::FlowRefusal;
 use super::server_name::{
-    self, Body, Follows, Framing, HeadReader, Host, MAX_HEAD, Protocol, Reading, Request, Switch,
+    self, Body, Follows, Framing, HeadLines, HeadReader, Host, MAX_HEAD, Protocol, Reading,
+    Request, Switch,
 };
 
 /// The longest line that gives a chunk's size, its extension included.
@@ -611,8 +612,8 @@ enum Answer {
 enum AnswerState {
     /// Between two answers, with none due.
     Idle,
-    /// At the head of the answer to a request.
-    Head(Switch),
+    /// In the head of the answer to a request.
+    Head(Switch, AnswerReader),
     /// In the body of an answer, with the answer to a further request due
     /// behind it, where one is.
     Body(BodyReader, Option<Switch>),
@@ -649,32 +650,22 @@ impl Answers {
     fn expect(&mut self, switch: Switch) -> bool {
         match &mut self.state {
             AnswerState::Idle => {
-                self.state = AnswerState::Head(switch);
+                self.state = AnswerState::Head(switch, AnswerReader::default());
                 true
             }
             AnswerState::Body(_, due @ None) => {
                 *due = Some(switch);
                 true
             }
-            AnswerState::Head(_) | AnswerState::Body(_, Some(_)) | AnswerState::Lost => false,
+            AnswerState::Head(..) | AnswerState::Body(_, Some(_)) | AnswerState::Lost => false,
         }
     }
 
     /// Reads on through `bytes`, the next the host has sent, and returns the
     /// answer that was due where they finish its head.
     fn read(&mut self, bytes: &[u8]) -> Option<Answer> {
-        // A head is read by its lines, so one that has not ended reads no
-        // further where none of the bytes ends a line.
-        if matches!(self.state, AnswerState::Head(_))
-            && !self.unread.is_empty()
-            && self.unread.len() + bytes.len() < MAX_HEAD
-            && !bytes.contains(&b'\n')
-        {
-            self.unread.extend_from_slice(bytes);
-            return None;
-        }
         let mut joined = std::mem::take(&mut self.unread);
-        let mut rest = match joined.is_empty() {
+        let whole = match joined.is_empty() {
             true => bytes,
             false => {
                 joined.extend_from_slice(bytes);
@@ -682,21 +673,27 @@ impl Answers {
             }
         };
         let mut answered = None;
-        while !rest.is_empty() {
+        // Where in `whole` what is not read past begins.
+        let mut at = 0;
+        let unfinished = loop {
+            let rest = &whole[at..];
+            if rest.is_empty() {
+                break false;
+            }
             match &mut self.state {
                 AnswerState::Idle => self.state = AnswerState::Lost,
-                AnswerState::Lost => return answered,
-                AnswerState::Head(switch) => match answer_head(rest, *switch) {
-                    Some(AnswerHead::Unfinished) if rest.len() < MAX_HEAD => {
-                        self.unread = rest.to_vec();
-                        return answered;
-                    }
+                AnswerState::Lost => break false,
+                AnswerState::Head(switch, head) => match head.read(rest, *switch) {
+                    Some(AnswerHead::Unfinished) if rest.len() < MAX_HEAD => break true,
                     Some(AnswerHead::Unfinished) | None => self.state = AnswerState::Lost,
-                    Some(AnswerHead::Interim { length }) => rest = &rest[length..],
+                    Some(AnswerHead::Interim { length }) => {
+                        *head = AnswerReader::default();
+                        at += length;
+                    }
                     Some(AnswerHead::Granted { length }) => {
                         answered = Some(Answer::Granted);
                         self.state = AnswerState::Idle;
-                        rest = &rest[length..];
+                        at += length;
                     }
                     Some(AnswerHead::Withheld { length, body }) => {
                         answered = Some(Answer::Withheld);
@@ -704,25 +701,33 @@ impl Answers {
                             Some(body) => AnswerState::Body(BodyReader::new(body), None),
                             None => AnswerState::Lost,
                         };
-                        rest = &rest[length..];
+                        at += length;
                     }
                 },
-                AnswerState::Body(body, due) => match body.read(rest) {
-                    (taken, Part::Whole) => {
-                        self.state = match due.take() {
-                            Some(switch) => AnswerState::Head(switch),
-                            None => AnswerState::Idle,
-                        };
-                        rest = &rest[taken..];
+                AnswerState::Body(body, due) => {
+                    let (taken, part) = body.read(rest);
+                    at += taken;
+                    match part {
+                        Part::Whole => {
+                            self.state = match due.take() {
+                                Some(switch) => AnswerState::Head(switch, AnswerReader::default()),
+                                None => AnswerState::Idle,
+                            };
+                        }
+                        Part::More => break false,
+                        Part::Unfinished => break true,
+                        Part::Flawed(_) => self.state = AnswerState::Lost,
                     }
-                    (_, Part::More) => return answered,
-                    (taken, Part::Unfinished) => {
-                        self.unread = rest[taken..].to_vec();
-                        return answered;
-                    }
-                    (_, Part::Flawed(_)) => self.state = AnswerState::Lost,
-                },
+                }
             }
+        };
+        if unfinished {
+            // A head that goes on arriving stays where it is, so that each piece
+            // of it is copied once.
+            self.unread = match at {
+                0 if !joined.is_empty() => joined,
+                _ => whole[at..].to_vec(),
+            };
         }
         answered
     }
@@ -742,46 +747,64 @@ enum AnswerHead {
     Withheld { length: usize, body: Option<Body> },
 }
 
-/// Reads `bytes` as the head of an answer to a request that asks for `switch`,
-/// or `None` where they are no such head.
-fn answer_head(bytes: &[u8], switch: Switch) -> Option<AnswerHead> {
-    let Some((line, mut length)) = server_name::line_at(bytes, 0) else {
-        return Some(AnswerHead::Unfinished);
-    };
-    let status = status(line)?;
-    let mut framing = Framing::default();
-    let mut framed = true;
-    loop {
-        let Some((line, next)) = server_name::line_at(bytes, length) else {
-            return Some(AnswerHead::Unfinished);
+/// Reads the head of an answer as it arrives, from where the last read left off.
+#[derive(Debug, Default)]
+struct AnswerReader {
+    lines: HeadLines,
+    /// The status its first line gives, once that has ended.
+    status: Option<u16>,
+    /// The headers that frame the body behind it, and whether any of them is
+    /// one two readers could frame it differently by.
+    framing: Framing,
+    unframed: bool,
+}
+
+impl AnswerReader {
+    /// Reads on through `bytes`, the head's from its first one, as the answer to
+    /// a request that asks for `switch`, or `None` where they are no such head.
+    /// A reading other than [`AnswerHead::Unfinished`] ends the reader's use.
+    fn read(&mut self, bytes: &[u8], switch: Switch) -> Option<AnswerHead> {
+        let status = loop {
+            let Some((line, next)) = self.lines.line(bytes) else {
+                return Some(AnswerHead::Unfinished);
+            };
+            self.lines.at = next;
+            match self.status {
+                None => self.status = Some(status(line)?),
+                Some(status) if line.is_empty() => break status,
+                Some(_) => {
+                    let (name, value) = server_name::header(line).ok()?;
+                    self.unframed |= self.framing.take(name, value).is_err();
+                }
+            }
         };
-        length = next;
-        if line.is_empty() {
-            break;
+        let length = self.lines.at;
+        match (status, switch) {
+            // What follows the head is the tunnel's, or the new protocol's, whatever
+            // framing the head states: a client ignores the framing of a 2xx answer
+            // to CONNECT (RFC 9110, section 9.3.6), and a 101 answer switches at
+            // the empty line that ends it (section 15.2.2).
+            (101, Switch::WebSocket) | (200..=299, Switch::Tunnel) => {
+                Some(AnswerHead::Granted { length })
+            }
+            // A protocol the request did not ask for.
+            (101, Switch::Tunnel) => None,
+            (100..=199, _) => Some(AnswerHead::Interim { length }),
+            (204 | 304, _) => Some(AnswerHead::Withheld {
+                length,
+                body: Some(Body::Length(0)),
+            }),
+            // Without framing the body runs to the connection's end.
+            _ => Some(AnswerHead::Withheld {
+                length,
+                body: self
+                    .framing
+                    .body()
+                    .ok()
+                    .flatten()
+                    .filter(|_| !self.unframed),
+            }),
         }
-        let (name, value) = server_name::header(line).ok()?;
-        framed &= framing.take(name, value).is_ok();
-    }
-    match (status, switch) {
-        // What follows the head is the tunnel's, or the new protocol's, whatever
-        // framing the head states: a client ignores the framing of a 2xx answer
-        // to CONNECT (RFC 9110, section 9.3.6), and a 101 answer switches at
-        // the empty line that ends it (section 15.2.2).
-        (101, Switch::WebSocket) | (200..=299, Switch::Tunnel) => {
-            Some(AnswerHead::Granted { length })
-        }
-        // A protocol the request did not ask for.
-        (101, Switch::Tunnel) => None,
-        (100..=199, _) => Some(AnswerHead::Interim { length }),
-        (204 | 304, _) => Some(AnswerHead::Withheld {
-            length,
-            body: Some(Body::Length(0)),
-        }),
-        // Without framing the body runs to the connection's end.
-        _ => Some(AnswerHead::Withheld {
-            length,
-            body: framing.body().ok().flatten().filter(|_| framed),
-        }),
     }
 }
 
@@ -1468,6 +1491,29 @@ mod tests {
             read(&joined(&[WEBSOCKET, GET, CONNECT]), answers),
             (WEBSOCKET.len() + GET.len(), unreadable(ANSWER_UNREAD))
         );
+    }
+
+    /// An answer's head is read on from the line the last read left unfinished,
+    /// and the next answer's from its own first.
+    #[test]
+    fn an_answers_head_is_read_on_from_where_it_was_left() {
+        let mut answers = Answers::new();
+        assert!(answers.expect(Switch::Tunnel));
+        let mut stands = |bytes: &[u8]| {
+            let answered = answers.read(bytes);
+            let AnswerState::Head(_, head) = &answers.state else {
+                panic!("in a head: {answers:?}");
+            };
+            (answered, head.status, head.lines.at, answers.unread.len())
+        };
+        assert_eq!(stands(b"HTTP/1.1 10"), (None, None, 0, 11));
+        assert_eq!(stands(b"3 x\r\nX: "), (None, Some(103), 16, 19));
+        assert_eq!(stands(b"y"), (None, Some(103), 16, 20));
+        assert_eq!(stands(b"\r\n\r\nHTTP/1.1 407"), (None, None, 0, 12));
+        assert_eq!(stands(b" x\r\nContent-Le"), (None, Some(407), 16, 26));
+        assert_eq!(answers.read(b"ngth: 2\r\n\r\nok"), Some(Answer::Withheld));
+        assert!(matches!(answers.state, AnswerState::Idle));
+        assert!(answers.unread.is_empty());
     }
 
     #[test]

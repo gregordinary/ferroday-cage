@@ -72,6 +72,10 @@ consumer upgrading can skip it.
 - A build with a cgroup whose policy lets no `clone3` run no longer resolves the
   host paths the sandbox shows, or reads the mount table, to hold the command in
   the cgroup.
+- The network stack reads the head of a host's answer to `CONNECT`, or to a
+  request to change protocol, once as it arrives, rather than from its first byte
+  at each line. `netstack::server_name::HeadLines` reads the lines of a request's
+  head and an answer's.
 
 ### Fixed
 

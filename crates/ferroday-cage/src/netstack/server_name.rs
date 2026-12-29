@@ -724,19 +724,30 @@ fn is_request_line(words: &[&[u8]]) -> bool {
         || (words.len() == 2 && (target.starts_with(b"/") || *method == b"GET"))
 }
 
-/// The line of `bytes` that starts at `at`, without its line feed or a
-/// carriage return before it, and where the next line starts; `None` where no
-/// line feed has arrived.
-pub(super) fn line_at(bytes: &[u8], at: usize) -> Option<(&[u8], usize)> {
-    line_from(bytes, at, at)
+/// Where the reading of a message's head stands, which arrives in pieces and is
+/// read by its lines: each time over the head's bytes from its first one, as far
+/// as they have arrived, going on from where the last time left off.
+#[derive(Debug, Default)]
+pub(super) struct HeadLines {
+    /// Where the line being read starts. The caller moves it past a line it has
+    /// read.
+    pub(super) at: usize,
+    /// How far the bytes have been searched for that line's end.
+    searched: usize,
 }
 
-/// [`line_at`], where the line is known not to end before `searched`.
-fn line_from(bytes: &[u8], at: usize, searched: usize) -> Option<(&[u8], usize)> {
-    let from = searched.max(at);
-    let end = from + bytes[from..].iter().position(|&byte| byte == b'\n')?;
-    let line = &bytes[at..end];
-    Some((line.strip_suffix(b"\r").unwrap_or(line), end + 1))
+impl HeadLines {
+    /// The line of `bytes` that starts at [`at`](Self::at), without its line feed
+    /// or a carriage return before it, and where the next line starts; `None`
+    /// where no line feed has arrived. No byte is searched for one twice.
+    pub(super) fn line<'a>(&mut self, bytes: &'a [u8]) -> Option<(&'a [u8], usize)> {
+        let from = self.searched.max(self.at);
+        let end = bytes[from..].iter().position(|&byte| byte == b'\n');
+        let next = end.map(|end| from + end + 1);
+        self.searched = next.unwrap_or(bytes.len());
+        let line = &bytes[self.at..next? - 1];
+        Some((line.strip_suffix(b"\r").unwrap_or(line), self.searched))
+    }
 }
 
 /// Why a head that declares a body is refused where its lines end in a line
@@ -804,12 +815,10 @@ const FED_BODY: &str = "a line feed alone ends the lines of a head that declares
 ///   `h2c` connection, say, names a host in each request's compressed headers.
 #[derive(Debug, Default)]
 struct HttpHead {
-    /// Where the line being read starts: the request's, past what stands before
-    /// it, and then each header's in turn.
-    at: usize,
-    /// How far the bytes have been searched for that line's end.
-    searched: usize,
-    /// How many bytes from `at` the request line's method has, as far as it is
+    /// The line being read: the request's, past what stands before it, and then
+    /// each header's in turn.
+    lines: HeadLines,
+    /// How many bytes from its start the request line's method has, as far as it is
     /// read.
     method: usize,
     /// Whether whitespace comes before the request line.
@@ -857,14 +866,6 @@ impl HttpHead {
         }
     }
 
-    /// The line that starts at `at` in `bytes`, as [`line_at`] reads it, its
-    /// end searched for past what has been.
-    fn line<'a>(&mut self, bytes: &'a [u8]) -> Option<(&'a [u8], usize)> {
-        let line = line_from(bytes, self.at, self.searched);
-        self.searched = line.map_or(bytes.len(), |(_, next)| next);
-        line
-    }
-
     /// Reads the request line, and where it is one of version 1 moves past it.
     /// Otherwise answers the reading the bytes have: unfinished, no request, a
     /// request without a head, or why it is refused.
@@ -876,18 +877,18 @@ impl HttpHead {
             })
         };
         loop {
-            match &bytes[self.at..] {
-                [b'\n', ..] => self.at += 1,
-                [b'\r', b'\n', ..] => self.at += 2,
+            match &bytes[self.lines.at..] {
+                [b'\n', ..] => self.lines.at += 1,
+                [b'\r', b'\n', ..] => self.lines.at += 2,
                 [] | [b'\r'] => return Err(Reading::Incomplete),
                 [byte, ..] if is_lenient_space(*byte) => {
                     self.spaced = true;
-                    self.at += 1;
+                    self.lines.at += 1;
                 }
                 _ => break,
             }
         }
-        let at = self.at;
+        let at = self.lines.at;
         self.method += bytes[at + self.method..]
             .iter()
             .take_while(|&&byte| is_token_byte(byte))
@@ -905,7 +906,7 @@ impl HttpHead {
         if at == 0 && opens_git(bytes) {
             return Err(Reading::Other);
         }
-        let Some((line, head)) = self.line(bytes) else {
+        let Some((line, head)) = self.lines.line(bytes) else {
             return Err(Reading::Incomplete);
         };
         let words = lenient_words(line);
@@ -970,7 +971,7 @@ impl HttpHead {
                     minor: *minor,
                     crlf: bytes[..head].ends_with(b"\r\n"),
                 };
-                self.at = head;
+                self.lines.at = head;
                 Ok(request)
             }
             [b'2', ..] => unreadable(
@@ -990,14 +991,14 @@ impl HttpHead {
         request: &RequestLine,
     ) -> Result<Option<Request>, &'static str> {
         loop {
-            let start = self.at;
-            let Some((line, next)) = self.line(bytes) else {
+            let start = self.lines.at;
+            let Some((line, next)) = self.lines.line(bytes) else {
                 return Ok(None);
             };
             if bytes[start..next].ends_with(b"\r\n") != request.crlf {
                 return Err("a line feed alone ends some of its lines, and not others");
             }
-            self.at = next;
+            self.lines.at = next;
             if line.is_empty() {
                 break;
             }
@@ -1062,7 +1063,7 @@ impl HttpHead {
         }
         Ok(Some(Request {
             hosts,
-            length: self.at,
+            length: self.lines.at,
             follows,
         }))
     }
@@ -2386,8 +2387,8 @@ mod tests {
         let Some(Head::Http(read)) = &reader.protocol else {
             panic!("a request: {reader:?}");
         };
-        assert_eq!(read.at, head.len() - b"Accept: */*".len());
-        assert_eq!(read.searched, head.len());
+        assert_eq!(read.lines.at, head.len() - b"Accept: */*".len());
+        assert_eq!(read.lines.searched, head.len());
         // The stack can be handed the first of two pieces of a buffer alone.
         assert_eq!(reader.read(&head[..20]), Reading::Incomplete);
         let whole = [&head[..], b"\r\n\r\n"].concat();
