@@ -2,6 +2,7 @@
 //! held apart from the others, and the upper and work directories created on
 //! the host where they are missing, and removed again if the build is refused.
 
+use std::collections::BTreeSet;
 use std::ffi::{OsStr, OsString};
 use std::path::{Component, Path, PathBuf};
 
@@ -11,6 +12,7 @@ use rustix::io::Errno;
 use super::mount::Overlay;
 use crate::command::cstring;
 use crate::error::{ConfigError, Error, OverlayLayer};
+use crate::host::OverlaySupport;
 use crate::mechanism::{OverlayPlan, overlay_work_name};
 
 /// An overlay's layers, resolved and checked, with nothing created on the host
@@ -174,15 +176,16 @@ pub(super) fn check_overlays_apart(overlays: &[&ResolvedOverlay]) -> Result<(), 
 /// unprivileged overlay there.
 ///
 /// The missing directories above the upper and the work directory are created
-/// first, and then the host's support for an unprivileged overlay is probed in
-/// the upper's parent, through
-/// [`overlay_blocker`](crate::host::overlay_blocker). The caller keeps
+/// first, and then the host's support for an unprivileged overlay is asked of
+/// the upper's parent, through `probed`, which one build asks for each of its
+/// overlays. The caller keeps
 /// `created` only once every overlay it builds has been created, so a refusal
 /// here or later removes what this created and a refused build leaves the host
 /// as it found it.
 pub(super) fn create_overlay(
     overlay: &ResolvedOverlay,
     created: &mut CreatedDirs,
+    probed: &mut ProbedFilesystems,
 ) -> Result<(), Error> {
     let (upper, work) = (&overlay.upper, &overlay.work);
     for (layer, at) in [(OverlayLayer::Upper, upper), (OverlayLayer::Work, work)] {
@@ -192,13 +195,11 @@ pub(super) fn create_overlay(
     }
 
     // Refuse a host that cannot establish an unprivileged overlay whose upper
-    // lives on this filesystem, before any fork — the same fail-early posture
+    // lives on this filesystem, before any launch — the same fail-early posture
     // the identity-map validation takes. The probe runs in the upper's parent,
     // whose filesystem the upper is created on, so its scratch entries land
     // beside the upper rather than inside it.
-    if let Some(blocker) = crate::host::overlay_blocker(&upper.parent) {
-        return Err(ConfigError::OverlayUnavailable { blocker }.into());
-    }
+    probed.ensure(&upper.parent)?;
 
     create_layer_dir(OverlayLayer::Upper, upper, created)?;
     create_layer_dir(OverlayLayer::Work, work, created)?;
@@ -222,6 +223,53 @@ pub(super) fn create_overlay(
         .into());
     }
     Ok(())
+}
+
+/// The filesystems known to back an unprivileged overlay's upper, so that a
+/// build with several overlays asks the host once for each filesystem they are
+/// on.
+///
+/// The question is one of the kernel and the filesystem, and asking it forks a
+/// child that mounts an overlay. An answer the probe could not give in one
+/// directory is not kept, since it may in another of the same filesystem.
+#[derive(Default)]
+pub(super) struct ProbedFilesystems {
+    /// Each filesystem's device number.
+    supporting: BTreeSet<u64>,
+}
+
+impl ProbedFilesystems {
+    /// Takes the filesystem `overlay`'s upper goes on as one that backs an
+    /// overlay, for a caller that has asked; see
+    /// [`CageBuilder::overlay_probed`](super::CageBuilder::overlay_probed).
+    pub(super) fn assume(&mut self, overlay: &ResolvedOverlay) {
+        self.supporting.extend(device_of(&overlay.upper.parent));
+    }
+
+    /// Refuses a host that cannot establish an unprivileged overlay whose upper
+    /// goes in `dir`, asking through
+    /// [`overlay_support`](crate::host::overlay_support) where the filesystem
+    /// is not one already known.
+    fn ensure(&mut self, dir: &Path) -> Result<(), ConfigError> {
+        let device = device_of(dir);
+        if device.is_some_and(|device| self.supporting.contains(&device)) {
+            return Ok(());
+        }
+        match crate::host::overlay_support(dir) {
+            OverlaySupport::Supported => {
+                self.supporting.extend(device);
+                Ok(())
+            }
+            OverlaySupport::Blocked(blocker) => Err(ConfigError::OverlayUnavailable { blocker }),
+            OverlaySupport::Unknown => Ok(()),
+        }
+    }
+}
+
+/// The device number of the filesystem `dir` is on, or `None` where it cannot
+/// be read.
+fn device_of(dir: &Path) -> Option<u64> {
+    rustix::fs::stat(dir).ok().map(|stat| stat.st_dev)
 }
 
 /// Where an overlay layer directory goes: its parent directory, resolved, and

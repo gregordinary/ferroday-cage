@@ -620,6 +620,12 @@ pub struct CageBuilder {
     // parsed into that table.
     #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
     overlay: Option<Overlay>,
+    // Whether the caller has found that an overlay can be established on the
+    // filesystem of the overlay root's upper, which the build then does not
+    // probe for again; set by `overlay_probed`. What a run of this process
+    // found out, so never part of a profile.
+    #[cfg_attr(feature = "serde", serde(skip))]
+    overlay_probed: bool,
     // The delegate is code, not configuration: never part of a profile.
     //
     // The derived `Debug` renders it through the delegate's own `Debug`, where
@@ -754,6 +760,7 @@ impl Default for CageBuilder {
             identity_map: IdentityMap::Single,
             run_as: None,
             overlay: None,
+            overlay_probed: false,
             id_mapper: None,
             rlimits: BTreeMap::new(),
             cgroup: CgroupSettings::default(),

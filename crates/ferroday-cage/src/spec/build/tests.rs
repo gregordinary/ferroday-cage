@@ -1093,6 +1093,61 @@ fn a_directory_of_the_root_in_view_writable_is_refused_where_the_root_shows_it()
     assert_eq!(aliased(host().bind("/home", "/tmp/work")), None);
 }
 
+/// The probe for an overlay's support writes in the directory the upper goes in,
+/// so the directory's own times say whether a build asked: once for each
+/// filesystem of its uppers, and not at all where its caller had.
+#[test]
+fn a_build_probes_a_filesystem_for_an_overlay_once() {
+    let scratch = Scratch::new("overlay-probed-once");
+    if !ferroday_cage_testkit::require::overlay(&scratch) {
+        return;
+    }
+    let base = scratch.join("base");
+    std::fs::create_dir(&base).unwrap();
+    let [first, second] = ["first", "second"].map(|name| scratch.join(name));
+    // The layers are there before the build, so the probe is all that writes
+    // beside them.
+    for parent in [&first, &second] {
+        std::fs::create_dir_all(parent.join("upper")).unwrap();
+        std::fs::create_dir_all(parent.join(".upper.work")).unwrap();
+    }
+    let long_ago = std::time::SystemTime::UNIX_EPOCH;
+    let probed = |builder: CageBuilder| {
+        for parent in [&first, &second] {
+            std::fs::File::open(parent)
+                .and_then(|dir| dir.set_modified(long_ago))
+                .unwrap();
+        }
+        builder.build().expect("the overlays build");
+        [&first, &second]
+            .map(|parent| std::fs::metadata(parent).unwrap().modified().unwrap() != long_ago)
+    };
+    let rooted = || sh_in("/tmp").overlay_rootfs(&base, first.join("upper"));
+    let both = |builder: CageBuilder| {
+        builder.overlay_at(
+            "/work",
+            Overlay::new().lower(&base).upper(second.join("upper")),
+        )
+    };
+    assert_eq!(probed(rooted()), [true, false]);
+    assert_eq!(probed(both(rooted())), [true, false]);
+
+    #[cfg(any(feature = "debian", feature = "alpine", feature = "gentoo"))]
+    {
+        assert_eq!(probed(rooted().overlay_probed()), [false, false]);
+        assert_eq!(probed(both(rooted().overlay_probed())), [false, false]);
+        // What was said of one root is not said of the next.
+        assert_eq!(
+            probed(
+                rooted()
+                    .overlay_probed()
+                    .overlay_rootfs(&base, second.join("upper"))
+            ),
+            [false, true]
+        );
+    }
+}
+
 #[test]
 fn an_overlay_s_upper_is_written_and_a_root_s_layers_are_run() {
     let scratch = Scratch::new("noexec-alias-overlay");

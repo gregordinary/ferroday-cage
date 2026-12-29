@@ -356,11 +356,26 @@ impl CageBuilder {
         self
     }
 
+    /// Says that an overlay can be established over the overlay root's upper, so
+    /// that the build does not probe for it.
+    ///
+    /// For a caller that has asked through
+    /// [`host::overlay_blocker`](crate::host::overlay_blocker), as a provisioner
+    /// asks before it downloads anything and then builds a sandbox a script over
+    /// the one upper. It goes with the root, so a root set after it is probed
+    /// for.
+    #[cfg(any(feature = "debian", feature = "alpine", feature = "gentoo"))]
+    pub(crate) fn overlay_probed(mut self) -> Self {
+        self.overlay_probed = true;
+        self
+    }
+
     /// Forgets whichever root the builder was given, so that the one a root
     /// setter then records is the only one.
     fn clear_root(&mut self) {
         self.rootfs = None;
         self.overlay = None;
+        self.overlay_probed = false;
         self.empty_rootfs = false;
         self.host_rootfs = false;
     }

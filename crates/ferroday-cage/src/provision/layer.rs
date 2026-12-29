@@ -76,8 +76,12 @@ impl<'a> Rooting<'a> {
             Rooting::Whole => crate::Cage::builder().rootfs(staging),
             // The base is the read-only lower and the tree being built is the
             // writable upper, so the command sees the merged root and writes
-            // only into the upper.
-            Rooting::Over(base) => crate::Cage::builder().overlay_rootfs(base, staging),
+            // only into the upper. A run over a base has taken
+            // `overlay_preflight` before its first cage, so no cage asks again
+            // whether the upper's filesystem backs an overlay.
+            Rooting::Over(base) => crate::Cage::builder()
+                .overlay_rootfs(base, staging)
+                .overlay_probed(),
         };
         let builder = builder
             .command(command)
@@ -521,6 +525,21 @@ mod tests {
 
     use super::*;
     use crate::idmap::testing::{Asked, Scripted};
+
+    /// A run over a base asked before its first sandbox whether the upper's
+    /// filesystem backs an overlay, so its sandboxes are told, and a sandbox on
+    /// the whole root, which mounts none, is told nothing.
+    #[test]
+    fn a_script_s_sandbox_over_a_base_does_not_probe_for_an_overlay_again() {
+        for (rooting, told) in [
+            (Rooting::Whole, "overlay_probed: false"),
+            (Rooting::Over(Path::new("/base")), "overlay_probed: true"),
+        ] {
+            let cage =
+                rooting.script_cage(Path::new("/upper"), "/bin/sh", &IdentityMap::Single, None);
+            assert!(format!("{cage:?}").contains(told), "{cage:?}");
+        }
+    }
 
     #[test]
     fn a_single_map_layer_drop_removes_the_upper_and_work_tree() {

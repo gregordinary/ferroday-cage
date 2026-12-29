@@ -312,8 +312,10 @@ impl CageBuilder {
             // that is root on the host without it too. The worst a profile can
             // do with one is constrain its own command.
             rlimits: _,
-            // Code, never part of a profile: `serde(skip)` keeps it unset here.
+            // Code, and what this process found of the host, never part of a
+            // profile: `serde(skip)` keeps each unset here.
             id_mapper: _,
+            overlay_probed: _,
             env: _,
             // Examined below: a parent is a host directory a launch creates
             // cgroups in and enables controllers on.

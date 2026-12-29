@@ -1340,19 +1340,45 @@ impl fmt::Display for OverlayBlocker {
 /// Test suites use it to skip overlay tests explicitly on hosts that cannot run
 /// them, as they use [`userns_blocker`] and [`range_map_blocker`].
 pub fn overlay_blocker(scratch_dir: impl AsRef<Path>) -> Option<OverlayBlocker> {
-    let scratch_dir = scratch_dir.as_ref();
+    match overlay_support(scratch_dir.as_ref()) {
+        OverlaySupport::Blocked(blocker) => Some(blocker),
+        OverlaySupport::Supported | OverlaySupport::Unknown => None,
+    }
+}
+
+/// What probing a directory's filesystem for an overlay's upper answered.
+///
+/// [`overlay_blocker`] without its two reasons to name no blocker joined: a
+/// caller that means to remember the answer keeps one that says something of
+/// the filesystem, and not one that says the probe could not be made in this
+/// directory.
+pub(crate) enum OverlaySupport {
+    /// An overlay with its upper on this filesystem mounted.
+    Supported,
+    /// One cannot be established, for this reason.
+    Blocked(OverlayBlocker),
+    /// The probe could not be made: nothing could be written in the directory,
+    /// or no user namespace created to mount one in.
+    Unknown,
+}
+
+/// Whether an unprivileged overlay can be established whose upper layer sits on
+/// the filesystem hosting `scratch_dir`; see [`overlay_blocker`].
+pub(crate) fn overlay_support(scratch_dir: &Path) -> OverlaySupport {
     // The upper-filesystem gate first: it is a direct, fork-free xattr write on
     // the target filesystem, and it identifies the specific "upper cannot record
     // metadata" case a bare mount test would miss (a pre-6.6 tmpfs mounts but
     // cannot record whiteouts).
-    if upper_lacks_user_xattr(scratch_dir) {
-        return Some(OverlayBlocker::UpperUnsupported);
+    let holds_user_xattr = holds_user_xattr(scratch_dir);
+    if holds_user_xattr == Some(false) {
+        return OverlaySupport::Blocked(OverlayBlocker::UpperUnsupported);
     }
     // The mount gate: can an unprivileged overlay mount at all on this kernel?
-    if overlay_mount_refused(scratch_dir) {
-        return Some(OverlayBlocker::Unsupported);
+    match (holds_user_xattr, overlay_mounts(scratch_dir)) {
+        (_, Some(false)) => OverlaySupport::Blocked(OverlayBlocker::Unsupported),
+        (Some(true), Some(true)) => OverlaySupport::Supported,
+        _ => OverlaySupport::Unknown,
     }
-    None
 }
 
 /// Opens `dir` as a directory descriptor for the work below to anchor against.
@@ -1453,28 +1479,29 @@ fn fill_from(
     Ok(())
 }
 
-/// Whether the filesystem hosting `dir` refuses a `user.*` extended attribute,
-/// the condition that makes it unable to back an unprivileged overlay.
+/// Whether the filesystem hosting `dir` holds a `user.*` extended attribute,
+/// without which it cannot back an unprivileged overlay, or `None` where the
+/// probe does not say.
 ///
-/// A write that succeeds, or fails for any reason other than the namespace being
-/// unsupported (a full disk, a permission quirk), is not treated as a blocker:
-/// the probe reports only the specific unsupported-namespace signal.
-fn upper_lacks_user_xattr(dir: &Path) -> bool {
-    let Ok(parent) = open_dir(dir) else {
-        // Cannot even open the directory: inconclusive, not a blocker.
-        return false;
-    };
+/// A write that fails for any reason other than the namespace being unsupported
+/// (a full disk, a permission quirk) does not say: the probe reports only the
+/// specific unsupported-namespace signal.
+fn holds_user_xattr(dir: &Path) -> Option<bool> {
+    // A directory that does not open, or that nothing can be written in, says
+    // nothing of its filesystem.
+    let parent = open_dir(dir).ok()?;
     let name = probe_name(".fcage-xattr-probe-");
-    let Ok(probe) = create_probe_file(&parent, &name) else {
-        // Cannot write here at all: inconclusive, not a blocker.
-        return false;
-    };
+    let probe = create_probe_file(&parent, &name).ok()?;
     // The attribute goes on the descriptor rather than the name, so the write
     // cannot land anywhere the exclusive create did not reach.
     let result = rustix::fs::fsetxattr(&probe, "user.fcage.probe", b"1", XattrFlags::empty());
     drop(probe);
     let _ = rustix::fs::unlinkat(&parent, name.as_str(), AtFlags::empty());
-    matches!(result, Err(errno) if crate::mechanism::xattr_unsupported(errno))
+    match result {
+        Ok(()) => Some(true),
+        Err(errno) if crate::mechanism::xattr_unsupported(errno) => Some(false),
+        Err(_) => None,
+    }
 }
 
 /// Creates the xattr probe's file at `name` under `parent`, refusing anything
@@ -1494,24 +1521,20 @@ fn create_probe_file(parent: &OwnedFd, name: &str) -> rustix::io::Result<OwnedFd
     )
 }
 
-/// Whether an unprivileged overlay mount is refused on this host, tested by
-/// mounting a throwaway overlay under `scratch_dir` in a forked child.
+/// Whether an unprivileged overlay mounts on this host, tested by mounting a
+/// throwaway overlay under `scratch_dir` in a forked child.
 ///
-/// Returns `false` when the mount succeeds and when the probe is inconclusive —
-/// it could not lay out the test directories, or could not create a user
-/// namespace to test in — so only a genuine mount refusal reads as a blocker.
-fn overlay_mount_refused(scratch_dir: &Path) -> bool {
-    let Ok(parent) = open_dir(scratch_dir) else {
-        return false;
-    };
+/// `None` when the probe is inconclusive — it could not lay out the test
+/// directories, or could not create a user namespace to test in — so only a
+/// genuine mount refusal reads as one.
+fn overlay_mounts(scratch_dir: &Path) -> Option<bool> {
+    let parent = open_dir(scratch_dir).ok()?;
     let name = probe_name(".fcage-overlay-probe-");
     // `mkdirat` refuses a name that already exists — including one another user
     // planted as a symlink — so, like the xattr probe's `O_EXCL` create, the
     // probe works only inside a directory it created itself. Mode `0700` keeps
     // the layer directories laid out below out of a neighbour's reach.
-    if rustix::fs::mkdirat(&parent, name.as_str(), Mode::RWXU).is_err() {
-        return false;
-    }
+    rustix::fs::mkdirat(&parent, name.as_str(), Mode::RWXU).ok()?;
 
     // The probe child opens its layers by path, as the launch does; that is
     // safe because this base directory is fresh, private, and unpredictably
@@ -1522,14 +1545,18 @@ fn overlay_mount_refused(scratch_dir: &Path) -> bool {
     // as the calling user; anything left inside it is what the single-map
     // escalation clears. Best effort: the verdict does not depend on it.
     let _ = crate::provision::remove_tree(&base, &crate::IdentityMap::Single, None);
-    matches!(outcome, Some(crate::mechanism::OverlayProbe::MountFailed))
+    match outcome? {
+        crate::mechanism::OverlayProbe::Mounted => Some(true),
+        crate::mechanism::OverlayProbe::MountFailed => Some(false),
+        crate::mechanism::OverlayProbe::Inconclusive => None,
+    }
 }
 
 /// Lays out the probe's lower, upper, and work directories under `base` and
 /// runs the fork-based mount test, returning its outcome or `None` when the
 /// layout could not be prepared.
 ///
-/// `base` was just created empty and private by [`overlay_mount_refused`], so
+/// `base` was just created empty and private by [`overlay_mounts`], so
 /// each layer directory is created outright: a name already taken is a surprise
 /// worth failing on, not something to reuse. The child opens each layer without
 /// following a link, as the launch does, so it is named by its canonical path.

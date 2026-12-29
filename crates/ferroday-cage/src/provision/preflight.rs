@@ -64,12 +64,15 @@ pub(crate) fn sandbox_preflight(
 /// make when its build roots one, hoisted ahead of the work.
 ///
 /// The probe runs on the upper's parent, its own filesystem, so its scratch
-/// files land beside the upper.
+/// files land beside the upper. The sandboxes the run then roots over the upper
+/// are told what it found, by [`Rooting::script_cage`], and do not probe again.
 ///
 /// # Errors
 ///
 /// Returns what the host lacks, for the layer to wrap in its own configuration
 /// failure.
+///
+/// [`Rooting::script_cage`]: crate::provision::layer::Rooting::script_cage
 pub(crate) fn overlay_preflight(upper: &Path) -> Result<(), String> {
     match crate::host::overlay_blocker(crate::path::parent_of(upper)) {
         None => Ok(()),

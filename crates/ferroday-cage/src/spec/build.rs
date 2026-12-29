@@ -20,7 +20,8 @@ use super::mount::{Hide, Mount};
 use super::nested::build_nested_plan;
 use super::network::Network;
 use super::overlay::{
-    CreatedDirs, Place, ResolvedOverlay, check_overlays_apart, create_overlay, resolve_overlay,
+    CreatedDirs, Place, ProbedFilesystems, ResolvedOverlay, check_overlays_apart, create_overlay,
+    resolve_overlay,
 };
 use super::target::sandbox_target;
 use super::{Cage, CageBuilder};
@@ -623,7 +624,8 @@ impl CageBuilder {
         // every other part of the configuration has been accepted: a build
         // refused for any other reason leaves no layer directory behind, and
         // one refused here removes what it created. A host that cannot
-        // establish an unprivileged overlay is refused now, before any fork.
+        // establish an unprivileged overlay is refused now, before any launch,
+        // by a probe that mounts one in a child of its own.
         // An overlay root's `canonical` is the base lower the overlay mounts
         // over, and any further lowers are resolved beside it.
         let root_overlay = match (canonical, &self.overlay) {
@@ -635,8 +637,12 @@ impl CageBuilder {
         let overlays: Vec<&ResolvedOverlay> = root_overlay.iter().chain(mounted).collect();
         check_overlays_apart(&overlays)?;
         let mut created = CreatedDirs::default();
+        let mut probed = ProbedFilesystems::default();
+        if let Some(overlay) = root_overlay.as_ref().filter(|_| self.overlay_probed) {
+            probed.assume(overlay);
+        }
         for overlay in &overlays {
-            create_overlay(overlay, &mut created)?;
+            create_overlay(overlay, &mut created, &mut probed)?;
         }
         Ok((root_overlay, created))
     }

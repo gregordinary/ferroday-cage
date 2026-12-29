@@ -57,6 +57,9 @@ consumer upgrading can skip it.
   given then, where each package script's sandbox asked again. An allocation
   edited during a run so that it no longer covers the map is refused by the
   helper that writes it. A range map runs `id` once, not once an id space.
+- A build with several overlays on one filesystem probes that filesystem once,
+  and a maintainer script's sandbox over a layered build does not probe again what
+  the build's preflight did.
 
 ### Fixed
 
