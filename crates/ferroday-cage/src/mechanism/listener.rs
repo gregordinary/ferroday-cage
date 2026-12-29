@@ -43,7 +43,7 @@ use syscalls::Sysno;
 use super::plan::{ReportedFilter, SockFilter};
 use super::seccomp::{RET_ACTION_FULL, RET_DATA, RET_ERRNO, eval};
 use super::sys::errno;
-use crate::hardening::SeccompReport;
+use crate::hardening::{SeccompReport, syscall_name};
 use crate::reports::{Reporter, Reports};
 
 /// How many calls the listener answers at once before it paces them.
@@ -329,11 +329,10 @@ fn command_of(pid: u32) -> Option<String> {
 /// The name of syscall `nr`, made under the audit architecture `made`, where
 /// that is the build's own, `native`, and its table names the number.
 fn name_of(nr: i32, made: u32, native: u32) -> Option<&'static str> {
-    if made != native {
-        return None;
+    match made == native {
+        true => syscall_name(nr.into()),
+        false => None,
     }
-    let nr = usize::try_from(nr).ok()?;
-    Sysno::new(nr).map(|syscall| syscall.name())
 }
 
 /// The listener's pace: a burst of [`BURST`] answers at once, then one every

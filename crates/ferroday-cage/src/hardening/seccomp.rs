@@ -120,7 +120,6 @@ pub(crate) fn errno_name(number: i32) -> Option<&'static str> {
 
 /// The name of syscall `number` on this architecture, or `None` for a number
 /// its table does not hold: [`SeccompRules::syscall`] the other way.
-#[cfg(feature = "serde")]
 pub(crate) fn syscall_name(number: i64) -> Option<&'static str> {
     let number = usize::try_from(number).ok()?;
     syscalls::Sysno::new(number).map(|syscall| syscall.name())

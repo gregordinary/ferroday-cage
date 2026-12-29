@@ -40,6 +40,7 @@ pub use landlock::{
     ParseNetAccessError,
 };
 pub use report::SeccompReport;
+pub(crate) use seccomp::syscall_name;
 pub use seccomp::{
     ParseSeccompArgLenError, SeccompAction, SeccompArg, SeccompArgLen, SeccompCompare,
     SeccompCompareError, SeccompPolicy, SeccompRules,
