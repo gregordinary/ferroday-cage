@@ -287,6 +287,8 @@ consumer upgrading can skip it.
   the init sends its reports in fewer writes.
 - `Running::launch` and `Pending::launch` share one path with their terminal
   forms.
+- The overlay, procfs and user namespace probes share one outcome, and the
+  checks that compare namespaces one identity.
 
 ## [0.8.0] - 2026-12-28
 

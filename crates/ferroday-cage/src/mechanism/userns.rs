@@ -19,68 +19,27 @@
 //! states, and its namespaces go away with it.
 
 use super::postfork::userns::probe_child;
+use super::probe::Probe;
 use super::sys;
 
-/// The outcome of the user namespace probe.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum UsernsProbe {
-    /// The namespace was created, and the capabilities it grants were usable.
-    Usable,
-    /// The kernel refused to create the namespace, or created it and refused a
-    /// step that uses a capability in it, with `EPERM` or `EACCES`.
-    Refused,
-    /// The probe failed for a reason that says nothing of either.
-    Inconclusive,
-}
-
-/// The child created the namespace and used a capability in it.
-pub(super) const EXIT_USABLE: i32 = 0;
-/// The child's namespace, or a capability in it, was refused.
-pub(super) const EXIT_REFUSED: i32 = 1;
-/// The child failed at a step that asks nothing of the namespace, or with an
-/// errno that is not a refusal.
-pub(super) const EXIT_INCONCLUSIVE: i32 = 2;
-
 /// Forks a child that creates a user namespace and uses a capability in it, as
-/// a launch's first stage does, and reports whether the kernel allowed both.
+/// a launch's first stage does, and reports whether the kernel allowed both. A
+/// refusal is `EPERM` or `EACCES`, from the creation or from the step that uses
+/// the capability; a failure for any other reason is inconclusive.
 ///
 /// Nothing changes anywhere the caller can see: the namespaces are the child's
 /// own and go away when it exits.
-pub(crate) fn probe_userns() -> UsernsProbe {
+pub(crate) fn probe_userns() -> Probe {
     let (uid_line, gid_line) = crate::idmap::single_identity_lines();
 
     // SAFETY: `probe_child` makes only raw syscalls over the data formatted
     // above, with no allocation, no lock, no libc and no panic.
-    match unsafe { sys::probe(|| probe_child(&uid_line, &gid_line)) } {
-        Ok(code) => classify(code),
-        Err(_) => UsernsProbe::Inconclusive,
-    }
-}
-
-/// Maps a child's exit code, `None` where a signal ended it, onto the probe
-/// outcome.
-fn classify(code: Option<i32>) -> UsernsProbe {
-    match code {
-        Some(EXIT_USABLE) => UsernsProbe::Usable,
-        Some(EXIT_REFUSED) => UsernsProbe::Refused,
-        // EXIT_INCONCLUSIVE, a signal, or anything else.
-        _ => UsernsProbe::Inconclusive,
-    }
+    Probe::of(unsafe { sys::probe(|| probe_child(&uid_line, &gid_line)) })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn each_exit_code_stands_for_its_outcome() {
-        assert_eq!(classify(Some(EXIT_USABLE)), UsernsProbe::Usable);
-        assert_eq!(classify(Some(EXIT_REFUSED)), UsernsProbe::Refused);
-        assert_eq!(classify(Some(EXIT_INCONCLUSIVE)), UsernsProbe::Inconclusive);
-        // The exit `in_child` gives a child that unwound, and a signal.
-        assert_eq!(classify(Some(127)), UsernsProbe::Inconclusive);
-        assert_eq!(classify(None), UsernsProbe::Inconclusive);
-    }
 
     /// Where a sandbox can launch, the namespace its first stage creates is
     /// usable, and the probe finds it so.
@@ -89,6 +48,6 @@ mod tests {
         if !ferroday_cage_testkit::require::userns() {
             return;
         }
-        assert_eq!(probe_userns(), UsernsProbe::Usable);
+        assert_eq!(probe_userns(), Probe::Allowed);
     }
 }

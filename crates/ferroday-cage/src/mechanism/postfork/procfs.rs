@@ -10,7 +10,8 @@ use rustix::thread::UnshareFlags;
 
 use super::child::{HOST_PROCFS, MapDuty, attach, enter_mapped_namespace, fresh_mount};
 use super::sys;
-use crate::mechanism::procfs::{EXIT_MOUNTED, EXIT_REFUSED, EXIT_SETUP_FAILED, FRESH_PROCFS};
+use crate::mechanism::probe::{EXIT_ALLOWED, EXIT_INCONCLUSIVE, EXIT_REFUSED};
+use crate::mechanism::procfs::FRESH_PROCFS;
 
 /// The probe child: unshares the three namespaces, maps itself, and forks the
 /// grandchild that tries the mount, answering with the grandchild's code.
@@ -30,12 +31,12 @@ pub(in crate::mechanism) fn probe_child(uid_line: &[u8], gid_line: &[u8]) -> i32
     };
     let also = UnshareFlags::NEWNS | UnshareFlags::NEWPID;
     if enter_mapped_namespace(&[], also, duty, None).is_err() {
-        return EXIT_SETUP_FAILED;
+        return EXIT_INCONCLUSIVE;
     }
     // SAFETY: `mount_in_namespace` keeps the same discipline as this child.
     match unsafe { sys::probe(mount_in_namespace) } {
         Ok(Some(code)) => code,
-        Ok(None) | Err(_) => EXIT_SETUP_FAILED,
+        Ok(None) | Err(_) => EXIT_INCONCLUSIVE,
     }
 }
 
@@ -54,7 +55,7 @@ fn mount_in_namespace() -> i32 {
     )
     .is_err()
     {
-        return EXIT_SETUP_FAILED;
+        return EXIT_INCONCLUSIVE;
     }
     // A target the caller lacks says nothing about the rule.
     let Ok(target) = rustix::fs::open(
@@ -62,12 +63,12 @@ fn mount_in_namespace() -> i32 {
         OFlags::PATH | OFlags::DIRECTORY | OFlags::CLOEXEC,
         Mode::empty(),
     ) else {
-        return EXIT_SETUP_FAILED;
+        return EXIT_INCONCLUSIVE;
     };
     match fresh_mount(&FRESH_PROCFS).and_then(|procfs| attach(procfs.as_fd(), target.as_fd())) {
-        Ok(()) => EXIT_MOUNTED,
+        Ok(()) => EXIT_ALLOWED,
         // A kernel without the mount API says nothing about the rule either.
-        Err(Errno::NOSYS) => EXIT_SETUP_FAILED,
+        Err(Errno::NOSYS) => EXIT_INCONCLUSIVE,
         Err(_) => EXIT_REFUSED,
     }
 }

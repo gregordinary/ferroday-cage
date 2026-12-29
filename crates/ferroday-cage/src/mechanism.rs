@@ -131,12 +131,14 @@ mod gate;
 mod launch;
 #[cfg(feature = "hardening")]
 mod listener;
+mod namespace;
 pub(crate) mod netns;
 mod outcome;
 mod overlay;
 pub(crate) mod peer;
 mod plan;
 pub(crate) mod postfork;
+mod probe;
 mod procfs;
 mod protocol;
 mod remove;
@@ -161,9 +163,9 @@ pub(crate) use export::{
 pub(crate) use foreground::Foreground;
 pub(crate) use gate::ChildMap;
 pub(crate) use launch::{Launched, PendingLaunch, spawn, spawn_pending};
+pub(crate) use namespace::NamespaceId;
 pub(crate) use overlay::{
-    MAX_LOWERS, OverlayProbe, overlay_work_dir, overlay_work_name, probe_overlay_mount,
-    xattr_unsupported,
+    MAX_LOWERS, overlay_work_dir, overlay_work_name, probe_overlay_mount, xattr_unsupported,
 };
 #[cfg(feature = "hardening")]
 pub use plan::SockFilter;
@@ -187,7 +189,8 @@ pub(crate) use postfork::process::{
     is_running,
 };
 pub(crate) use postfork::{frame, resolve, sys};
-pub(crate) use procfs::{ProcfsProbe, probe_procfs_mount};
+pub(crate) use probe::Probe;
+pub(crate) use procfs::probe_procfs_mount;
 pub(crate) use protocol::{
     CONTROL_KILLED, CONTROL_SIGNAL, CONTROL_TERMINATE, CreatedTarget, STATUS_RECORD_LEN,
     decode_status,
@@ -197,4 +200,4 @@ pub(crate) use protocol::{STATUS_EXITED, encode_status};
 pub(crate) use remove::{delete_tree, remove_tree_mapped};
 #[cfg(feature = "subid")]
 pub(crate) use tool::{ToolOutput, run_tool};
-pub(crate) use userns::{UsernsProbe, probe_userns};
+pub(crate) use userns::probe_userns;

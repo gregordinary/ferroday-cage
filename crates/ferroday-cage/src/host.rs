@@ -166,7 +166,7 @@ fn userns_clone_disabled() -> bool {
 pub(crate) fn apparmor_restricts_userns() -> bool {
     sysctl("/proc/sys/kernel/apparmor_restrict_unprivileged_userns").value() == Some(1)
         && confinement().is_none()
-        && crate::mechanism::probe_userns() != crate::mechanism::UsernsProbe::Usable
+        && crate::mechanism::probe_userns() != crate::mechanism::Probe::Allowed
 }
 
 /// What a sysctl reads as to this process.
@@ -655,10 +655,8 @@ impl fmt::Display for ProcfsBlocker {
 /// with the child's namespaces.
 pub fn procfs_blocker() -> Option<ProcfsBlocker> {
     match crate::mechanism::probe_procfs_mount() {
-        crate::mechanism::ProcfsProbe::Refused => Some(procfs_refusal()),
-        crate::mechanism::ProcfsProbe::Mounted | crate::mechanism::ProcfsProbe::Inconclusive => {
-            None
-        }
+        crate::mechanism::Probe::Refused => Some(procfs_refusal()),
+        crate::mechanism::Probe::Allowed | crate::mechanism::Probe::Inconclusive => None,
     }
 }
 
@@ -890,7 +888,7 @@ fn cgroup_directory(membership: &[u8], mountinfo: &[u8]) -> Option<PathBuf> {
 ///
 /// [`Running::exec`]: crate::Running::exec
 pub fn peer_in_own_user_namespace(socket: impl AsFd) -> std::io::Result<bool> {
-    let own = crate::mechanism::peer::UserNamespace::own()?;
+    let own = crate::mechanism::NamespaceId::own_user()?;
     Ok(crate::mechanism::peer::of_peer(socket.as_fd())? == own)
 }
 
@@ -1549,9 +1547,9 @@ fn overlay_mounts(scratch_dir: &Path) -> Option<bool> {
     // escalation clears. Best effort: the verdict does not depend on it.
     let _ = crate::provision::remove_tree(&base, &crate::IdentityMap::Single, None);
     match outcome? {
-        crate::mechanism::OverlayProbe::Mounted => Some(true),
-        crate::mechanism::OverlayProbe::MountFailed => Some(false),
-        crate::mechanism::OverlayProbe::Inconclusive => None,
+        crate::mechanism::Probe::Allowed => Some(true),
+        crate::mechanism::Probe::Refused => Some(false),
+        crate::mechanism::Probe::Inconclusive => None,
     }
 }
 
@@ -1563,7 +1561,7 @@ fn overlay_mounts(scratch_dir: &Path) -> Option<bool> {
 /// each layer directory is created outright: a name already taken is a surprise
 /// worth failing on, not something to reuse. The child opens each layer without
 /// following a link, as the launch does, so it is named by its canonical path.
-fn overlay_mount_probe(base: &Path) -> Option<crate::mechanism::OverlayProbe> {
+fn overlay_mount_probe(base: &Path) -> Option<crate::mechanism::Probe> {
     let base = std::fs::canonicalize(base).ok()?;
     let dir = |name: &str| {
         let path = base.join(name);

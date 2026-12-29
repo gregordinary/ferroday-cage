@@ -13,7 +13,7 @@ use super::child::{
     HOST_PROCFS, MapDuty, StackBuf, attach_over_root, empty_tmpfs, enter_mapped_namespace, fd_path,
     open_frozen,
 };
-use crate::mechanism::overlay::{EXIT_MOUNT_FAILED, EXIT_MOUNTED, EXIT_SETUP_FAILED};
+use crate::mechanism::probe::{EXIT_ALLOWED, EXIT_INCONCLUSIVE, EXIT_REFUSED};
 
 /// The probe child: unshare a user and mount namespace, single-identity-map it,
 /// and mount the overlay. Returns the exit code the parent classifies.
@@ -38,7 +38,7 @@ pub(in crate::mechanism) fn probe_child(
         gid_line,
     };
     if enter_mapped_namespace(&[], UnshareFlags::NEWNS, duty, None).is_err() {
-        return EXIT_SETUP_FAILED;
+        return EXIT_INCONCLUSIVE;
     }
 
     // Privatize the mount tree, as the real setup does, so the mount is
@@ -49,11 +49,11 @@ pub(in crate::mechanism) fn probe_child(
     )
     .is_err()
     {
-        return EXIT_SETUP_FAILED;
+        return EXIT_INCONCLUSIVE;
     }
 
     let Ok(lower) = open_frozen(lower, OFlags::DIRECTORY) else {
-        return EXIT_SETUP_FAILED;
+        return EXIT_INCONCLUSIVE;
     };
     let layers = OverlayLayers {
         base: lower.as_fd(),
@@ -62,8 +62,8 @@ pub(in crate::mechanism) fn probe_child(
         work,
     };
     match mount_overlay(&layers) {
-        Ok(_) => EXIT_MOUNTED,
-        Err(_) => EXIT_MOUNT_FAILED,
+        Ok(_) => EXIT_ALLOWED,
+        Err(_) => EXIT_REFUSED,
     }
 }
 

@@ -12,6 +12,7 @@ use std::os::fd::{BorrowedFd, OwnedFd};
 use rustix::io::Errno;
 use rustix::process::{self, Pid, Signal};
 
+use super::namespace::NamespaceId;
 use super::plan::{LaunchPlan, StdioPlan};
 use super::sys;
 use crate::error::Error;
@@ -63,7 +64,7 @@ pub(crate) struct Foreground {
     sandbox: Option<Pid>,
     /// The sandbox's PID namespace, read once the launch has published the
     /// init, for a group a shell inside the sandbox made.
-    namespace: Option<PidNamespace>,
+    namespace: Option<NamespaceId>,
 }
 
 impl Foreground {
@@ -127,7 +128,7 @@ impl Foreground {
     /// namespace, once the launch has published the init.
     pub(super) fn lent_to(&mut self, init: u32) {
         self.sandbox = i32::try_from(init).ok().and_then(Pid::from_raw);
-        self.namespace = self.sandbox.and_then(PidNamespace::of);
+        self.namespace = self.sandbox.and_then(pid_namespace_of);
     }
 
     /// Gives the terminal's foreground back to the caller's process group, the
@@ -184,7 +185,7 @@ impl Foreground {
             || ended()
             || self
                 .namespace
-                .is_some_and(|namespace| PidNamespace::of_group(holder) == Some(namespace))
+                .is_some_and(|namespace| pid_namespace_of_group(holder) == Some(namespace))
             || ended()
     }
 }
@@ -195,39 +196,25 @@ impl Drop for Foreground {
     }
 }
 
-/// A PID namespace, by the device and inode of the `/proc` entry that names
-/// it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct PidNamespace {
-    device: u64,
-    inode: u64,
+/// The PID namespace the process `pid` runs in: `None` where it has exited, or
+/// this process cannot read it.
+fn pid_namespace_of(pid: Pid) -> Option<NamespaceId> {
+    NamespaceId::of_process(pid, "pid").ok()
 }
 
-impl PidNamespace {
-    /// The PID namespace the process `pid` runs in: `None` where it has
-    /// exited, or this process cannot read it.
-    fn of(pid: Pid) -> Option<PidNamespace> {
-        let stat = rustix::fs::stat(format!("/proc/{}/ns/pid", pid.as_raw_nonzero())).ok()?;
-        Some(PidNamespace {
-            device: stat.st_dev,
-            inode: stat.st_ino,
-        })
-    }
-
-    /// The PID namespace a process of the process group `group` runs in: its
-    /// leader's, or, where the leader has exited while the group lives on, the
-    /// first member's `/proc` lists.
-    fn of_group(group: Pid) -> Option<PidNamespace> {
-        PidNamespace::of(group).or_else(|| {
-            std::fs::read_dir("/proc")
-                .ok()?
-                .flatten()
-                .filter_map(|entry| entry.file_name().to_str()?.parse::<i32>().ok())
-                .filter(|pid| process_group_of(*pid) == Some(group.as_raw_nonzero().get()))
-                .filter_map(Pid::from_raw)
-                .find_map(PidNamespace::of)
-        })
-    }
+/// The PID namespace a process of the process group `group` runs in: its
+/// leader's, or, where the leader has exited while the group lives on, the
+/// first member's `/proc` lists.
+fn pid_namespace_of_group(group: Pid) -> Option<NamespaceId> {
+    pid_namespace_of(group).or_else(|| {
+        std::fs::read_dir("/proc")
+            .ok()?
+            .flatten()
+            .filter_map(|entry| entry.file_name().to_str()?.parse::<i32>().ok())
+            .filter(|pid| process_group_of(*pid) == Some(group.as_raw_nonzero().get()))
+            .filter_map(Pid::from_raw)
+            .find_map(pid_namespace_of)
+    })
 }
 
 /// The process group of the process `pid`, as its `/proc` record gives it in

@@ -11,7 +11,7 @@ use rustix::mount::{self, MountPropagationFlags};
 use rustix::thread::UnshareFlags;
 
 use super::child::{HOST_PROCFS, MapDuty, MapFailure, MapStep, enter_mapped_namespace};
-use crate::mechanism::userns::{EXIT_INCONCLUSIVE, EXIT_REFUSED, EXIT_USABLE};
+use crate::mechanism::probe::{EXIT_ALLOWED, EXIT_INCONCLUSIVE, EXIT_REFUSED};
 
 /// The probe child: unshares a user and a mount namespace, writes its
 /// single-identity map, and makes its mount tree private, the steps a launch's
@@ -40,7 +40,7 @@ pub(in crate::mechanism) fn probe_child(uid_line: &[u8], gid_line: &[u8]) -> i32
         c"/",
         MountPropagationFlags::PRIVATE | MountPropagationFlags::REC,
     ) {
-        Ok(()) => EXIT_USABLE,
+        Ok(()) => EXIT_ALLOWED,
         Err(errno) if refused(errno) => EXIT_REFUSED,
         Err(_) => EXIT_INCONCLUSIVE,
     }

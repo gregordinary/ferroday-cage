@@ -38,56 +38,24 @@ use std::path::{Path, PathBuf};
 use rustix::io::Errno;
 
 use super::postfork::overlay::probe_child;
+use super::probe::Probe;
 use super::sys;
-
-/// The outcome of the overlay mount probe.
-pub(crate) enum OverlayProbe {
-    /// An unprivileged overlay mounted: the host supports overlay-rooted cages.
-    Mounted,
-    /// The kernel refused the overlay mount.
-    MountFailed,
-    /// The probe could not set up a user namespace to test in, so it says
-    /// nothing about overlay support — the caller defers to the user-namespace
-    /// diagnosis instead.
-    Inconclusive,
-}
-
-/// The child exited having mounted the overlay.
-pub(super) const EXIT_MOUNTED: i32 = 0;
-/// The child reached the mount and it was refused.
-pub(super) const EXIT_MOUNT_FAILED: i32 = 1;
-/// The child could not establish the namespace to test in.
-pub(super) const EXIT_SETUP_FAILED: i32 = 2;
 
 /// Forks a child that mounts an unprivileged overlay of `lower`, writing into
 /// `upper` with `work` beside it, and reports whether it succeeded.
 ///
 /// Each is the canonical path of an existing directory on the host, opened by
 /// the child as the launch opens a layer. The mount is never attached, and goes
-/// with the child.
-pub(crate) fn probe_overlay_mount(lower: &CStr, upper: &CStr, work: &CStr) -> OverlayProbe {
+/// with the child. An inconclusive probe could not set up a user namespace to
+/// test in, so the caller defers to the user-namespace diagnosis.
+pub(crate) fn probe_overlay_mount(lower: &CStr, upper: &CStr, work: &CStr) -> Probe {
     // The single-identity map lines, formatted before the fork as the launch
     // formats its own.
     let (uid_line, gid_line) = crate::idmap::single_identity_lines();
 
     // SAFETY: `probe_child` makes only raw syscalls over the data frozen above,
     // with no allocation, no lock, no libc and no panic.
-    match unsafe { sys::probe(|| probe_child(lower, upper, work, &uid_line, &gid_line)) } {
-        Ok(code) => classify(code),
-        Err(_) => OverlayProbe::Inconclusive,
-    }
-}
-
-/// Maps the child's exit code, `None` where a signal ended it, onto the probe
-/// outcome.
-fn classify(code: Option<i32>) -> OverlayProbe {
-    match code {
-        Some(EXIT_MOUNTED) => OverlayProbe::Mounted,
-        Some(EXIT_MOUNT_FAILED) => OverlayProbe::MountFailed,
-        // EXIT_SETUP_FAILED, a signal, or anything else: the test never reached
-        // a verdict on the mount.
-        _ => OverlayProbe::Inconclusive,
-    }
+    Probe::of(unsafe { sys::probe(|| probe_child(lower, upper, work, &uid_line, &gid_line)) })
 }
 
 /// Whether an errno from a `user.*` xattr write means the filesystem does not

@@ -34,50 +34,16 @@
 
 use std::io;
 use std::os::fd::{AsFd as _, AsRawFd as _, BorrowedFd};
-use std::path::Path;
 
-use rustix::fs::Stat;
 use rustix::io::Errno;
 use rustix::process::{Pid, PidfdFlags};
 
+use super::namespace::NamespaceId;
 use super::sys;
-
-/// A user namespace, as the kernel identifies one: the device of the namespace
-/// filesystem and the namespace's inode on it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct UserNamespace {
-    device: u64,
-    inode: u64,
-}
-
-impl UserNamespace {
-    /// The calling process's own.
-    pub(crate) fn own() -> io::Result<UserNamespace> {
-        UserNamespace::at(Path::new("/proc/self/ns/user"))
-    }
-
-    /// The namespace a `/proc/<pid>/ns/user` link names.
-    fn at(path: &Path) -> io::Result<UserNamespace> {
-        Ok(UserNamespace::of_stat(&rustix::fs::stat(path)?))
-    }
-
-    /// The namespace a descriptor of one names.
-    fn of(namespace: BorrowedFd<'_>) -> io::Result<UserNamespace> {
-        Ok(UserNamespace::of_stat(&rustix::fs::fstat(namespace)?))
-    }
-
-    /// The namespace whose status this is.
-    fn of_stat(stat: &Stat) -> UserNamespace {
-        UserNamespace {
-            device: stat.st_dev,
-            inode: stat.st_ino,
-        }
-    }
-}
 
 /// The user namespace of the process that connected `socket`'s other end, read
 /// the newest way the kernel offers; see the module documentation.
-pub(crate) fn of_peer(socket: BorrowedFd<'_>) -> io::Result<UserNamespace> {
+pub(crate) fn of_peer(socket: BorrowedFd<'_>) -> io::Result<NamespaceId> {
     let pidfd = match sys::socket_peer_pidfd(socket) {
         Ok(pidfd) => pidfd,
         Err(Errno::NOPROTOOPT) => return through_peer_pid(socket),
@@ -93,20 +59,20 @@ pub(crate) fn of_peer(socket: BorrowedFd<'_>) -> io::Result<UserNamespace> {
 
 /// Linux 6.11's reading: the namespace of the pidfd's process, from the
 /// kernel. `ENOTTY` on a kernel without it.
-fn through_pidfd(pidfd: BorrowedFd<'_>) -> io::Result<UserNamespace> {
+fn through_pidfd(pidfd: BorrowedFd<'_>) -> io::Result<NamespaceId> {
     let namespace = sys::pidfd_user_namespace(pidfd)?;
-    UserNamespace::of(namespace.as_fd())
+    NamespaceId::of(namespace.as_fd())
 }
 
 /// Linux 6.5's reading: the namespace `/proc` shows for the pid the pidfd's
 /// `fdinfo` gives, while the pidfd's process still runs.
-fn through_procfs(pidfd: BorrowedFd<'_>) -> io::Result<UserNamespace> {
+fn through_procfs(pidfd: BorrowedFd<'_>) -> io::Result<NamespaceId> {
     namespace_while_running(pid_of(pidfd)?, pidfd)
 }
 
 /// The reading before Linux 6.5: the namespace `/proc` shows for the pid
 /// `SO_PEERCRED` gives, while a pidfd opened on it still runs.
-fn through_peer_pid(socket: BorrowedFd<'_>) -> io::Result<UserNamespace> {
+fn through_peer_pid(socket: BorrowedFd<'_>) -> io::Result<NamespaceId> {
     let pid = sys::socket_peer_pid(socket)?.ok_or(Errno::SRCH)?;
     let pidfd = rustix::process::pidfd_open(pid, PidfdFlags::empty())?;
     namespace_while_running(pid, pidfd.as_fd())
@@ -115,9 +81,8 @@ fn through_peer_pid(socket: BorrowedFd<'_>) -> io::Result<UserNamespace> {
 /// The namespace `/proc` shows for `pid`, where `pidfd`'s process is still
 /// running once it has been read, and so is the process `pid` named
 /// throughout; `ESRCH` otherwise.
-fn namespace_while_running(pid: Pid, pidfd: BorrowedFd<'_>) -> io::Result<UserNamespace> {
-    let path = format!("/proc/{}/ns/user", pid.as_raw_nonzero());
-    let namespace = UserNamespace::at(Path::new(&path))?;
+fn namespace_while_running(pid: Pid, pidfd: BorrowedFd<'_>) -> io::Result<NamespaceId> {
+    let namespace = NamespaceId::of_process(pid, "user")?;
     if !super::is_running(pidfd) {
         return Err(Errno::SRCH.into());
     }
@@ -227,7 +192,7 @@ mod tests {
     }
 
     /// One way of reading a peer's namespace, from the socket.
-    type Reading = fn(BorrowedFd<'_>) -> io::Result<UserNamespace>;
+    type Reading = fn(BorrowedFd<'_>) -> io::Result<NamespaceId>;
 
     /// Every reading, by name, for a test to run each one.
     const READINGS: [(&str, Reading); 3] = [
@@ -242,7 +207,7 @@ mod tests {
 
     /// Whether `reading` answered, reporting a skip where the kernel lacks what
     /// it reads through: `SO_PEERPIDFD` or the pidfd's namespace request.
-    fn kernel_reads(name: &str, reading: &io::Result<UserNamespace>) -> bool {
+    fn kernel_reads(name: &str, reading: &io::Result<NamespaceId>) -> bool {
         let lacking = [Errno::NOPROTOOPT, Errno::NOTTY].map(Errno::raw_os_error);
         match reading {
             Err(error) if lacking.contains(&error.raw_os_error().unwrap_or(0)) => {
@@ -260,7 +225,7 @@ mod tests {
         let (_scratch, listener, address) = listening("own-peer");
         let peer = peer_process(&address, false);
         let connection = accept_from(&listener, &peer);
-        let own = UserNamespace::own().expect("the own namespace reads");
+        let own = NamespaceId::own_user().expect("the own namespace reads");
         for (name, reading) in READINGS {
             let read = reading(connection.as_fd());
             if kernel_reads(name, &read) {
@@ -280,7 +245,7 @@ mod tests {
         let socket =
             rustix::net::socket(AddressFamily::UNIX, SocketType::STREAM, None).expect("a socket");
         rustix::net::connect(&socket, &address).expect("the socket connects");
-        let own = UserNamespace::own().expect("the own namespace reads");
+        let own = NamespaceId::own_user().expect("the own namespace reads");
         for (name, reading) in READINGS {
             let read = reading(socket.as_fd());
             if kernel_reads(name, &read) {
@@ -314,10 +279,10 @@ mod tests {
         let (_scratch, listener, address) = listening("unshared-peer");
         let peer = peer_process(&address, true);
         let connection = accept_from(&listener, &peer);
-        let own = UserNamespace::own().expect("the own namespace reads");
+        let own = NamespaceId::own_user().expect("the own namespace reads");
         // The child's own namespace, read the way a test may: by its pid.
-        let path = format!("/proc/{}/ns/user", peer.pid().as_raw_nonzero());
-        let theirs = UserNamespace::at(Path::new(&path)).expect("the peer's namespace reads");
+        let theirs =
+            NamespaceId::of_process(peer.pid(), "user").expect("the peer's namespace reads");
         assert_ne!(theirs, own, "the peer unshared its user namespace");
         for (name, reading) in READINGS {
             let read = reading(connection.as_fd());

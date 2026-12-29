@@ -872,6 +872,7 @@ subjects, so search all of them before concluding that a question is not asked.
 | Can the sandboxes a provisioner runs the target's binaries in launch here, asked before it downloads anything? | `provision::preflight::sandbox_preflight`, over `preflight::network_filter_preflight`, which asks `host::seccomp_available`, and `provision::identity::Ownership::settle`; `preflight::overlay_preflight` for a layered build's overlay |
 | Can this process install a seccomp filter? | `host::seccomp_available`, which installs one in a forked child through `mechanism::seccomp::installable` |
 | Can this process install a seccomp filter with a listener, and why not? | `host::seccomp_listener_blocker`, which installs one in a forked child through `mechanism::seccomp::listener_blocker` |
+| What did a child that tried what only an attempt answers find? | `mechanism::Probe`, from the exit codes in `mechanism::probe`. The cgroup join and the seccomp installs answer with what they learned beside it, in types of their own |
 | Can a sandbox with a PID namespace of its own mount its procfs here, and why not? | `host::procfs_blocker`, which mounts one in a forked child through `mechanism::probe_procfs_mount`, and `host::procfs_refusal` for the explanation alone |
 | Can this process open `/dev/net/tun`, and why not? | `host::tun_blocker`, over `host::open_tun`, through which a network stack's helper opens the device too |
 | How much of the calling user's kernel key quota is left? | `host::key_quota`, a `host::KeyQuota`, whose `sandboxes_left` weighs it by what one sandbox's session keyring is charged |
@@ -886,6 +887,7 @@ subjects, so search all of them before concluding that a question is not asked.
 | Which process group is this process in, or none where the group was made outside its PID namespace? | `mechanism::sys::process_group`, or `ferroday_cage_testkit::process::own_group` in a test |
 | Which process is at the other end of a unix socket, for a record of who asked? | `host::peer_pid`, over `mechanism::sys::socket_peer_pid`. It places no peer |
 | Which cgroup does a build place its launches in, or which limits do they run without? | `ResolvedCgroup::project`, which the record a build resolves to holds and `Cage::resolved_cgroup` and `Restriction::resolved_cgroup` answer alone |
+| Are these the same namespace? | `mechanism::NamespaceId`, of this process's own, another's `/proc` entry, or a descriptor |
 | Which cgroup limit does `NAME=VALUE` spell? | `CgroupLimit`'s `FromStr`, whose names are the keys of a profile's `[cgroup]` table |
 | Where does a mount table mount the cgroup v2 hierarchy? | `host::cgroup2_mounts`, over `host::MountEntry::parse` |
 | Can a restriction's command write its cgroup's files or start a process in another cgroup? | `restrict::ensure_cgroup_held`, which names the `CgroupReach` left open |
