@@ -869,7 +869,7 @@ impl AtEntry {
 
 #[cfg(test)]
 mod tests {
-    use ferroday_cage_testkit::scratch::Scratch;
+    use ferroday_cage_testkit::scratch::{Scratch, set_mode};
 
     use super::*;
 
@@ -905,8 +905,6 @@ mod tests {
     /// as a creation.
     #[test]
     fn entering_a_directory_names_what_failed() {
-        use std::os::unix::fs::PermissionsExt as _;
-
         if rustix::process::geteuid().is_root() {
             // Root reads and writes past the modes the test sets.
             return;
@@ -915,8 +913,7 @@ mod tests {
         std::fs::create_dir_all(dir.join("held/sealed")).unwrap();
         std::fs::write(dir.join("held/in-the-way"), b"").unwrap();
         let mode = |path: &str, mode| {
-            std::fs::set_permissions(dir.join(path), std::fs::Permissions::from_mode(mode))
-                .unwrap();
+            set_mode(dir.join(path), mode);
         };
         mode("held/sealed", 0o000);
         mode("held", 0o500);
@@ -1111,12 +1108,12 @@ mod tests {
         // that is given an owner is the entry that most needs them. Giving a
         // file to its own owner clears them for an unprivileged caller all the
         // same, which is what makes this observable without privilege.
-        use std::os::unix::fs::PermissionsExt;
+
         let dir = Scratch::new("copyin-own-setuid");
         std::fs::create_dir_all(dir.join("usr/libexec")).unwrap();
         let helper = dir.join("usr/libexec/helper");
         std::fs::write(&helper, b"#!/bin/sh\n").unwrap();
-        std::fs::set_permissions(&helper, std::fs::Permissions::from_mode(0o4750)).unwrap();
+        set_mode(&helper, 0o4750);
         let (uid, gid) = own_ids();
 
         let mut frames = own_frame(b"usr/libexec/helper", uid, gid, &helper);
@@ -1243,11 +1240,9 @@ mod tests {
     /// leave the root's `/etc` at `0700`.
     #[test]
     fn a_directory_the_root_already_has_keeps_its_own_metadata() {
-        use std::os::unix::fs::PermissionsExt;
-
         let dir = Scratch::new("copyin-adopt");
         std::fs::create_dir(dir.join("etc")).unwrap();
-        std::fs::set_permissions(dir.join("etc"), PermissionsExt::from_mode(0o755)).unwrap();
+        set_mode(dir.join("etc"), 0o755);
         let stamp = rustix::fs::Timespec {
             tv_sec: 1_000_000_000,
             tv_nsec: 0,
@@ -1359,9 +1354,7 @@ mod tests {
     #[test]
     fn an_attribute_block_lands_on_the_entry_the_copy_created() {
         let dir = Scratch::new("copyin-attributes");
-        if !ferroday_cage_testkit::xattr::holds_user_attributes(dir.path()) {
-            ferroday_cage_testkit::require::FILESYSTEM
-                .skip("this filesystem holds no user extended attributes");
+        if !ferroday_cage_testkit::require::user_attributes(dir.path()) {
             return;
         }
         std::fs::create_dir(dir.join("kept")).unwrap();
@@ -1622,11 +1615,8 @@ mod tests {
             consume_frames_in(dir.path(), &frames),
             Err((CopyStep::BadName, Errno::INVAL))
         );
-        assert_eq!(
-            std::fs::read_dir(dir.path())
-                .expect("the destination is readable")
-                .count(),
-            0,
+        assert!(
+            ferroday_cage_testkit::scratch::entries(dir.path()).is_empty(),
             "the name was truncated at the NUL and its prefix created",
         );
     }
@@ -1679,9 +1669,7 @@ mod tests {
     #[test]
     fn an_attribute_with_the_longest_name_lands_whole() {
         let dir = Scratch::new("copyin-longest-attribute");
-        if !ferroday_cage_testkit::xattr::holds_user_attributes(dir.path()) {
-            ferroday_cage_testkit::require::FILESYSTEM
-                .skip("this filesystem holds no user extended attributes");
+        if !ferroday_cage_testkit::require::user_attributes(dir.path()) {
             return;
         }
         let mut name = b"user.".to_vec();

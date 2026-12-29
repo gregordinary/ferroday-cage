@@ -580,7 +580,7 @@ pub(super) mod fixture {
 
 #[cfg(test)]
 mod tests {
-    use ferroday_cage_testkit::scratch::Scratch;
+    use ferroday_cage_testkit::scratch::{Scratch, mode_of, set_mode};
 
     use super::fixture::overlap_scratch;
     use super::*;
@@ -736,8 +736,6 @@ mod tests {
 
     #[test]
     fn an_overlay_layer_directory_is_created_fresh_and_owned() {
-        use std::os::unix::fs::PermissionsExt;
-
         let scratch = Scratch::new("overlay-layer-dir");
 
         // A layer directory the library creates: made here, at the stated mode.
@@ -748,7 +746,7 @@ mod tests {
         let fresh = scratch.join("nested/fresh");
         let prepared = prepare_layer(OverlayLayer::Upper, &fresh).unwrap();
         assert_eq!(prepared, std::fs::canonicalize(&fresh).unwrap());
-        let mode = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o7777;
+        let mode = |path: &Path| mode_of(path);
         assert_eq!(mode(&fresh), crate::provision::TREE_TOP_MODE);
         assert_eq!(
             mode(&scratch.join("nested")),
@@ -761,7 +759,7 @@ mod tests {
         // keeps the mode its owner gave it — only a directory this created is
         // chmod-ed, so a caller reusing a layer of its own does not find the
         // mode changed underneath it.
-        std::fs::set_permissions(&fresh, std::fs::Permissions::from_mode(0o700)).unwrap();
+        set_mode(&fresh, 0o700);
         assert_eq!(
             prepare_layer(OverlayLayer::Upper, &fresh).unwrap(),
             prepared

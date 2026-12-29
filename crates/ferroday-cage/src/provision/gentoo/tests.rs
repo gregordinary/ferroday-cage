@@ -753,17 +753,7 @@ fn a_run_cancelled_while_the_tarball_arrives_stops_part_way_through_it() {
     // body is not the archive's file, and a later run downloading it again
     // is cheaper than one extracting a truncated one. The digest document
     // arrived whole and verified, so it is kept.
-    let mut held: Vec<String> = std::fs::read_dir(&cache)
-        .expect("the cache directory was created")
-        .map(|entry| {
-            entry
-                .expect("an entry")
-                .file_name()
-                .to_string_lossy()
-                .into_owned()
-        })
-        .collect();
-    held.sort();
+    let held = ferroday_cage_testkit::scratch::entries(&cache);
     assert_eq!(
         held,
         [format!("stage3-amd64-openrc-{BUILD}.tar.xz.DIGESTS")],
@@ -984,7 +974,7 @@ fn a_layer_is_staged_over_a_root_and_into_a_directory_apart_from_it() {
 
     assert_eq!(holds(), before, "the root is as it was");
     assert!(!root.join("var/upper").exists(), "nothing was made in it");
-    assert!(std::fs::read_dir(&empty).unwrap().next().is_none());
+    assert!(ferroday_cage_testkit::scratch::entries(&empty).is_empty());
 }
 
 #[test]

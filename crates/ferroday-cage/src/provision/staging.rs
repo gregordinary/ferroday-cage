@@ -741,7 +741,7 @@ fn is_staging_name(name: &[u8]) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use ferroday_cage_testkit::scratch::Scratch;
+    use ferroday_cage_testkit::scratch::{Scratch, mode_of};
 
     use super::*;
 
@@ -910,7 +910,7 @@ mod tests {
                 .unwrap_or_else(|err| panic!("{length}: {err}"));
             assert_eq!(fs::read(&dest).unwrap(), b"payload", "{length}");
         }
-        assert_eq!(fs::read_dir(&*dir).unwrap().count(), 3);
+        assert_eq!(ferroday_cage_testkit::scratch::entries(&dir).len(), 3);
     }
 
     /// A destination that names no file has no name to stage beside, and is
@@ -932,7 +932,7 @@ mod tests {
             );
         }
         assert_eq!(
-            fs::read_dir(&*dir).unwrap().count(),
+            ferroday_cage_testkit::scratch::entries(&dir).len(),
             0,
             "a staging file was made"
         );
@@ -979,14 +979,11 @@ mod tests {
         // A directory made where its parent has a default list inherits it as
         // both lists of its own, and everything made beneath it inherits the
         // default: the tree would hold lists no archive stated.
-        use std::os::unix::fs::PermissionsExt as _;
 
         use ferroday_cage_testkit::xattr::{self, ACCESS_ACL, DEFAULT_ACL};
 
         let dir = Scratch::for_test("staging", "tree-top-lists");
-        if !xattr::holds_acls(&dir) {
-            ferroday_cage_testkit::require::FILESYSTEM
-                .skip("the scratch filesystem holds no access control lists");
+        if !ferroday_cage_testkit::require::acls(&dir) {
             return;
         }
         assert!(xattr::set(&dir, DEFAULT_ACL, &host_default()));
@@ -999,7 +996,7 @@ mod tests {
         let top = dir.join("top");
         assert_eq!(xattr::get(&top, ACCESS_ACL), None);
         assert_eq!(xattr::get(&top, DEFAULT_ACL), None);
-        let mode = fs::metadata(&top).unwrap().permissions().mode() & 0o7777;
+        let mode = mode_of(&top);
         assert_eq!(mode, TREE_TOP_MODE, "the mode is the directory's own");
         fs::create_dir(top.join("beneath")).unwrap();
         fs::write(top.join("beneath/file"), b"").unwrap();

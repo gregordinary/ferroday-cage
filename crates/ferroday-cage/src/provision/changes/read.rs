@@ -796,9 +796,8 @@ fn open_layer(layer: &Path) -> Result<OwnedFd, ProvisionError> {
 
 #[cfg(test)]
 mod tests {
-    use std::os::unix::fs::PermissionsExt;
 
-    use ferroday_cage_testkit::scratch::Scratch;
+    use ferroday_cage_testkit::scratch::{Scratch, set_mode};
     use ferroday_cage_testkit::{overlay, xattr};
 
     use super::*;
@@ -1103,13 +1102,11 @@ mod tests {
         std::fs::create_dir(scratch.join("upper/d")).unwrap();
         write(scratch.join("upper/d/inside"), "run\n");
         for path in ["upper/f", "upper/d"] {
-            std::fs::set_permissions(scratch.join(path), std::fs::Permissions::from_mode(0o000))
-                .unwrap();
+            set_mode(scratch.join(path), 0o000);
         }
         let changes = ChangeSet::read(&overlay).unwrap();
         for path in ["upper/f", "upper/d"] {
-            std::fs::set_permissions(scratch.join(path), std::fs::Permissions::from_mode(0o700))
-                .unwrap();
+            set_mode(scratch.join(path), 0o700);
         }
         let listed: Vec<_> = changes
             .changes()
@@ -1156,13 +1153,11 @@ mod tests {
             ("upper/d", 0o400),
         ];
         for (path, mode) in modes {
-            std::fs::set_permissions(scratch.join(path), std::fs::Permissions::from_mode(mode))
-                .unwrap();
+            set_mode(scratch.join(path), mode);
         }
         let changes = ChangeSet::read(&overlay).unwrap();
         for (path, _) in modes {
-            std::fs::set_permissions(scratch.join(path), std::fs::Permissions::from_mode(0o700))
-                .unwrap();
+            set_mode(scratch.join(path), 0o700);
         }
         let listed: Vec<_> = changes
             .changes()

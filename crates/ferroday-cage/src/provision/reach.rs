@@ -179,7 +179,7 @@ mod tests {
     use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
     use std::path::Path;
 
-    use ferroday_cage_testkit::scratch::{Scratch, mode_of};
+    use ferroday_cage_testkit::scratch::{Scratch, mode_of, set_mode};
     use ferroday_cage_testkit::tar::Tar;
     use ferroday_cage_testkit::{require, xattr};
 
@@ -253,7 +253,7 @@ mod tests {
 
             for (dir, mode) in dirs.iter().zip(modes) {
                 assert_closed(&root.join(dir), mode);
-                fs::set_permissions(root.join(dir), fs::Permissions::from_mode(0o755)).unwrap();
+                set_mode(root.join(dir), 0o755);
             }
             assert_eq!(fs::read(root.join("a/linked")).unwrap(), b"new");
             let c = root.join("a/b/c");
@@ -313,7 +313,7 @@ mod tests {
             Path::new("usr/lib")
         );
         assert_closed(&root.join("usr"), 0o600);
-        fs::set_permissions(root.join("usr"), fs::Permissions::from_mode(0o755)).unwrap();
+        set_mode(root.join("usr"), 0o755);
         assert_eq!(fs::read(root.join("usr/lib/file")).unwrap(), b"laid");
     }
 
@@ -334,8 +334,7 @@ mod tests {
     #[test]
     fn an_opened_directory_keeps_its_access_control_lists() {
         let root = Scratch::for_test("extract", "reach-lists");
-        if !xattr::holds_acls(&root) {
-            require::FILESYSTEM.skip("the scratch filesystem holds no access control lists");
+        if !ferroday_cage_testkit::require::acls(&root) {
             return;
         }
         if !is_bound() {
@@ -404,7 +403,7 @@ mod tests {
             assert_eq!(mode_of(root.join("a")), 0o744, "opened while it runs");
             drop(extraction);
             assert_closed(&root.join("a"), 0o444);
-            fs::set_permissions(root.join("a"), fs::Permissions::from_mode(0o755)).unwrap();
+            set_mode(root.join("a"), 0o755);
             assert_closed(&root.join("a/b"), 0o555);
             assert_eq!(fs::read(root.join("a/b/one")).unwrap(), b"one");
         }

@@ -771,20 +771,18 @@ pub(crate) mod without_noreplace {
 mod tests {
     use std::os::unix::fs::symlink;
 
-    use ferroday_cage_testkit::scratch::Scratch;
+    use ferroday_cage_testkit::scratch::{Scratch, mode_of, set_mode};
 
     use super::*;
 
     #[test]
     fn an_entry_opened_as_its_owner_has_its_mode_back_where_the_open_fails() {
-        use std::os::unix::fs::PermissionsExt;
-
         let root = Scratch::for_test("containment", "as-owner");
         let path = root.join("file");
         std::fs::write(&path, "held").unwrap();
-        std::fs::set_permissions(&path, PermissionsExt::from_mode(0o4111)).unwrap();
+        set_mode(&path, 0o4111);
         let held = rustix::fs::open(&path, OFlags::PATH | OFlags::CLOEXEC, Mode::empty()).unwrap();
-        let mode = || ferroday_cage_testkit::scratch::mode_of(&path);
+        let mode = || mode_of(&path);
         for outcome in [Ok(()), Err(Errno::MFILE)] {
             let acted = as_owner(held.as_fd(), Mode::RUSR, |_| {
                 assert_eq!(mode(), 0o4511, "for as long as it is opened");
@@ -802,14 +800,7 @@ mod tests {
         std::fs::create_dir_all(tree.join("a/b")).unwrap();
         std::fs::create_dir(root.join("apart")).unwrap();
         symlink("tree/a", root.join("alias")).unwrap();
-        let held = |path: &std::path::Path| {
-            rustix::fs::open(
-                path,
-                OFlags::PATH | OFlags::DIRECTORY | OFlags::CLOEXEC,
-                Mode::empty(),
-            )
-            .unwrap()
-        };
+        let held = |path: &std::path::Path| hold_top(path).unwrap();
         let within = |dir: &std::path::Path, of: &std::path::Path| {
             lies_within(held(dir).as_fd(), held(of).as_fd()).unwrap()
         };

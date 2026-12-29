@@ -1,6 +1,6 @@
 use std::fs;
 
-use ferroday_cage_testkit::scratch::Scratch;
+use ferroday_cage_testkit::scratch::{Scratch, mode_of, set_mode};
 use ferroday_cage_testkit::tar::Tar;
 
 use super::*;
@@ -466,8 +466,8 @@ fn a_machine_id_grown_without_writing_is_emptied_without_being_read() {
     let (staging, tree) = scratch_tree("bootstrap", "machine-id-sparse");
     tree.write_mode(MACHINE_ID, b"", 0o444).unwrap();
     let machine_id = staging.join(MACHINE_ID);
-    use std::os::unix::fs::PermissionsExt;
-    fs::set_permissions(&machine_id, fs::Permissions::from_mode(0o644)).unwrap();
+
+    set_mode(&machine_id, 0o644);
     fs::File::options()
         .write(true)
         .open(&machine_id)
@@ -518,13 +518,9 @@ fn a_root_without_a_machine_id_is_not_given_one() {
 
     tree.write_mode(MACHINE_ID, b"", 0o644).unwrap();
     clear_run_state(&tree).expect("an empty id clears");
-    use std::os::unix::fs::PermissionsExt;
+
     assert_eq!(
-        fs::metadata(staging.join(MACHINE_ID))
-            .unwrap()
-            .permissions()
-            .mode()
-            & 0o7777,
+        mode_of(staging.join(MACHINE_ID)),
         0o644,
         "an empty id is left as it stands",
     );

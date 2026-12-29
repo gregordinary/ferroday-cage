@@ -1191,8 +1191,7 @@ mod tests {
             .hold(&date("Sat, 24 May 2025 10:00:00 UTC"), "newer")
             .unwrap();
         let mode = |mode| {
-            std::fs::set_permissions(&newest.own.path, std::fs::Permissions::from_mode(mode))
-                .unwrap();
+            ferroday_cage_testkit::scratch::set_mode(&newest.own.path, mode);
         };
         // Refused with the record named, for a release older than what the
         // record held and for a newer one alike, and the file is left as it is.
@@ -1260,15 +1259,13 @@ mod tests {
 
     #[test]
     fn a_record_this_user_cannot_read_is_not_read_as_none() {
-        use std::os::unix::fs::PermissionsExt as _;
-
         if !ferroday_cage_testkit::require::not_root("root reads a file of any mode") {
             return;
         }
         let scratch = ferroday_cage_testkit::scratch::Scratch::new("debian-newest-unreadable");
         let newest = Newest::of(&scratch, "http://deb.example/debian", "trixie");
         std::fs::write(&newest.own.path, b"").unwrap();
-        std::fs::set_permissions(&newest.own.path, std::fs::Permissions::from_mode(0o000)).unwrap();
+        ferroday_cage_testkit::scratch::set_mode(&newest.own.path, 0o000);
         let held = newest.hold(&dated(Some("Sat, 24 May 2025 10:00:00 UTC")), "released");
         assert!(
             matches!(

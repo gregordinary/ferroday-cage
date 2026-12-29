@@ -1122,7 +1122,9 @@ pub(super) fn components(relative: &Path) -> Result<Vec<&[u8]>, Errno> {
 mod tests {
     use std::os::unix::fs::PermissionsExt;
 
-    use ferroday_cage_testkit::scratch::Scratch;
+    use ferroday_cage_testkit::scratch::{Scratch, mode_of};
+    #[cfg(feature = "tarball")]
+    use ferroday_cage_testkit::scratch::{entries, set_mode};
 
     use super::*;
 
@@ -1147,13 +1149,11 @@ mod tests {
     #[cfg(feature = "tarball")]
     #[test]
     fn a_tree_being_built_is_worked_in_whatever_its_modes_say() {
-        use ferroday_cage_testkit::scratch::{entries, mode_of};
-
         if !is_bound() {
             return;
         }
         let set = |path: &Path, mode| {
-            std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+            set_mode(path, mode);
         };
         for mode in [0o555, 0o300, 0o400, 0o000] {
             let scratch = Scratch::for_test("rooted", "building");
@@ -1216,9 +1216,9 @@ mod tests {
         std::fs::create_dir(scratch.join("closed")).unwrap();
         for (path, mode) in [("unreadable", 0o000), ("closed/file", 0o644)] {
             std::fs::write(scratch.join(path), "held").unwrap();
-            std::fs::set_permissions(scratch.join(path), PermissionsExt::from_mode(mode)).unwrap();
+            set_mode(scratch.join(path), mode);
         }
-        std::fs::set_permissions(scratch.join("closed"), PermissionsExt::from_mode(0o000)).unwrap();
+        set_mode(scratch.join("closed"), 0o000);
         // A mode set moves the time an inode was changed.
         let changed = |path: &str| {
             let held = std::fs::symlink_metadata(scratch.join(path)).unwrap();
@@ -1235,7 +1235,7 @@ mod tests {
             assert_eq!(err.kind(), io::ErrorKind::PermissionDenied);
         }
         assert_eq!((changed("unreadable"), changed("closed")), before);
-        std::fs::set_permissions(scratch.join("closed"), PermissionsExt::from_mode(0o700)).unwrap();
+        set_mode(scratch.join("closed"), 0o700);
     }
 
     #[test]
@@ -1406,7 +1406,7 @@ mod tests {
             std::fs::read(root.join("etc/apt/sources.list")).unwrap(),
             b"deb file:///pool x main\n",
         );
-        let mode = |path: &str| ferroday_cage_testkit::scratch::mode_of(root.join(path));
+        let mode = |path: &str| mode_of(root.join(path));
         assert_eq!(
             mode("etc/apt"),
             DIR_MODE,
@@ -1433,7 +1433,7 @@ mod tests {
         tree.create_dir_all(format!("usr/lib/a/{deep}")).unwrap();
         let reached = root.join("usr/lib/a").join(&deep);
         assert!(reached.is_dir());
-        assert_eq!(ferroday_cage_testkit::scratch::mode_of(&reached), DIR_MODE);
+        assert_eq!(mode_of(&reached), DIR_MODE);
 
         // Past what a path can name, nothing is made.
         let past = vec!["e"; 2100].join("/");
@@ -1467,17 +1467,17 @@ mod tests {
         let (scratch, upper) = tree("read-only-base");
         let base = scratch.join("base");
         std::fs::create_dir_all(base.join("srv/www")).unwrap();
-        std::fs::set_permissions(base.join("srv"), std::fs::Permissions::from_mode(0o555)).unwrap();
+        set_mode(base.join("srv"), 0o555);
         let below = Rooted::open(&base).unwrap();
         let written = upper
             .over(Some(&below))
             .unwrap()
             .write("srv/www/index", b"served\n");
-        std::fs::set_permissions(base.join("srv"), std::fs::Permissions::from_mode(0o755)).unwrap();
+        set_mode(base.join("srv"), 0o755);
         written.expect("the write lands");
 
         let root = scratch.join("tree");
-        let mode = |path: &str| ferroday_cage_testkit::scratch::mode_of(root.join(path));
+        let mode = |path: &str| mode_of(root.join(path));
         assert_eq!(
             mode("srv"),
             0o555,
@@ -1487,7 +1487,7 @@ mod tests {
             std::fs::read(root.join("srv/www/index")).unwrap(),
             b"served\n"
         );
-        std::fs::set_permissions(root.join("srv"), std::fs::Permissions::from_mode(0o755)).unwrap();
+        set_mode(root.join("srv"), 0o755);
     }
 
     #[test]
@@ -1501,11 +1501,7 @@ mod tests {
             .expect_err("a name past NAME_MAX is refused");
         let root = scratch.join("tree");
         for dir in ["new", "new/sub"] {
-            let mode = std::fs::metadata(root.join(dir))
-                .unwrap()
-                .permissions()
-                .mode()
-                & 0o7777;
+            let mode = mode_of(root.join(dir));
             assert_eq!(mode, DIR_MODE, "{dir} kept its creation mode");
         }
     }

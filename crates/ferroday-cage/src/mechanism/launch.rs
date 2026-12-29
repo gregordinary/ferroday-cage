@@ -1288,7 +1288,7 @@ mod tests {
     use std::sync::mpsc;
 
     use rustix::pipe::{self, PipeFlags};
-    use rustix::process::{Pid, PidfdFlags};
+    use rustix::process::PidfdFlags;
 
     use super::super::protocol::SetupFailure;
     use super::*;
@@ -1301,7 +1301,7 @@ mod tests {
             .arg("30")
             .spawn()
             .expect("the process starts");
-        let pid = Pid::from_raw(i32::try_from(child.id()).expect("a pid")).expect("a pid");
+        let pid = ferroday_cage_testkit::process::pid_of(&child);
         let pidfd = process::pidfd_open(pid, PidfdFlags::empty()).expect("its pidfd opens");
         if exited {
             child.wait().expect("the process exits");

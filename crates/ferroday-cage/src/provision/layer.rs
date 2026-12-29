@@ -647,7 +647,7 @@ pub(crate) fn scratch_tree(
 
 #[cfg(test)]
 mod tests {
-    use ferroday_cage_testkit::scratch::Scratch;
+    use ferroday_cage_testkit::scratch::{Scratch, set_mode};
 
     use super::*;
     use crate::IdentityMap;
@@ -672,7 +672,6 @@ mod tests {
         // A single-identity layer disposes of its upper and the overlay work
         // directory, including a mode-`0` work/work directory a plain recursive
         // delete cannot descend — the artifact an overlay mount leaves behind.
-        use std::os::unix::fs::PermissionsExt;
 
         let dir = Scratch::for_test("layer", "dispose-single");
         let upper = dir.join("upper");
@@ -683,8 +682,7 @@ mod tests {
         std::fs::create_dir_all(work.join("work")).unwrap();
         std::fs::write(work.join("index"), b"i").unwrap();
         // The overlay artifact: a directory with no permissions at all.
-        std::fs::set_permissions(work.join("work"), std::fs::Permissions::from_mode(0o000))
-            .unwrap();
+        set_mode(work.join("work"), 0o000);
 
         let layer = BuildLayer::new(&upper, Ownership::default());
         assert_eq!(layer.path(), upper.as_path());
@@ -876,7 +874,6 @@ mod tests {
         // staged under. Where the provisioner's caller supplied the delegate
         // that established that map, the bundled chain may not be able to
         // establish it at all, so the drop has to ask the same delegate.
-        use std::os::unix::fs::PermissionsExt;
 
         if !ferroday_cage_testkit::require::not_root(
             "root removes a mode-0 directory without escalating",
@@ -889,7 +886,7 @@ mod tests {
         std::fs::create_dir_all(sealed.join("inside")).unwrap();
         // A directory the caller cannot search, so the plain removal is
         // refused and the escalation is what is left.
-        std::fs::set_permissions(&sealed, std::fs::Permissions::from_mode(0o000)).unwrap();
+        set_mode(&sealed, 0o000);
 
         let delegate = Scripted::refusing("the test's delegate refuses");
         let mut ownership = Ownership::new(&IdentityMap::Subordinate, None);
@@ -903,6 +900,6 @@ mod tests {
             "the escalation did not ask the layer's delegate",
         );
         assert!(upper.exists(), "the refused escalation removed nothing");
-        std::fs::set_permissions(&sealed, std::fs::Permissions::from_mode(0o755)).unwrap();
+        set_mode(&sealed, 0o755);
     }
 }

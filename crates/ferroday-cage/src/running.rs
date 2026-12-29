@@ -1241,12 +1241,11 @@ fn check_composes(
 pub(crate) mod fixture {
     use std::os::fd::OwnedFd;
 
-    use rustix::process::{self, Pid, PidfdFlags};
+    use rustix::process::{self, PidfdFlags};
 
     /// A pidfd for `child`, a process this test started.
     pub(crate) fn pidfd_of(child: &std::process::Child) -> OwnedFd {
-        let pid = Pid::from_raw(i32::try_from(child.id()).expect("a pid fits"))
-            .expect("a process id is not zero");
+        let pid = ferroday_cage_testkit::process::pid_of(child);
         process::pidfd_open(pid, PidfdFlags::empty()).expect("a pidfd")
     }
 }

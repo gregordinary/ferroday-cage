@@ -1,24 +1,13 @@
-use std::os::unix::fs::{MetadataExt, PermissionsExt};
+use std::os::unix::fs::MetadataExt;
 use std::time::Duration;
 
 use ferroday_cage_testkit::overlay;
-use ferroday_cage_testkit::scratch::Scratch;
-use ferroday_cage_testkit::scratch::mode_of;
+use ferroday_cage_testkit::scratch::{Scratch, entries, mode_of, set_mode};
 use ferroday_cage_testkit::test_name;
 
 use super::fixture::{after_a_tick, layers, write};
 use super::*;
 use crate::Overlay;
-
-/// The names a directory holds, sorted.
-fn names(dir: &Path) -> Vec<String> {
-    let mut names: Vec<String> = std::fs::read_dir(dir)
-        .unwrap()
-        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
-        .collect();
-    names.sort();
-    names
-}
 
 /// Every kind of change written into the lower, and a change set read
 /// again afterwards shows nothing left.
@@ -37,11 +26,11 @@ fn each_kind_of_change_is_written_into_the_target() {
     }
     std::fs::create_dir(lower.join("removed-dir")).unwrap();
     write(lower.join("removed-dir/deep/f"), "lower\n");
-    std::fs::set_permissions(lower.join("modify"), PermissionsExt::from_mode(0o644)).unwrap();
+    set_mode(lower.join("modify"), 0o644);
     let since = after_a_tick();
 
     write(upper.join("modify"), "upper\n");
-    std::fs::set_permissions(upper.join("modify"), PermissionsExt::from_mode(0o4750)).unwrap();
+    set_mode(upper.join("modify"), 0o4750);
     write(upper.join("added/new"), "upper\n");
     std::os::unix::fs::symlink("modify", upper.join("link")).unwrap();
     std::fs::create_dir(upper.join("replace")).unwrap();
@@ -89,10 +78,10 @@ fn each_kind_of_change_is_written_into_the_target() {
         std::fs::read_link(lower.join("link")).unwrap(),
         Path::new("modify")
     );
-    assert_eq!(names(&lower.join("replace")), ["inside"]);
+    assert_eq!(entries(&lower.join("replace")), ["inside"]);
     assert!(!lower.join("remove").exists() && !lower.join("removed-dir").exists());
-    assert_eq!(names(&lower.join("dir")), ["added"]);
-    assert_eq!(names(&lower.join("opaque")), ["new"]);
+    assert_eq!(entries(&lower.join("dir")), ["added"]);
+    assert_eq!(entries(&lower.join("opaque")), ["new"]);
     assert_eq!(
         std::fs::metadata(lower.join("added/new")).unwrap().ino(),
         std::fs::metadata(lower.join("added/second")).unwrap().ino(),
@@ -104,9 +93,11 @@ fn each_kind_of_change_is_written_into_the_target() {
         "lower\n"
     );
     assert!(
-        names(&lower).iter().all(|name| !name.ends_with(".partial")),
+        entries(&lower)
+            .iter()
+            .all(|name| !name.ends_with(".partial")),
         "the staging directory goes: {:?}",
-        names(&lower)
+        entries(&lower)
     );
 
     let again = ChangeSet::read(&overlay).unwrap();
@@ -305,7 +296,7 @@ fn a_file_named_in_two_removed_directories_goes_with_both() {
     let changes = ChangeSet::read(&overlay).unwrap();
     let report = changes.apply(&lower).since(since).run().unwrap();
     assert_eq!(report.applied().len(), 3);
-    assert!(names(&lower).is_empty(), "{:?}", names(&lower));
+    assert!(entries(&lower).is_empty(), "{:?}", entries(&lower));
 }
 
 /// An entry the changes add goes in at a name the target did not hold when the
@@ -452,7 +443,7 @@ fn names_of_one_file_the_changes_each_touch_apply_whole() {
             .unwrap_or_else(|err| panic!("{case}: {}", crate::failure::ErrorChain::new(&err)));
         assert_eq!(report.applied().len(), 2, "{case}: {:?}", report.applied());
         match case {
-            "both-removed" => assert!(names(&lower.join("hl")).is_empty(), "{case}"),
+            "both-removed" => assert!(entries(&lower.join("hl")).is_empty(), "{case}"),
             "rewritten" => {
                 assert_eq!(std::fs::read_to_string(lower.join(first)).unwrap(), "run\n");
                 assert!(!lower.join(second).exists(), "{case}");
@@ -871,7 +862,7 @@ fn a_link_or_a_missing_directory_in_the_target_is_refused() {
         reasons,
         [ApplyRefusalReason::ParentMissing, ApplyRefusalReason::Link]
     );
-    assert!(names(&scratch.join("elsewhere")).is_empty());
+    assert!(entries(&scratch.join("elsewhere")).is_empty());
 }
 
 /// A regular file where a change's path needs a directory is refused as a
@@ -993,7 +984,7 @@ fn an_upper_changed_since_it_was_read_is_refused() {
         changes.apply(&lower).since(since).run(),
         Err(ProvisionError::SourceChanged { path, .. }) if path == upper.join("b")
     ));
-    assert!(names(&lower).is_empty(), "{:?}", names(&lower));
+    assert!(entries(&lower).is_empty(), "{:?}", entries(&lower));
 }
 
 /// A directory of the upper changed since it was read, by an entry added in it
@@ -1007,7 +998,7 @@ fn an_upper_s_directory_changed_since_it_was_read_is_refused() {
         write(upper.join("added"), "run\n");
         std::fs::create_dir(upper.join("made")).unwrap();
         std::fs::create_dir(upper.join("kept")).unwrap();
-        std::fs::set_permissions(upper.join("kept"), PermissionsExt::from_mode(0o700)).unwrap();
+        set_mode(upper.join("kept"), 0o700);
         let changes = ChangeSet::read(&overlay).unwrap();
         std::thread::sleep(CLOCK_MARGIN);
         let changed = match added {
@@ -1017,7 +1008,7 @@ fn an_upper_s_directory_changed_since_it_was_read_is_refused() {
             }
             false => {
                 let kept = upper.join("kept");
-                std::fs::set_permissions(&kept, PermissionsExt::from_mode(0o777)).unwrap();
+                set_mode(&kept, 0o777);
                 kept
             }
         };
@@ -1025,7 +1016,7 @@ fn an_upper_s_directory_changed_since_it_was_read_is_refused() {
             Err(ProvisionError::SourceChanged { path, .. }) => assert_eq!(path, changed),
             other => panic!("{other:?}"),
         }
-        assert_eq!(names(&lower), ["kept"]);
+        assert_eq!(entries(&lower), ["kept"]);
     }
 }
 
@@ -1037,9 +1028,7 @@ fn an_entry_carries_its_own_lists_and_none_of_the_target_s() {
     use ferroday_cage_testkit::xattr::{ACCESS_ACL, DEFAULT_ACL, NO_ID, acl};
 
     let (scratch, overlay, lower, upper) = layers("apply-lists");
-    if !ferroday_cage_testkit::xattr::holds_acls(&scratch) {
-        ferroday_cage_testkit::require::FILESYSTEM
-            .skip("the scratch directory's filesystem holds no access control lists");
+    if !ferroday_cage_testkit::require::acls(&scratch) {
         return;
     }
     let shared = |user: u16| {
@@ -1057,7 +1046,7 @@ fn an_entry_carries_its_own_lists_and_none_of_the_target_s() {
     write(upper.join("plain"), "run\n");
     write(upper.join("dir/plain"), "run\n");
     write(upper.join("dir/listed"), "run\n");
-    std::fs::set_permissions(upper.join("plain"), PermissionsExt::from_mode(0o640)).unwrap();
+    set_mode(upper.join("plain"), 0o640);
     assert!(set(&upper.join("dir/listed"), ACCESS_ACL, &shared(4)));
     assert!(set(&upper.join("dir"), DEFAULT_ACL, &shared(1)));
 
@@ -1110,7 +1099,7 @@ fn an_attribute_the_target_cannot_hold_is_the_target_s_failure() {
                 }
                 other => panic!("{other:?}"),
             }
-            assert!(names(&lower).is_empty(), "nothing staged is left");
+            assert!(entries(&lower).is_empty(), "nothing staged is left");
         },
     );
 }
@@ -1128,9 +1117,6 @@ fn a_mode_is_held_to_the_caller_s_umask() {
 
     with_mounts(&test_name!(a_mode_is_held_to_the_caller_s_umask), |dir| {
         let (overlay, lower, upper) = layers_in(dir);
-        let set_mode = |path: PathBuf, mode: u32| {
-            std::fs::set_permissions(path, PermissionsExt::from_mode(mode)).unwrap();
-        };
         for (path, before, now) in [
             ("new", None, 0o666),
             ("shared", Some(0o664), 0o666),
@@ -1251,18 +1237,18 @@ fn what_is_written_takes_the_group_of_where_it_is_made() {
     // The top and `shared` give what is made in them their group; `plain`,
     // made in the top, inherited the bit, and was then cleared of it.
     chown(&lower);
-    std::fs::set_permissions(&lower, PermissionsExt::from_mode(0o2775)).unwrap();
+    set_mode(&lower, 0o2775);
     for dir in ["shared", "plain"] {
         std::fs::create_dir(lower.join(dir)).unwrap();
     }
-    std::fs::set_permissions(lower.join("plain"), PermissionsExt::from_mode(0o755)).unwrap();
-    std::fs::set_permissions(lower.join("shared"), PermissionsExt::from_mode(0o2775)).unwrap();
+    set_mode(lower.join("plain"), 0o755);
+    set_mode(lower.join("shared"), 0o2775);
     let since = after_a_tick();
     for path in ["shared/file", "shared/new/inner", "plain/file"] {
         write(upper.join(path), "run\n");
     }
     std::os::unix::fs::symlink("file", upper.join("shared/link")).unwrap();
-    std::fs::set_permissions(upper.join("shared"), PermissionsExt::from_mode(0o775)).unwrap();
+    set_mode(upper.join("shared"), 0o775);
     let changes = ChangeSet::read(&overlay).unwrap();
     changes.apply(&lower).since(since).run().unwrap();
     let gid = |path: &str| std::fs::symlink_metadata(lower.join(path)).unwrap().gid();
@@ -1315,9 +1301,9 @@ fn a_failure_while_naming_reports_what_was_applied() {
     write(upper.join("a-first"), "run\n");
     write(upper.join("locked/new"), "run\n");
     let changes = ChangeSet::read(&overlay).unwrap();
-    std::fs::set_permissions(lower.join("locked"), PermissionsExt::from_mode(0o555)).unwrap();
+    set_mode(lower.join("locked"), 0o555);
     let outcome = changes.apply(&lower).since(since).run();
-    std::fs::set_permissions(lower.join("locked"), PermissionsExt::from_mode(0o755)).unwrap();
+    set_mode(lower.join("locked"), 0o755);
     match outcome {
         Err(ProvisionError::ApplyIncomplete { applied, path, .. }) => {
             assert_eq!(applied, [Path::new("a-first")]);
@@ -1325,7 +1311,7 @@ fn a_failure_while_naming_reports_what_was_applied() {
         }
         other => panic!("{other:?}"),
     }
-    assert_eq!(names(&lower), ["a-first", "locked"]);
+    assert_eq!(entries(&lower), ["a-first", "locked"]);
 }
 
 /// A removed or replaced directory is removed whole where it, or one beneath
@@ -1334,9 +1320,6 @@ fn a_failure_while_naming_reports_what_was_applied() {
 #[test]
 fn a_removed_directory_that_denies_its_owner_goes_whole() {
     let (_scratch, overlay, lower, upper) = layers("apply-removed-read-only");
-    let set_mode = |path: PathBuf, mode: u32| {
-        std::fs::set_permissions(path, PermissionsExt::from_mode(mode)).unwrap();
-    };
     for top in ["pkg", "swapped"] {
         for file in ["a", "b", "ro/c", "ro/deeper/d", "z"] {
             write(lower.join(top).join(file), "lower\n");
@@ -1367,7 +1350,7 @@ fn a_removed_directory_that_denies_its_owner_goes_whole() {
         outcome.unwrap().applied(),
         ["pkg", "swapped"].map(Path::new)
     );
-    assert_eq!(names(&lower), ["swapped"]);
+    assert_eq!(entries(&lower), ["swapped"]);
     assert_eq!(std::fs::read(lower.join("swapped")).unwrap(), b"run\n");
 }
 
@@ -1381,9 +1364,6 @@ fn a_directory_that_could_not_be_removed_whole_is_refused() {
         return;
     }
     let (_scratch, overlay, lower, upper) = layers("apply-removed-denied");
-    let set_mode = |path: PathBuf, mode: u32| {
-        std::fs::set_permissions(path, PermissionsExt::from_mode(mode)).unwrap();
-    };
     for dir in ["kept", "widened"] {
         write(lower.join(dir).join("sub/file"), "lower\n");
         std::fs::create_dir(upper.join(dir)).unwrap();
@@ -1421,9 +1401,9 @@ fn a_directory_that_could_not_be_removed_whole_is_refused() {
         refused,
         [denied("kept/sub"), denied("shut"), denied("unsearched")]
     );
-    assert_eq!(names(&lower.join("kept/sub")), ["file"]);
+    assert_eq!(entries(&lower.join("kept/sub")), ["file"]);
     outcome.unwrap();
-    assert!(names(&lower.join("widened")).is_empty());
+    assert!(entries(&lower.join("widened")).is_empty());
 }
 
 /// What a run replaced by an entry an apply does not write stays in the
@@ -1449,7 +1429,7 @@ fn what_is_replaced_by_an_entry_not_written_stays() {
         std::fs::read_to_string(lower.join("file")).unwrap(),
         "lower\n"
     );
-    assert_eq!(names(&lower.join("dir")), ["f"]);
+    assert_eq!(entries(&lower.join("dir")), ["f"]);
     let held = fs::lstat(lower.join("pipe")).unwrap();
     assert_eq!(file_type(&held), FileType::Fifo);
 
@@ -1550,7 +1530,7 @@ fn a_removed_directory_wider_than_the_descriptor_limit_applies() {
         String::from_utf8_lossy(&child.stdout),
         String::from_utf8_lossy(&child.stderr),
     );
-    assert!(names(&lower).is_empty(), "{:?}", names(&lower));
+    assert!(entries(&lower).is_empty(), "{:?}", entries(&lower));
 }
 
 /// Set, in a rerun under a lowered descriptor limit, to the scratch
@@ -1735,7 +1715,7 @@ fn a_change_never_reaches_across_a_mount() {
             assert!(overlay::whiteout(&upper.join(gone)));
         }
         std::fs::create_dir(upper.join("modified")).unwrap();
-        std::fs::set_permissions(upper.join("modified"), PermissionsExt::from_mode(0o700)).unwrap();
+        set_mode(upper.join("modified"), 0o700);
         write(upper.join("file"), "run\n");
         write(upper.join("within/sub/kept"), "run\n");
         std::fs::create_dir(upper.join("plain")).unwrap();
@@ -1805,16 +1785,11 @@ fn a_mount_made_while_an_apply_runs_is_not_reached_across() {
                 write(outside.join(bound).join("kept"), "outside\n");
             }
             for modified in [&lower, &outside] {
-                std::fs::set_permissions(
-                    modified.join("modified"),
-                    PermissionsExt::from_mode(0o755),
-                )
-                .unwrap();
+                set_mode(modified.join("modified"), 0o755);
             }
             assert!(overlay::whiteout(&upper.join("removed")));
             std::fs::create_dir(upper.join("modified")).unwrap();
-            std::fs::set_permissions(upper.join("modified"), PermissionsExt::from_mode(0o700))
-                .unwrap();
+            set_mode(upper.join("modified"), 0o700);
             write(upper.join("above/new"), "run\n");
             let changes = ChangeSet::read(&overlay).unwrap();
 
@@ -1848,7 +1823,7 @@ fn a_mount_made_while_an_apply_runs_is_not_reached_across() {
                     }
                     other => panic!("{bound}: {other:?}"),
                 }
-                assert_eq!(names(&outside.join(bound)), ["kept"]);
+                assert_eq!(entries(&outside.join(bound)), ["kept"]);
                 assert_eq!(mode_of(outside.join("modified")), 0o755);
             }
         },
@@ -1862,9 +1837,6 @@ fn a_mount_made_while_an_apply_runs_is_not_reached_across() {
 fn a_directory_the_run_opened_takes_what_the_run_wrote_in_it() {
     let (scratch, overlay, lower, upper) = layers("apply-widened");
     let attributes = ferroday_cage_testkit::xattr::holds_user_attributes(&scratch);
-    let set_mode = |path: PathBuf, mode: u32| {
-        std::fs::set_permissions(path, PermissionsExt::from_mode(mode)).unwrap();
-    };
     for path in [
         "wide/old",
         "wide/gone",
@@ -1920,8 +1892,8 @@ fn a_directory_the_run_opened_takes_what_the_run_wrote_in_it() {
     }
     applied.unwrap();
     assert_eq!(modes, [0o755, 0o750, 0o555, 0o500, 0o750]);
-    assert_eq!(names(&lower.join("wide")), ["inner", "old"]);
-    assert_eq!(names(&lower.join("wide/inner")), ["new", "old"]);
+    assert_eq!(entries(&lower.join("wide")), ["inner", "old"]);
+    assert_eq!(entries(&lower.join("wide/inner")), ["new", "old"]);
     for path in ["wide/old", "wide/inner/old", "narrow/old", "blind/old"] {
         assert_eq!(std::fs::read(lower.join(path)).unwrap(), b"run\n", "{path}");
     }
@@ -1947,9 +1919,6 @@ fn a_failure_part_way_leaves_each_directory_its_mode() {
         return;
     }
     let (_scratch, overlay, lower, upper) = layers("apply-part-way");
-    let set_mode = |path: PathBuf, mode: u32| {
-        std::fs::set_permissions(path, PermissionsExt::from_mode(mode)).unwrap();
-    };
     for dir in ["a-reached", "locked", "z-not-reached"] {
         std::fs::create_dir(lower.join(dir)).unwrap();
         write(upper.join(dir).join("new"), "run\n");
@@ -1990,7 +1959,7 @@ fn a_failure_part_way_leaves_each_directory_its_mode() {
         other => panic!("{other:?}"),
     }
     assert_eq!(modes, [0o755, 0o555, 0o511]);
-    assert!(names(&lower.join("z-not-reached")).is_empty());
+    assert!(entries(&lower.join("z-not-reached")).is_empty());
 }
 
 /// A directory that cannot be given its mode and attributes is not reported
@@ -1998,9 +1967,6 @@ fn a_failure_part_way_leaves_each_directory_its_mode() {
 #[test]
 fn a_directory_that_cannot_be_settled_is_not_applied() {
     let (_scratch, overlay, lower, upper) = layers("apply-unsettled");
-    let set_mode = |path: PathBuf, mode: u32| {
-        std::fs::set_permissions(path, PermissionsExt::from_mode(mode)).unwrap();
-    };
     for (dir, before) in [("changed", 0o555), ("settled", 0o555)] {
         std::fs::create_dir(lower.join(dir)).unwrap();
         write(upper.join(dir).join("new"), "run\n");
@@ -2044,9 +2010,7 @@ fn a_directory_losing_a_list_is_never_open_to_its_group() {
     const DIRECTORIES: usize = 200;
 
     let (scratch, overlay, lower, upper) = layers("apply-group");
-    if !ferroday_cage_testkit::xattr::holds_acls(&scratch) {
-        ferroday_cage_testkit::require::FILESYSTEM
-            .skip("the scratch directory's filesystem holds no access control lists");
+    if !ferroday_cage_testkit::require::acls(&scratch) {
         return;
     }
     // The list gives its group nothing, and the mask a named user's all.
@@ -2066,7 +2030,7 @@ fn a_directory_losing_a_list_is_never_open_to_its_group() {
         assert!(ferroday_cage_testkit::xattr::set(
             &held, ACCESS_ACL, &listed
         ));
-        std::fs::set_permissions(path(&upper, at), PermissionsExt::from_mode(0o710)).unwrap();
+        set_mode(path(&upper, at), 0o710);
     }
     let changes = ChangeSet::read(&overlay).unwrap();
     let done = AtomicBool::new(false);

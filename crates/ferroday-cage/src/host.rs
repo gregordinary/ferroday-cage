@@ -1868,7 +1868,7 @@ fn permitted(ask: impl Fn(rustix::fs::AtFlags) -> Result<(), rustix::io::Errno>)
 
 #[cfg(test)]
 mod tests {
-    use ferroday_cage_testkit::scratch::Scratch;
+    use ferroday_cage_testkit::scratch::{Scratch, set_mode};
 
     use super::*;
     #[cfg(feature = "subid")]
@@ -2131,8 +2131,6 @@ mod tests {
     #[cfg(feature = "subid")]
     #[test]
     fn a_file_the_caller_cannot_execute_is_passed_over_on_path() {
-        use std::os::unix::fs::PermissionsExt;
-
         if rustix::process::geteuid().is_root() {
             ferroday_cage_testkit::require::premise_unmet(
                 "root executes a file any of whose execute bits is set",
@@ -2146,7 +2144,7 @@ mod tests {
             std::fs::create_dir(dir.join(entry)).unwrap();
             let tool = dir.join(entry).join("tool");
             std::fs::write(&tool, b"#!/bin/sh\n").unwrap();
-            std::fs::set_permissions(&tool, PermissionsExt::from_mode(mode)).unwrap();
+            set_mode(&tool, mode);
         }
         // A directory is no executable, searchable as it is, and a relative
         // entry is not searched at all.
@@ -2322,14 +2320,10 @@ mod tests {
         let dir = Scratch::new("overlay-probe");
         let _ = overlay_blocker(&dir);
         // No probe residue remains in the scratch directory.
-        let leftovers: Vec<_> = std::fs::read_dir(&dir)
-            .unwrap()
-            .filter_map(Result::ok)
-            .collect();
+        let leftovers = ferroday_cage_testkit::scratch::entries(&dir);
         assert!(
             leftovers.is_empty(),
-            "the overlay probe left {} entries behind",
-            leftovers.len(),
+            "the overlay probe left {leftovers:?} behind",
         );
     }
 
@@ -2533,12 +2527,10 @@ mod tests {
     /// the kernel lacks, and so is one that holds no integer.
     #[test]
     fn a_sysctl_this_process_cannot_read_is_unreadable() {
-        use std::os::unix::fs::PermissionsExt;
-
         let dir = Scratch::new("sysctl");
         let refused = dir.join("refused");
         std::fs::write(&refused, "1\n").unwrap();
-        std::fs::set_permissions(&refused, PermissionsExt::from_mode(0o000)).unwrap();
+        set_mode(&refused, 0o000);
         // Root reads a file whatever its mode.
         let expected = if rustix::process::geteuid().is_root() {
             SysctlReading::Value(1)

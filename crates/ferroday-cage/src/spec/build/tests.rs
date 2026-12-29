@@ -2,7 +2,7 @@ use std::ffi::OsString;
 use std::net::IpAddr;
 use std::time::Duration;
 
-use ferroday_cage_testkit::scratch::Scratch;
+use ferroday_cage_testkit::scratch::{Scratch, entries, set_mode};
 use rustix::fs::RawMode;
 use rustix::io::Errno;
 use rustix::mount::MountFlags;
@@ -1656,8 +1656,6 @@ fn a_pattern_that_names_no_entry_is_refused() {
 /// and hiding it first leaves it out.
 #[test]
 fn a_directory_the_build_cannot_read_is_refused_by_a_hide_by_pattern() {
-    use std::os::unix::fs::PermissionsExt;
-
     if !ferroday_cage_testkit::require::not_root("a mode keeps nothing from root") {
         return;
     }
@@ -1667,13 +1665,13 @@ fn a_directory_the_build_cannot_read_is_refused_by_a_hide_by_pattern() {
     // The caller owns it, so the command could give itself the mode. One that
     // can be searched and not listed holds names that can be guessed.
     for mode in [0o000, 0o300, 0o600] {
-        std::fs::set_permissions(&closed, std::fs::Permissions::from_mode(mode)).unwrap();
+        set_mode(&closed, mode);
         let read = refused(builder().hide_matching("/work", ["values"]));
         let hidden = builder()
             .hide("/work/config")
             .hide_matching("/work", ["values"])
             .build();
-        std::fs::set_permissions(&closed, std::fs::Permissions::from_mode(0o700)).unwrap();
+        set_mode(&closed, 0o700);
         assert!(
             matches!(&read, ConfigError::HideMatchingUnread { directory, .. }
                 if directory == Path::new("/work/config")),
@@ -3259,16 +3257,6 @@ fn overlap_refusal(overlay: Overlay) -> (OverlayLayer, PathBuf, OverlayLayer, Pa
         })) => (layer, path, within, within_path),
         other => panic!("expected the layers to be refused as overlapping: {other:?}"),
     }
-}
-
-/// The names a directory holds, sorted, to show a refusal created nothing.
-fn entries(dir: &Path) -> Vec<OsString> {
-    let mut names: Vec<OsString> = std::fs::read_dir(dir)
-        .unwrap()
-        .map(|entry| entry.unwrap().file_name())
-        .collect();
-    names.sort();
-    names
 }
 
 /// The kernel mounts an upper beneath a lower, and every write the sandbox

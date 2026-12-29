@@ -2357,10 +2357,7 @@ mod tests {
                 .date(1_700_000_000)
                 .publish(order)
                 .expect("the packages are published");
-            let held: Vec<_> = std::fs::read_dir(pool.join("pool/main/t/tool"))
-                .unwrap()
-                .map(|entry| entry.unwrap().file_name())
-                .collect();
+            let held = ferroday_cage_testkit::scratch::entries(&pool.join("pool/main/t/tool"));
             assert_eq!(held, ["tool_2.0_amd64.deb"], "{order:?}");
         }
     }

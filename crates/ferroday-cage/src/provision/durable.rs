@@ -62,12 +62,11 @@ mod tests {
         assert_eq!(fs::read(dir.join("entry")).unwrap(), bytes);
 
         // Nothing is left staged: the cache holds the published entry alone.
-        let leftovers: Vec<_> = fs::read_dir(&dir)
-            .unwrap()
-            .map(|entry| entry.unwrap().file_name())
-            .filter(|name| name != "entry")
-            .collect();
-        assert!(leftovers.is_empty(), "staging files remain: {leftovers:?}");
+        assert_eq!(
+            ferroday_cage_testkit::scratch::entries(&dir),
+            ["entry"],
+            "staging files remain"
+        );
     }
 
     #[test]
@@ -80,11 +79,10 @@ mod tests {
         fs::create_dir(dir.join("entry")).unwrap();
         fs::write(dir.join("entry").join("occupant"), b"").unwrap();
         assert!(write_atomically(&dir.join("entry"), b"payload").is_err());
-        let leftovers: Vec<_> = fs::read_dir(&dir)
-            .unwrap()
-            .map(|entry| entry.unwrap().file_name())
-            .filter(|name| name != "entry")
-            .collect();
-        assert!(leftovers.is_empty(), "staging files remain: {leftovers:?}");
+        assert_eq!(
+            ferroday_cage_testkit::scratch::entries(&dir),
+            ["entry"],
+            "staging files remain"
+        );
     }
 }

@@ -624,9 +624,8 @@ pub(super) mod fixture {
 #[cfg(test)]
 mod prefix_tests {
     use std::fs;
-    use std::os::unix::fs::PermissionsExt;
 
-    use ferroday_cage_testkit::scratch::Scratch;
+    use ferroday_cage_testkit::scratch::{Scratch, mode_of, set_mode};
 
     use super::strip_prefix;
     use super::{Extraction, Placement, TarReader};
@@ -674,7 +673,7 @@ mod prefix_tests {
         // the `./` entry rewrote that root's mode and modification time once
         // per container.
         let root = Scratch::for_test("extract", "wrapper-root-mode");
-        fs::set_permissions(&*root, fs::Permissions::from_mode(0o755)).unwrap();
+        set_mode(&*root, 0o755);
 
         // Every spelling of the wrapper, the dot-component ones included,
         // which strip to a path that is not empty until it is validated.
@@ -700,7 +699,7 @@ mod prefix_tests {
             extraction.finalize().expect("the extraction finalizes");
 
             assert_eq!(
-                ferroday_cage_testkit::scratch::mode_of(&*root),
+                mode_of(&*root),
                 0o755,
                 "{wrapper}: the wrapper's own mode must not reach the extraction root",
             );
@@ -980,8 +979,7 @@ mod data_tests {
 // Which metadata a directory reached by more than one spelling ends with.
 #[cfg(test)]
 mod alias_tests {
-    use ferroday_cage_testkit::scratch::Scratch;
-    use ferroday_cage_testkit::scratch::mode_of;
+    use ferroday_cage_testkit::scratch::{Scratch, mode_of};
     use ferroday_cage_testkit::tar::Tar;
 
     use super::fixture::extract_all;
@@ -1132,9 +1130,7 @@ mod list_tests {
         // Such an entry's mode and list disagree, which the default refuses;
         // the list wins here, as GNU tar gives it.
         let root = Scratch::for_test("extract", "mask-over-mode");
-        if !xattr::holds_acls(&root) {
-            ferroday_cage_testkit::require::FILESYSTEM
-                .skip("this filesystem holds no POSIX access control lists");
+        if !ferroday_cage_testkit::require::acls(&root) {
             return;
         }
         let mut tar = Tar::new();
@@ -1170,9 +1166,7 @@ mod list_tests {
         // of its list lands as recorded: the mask still bounds the owning
         // group's `---`, which the mode's group bits do not show.
         let root = Scratch::for_test("extract", "access-lists");
-        if !xattr::holds_acls(&root) {
-            ferroday_cage_testkit::require::FILESYSTEM
-                .skip("this filesystem holds no POSIX access control lists");
+        if !ferroday_cage_testkit::require::acls(&root) {
             return;
         }
         let caller = rustix::process::geteuid().as_raw();
@@ -1235,7 +1229,7 @@ mod list_tests {
         ));
         tar.file("file", 0o640, b"x");
         let err = extract_all(&root, &tar.finish()[..]).expect_err("a malformed list is refused");
-        assert!(err.to_string().contains("access control list"), "{err}",);
+        assert!(err.to_string().contains("access control list"), "{err}");
     }
 
     #[test]
@@ -1267,9 +1261,7 @@ mod list_tests {
         // the accounts the archive has already laid down; an entry naming one
         // it cannot answer is left out, and the rest of the list lands.
         let root = Scratch::for_test("extract", "text-lists");
-        if !xattr::holds_acls(&root) {
-            ferroday_cage_testkit::require::FILESYSTEM
-                .skip("this filesystem holds no POSIX access control lists");
+        if !ferroday_cage_testkit::require::acls(&root) {
             return;
         }
         let caller = rustix::process::geteuid().as_raw();
@@ -1335,9 +1327,7 @@ mod list_tests {
     #[test]
     fn a_member_whose_mode_and_list_disagree_is_answered_as_asked() {
         let root = Scratch::for_test("extract", "list-disagreement");
-        if !xattr::holds_acls(&root) {
-            ferroday_cage_testkit::require::FILESYSTEM
-                .skip("this filesystem holds no POSIX access control lists");
+        if !ferroday_cage_testkit::require::acls(&root) {
             return;
         }
         let archive = || {
@@ -1391,9 +1381,7 @@ mod list_tests {
         // were read. An archive that lays down a new `/etc/passwd` part way
         // through has the entries after it answered from the new one.
         let root = Scratch::for_test("extract", "text-lists-rewritten");
-        if !xattr::holds_acls(&root) {
-            ferroday_cage_testkit::require::FILESYSTEM
-                .skip("this filesystem holds no POSIX access control lists");
+        if !ferroday_cage_testkit::require::acls(&root) {
             return;
         }
         let caller = rustix::process::geteuid().as_raw();
@@ -1487,9 +1475,7 @@ mod list_tests {
         // with an access list and no default list, with `--acls` alone and
         // beside the attribute's value with `--acls --xattrs`.
         let root = Scratch::for_test("extract", "empty-default-text");
-        if !xattr::holds_acls(&root) {
-            ferroday_cage_testkit::require::FILESYSTEM
-                .skip("this filesystem holds no POSIX access control lists");
+        if !ferroday_cage_testkit::require::acls(&root) {
             return;
         }
         let caller = rustix::process::geteuid().as_raw();
@@ -1573,9 +1559,7 @@ mod list_tests {
         // user the writing host could name. The root's own accounts give the
         // name the id the value holds, so the two agree.
         let root = Scratch::for_test("extract", "agreeing-forms");
-        if !xattr::holds_acls(&root) {
-            ferroday_cage_testkit::require::FILESYSTEM
-                .skip("this filesystem holds no POSIX access control lists");
+        if !ferroday_cage_testkit::require::acls(&root) {
             return;
         }
         let caller = rustix::process::geteuid().as_raw();

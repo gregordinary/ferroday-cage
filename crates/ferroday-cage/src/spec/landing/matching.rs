@@ -392,7 +392,7 @@ mod tests {
     use std::os::unix::fs::symlink;
     use std::path::Path;
 
-    use ferroday_cage_testkit::scratch::Scratch;
+    use ferroday_cage_testkit::scratch::{Scratch, set_mode};
 
     use super::*;
     use crate::mechanism::{OverlayPlan, RootPlan};
@@ -542,7 +542,6 @@ mod tests {
     #[test]
     fn a_walk_names_the_directory_it_is_kept_from() {
         use ferroday_cage_testkit::require;
-        use std::os::unix::fs::PermissionsExt;
 
         if !require::not_root("a mode keeps nothing from root") {
             return;
@@ -551,9 +550,9 @@ mod tests {
         std::fs::create_dir_all(tree.join("a/b/c")).unwrap();
         for (mode, named) in [(0o300, c"a/b"), (0o600, c"a/b"), (0o000, c"a/b")] {
             let closed = tree.join("a/b");
-            std::fs::set_permissions(&closed, std::fs::Permissions::from_mode(mode)).unwrap();
+            set_mode(&closed, mode);
             let walked = keys(&tree, &[]);
-            std::fs::set_permissions(&closed, std::fs::Permissions::from_mode(0o700)).unwrap();
+            set_mode(&closed, 0o700);
             assert_eq!(
                 walked,
                 Err(Unmatched::Unread {

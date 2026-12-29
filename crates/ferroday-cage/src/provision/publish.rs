@@ -380,7 +380,7 @@ pub(super) mod fixture {
 
 #[cfg(test)]
 mod tests {
-    use ferroday_cage_testkit::scratch::Scratch;
+    use ferroday_cage_testkit::scratch::{Scratch, entries, mode_of, set_mode};
 
     use super::fixture::{Fail, Touch};
     use super::*;
@@ -416,13 +416,12 @@ mod tests {
         // What a sandbox writes into the root is live on the host, so the
         // directories the library makes above it close it to other users. One
         // that was already there keeps its own mode.
-        use std::os::unix::fs::PermissionsExt as _;
 
         let dir = Scratch::for_test("provision", "private-parents");
-        fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).unwrap();
+        set_mode(&dir, 0o755);
         let dest = dir.join("roots/alpine/rootfs");
         assert_eq!(ensure(&dest, &mut Touch).unwrap(), Provisioned::Created);
-        let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o7777;
+        let mode = |path: &Path| mode_of(path);
         assert_eq!(mode(&dir.join("roots")), PRIVATE_DIR_MODE);
         assert_eq!(mode(&dir.join("roots/alpine")), PRIVATE_DIR_MODE);
         assert_eq!(mode(&dir), 0o755);
@@ -436,9 +435,7 @@ mod tests {
         use ferroday_cage_testkit::xattr::{self, ACCESS_ACL, DEFAULT_ACL, NO_ID, acl};
 
         let dir = Scratch::for_test("provision", "inherited-lists");
-        if !xattr::holds_acls(&dir) {
-            ferroday_cage_testkit::require::FILESYSTEM
-                .skip("the scratch filesystem holds no access control lists");
+        if !ferroday_cage_testkit::require::acls(&dir) {
             return;
         }
         let host_default = acl(&[
@@ -478,7 +475,7 @@ mod tests {
             );
         }
         assert_eq!(
-            ferroday_cage_testkit::scratch::entries(&dir),
+            entries(&dir),
             Vec::<String>::new(),
             "nothing is left beside the destinations",
         );
@@ -557,16 +554,10 @@ mod tests {
             };
             let err = ensure(&dest, &mut provisioner).expect_err("the destination was taken");
             assert!(matches!(err, ProvisionError::Io { .. }), "{err}");
-            let held: Vec<_> = fs::read_dir(&dest)
-                .unwrap()
-                .map(|entry| entry.unwrap().file_name())
-                .collect();
+            let held = entries(&dest);
             assert_eq!(
                 held,
-                occupant
-                    .into_iter()
-                    .map(std::ffi::OsString::from)
-                    .collect::<Vec<_>>(),
+                occupant.into_iter().collect::<Vec<_>>(),
                 "what was made at the destination is left as it was",
             );
             assert!(
@@ -613,11 +604,9 @@ mod tests {
     /// owner the write a removal needs, and so a tree the calling user cannot
     /// remove without entering a map.
     fn seal(tree: &Path) {
-        use std::os::unix::fs::PermissionsExt as _;
-
         fs::create_dir(tree.join("sealed")).unwrap();
         fs::write(tree.join("sealed/held"), b"x").unwrap();
-        fs::set_permissions(tree.join("sealed"), fs::Permissions::from_mode(0o555)).unwrap();
+        set_mode(tree.join("sealed"), 0o555);
     }
 
     /// A provisioner that fails having left a tree [`seal`] laid out.
@@ -682,8 +671,6 @@ mod tests {
 
     #[test]
     fn the_published_root_is_0755_whatever_the_umask() {
-        use std::os::unix::fs::PermissionsExt as _;
-
         // The umask is the process's, so each runs in a child of its own.
         const UMASK: &str = "FERRODAY_CAGE_TEST_UMASK";
         if let Some(umask) = std::env::var_os(UMASK) {
@@ -692,7 +679,7 @@ mod tests {
             rustix::process::umask(rustix::fs::Mode::from_raw_mode(umask));
             let dest = dir.join("rootfs");
             assert_eq!(ensure(&dest, &mut Touch).unwrap(), Provisioned::Created);
-            let mode = fs::metadata(&dest).unwrap().permissions().mode() & 0o7777;
+            let mode = mode_of(&dest);
             assert_eq!(mode, TREE_TOP_MODE, "under umask {umask:o}");
             return;
         }
@@ -719,9 +706,7 @@ mod tests {
 
     impl Provisioner for RootMode {
         fn provision(&mut self, request: &ProvisionRequest<'_>) -> Result<(), ProvisionError> {
-            use std::os::unix::fs::PermissionsExt as _;
-
-            fs::set_permissions(request.staging(), fs::Permissions::from_mode(self.0)).unwrap();
+            set_mode(request.staging(), self.0);
             Ok(())
         }
     }
@@ -731,7 +716,6 @@ mod tests {
         // An archive may give its root any mode, and the directory a rootfs is
         // published in may be one its owner writes and searches but does not
         // list. Neither is opened for the sync.
-        use std::os::unix::fs::PermissionsExt as _;
 
         if !ferroday_cage_testkit::require::not_root("root is refused no open") {
             return;
@@ -744,15 +728,15 @@ mod tests {
                 Provisioned::Created,
                 "{name}"
             );
-            let held = fs::metadata(&dest).unwrap().permissions().mode() & 0o7777;
+            let held = mode_of(&dest);
             assert_eq!(held, mode, "{name}");
         }
 
         let drop_box = dir.join("drop-box");
         fs::create_dir(&drop_box).unwrap();
-        fs::set_permissions(&drop_box, fs::Permissions::from_mode(0o300)).unwrap();
+        set_mode(&drop_box, 0o300);
         let published = ensure(drop_box.join("rootfs"), &mut Touch);
-        fs::set_permissions(&drop_box, fs::Permissions::from_mode(0o700)).unwrap();
+        set_mode(&drop_box, 0o700);
         assert_eq!(published.unwrap(), Provisioned::Created);
     }
 

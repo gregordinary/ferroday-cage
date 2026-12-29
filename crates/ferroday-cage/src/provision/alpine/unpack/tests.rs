@@ -1,6 +1,6 @@
 use std::os::unix::fs::PermissionsExt as _;
 
-use ferroday_cage_testkit::scratch::Scratch;
+use ferroday_cage_testkit::scratch::{Scratch, set_mode};
 
 use super::*;
 use crate::provision::alpine::archive::fixture::{
@@ -198,10 +198,7 @@ fn a_cache_entry_replaced_after_the_cache_pass_is_not_laid_down() {
         "{err:?}",
     );
     assert!(
-        std::fs::read_dir(&staging)
-            .expect("the staging tree is readable")
-            .next()
-            .is_none(),
+        ferroday_cage_testkit::scratch::entries(&staging).is_empty(),
         "nothing of either package was laid down",
     );
 }
@@ -261,8 +258,7 @@ fn an_increment_with_nothing_in_it_is_staged_as_any_other_is() {
     for (tag, extract_only) in [("configured", false), ("extracted", true)] {
         let upper = scratch.join(tag);
         std::fs::create_dir(&upper).expect("the upper is creatable");
-        std::fs::set_permissions(&upper, std::fs::Permissions::from_mode(0o700))
-            .expect("the upper's mode is settable");
+        set_mode(&upper, 0o700);
         let mut alpine = Alpine::builder("v3.23")
             .architecture("x86_64")
             .mirror(&mirror)
@@ -893,7 +889,7 @@ fn an_increment_leaves_a_directory_the_base_holds_as_the_base_holds_it() {
     for (path, mode) in [("srv/made", 0o700), ("srv", 0o751)] {
         let path = base.join(path);
         std::fs::create_dir_all(&path).expect("the directory is creatable");
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode)).expect("settable");
+        set_mode(&path, mode);
     }
 
     let upper = scratch.join("upper");

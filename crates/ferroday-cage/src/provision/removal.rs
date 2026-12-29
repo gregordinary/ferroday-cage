@@ -588,13 +588,8 @@ pub(super) mod fixture {
         let mut deep = containment::open_top(root, OFlags::RDONLY).expect("the root opens");
         for _ in 0..depth {
             rustix::fs::mkdirat(&deep, c"level", Mode::RWXU).expect("a level is creatable");
-            deep = rustix::fs::openat(
-                &deep,
-                c"level",
-                OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
-                Mode::empty(),
-            )
-            .expect("a level opens");
+            deep = containment::open_child_dir(&deep, c"level", OFlags::RDONLY)
+                .expect("a level opens");
         }
         deep
     }
@@ -602,7 +597,7 @@ pub(super) mod fixture {
 
 #[cfg(test)]
 mod tests {
-    use ferroday_cage_testkit::scratch::Scratch;
+    use ferroday_cage_testkit::scratch::{Scratch, entries, set_mode};
 
     use rustix::fs::Mode;
 
@@ -683,19 +678,18 @@ mod tests {
         // The removal holds the publication lock only where there is something
         // to remove or a lock to delete; with neither, it touches nothing, so a
         // directory the caller cannot write is no obstacle to removing nothing.
-        use std::os::unix::fs::PermissionsExt;
 
         let dir = Scratch::for_test("provision", "remove-nothing");
         let sealed = dir.join("sealed");
         fs::create_dir(&sealed).unwrap();
-        fs::set_permissions(&sealed, fs::Permissions::from_mode(0o555)).unwrap();
+        set_mode(&sealed, 0o555);
         remove(sealed.join("never-created")).expect("removing nothing is not an error");
         assert_eq!(
-            fs::read_dir(&sealed).unwrap().count(),
+            ferroday_cage_testkit::scratch::entries(&sealed).len(),
             0,
             "the removal left a lock"
         );
-        fs::set_permissions(&sealed, fs::Permissions::from_mode(0o755)).unwrap();
+        set_mode(&sealed, 0o755);
     }
 
     #[test]
@@ -801,7 +795,7 @@ mod tests {
             }
             remove(&dest).expect("the removal succeeds");
             assert_eq!(
-                fs::read_dir(&dir).unwrap().count(),
+                ferroday_cage_testkit::scratch::entries(&dir).len(),
                 0,
                 "the removal left something (published: {published})",
             );
@@ -844,7 +838,6 @@ mod tests {
         // root, so a removal takes the tree from that name before it walks it.
         // What a failure leaves stands aside until the next removal or
         // publication of the destination deletes it.
-        use std::os::unix::fs::PermissionsExt;
 
         let dir = Scratch::for_test("provision", "remove-aside");
         let dest = dir.join("rootfs");
@@ -854,7 +847,7 @@ mod tests {
         // the escalation could clear, and a delegate that refuses it.
         fs::create_dir(dest.join("sealed")).unwrap();
         fs::write(dest.join("sealed/inner"), b"kept").unwrap();
-        fs::set_permissions(dest.join("sealed"), fs::Permissions::from_mode(0o500)).unwrap();
+        set_mode(dest.join("sealed"), 0o500);
         let err = Remove::new(&dest)
             .id_mapper(crate::idmap::testing::Scripted::refusing(
                 "no delegate here",
@@ -875,7 +868,7 @@ mod tests {
         );
 
         // A publication clears it and provisions afresh.
-        fs::set_permissions(aside.join("sealed"), fs::Permissions::from_mode(0o700)).unwrap();
+        set_mode(aside.join("sealed"), 0o700);
         assert_eq!(ensure(&dest, &mut Touch).unwrap(), Provisioned::Created);
         assert!(!aside.exists(), "the publication cleared what stood aside");
 
@@ -951,13 +944,7 @@ mod tests {
         let deepest = deep_chain(&tree, 2_000);
         rustix::fs::symlinkat(c"/nowhere", &deepest, c"dangling").unwrap();
         rustix::fs::mkdirat(&deepest, c"work", Mode::RWXU).unwrap();
-        let sealed = rustix::fs::openat(
-            &deepest,
-            c"work",
-            OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
-            Mode::empty(),
-        )
-        .unwrap();
+        let sealed = containment::open_child_dir(&deepest, c"work", OFlags::RDONLY).unwrap();
         drop(
             rustix::fs::openat(
                 &sealed,
@@ -980,7 +967,6 @@ mod tests {
         // and goes with it, mode-`0` inner directory and all. A `.lock` beside
         // the upper was never this removal's: an upper is not a published
         // rootfs.
-        use std::os::unix::fs::PermissionsExt;
 
         let dir = Scratch::for_test("provision", "overlay-upper");
         let upper = dir.join("upper");
@@ -988,7 +974,7 @@ mod tests {
         fs::write(upper.join("etc/hostname"), b"build\n").unwrap();
         let work = crate::mechanism::overlay_work_dir(&upper).expect("the upper has a parent");
         fs::create_dir_all(work.join("work")).unwrap();
-        fs::set_permissions(work.join("work"), fs::Permissions::from_mode(0o000)).unwrap();
+        set_mode(work.join("work"), 0o000);
         let lock = dir.join("upper.lock");
         fs::write(&lock, b"someone else's").unwrap();
         let cache = dir.join("upper.fcage-debs");
@@ -1019,7 +1005,7 @@ mod tests {
             fs::write(dest.join("etc/hostname"), b"x").unwrap();
             remove(&dest).unwrap_or_else(|err| panic!("{name}: {err}"));
             assert_eq!(
-                ferroday_cage_testkit::scratch::entries(&dir),
+                entries(&dir),
                 Vec::<String>::new(),
                 "{name}: the removal left something",
             );

@@ -330,8 +330,7 @@ mod tests {
     use super::*;
     use crate::mechanism::postfork::child::fixture::open_root;
     use crate::mechanism::postfork::child::mount::open_in_root;
-    use ferroday_cage_testkit::scratch::Scratch;
-    use ferroday_cage_testkit::scratch::mode_of;
+    use ferroday_cage_testkit::scratch::{Scratch, mode_of, set_mode};
 
     #[test]
     fn a_mount_point_is_created_at_exactly_its_mode() {
@@ -355,14 +354,12 @@ mod tests {
         // The tree owns what it ships and the sandbox owns what it creates, so
         // an existing directory keeps its mode however the profile spells the
         // mount point's.
-        use std::os::unix::fs::PermissionsExt;
 
         let dir = Scratch::new("mount-dir-shipped");
         let root = open_root(dir.path());
         std::fs::create_dir(dir.join("shipped")).expect("the directory is creatable");
         std::fs::write(dir.join("shipped/kept"), b"the root's own").expect("the file is writable");
-        std::fs::set_permissions(dir.join("shipped"), std::fs::Permissions::from_mode(0o700))
-            .expect("the directory's mode is settable");
+        set_mode(dir.join("shipped"), 0o700);
 
         create_mount_dir(root.as_fd(), c"shipped", Mode::from_raw_mode(0o777))
             .expect("a mount point the root ships is not an error");
@@ -428,13 +425,11 @@ mod tests {
         // The root owns what it ships. A target already present is one the
         // caller side never recorded for removal, so rewriting its mode here
         // would change a tree the launch has no claim on.
-        use std::os::unix::fs::PermissionsExt;
 
         let dir = Scratch::new("mount-file-shipped");
         let root = open_root(dir.path());
         std::fs::write(dir.join("shipped"), b"the root's own").expect("the entry is writable");
-        std::fs::set_permissions(dir.join("shipped"), std::fs::Permissions::from_mode(0o600))
-            .expect("the entry's mode is settable");
+        set_mode(dir.join("shipped"), 0o600);
 
         create_mount_file(root.as_fd(), c"shipped", Mode::from_raw_mode(0o666))
             .expect("a target the root ships is not an error");

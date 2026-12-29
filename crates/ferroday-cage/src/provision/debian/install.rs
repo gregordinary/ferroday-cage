@@ -561,7 +561,7 @@ fn absolute_path(components: &[Vec<u8>]) -> String {
 
 #[cfg(test)]
 mod tests {
-    use ferroday_cage_testkit::scratch::Scratch;
+    use ferroday_cage_testkit::scratch::{Scratch, entries, mode_of, set_mode};
 
     use super::*;
     use crate::provision::debian::archive::fixture::{data_tar, deb_of, installables};
@@ -645,11 +645,8 @@ mod tests {
         extract_packages(&staging, None, "amd64", &install, &archives, &mut Silent)
             .expect("both packages extract");
         let closed = staging.join("srv/closed");
-        assert_eq!(ferroday_cage_testkit::scratch::mode_of(&closed), 0o400);
-        assert_eq!(
-            ferroday_cage_testkit::scratch::entries(&closed),
-            ["one", "two"],
-        );
+        assert_eq!(mode_of(&closed), 0o400);
+        assert_eq!(entries(&closed), ["one", "two"]);
     }
 
     #[test]
@@ -702,17 +699,13 @@ mod tests {
                     panic!("{closed} at {mode:o}: {}", crate::ErrorChain::new(&err))
                 });
             let closed = staging.join(closed);
-            assert_eq!(ferroday_cage_testkit::scratch::mode_of(&closed), mode);
-            std::fs::set_permissions(&closed, std::os::unix::fs::PermissionsExt::from_mode(0o700))
-                .unwrap();
+            assert_eq!(mode_of(&closed), mode);
+            set_mode(&closed, 0o700);
             assert_eq!(
-                ferroday_cage_testkit::scratch::entries(&staging.join("var/lib/dpkg")),
+                entries(&staging.join("var/lib/dpkg")),
                 ["available", "info", "status", "updates"],
             );
-            assert_eq!(
-                ferroday_cage_testkit::scratch::mode_of(staging.join("var/lib/dpkg/available")),
-                0o600,
-            );
+            assert_eq!(mode_of(staging.join("var/lib/dpkg/available")), 0o600);
         }
     }
 
@@ -854,7 +847,6 @@ mod tests {
         // say nothing about the tree being assembled from them. A package
         // shipping `./` as 0700 would leave a rootfs the caller has to chmod
         // before anything can traverse it.
-        use std::os::unix::fs::PermissionsExt;
 
         let dir = Scratch::new("rootfs-root-mode");
         let archives = dir.join("archives");
@@ -869,7 +861,7 @@ mod tests {
         extract_packages(&staging, None, "amd64", &install, &archives, &mut Silent)
             .expect("the package extracts");
 
-        let mode = std::fs::metadata(&staging).unwrap().permissions().mode() & 0o7777;
+        let mode = mode_of(&staging);
         assert_eq!(mode, 0o755, "the package chose the root's mode");
     }
 
@@ -904,9 +896,9 @@ mod tests {
             let outcome =
                 extract_packages(&staging, None, "amd64", &install, &archives, &mut Silent);
             assert!(
-                ferroday_cage_testkit::scratch::entries(&outside).is_empty(),
+                entries(&outside).is_empty(),
                 "{tag}: the bootstrap wrote outside the tree: {:?}",
-                ferroday_cage_testkit::scratch::entries(&outside),
+                entries(&outside),
             );
             (staging, outcome)
         };

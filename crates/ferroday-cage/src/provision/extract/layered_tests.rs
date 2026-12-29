@@ -2,7 +2,7 @@ use std::fs;
 use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
 use std::path::Path;
 
-use ferroday_cage_testkit::scratch::Scratch;
+use ferroday_cage_testkit::scratch::{Scratch, mode_of, set_mode};
 use ferroday_cage_testkit::tar::Tar;
 use ferroday_cage_testkit::xattr::{self, NO_ID};
 
@@ -41,7 +41,7 @@ fn merged_usr_base(scratch: &Scratch) -> std::path::PathBuf {
     symlink("usr/lib64", base.join("lib64")).unwrap();
     symlink("usr/bin", base.join("sbin")).unwrap();
     symlink("bin", base.join("usr/sbin")).unwrap();
-    fs::set_permissions(base.join("usr/lib64"), fs::Permissions::from_mode(0o750)).unwrap();
+    set_mode(base.join("usr/lib64"), 0o750);
     base
 }
 
@@ -71,9 +71,7 @@ fn a_lists_names_are_the_accounts_of_the_trees_the_extraction_holds() {
 
     for swapped in ["upper", "base"] {
         let scratch = Scratch::for_test("layered", "held-accounts");
-        if !xattr::holds_acls(&scratch) {
-            ferroday_cage_testkit::require::FILESYSTEM
-                .skip("this filesystem holds no POSIX access control lists");
+        if !ferroday_cage_testkit::require::acls(&scratch) {
             return;
         }
         let (upper, base) = (scratch.join("upper"), scratch.join("base"));
@@ -158,7 +156,7 @@ fn an_increments_own_closed_directory_is_opened_through_the_bases_links() {
         Path::new("/usr/lib64")
     );
     assert_closed(&upper.join("usr"), 0o400);
-    fs::set_permissions(upper.join("usr"), fs::Permissions::from_mode(0o755)).unwrap();
+    set_mode(upper.join("usr"), 0o755);
     assert_closed(&upper.join("usr/lib64"), 0o500);
     assert_eq!(
         fs::read(upper.join("usr/lib64/library")).unwrap(),
@@ -327,7 +325,7 @@ fn base_with_a_tool(scratch: &Scratch) -> std::path::PathBuf {
     let base = scratch.join("base");
     fs::create_dir_all(base.join("opt/tool")).unwrap();
     for dir in ["opt", "opt/tool"] {
-        fs::set_permissions(base.join(dir), fs::Permissions::from_mode(0o751)).unwrap();
+        set_mode(base.join(dir), 0o751);
     }
     base
 }
@@ -424,10 +422,7 @@ fn an_increment_lands_through_the_bases_merged_usr_links() {
         );
     }
     // A directory carried up from the base keeps the base's mode.
-    assert_eq!(
-        fs::metadata(upper.join("usr/lib64")).unwrap().mode() & 0o7777,
-        0o750,
-    );
+    assert_eq!(mode_of(upper.join("usr/lib64")), 0o750);
     // What a package database records is the archive's own path.
     assert_eq!(
         seen,
@@ -484,7 +479,7 @@ fn the_longest_link_target_is_carried_up_and_followed_whole() {
     let longest = |dir: &str| format!("{}{dir}", "./".repeat(2047));
     for (link, dir, layer) in [("carried", "d", &base), ("own", "e", &upper)] {
         fs::create_dir_all(base.join(dir)).unwrap();
-        fs::set_permissions(base.join(dir), fs::Permissions::from_mode(0o750)).unwrap();
+        set_mode(base.join(dir), 0o750);
         assert_eq!(longest(dir).len(), 4095);
         symlink(longest(dir), layer.join(link)).unwrap();
     }
@@ -503,11 +498,7 @@ fn the_longest_link_target_is_carried_up_and_followed_whole() {
             holds,
             "{link}"
         );
-        assert_eq!(
-            fs::metadata(upper.join(dir)).unwrap().mode() & 0o7777,
-            0o750,
-            "{link}",
-        );
+        assert_eq!(mode_of(upper.join(dir)), 0o750, "{link}");
         assert_eq!(
             fs::read_link(upper.join(link)).unwrap(),
             Path::new(&longest(dir)),
@@ -572,7 +563,7 @@ fn a_base_link_naming_a_host_path_is_never_followed_out() {
             "{name}: {err:?}",
         );
     }
-    assert!(fs::read_dir(&outside).unwrap().next().is_none());
+    assert!(ferroday_cage_testkit::scratch::entries(&outside).is_empty());
 }
 
 #[test]
@@ -669,7 +660,7 @@ fn a_marker_on_a_directory_its_owner_cannot_read_decides_too() {
             if marked {
                 assert!(ferroday_cage_testkit::overlay::opaque(&dir));
             }
-            fs::set_permissions(&dir, fs::Permissions::from_mode(0o311)).unwrap();
+            set_mode(&dir, 0o311);
         }
 
         let mut tar = Tar::new();
@@ -957,7 +948,7 @@ fn a_carried_directory_its_owner_cannot_list_keeps_the_bases_lists_and_no_others
         xattr::DEFAULT_ACL,
         &acl(4243)
     ));
-    let mode = fs::symlink_metadata(&hidden).unwrap().mode() & 0o7777;
+    let mode = mode_of(&hidden);
     assert_eq!(mode, 0o371);
 
     let upper = scratch.join("upper");
@@ -1013,7 +1004,7 @@ fn a_carried_access_control_list_that_denies_its_owner_writing_still_takes_the_i
     let mut tar = Tar::new();
     tar.file("srv/shared/note", 0o644, b"a note\n");
     let extracted = extract_over(&upper, &base, &tar.finish());
-    fs::set_permissions(&shared, fs::Permissions::from_mode(0o755)).unwrap();
+    set_mode(&shared, 0o755);
     extracted.expect("the increment extracts beneath the carried directory");
 
     let carried = upper.join("srv/shared");
@@ -1023,7 +1014,7 @@ fn a_carried_access_control_list_that_denies_its_owner_writing_still_takes_the_i
         Some(list),
         "the carried directory's list is the base's",
     );
-    fs::set_permissions(&carried, fs::Permissions::from_mode(0o755)).unwrap();
+    set_mode(&carried, 0o755);
 }
 
 #[test]

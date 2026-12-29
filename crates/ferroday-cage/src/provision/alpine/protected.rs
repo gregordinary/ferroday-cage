@@ -261,11 +261,11 @@ impl<'a> ProtectedPaths<'a> {
 #[cfg(test)]
 mod tests {
     use std::fs;
-    use std::os::unix::fs::{PermissionsExt, symlink};
+    use std::os::unix::fs::symlink;
 
     use ferroday_cage_testkit::overlay::whiteout;
     use ferroday_cage_testkit::require;
-    use ferroday_cage_testkit::scratch::Scratch;
+    use ferroday_cage_testkit::scratch::{Scratch, set_mode};
 
     use super::*;
 
@@ -485,7 +485,7 @@ mod tests {
         read(&upper, &base).expect("the bound itself is read");
 
         if require::not_root("no mode denies root") {
-            fs::set_permissions(&list, fs::Permissions::from_mode(0o000)).unwrap();
+            set_mode(&list, 0o000);
             let refused = read(&upper, &base).unwrap_err();
             assert!(matches!(refused, AlpineError::Io { .. }), "{refused}");
         }

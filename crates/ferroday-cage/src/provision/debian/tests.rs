@@ -1,4 +1,4 @@
-use ferroday_cage_testkit::scratch::Scratch;
+use ferroday_cage_testkit::scratch::{Scratch, entries};
 
 use super::archive::fixture::{data_tar, deb_of};
 use super::repository::fixture::{Asked, PACKAGES, release_of, unsigned_mirror};
@@ -538,7 +538,7 @@ fn every_mirror_of_a_repository_is_held_to_the_series_its_cache_recorded() {
         "every record naming the series is named: {reason}"
     );
     // A snapshot's release dates nothing, so it leaves no record.
-    let records = ferroday_cage_testkit::scratch::entries(&cache)
+    let records = entries(&cache)
         .into_iter()
         .filter(|name| name.starts_with(".fcage-release.") && !name.ends_with(".lock"))
         .count();

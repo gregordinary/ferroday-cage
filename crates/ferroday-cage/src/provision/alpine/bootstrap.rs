@@ -565,7 +565,7 @@ mod trigger;
 
 #[cfg(test)]
 mod tests {
-    use ferroday_cage_testkit::scratch::Scratch;
+    use ferroday_cage_testkit::scratch::{Scratch, set_mode};
 
     use super::*;
     use crate::IdentityMap;
@@ -689,8 +689,6 @@ mod tests {
 
     #[test]
     fn the_database_is_written_beneath_directories_a_package_closed() {
-        use std::os::unix::fs::PermissionsExt;
-
         use ferroday_cage_testkit::scratch::mode_of;
 
         let ownership = Ownership::default();
@@ -704,7 +702,7 @@ mod tests {
                     }
                     let shipped = root.join(closed);
                     std::fs::create_dir_all(&shipped).unwrap();
-                    std::fs::set_permissions(&shipped, PermissionsExt::from_mode(mode)).unwrap();
+                    set_mode(&shipped, mode);
 
                     register(&root, &Database::default(), &owned_through(&ownership))
                         .unwrap_or_else(|err| {
@@ -712,7 +710,7 @@ mod tests {
                         });
 
                     assert_eq!(mode_of(&shipped), mode, "{closed}");
-                    std::fs::set_permissions(&shipped, PermissionsExt::from_mode(0o700)).unwrap();
+                    set_mode(&shipped, 0o700);
                     for written in ["lib/apk/db/installed", "lib/apk/db/triggers", WORLD] {
                         assert!(root.join(written).is_file(), "{closed}: {written}");
                     }

@@ -397,12 +397,10 @@ fn overlay_symlink(
 #[cfg(test)]
 mod tests {
     use std::fs;
-    use std::os::unix::fs::PermissionsExt;
 
     use super::*;
     use crate::mechanism::bounds::MAX_DEPTH;
-    use ferroday_cage_testkit::scratch::Scratch;
-    use ferroday_cage_testkit::scratch::mode_of;
+    use ferroday_cage_testkit::scratch::{Scratch, mode_of, set_mode};
 
     #[test]
     fn an_overlay_lands_beneath_a_directory_its_package_left_closed_to_its_owner() {
@@ -415,7 +413,7 @@ mod tests {
         fs::write(source.join("etc/tool/conf.d/more"), b"more").unwrap();
         std::os::unix::fs::symlink("config", source.join("etc/tool/link")).unwrap();
         for (dir, mode) in [("etc/tool", 0o000), ("etc", 0o555)] {
-            fs::set_permissions(root.join(dir), fs::Permissions::from_mode(mode)).unwrap();
+            set_mode(root.join(dir), mode);
         }
 
         TreeOverlay::new(&root, &source)
@@ -425,7 +423,7 @@ mod tests {
         assert_eq!(mode_of(root.join("etc")), 0o555);
         let tool = root.join("etc/tool");
         assert_eq!(mode_of(&tool), 0o000);
-        fs::set_permissions(&tool, fs::Permissions::from_mode(0o755)).unwrap();
+        set_mode(&tool, 0o755);
         assert_eq!(fs::read(tool.join("config")).unwrap(), b"injected");
         assert_eq!(fs::read(tool.join("conf.d/more")).unwrap(), b"more");
         assert_eq!(
@@ -467,7 +465,7 @@ mod tests {
         fs::write(source.join("etc/locale.gen"), b"en_US.UTF-8 UTF-8\n").unwrap();
         let guard = source.join("etc/depthcharge-tools/config");
         fs::write(&guard, b"board=x\n").unwrap();
-        fs::set_permissions(&guard, fs::Permissions::from_mode(0o640)).unwrap();
+        set_mode(&guard, 0o640);
 
         TreeOverlay::new(&root, &source)
             .run()
@@ -492,7 +490,7 @@ mod tests {
         for entry in fs::read_dir(dir).unwrap() {
             let path = entry.unwrap().path();
             if fs::symlink_metadata(&path).unwrap().is_dir() {
-                fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+                set_mode(&path, 0o755);
                 writable(&path);
             }
         }
@@ -516,19 +514,15 @@ mod tests {
         fs::create_dir_all(source.join("store/locked")).unwrap();
         fs::write(source.join("store/locked/secret"), b"kept\n").unwrap();
         fs::write(source.join("store/readme"), b"read only\n").unwrap();
-        fs::set_permissions(
-            source.join("store/locked"),
-            fs::Permissions::from_mode(0o500),
-        )
-        .unwrap();
-        fs::set_permissions(source.join("store"), fs::Permissions::from_mode(0o555)).unwrap();
+        set_mode(source.join("store/locked"), 0o500);
+        set_mode(source.join("store"), 0o555);
 
         let laid = TreeOverlay::new(&root, &source).run();
         writable(&source);
         laid.expect("the overlay applies");
         assert_eq!(mode_of(root.join("store")), 0o555);
         assert_eq!(mode_of(root.join("store/locked")), 0o500);
-        fs::set_permissions(root.join("store/locked"), fs::Permissions::from_mode(0o700)).unwrap();
+        set_mode(root.join("store/locked"), 0o700);
         assert_eq!(
             fs::read(root.join("store/locked/secret")).unwrap(),
             b"kept\n"
@@ -556,7 +550,7 @@ mod tests {
         fs::create_dir_all(&upper).unwrap();
         fs::create_dir_all(source.join("srv")).unwrap();
         fs::write(source.join("srv/conf"), b"setting\n").unwrap();
-        fs::set_permissions(lower.join("srv"), fs::Permissions::from_mode(0o555)).unwrap();
+        set_mode(lower.join("srv"), 0o555);
 
         let laid = TreeOverlay::new(&upper, &source)
             .over(Some((&lower, &Ownership::default())))
@@ -642,12 +636,12 @@ mod tests {
         let root = base.join("root");
         let source = base.join("source");
         fs::create_dir_all(root.join("etc")).unwrap();
-        fs::set_permissions(root.join("etc"), fs::Permissions::from_mode(0o751)).unwrap();
+        set_mode(root.join("etc"), 0o751);
         fs::create_dir_all(source.join("etc")).unwrap();
         fs::create_dir_all(source.join("opt")).unwrap();
         fs::write(source.join("etc/motd"), b"hello\n").unwrap();
-        fs::set_permissions(source.join("etc"), fs::Permissions::from_mode(0o700)).unwrap();
-        fs::set_permissions(source.join("opt"), fs::Permissions::from_mode(0o711)).unwrap();
+        set_mode(source.join("etc"), 0o700);
+        set_mode(source.join("opt"), 0o711);
 
         TreeOverlay::new(&root, &source)
             .run()
@@ -670,7 +664,7 @@ mod tests {
         fs::write(root.join("srv"), b"a file in the way\n").unwrap();
         fs::create_dir_all(source.join("srv")).unwrap();
         fs::write(source.join("srv/index"), b"served\n").unwrap();
-        fs::set_permissions(source.join("srv"), fs::Permissions::from_mode(0o751)).unwrap();
+        set_mode(source.join("srv"), 0o751);
 
         TreeOverlay::new(&root, &source)
             .run()

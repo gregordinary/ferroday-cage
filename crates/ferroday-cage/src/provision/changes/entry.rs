@@ -298,6 +298,7 @@ pub(super) fn split(path: &Path) -> Result<(&Path, CString), Errno> {
 #[cfg(test)]
 mod tests {
     use ferroday_cage_testkit::scratch::Scratch;
+    use rustix::fs::Mode;
 
     use super::*;
 
@@ -308,7 +309,7 @@ mod tests {
         let scratch = Scratch::new("changes-climb");
         std::fs::create_dir_all(scratch.join("a/b")).unwrap();
         std::fs::create_dir(scratch.join("elsewhere")).unwrap();
-        let top = fs::open(&*scratch, OFlags::PATH | OFlags::CLOEXEC, Mode::empty()).unwrap();
+        let top = containment::hold_top(&scratch).unwrap();
         let a = open_dir(top.as_fd(), Path::new("a"), OFlags::RDONLY).unwrap();
         let stat = fs::fstat(&a).unwrap();
         let above = EntryId::of(&stat);
@@ -333,7 +334,7 @@ mod tests {
         }
         std::os::unix::fs::symlink("a", scratch.join("link")).unwrap();
         std::fs::write(scratch.join("file"), "").unwrap();
-        let top = fs::open(&*scratch, OFlags::PATH | OFlags::CLOEXEC, Mode::empty()).unwrap();
+        let top = containment::hold_top(&scratch).unwrap();
         let id = |dir: &OwnedFd| {
             let stat = fs::fstat(dir).unwrap();
             EntryId::of(&stat)
@@ -373,9 +374,8 @@ mod tests {
     fn a_path_longer_than_path_max_resolves_in_parts() {
         let scratch = Scratch::new("changes-resolve-long");
         let name = "n".repeat(200);
-        let top = fs::open(&*scratch, OFlags::PATH | OFlags::CLOEXEC, Mode::empty()).unwrap();
-        let mut dir =
-            fs::openat(&top, c".", OFlags::RDONLY | OFlags::CLOEXEC, Mode::empty()).unwrap();
+        let top = containment::hold_top(&scratch).unwrap();
+        let mut dir = containment::open_child_dir(&top, c".", OFlags::RDONLY).unwrap();
         let mut path = PathBuf::new();
         for _ in 0..50 {
             fs::mkdirat(&dir, name.as_str(), Mode::RWXU).unwrap();

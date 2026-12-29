@@ -487,7 +487,7 @@ fn times(stat: &Stat) -> Timestamps {
 mod tests {
     use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
 
-    use ferroday_cage_testkit::scratch::Scratch;
+    use ferroday_cage_testkit::scratch::{Scratch, mode_of, set_mode};
     use ferroday_cage_testkit::{overlay, xattr as test_xattr};
 
     use super::super::apply::fixture::write;
@@ -574,7 +574,7 @@ mod tests {
             b"escaped"
         ));
         assert!(test_xattr::set(&upper.join("kept"), "user.note", b"kept"));
-        std::fs::set_permissions(upper.join("kept"), PermissionsExt::from_mode(0o4750)).unwrap();
+        set_mode(upper.join("kept"), 0o4750);
         std::fs::hard_link(upper.join("kept"), upper.join("second")).unwrap();
         std::os::unix::fs::symlink("kept", upper.join("link")).unwrap();
         rustix::fs::mknodat(
@@ -657,9 +657,7 @@ mod tests {
         use ferroday_cage_testkit::xattr::{ACCESS_ACL, DEFAULT_ACL, NO_ID, acl};
 
         let scratch = Scratch::new("fork-lists");
-        if !test_xattr::holds_acls(&scratch) {
-            ferroday_cage_testkit::require::FILESYSTEM
-                .skip("the scratch directory's filesystem holds no access control lists");
+        if !ferroday_cage_testkit::require::acls(&scratch) {
             return;
         }
         let (lower, upper) = (scratch.join("lower"), scratch.join("upper"));
@@ -742,8 +740,7 @@ mod tests {
         assert_eq!(listed(&forked), listed(&original));
         // The scratch tree's guard removes what it can, as its owner.
         for tree in [&upper, &fork] {
-            std::fs::set_permissions(tree.join("denied"), PermissionsExt::from_mode(0o700))
-                .unwrap();
+            set_mode(tree.join("denied"), 0o700);
         }
     }
 
@@ -765,7 +762,7 @@ mod tests {
         for (name, kind, mode) in modes {
             let path = upper.join(name);
             rustix::fs::mknodat(rustix::fs::CWD, &path, kind, Mode::empty(), 0).unwrap();
-            std::fs::set_permissions(&path, PermissionsExt::from_mode(mode)).unwrap();
+            set_mode(&path, mode);
         }
         let original = Overlay::new().lower(&lower).upper(&upper);
         let forked = ChangeSet::read(&original)
@@ -794,8 +791,7 @@ mod tests {
             "user.note",
             b"kept"
         ));
-        std::fs::set_permissions(upper.join("read-only"), PermissionsExt::from_mode(0o444))
-            .unwrap();
+        set_mode(upper.join("read-only"), 0o444);
         let original = Overlay::new().lower(&lower).upper(&upper);
         ChangeSet::read(&original)
             .unwrap()
@@ -806,7 +802,7 @@ mod tests {
             test_xattr::get(&copied, "user.note").as_deref(),
             Some(&b"kept"[..])
         );
-        assert_eq!(std::fs::metadata(&copied).unwrap().mode() & 0o7777, 0o444);
+        assert_eq!(mode_of(&copied), 0o444);
     }
 
     /// A named pipe and a socket keep their access control lists.
@@ -815,9 +811,7 @@ mod tests {
         use ferroday_cage_testkit::xattr::{ACCESS_ACL, NO_ID, acl};
 
         let scratch = Scratch::new("fork-special-lists");
-        if !test_xattr::holds_acls(&scratch) {
-            ferroday_cage_testkit::require::FILESYSTEM
-                .skip("the scratch directory's filesystem holds no access control lists");
+        if !ferroday_cage_testkit::require::acls(&scratch) {
             return;
         }
         let (lower, upper) = (scratch.join("lower"), scratch.join("upper"));

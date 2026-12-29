@@ -418,7 +418,7 @@ mod tests {
     use std::os::fd::AsFd;
     use std::os::unix::fs::PermissionsExt;
 
-    use ferroday_cage_testkit::scratch::Scratch;
+    use ferroday_cage_testkit::scratch::{Scratch, set_mode};
     use rustix::fs::OFlags;
 
     use super::super::super::containment;
@@ -628,7 +628,7 @@ mod tests {
 
         let implied = root.join("implied");
         std::fs::create_dir(&implied).unwrap();
-        std::fs::set_permissions(&implied, std::fs::Permissions::from_mode(0o755)).unwrap();
+        set_mode(&implied, 0o755);
         let stat = rustix::fs::stat(&implied).unwrap();
         dirs.record(&stat, b"implied".to_vec(), stale()).unwrap();
         dirs.forget(&stat);

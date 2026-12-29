@@ -998,11 +998,7 @@ mod tests {
             "nothing unverified reaches the cache",
         );
         // Nothing is left staged either.
-        let leftovers: Vec<_> = std::fs::read_dir(scratch.as_ref())
-            .expect("the cache directory is readable")
-            .filter_map(Result::ok)
-            .map(|entry| entry.file_name())
-            .collect();
+        let leftovers = ferroday_cage_testkit::scratch::entries(&scratch);
         assert!(leftovers.is_empty(), "left behind: {leftovers:?}");
         assert_eq!(asked.len(), 1, "the batch asked, and the walk did not");
     }

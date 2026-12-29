@@ -127,7 +127,7 @@ impl Seen {
 
 #[cfg(all(test, feature = "tarball"))]
 mod tests {
-    use ferroday_cage_testkit::scratch::Scratch;
+    use ferroday_cage_testkit::scratch::{Scratch, set_mode};
 
     use super::Surroundings;
 
@@ -136,7 +136,6 @@ mod tests {
         // Each change an escape could make above the root, at each level:
         // something new beside, the file beside rewritten, the file's mode or
         // the directory's changed.
-        use std::os::unix::fs::PermissionsExt as _;
 
         type Change = fn(&std::path::Path);
         let changes: [(&str, Change); 4] = [
@@ -147,14 +146,10 @@ mod tests {
                 std::fs::write(dir.join("beside"), b"the archive's").unwrap();
             }),
             ("the file's mode", |dir| {
-                std::fs::set_permissions(
-                    dir.join("beside"),
-                    std::fs::Permissions::from_mode(0o600),
-                )
-                .unwrap();
+                set_mode(dir.join("beside"), 0o600);
             }),
             ("the directory's mode", |dir| {
-                std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+                set_mode(dir, 0o700);
             }),
         ];
         let scratch = Scratch::for_test("fuzzing", "surroundings");

@@ -822,9 +822,7 @@ mod tests {
             .stderr(std::process::Stdio::null())
             .spawn()
             .expect("a process to hold the foreground starts");
-        let shell_group =
-            rustix::process::Pid::from_raw(i32::try_from(shell.id()).expect("a process id fits"))
-                .expect("a live process id");
+        let shell_group = ferroday_cage_testkit::process::pid_of(&shell);
         termios::tcsetpgrp(terminal, shell_group).expect("the foreground moves to the shell");
         let mut shells = original.clone();
         shells.local_modes.remove(LocalModes::ECHO);

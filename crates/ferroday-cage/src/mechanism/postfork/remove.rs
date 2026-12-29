@@ -459,7 +459,7 @@ const HOIST_NAME_LEN: usize = 32;
 
 #[cfg(test)]
 mod tests {
-    use ferroday_cage_testkit::scratch::Scratch;
+    use ferroday_cage_testkit::scratch::{Scratch, entries};
 
     use super::*;
 
@@ -567,7 +567,7 @@ mod tests {
         let dir = deep_and_wide("remove-no-link");
         let (mut moved, mut refused) = (0, 0);
         let removed = delete_tree_by(open(&dir).as_fd(), c"tree", |old, name, start, new| {
-            if ferroday_cage_testkit::scratch::entries(&dir.join("tree")).len() >= 8 {
+            if entries(&dir.join("tree")).len() >= 8 {
                 refused += 1;
                 return Err(Errno::MLINK);
             }

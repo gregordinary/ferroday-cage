@@ -787,11 +787,11 @@ fn entry(text: &[u8]) -> (Vec<u8>, Option<Vec<u8>>, &[u8]) {
 
 #[cfg(test)]
 mod tests {
-    use std::os::unix::fs::{PermissionsExt, symlink};
+    use std::os::unix::fs::symlink;
     use std::process::Command;
 
     use ferroday_cage_testkit::require;
-    use ferroday_cage_testkit::scratch::Scratch;
+    use ferroday_cage_testkit::scratch::{Scratch, set_mode};
 
     use super::*;
     use crate::Overlay;
@@ -860,8 +860,7 @@ mod tests {
                     head(d);
                     for name in ["objects", "refs"] {
                         write(d.join(name), "");
-                        std::fs::set_permissions(d.join(name), PermissionsExt::from_mode(0o755))
-                            .unwrap();
+                        set_mode(d.join(name), 0o755);
                     }
                 },
                 true,

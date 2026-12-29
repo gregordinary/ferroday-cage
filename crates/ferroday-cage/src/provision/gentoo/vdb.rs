@@ -537,7 +537,7 @@ pub(super) fn counter_of(root: &Path, rooted: &Rooted) -> Result<u64, GentooErro
 mod tests {
     use std::collections::BTreeSet;
 
-    use ferroday_cage_testkit::scratch::{Scratch, mode_of};
+    use ferroday_cage_testkit::scratch::{Scratch, entries, mode_of, set_mode};
 
     use super::super::gpkg::fixture::{Built, CHOST, CPV, metadata_named, planned_for};
     use super::*;
@@ -750,11 +750,7 @@ mod tests {
                     .unwrap();
             let md5 = md5::hex_of(b"held\n");
             assert_eq!(mode_of(root.join("closed")), 0o000);
-            std::fs::set_permissions(
-                root.join("closed"),
-                std::os::unix::fs::PermissionsExt::from_mode(0o700),
-            )
-            .unwrap();
+            set_mode(root.join("closed"), 0o700);
             for mode in modes {
                 let line = format!("obj /closed/{mode:o} {md5} 1700000000\n");
                 assert!(contents.contains(&line), "{contents}");
@@ -796,11 +792,7 @@ mod tests {
                     1_600_000_000,
                     "{what}"
                 );
-                std::fs::set_permissions(
-                    root.join(closed),
-                    std::os::unix::fs::PermissionsExt::from_mode(0o700),
-                )
-                .unwrap();
+                set_mode(root.join(closed), 0o700);
                 for package in ["wave1-1", "wave2-1"] {
                     let entry = root.join(DB_DIR).join("dev-libs").join(package);
                     assert!(entry.join("CONTENTS").is_file(), "{what}: {package}");
@@ -933,17 +925,7 @@ mod tests {
     #[test]
     fn the_entry_is_the_containers_metadata_plus_the_three_portage_computes() {
         let dir = merged("entry", 42);
-        let mut written: Vec<String> = std::fs::read_dir(entry(&dir))
-            .expect("the entry is written")
-            .map(|found| {
-                found
-                    .expect("an entry")
-                    .file_name()
-                    .to_string_lossy()
-                    .into_owned()
-            })
-            .collect();
-        written.sort();
+        let written = entries(&entry(&dir));
         assert_eq!(
             written,
             [
@@ -1199,15 +1181,10 @@ mod tests {
             // Refused before it was laid down, so the root holds nothing the
             // database could not describe, and no entry claims anything.
             let root = dir.join("root");
-            let held: Vec<_> = std::fs::read_dir(root.join("usr/lib"))
-                .expect("the ordinary entries are laid")
-                .map(|found| found.expect("an entry").file_name())
-                .collect();
+            let held = entries(&root.join("usr/lib"));
             assert!(
-                !held
-                    .iter()
-                    .any(|name| name.as_encoded_bytes().starts_with(b"libz")
-                        && !["libz.so.1.3.2", "libz.so"].contains(&name.to_str().unwrap_or(""))),
+                !held.iter().any(|name| name.starts_with("libz")
+                    && !["libz.so.1.3.2", "libz.so"].contains(&name.as_str())),
                 "{why}: {held:?}",
             );
             assert!(!entry(&dir).exists(), "{why}");

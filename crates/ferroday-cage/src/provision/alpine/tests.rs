@@ -816,9 +816,7 @@ fn closure_past_the_limit_installs(dir: &Path) {
         }
     }
     assert_eq!(
-        std::fs::read_dir(&cache)
-            .expect("the cache is readable")
-            .count(),
+        ferroday_cage_testkit::scratch::entries(&cache).len(),
         NOFILE_CLOSURE,
         "every package is cached once, and the warm run downloaded nothing",
     );
@@ -1954,10 +1952,7 @@ fn a_download_that_is_not_the_package_never_reaches_the_cache() {
     let err = crate::provision::ensure(scratch.join("root"), &mut alpine)
         .expect_err("the package served is not the one planned");
     assert!(ErrorChain::new(&err).to_string().contains("musl"), "{err}");
-    let held: Vec<_> = std::fs::read_dir(&cache)
-        .expect("the cache was created")
-        .map(|entry| entry.unwrap().file_name())
-        .collect();
+    let held = ferroday_cage_testkit::scratch::entries(&cache);
     assert!(held.is_empty(), "the cache holds {held:?}");
 }
 

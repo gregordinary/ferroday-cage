@@ -470,11 +470,8 @@ impl Entry<'_> {
 /// leaves.
 #[cfg(test)]
 pub(crate) fn seed(path: &Path, bytes: impl AsRef<[u8]>) {
-    use std::os::unix::fs::PermissionsExt as _;
-
     fs::write(path, bytes).expect("the cache entry is writable");
-    fs::set_permissions(path, fs::Permissions::from_mode(0o644))
-        .expect("the cache entry's mode is settable");
+    ferroday_cage_testkit::scratch::set_mode(path, 0o644);
 }
 
 /// A cache entry a download fills: where it is published, and the most its body
@@ -1157,7 +1154,7 @@ pub(crate) fn acquire<T, E, W: Watch + ?Sized>(
 mod tests {
     use std::io::Read;
 
-    use ferroday_cage_testkit::scratch::Scratch;
+    use ferroday_cage_testkit::scratch::{Scratch, entries, set_mode};
 
     use super::*;
     use crate::provision::fetch::fixture::{Uniform, Watching};
@@ -1231,11 +1228,7 @@ mod tests {
         )
         .expect_err("a body the check refuses is not published");
         assert!(matches!(refused, Failure::Refused(_)), "{refused:?}");
-        assert!(
-            ferroday_cage_testkit::scratch::entries(&dir).is_empty(),
-            "left behind: {:?}",
-            ferroday_cage_testkit::scratch::entries(&dir)
-        );
+        assert!(entries(&dir).is_empty(), "left behind: {:?}", entries(&dir));
         // The first mirror did not serve it and the second served the wrong
         // bytes; the walk advanced past the first and stopped at the second.
         assert_eq!(
@@ -1259,7 +1252,7 @@ mod tests {
         .expect("a body the check accepts is published");
         assert_eq!(held, b"the recorded bytes");
         assert_eq!(fs::read(&path).unwrap(), b"the recorded bytes");
-        assert_eq!(ferroday_cage_testkit::scratch::entries(&dir), ["package"]);
+        assert_eq!(entries(&dir), ["package"]);
         assert_eq!(
             watch.fetched,
             [
@@ -1302,11 +1295,7 @@ mod tests {
         // refuses is, so the walk ends there.
         assert!(!err.is_failover(), "{err:?}");
         assert_eq!(fetcher.asked().len(), 1, "{:?}", fetcher.asked());
-        assert!(
-            ferroday_cage_testkit::scratch::entries(&dir).is_empty(),
-            "left behind: {:?}",
-            ferroday_cage_testkit::scratch::entries(&dir)
-        );
+        assert!(entries(&dir).is_empty(), "left behind: {:?}", entries(&dir));
 
         // At the size exactly, it is accepted.
         download(
@@ -1354,11 +1343,7 @@ mod tests {
         .expect_err("the run was cancelled");
         assert!(matches!(err, Failure::Cancelled), "{err:?}");
         assert_eq!(watch.asked, 5, "the body itself asked, and stopped at once");
-        assert!(
-            ferroday_cage_testkit::scratch::entries(&dir).is_empty(),
-            "left behind: {:?}",
-            ferroday_cage_testkit::scratch::entries(&dir)
-        );
+        assert!(entries(&dir).is_empty(), "left behind: {:?}", entries(&dir));
     }
 
     /// The marker the file-size test's child process finds its cache by.
@@ -1413,11 +1398,7 @@ mod tests {
             String::from_utf8_lossy(&child.stderr),
         );
         // A child that matched no test would succeed having asserted nothing.
-        assert_eq!(
-            ferroday_cage_testkit::scratch::entries(&dir),
-            ["done"],
-            "the child ran the test"
-        );
+        assert_eq!(entries(&dir), ["done"], "the child ran the test");
     }
 
     /// The child's half of the file-size test, in a cache under `dir`.
@@ -1455,11 +1436,7 @@ mod tests {
             ["http://first.example/package"],
             "the walk stops at the first mirror",
         );
-        assert!(
-            ferroday_cage_testkit::scratch::entries(dir).is_empty(),
-            "left: {:?}",
-            ferroday_cage_testkit::scratch::entries(dir)
-        );
+        assert!(entries(dir).is_empty(), "left: {:?}", entries(dir));
 
         // A batch stops at the same failure rather than leaving each job to
         // the walk, which would meet it again.
@@ -1485,11 +1462,7 @@ mod tests {
             panic!("a refused write ends the batch: {outcome:?}");
         };
         assert_eq!(source.raw_os_error(), file_too_large, "{source}");
-        assert!(
-            ferroday_cage_testkit::scratch::entries(dir).is_empty(),
-            "left: {:?}",
-            ferroday_cage_testkit::scratch::entries(dir)
-        );
+        assert!(entries(dir).is_empty(), "left: {:?}", entries(dir));
     }
 
     #[test]
@@ -1530,7 +1503,7 @@ mod tests {
         .unwrap_or_else(|outcome| panic!("left to the walk: {outcome:?}"));
         assert_eq!(verified, [None]);
         assert_eq!(checked, 0, "nothing arrived to check");
-        assert!(ferroday_cage_testkit::scratch::entries(&dir).is_empty());
+        assert!(entries(&dir).is_empty());
 
         let err = download(
             &mut Swallowing,
@@ -1597,7 +1570,7 @@ mod tests {
         )
         .unwrap_or_else(|_| panic!("nothing ended the batch"));
         assert_eq!(verified, [Some((0, "a body".to_string())), None]);
-        assert_eq!(ferroday_cage_testkit::scratch::entries(&dir), ["good"]);
+        assert_eq!(entries(&dir), ["good"]);
         fs::remove_file(&paths[0]).unwrap();
 
         let mut fetcher = serving(b"a body");
@@ -1614,7 +1587,7 @@ mod tests {
             .collect();
         expected.sort_unstable();
         assert_eq!(
-            ferroday_cage_testkit::scratch::entries(&dir),
+            entries(&dir),
             expected,
             "what verified in the batch is published"
         );
@@ -1659,11 +1632,7 @@ mod tests {
             fetcher.asked().is_empty(),
             "nothing of the batch was fetched"
         );
-        assert!(
-            ferroday_cage_testkit::scratch::entries(&dir).is_empty(),
-            "left: {:?}",
-            ferroday_cage_testkit::scratch::entries(&dir)
-        );
+        assert!(entries(&dir).is_empty(), "left: {:?}", entries(&dir));
     }
 
     #[test]
@@ -1684,7 +1653,7 @@ mod tests {
         let outcome = prefetch(&mut fetcher, &jobs, &mut watch, |_, _| Ok::<(), ()>(()));
         assert!(matches!(outcome, Err(Failure::Cancelled)));
         assert!(fetcher.asked().is_empty(), "nothing was fetched");
-        assert!(ferroday_cage_testkit::scratch::entries(&dir).is_empty());
+        assert!(entries(&dir).is_empty());
     }
 
     #[test]
@@ -1811,17 +1780,15 @@ mod tests {
 
     #[test]
     fn an_entry_read_twice_is_one_no_other_user_could_rewrite() {
-        use std::os::unix::fs::PermissionsExt as _;
-
         let dir = Scratch::new("cache-own-entry");
         let file = dir.join("entry");
         fs::write(&file, b"cached").unwrap();
-        fs::set_permissions(&file, fs::Permissions::from_mode(0o644)).unwrap();
+        set_mode(&file, 0o644);
         open_own_entry(&file).expect("the calling user's own entry opens");
         // Writable by its group, or by anyone, it could change between the
         // check and the read that trusts it.
         for mode in [0o664, 0o646] {
-            fs::set_permissions(&file, fs::Permissions::from_mode(mode)).unwrap();
+            set_mode(&file, mode);
             let err = open_own_entry(&file).expect_err("another user could write it");
             assert_eq!(err.kind(), io::ErrorKind::PermissionDenied, "{mode:o}");
         }
@@ -1912,7 +1879,7 @@ mod tests {
 
     #[test]
     fn the_run_s_own_cache_is_made_afresh_and_the_caller_s_is_kept() {
-        use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
+        use std::os::unix::fs::MetadataExt as _;
 
         let dir = Scratch::new("cache-own");
         let tree = dir.join("tree");
@@ -1920,7 +1887,7 @@ mod tests {
         // Another user's directory at the predictable name, open to anyone,
         // holding a package of theirs.
         fs::create_dir(&own).unwrap();
-        fs::set_permissions(&own, fs::Permissions::from_mode(0o777)).unwrap();
+        set_mode(&own, 0o777);
         fs::write(own.join("planted.deb"), b"theirs").unwrap();
         {
             let cache =
@@ -1929,7 +1896,7 @@ mod tests {
             let made = fs::symlink_metadata(&own).unwrap();
             assert!(made.is_dir());
             assert_eq!(made.mode() & 0o777, OWN_MODE);
-            assert_eq!(fs::read_dir(&own).unwrap().count(), 0);
+            assert_eq!(entries(&own), [""; 0]);
         }
         assert!(!own.exists(), "the run's own cache goes with it");
 
@@ -2005,11 +1972,7 @@ mod tests {
                 if source.raw_os_error() == Some(rustix::io::Errno::LOOP.raw_os_error())),
             "{err:?}"
         );
-        assert_eq!(
-            std::fs::read_dir(&outside).unwrap().count(),
-            0,
-            "the link was followed"
-        );
+        assert_eq!(entries(&outside).len(), 0, "the link was followed");
 
         // A directory that is not below the cache is not one to create there.
         assert!(create_within(&cache, &outside.join("x")).is_err());
@@ -2050,7 +2013,7 @@ mod tests {
         .expect("the download is published");
         assert_eq!(published, b"the recorded bytes");
         assert!(
-            ferroday_cage_testkit::scratch::entries(&outside).is_empty(),
+            entries(&outside).is_empty(),
             "the download followed the link"
         );
         let moved = cache.join("binhost/moved/hello/hello-1.gpkg.tar");
