@@ -52,6 +52,8 @@ consumer upgrading can skip it.
   command with it.
 - The guide says how many descriptors a `--forward-loopback` holds at its
   bound: 259, or 260 to a unix socket, rather than 257.
+- The `agent-tools` example goes on serving when a connection to its service
+  ends before it is taken.
 
 ### Internal
 

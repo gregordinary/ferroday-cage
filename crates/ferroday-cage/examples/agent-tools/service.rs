@@ -104,10 +104,14 @@ pub(crate) fn serve_until_exit(
                     eprintln!("agent-tools: cannot start the service's thread: {err}");
                 }
             }
+            // A connection the command gave up before it was taken included: the
+            // next one is still there to take.
             Err(err)
                 if matches!(
                     err.kind(),
-                    io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
+                    io::ErrorKind::WouldBlock
+                        | io::ErrorKind::Interrupted
+                        | io::ErrorKind::ConnectionAborted
                 ) => {}
             // A listener that fails leaves the polled set, and the wait goes on.
             Err(err) => {
