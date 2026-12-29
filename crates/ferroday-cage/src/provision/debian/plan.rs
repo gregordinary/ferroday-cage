@@ -391,11 +391,9 @@ impl Plan {
             // consumer pinning a plan's digest reads as the plan having
             // changed. Anything added later belongs below these, for the same
             // reason.
-            let installed_size = package.installed_size.map(|kib| kib.to_string());
-            stanza.put_optional("Installed-Size", installed_size.as_deref());
+            stanza.put_number("Installed-Size", package.installed_size);
             stanza.put_optional("Source", package.source.as_deref());
-            let size = package.size.map(|bytes| bytes.to_string());
-            stanza.put_optional("Size", size.as_deref());
+            stanza.put_number("Size", package.size);
             stanza.put_optional("SHA512", digest(Algorithm::Sha512));
             stanza.put_carried(&package.carried);
             stanza.render(&mut out)?;
@@ -422,13 +420,8 @@ impl Plan {
     /// path or digest is not one a fetch could be composed from.
     pub fn parse_document(text: &str) -> Result<Plan, DebianError> {
         let (header, rest) = document::header(document::parse(text), FORMAT)?;
-        let kind = header.required("Kind", "the header")?;
         let mut plan = Plan {
-            kind: PlanKind::spelled(&kind).ok_or_else(|| {
-                DebianError::plan_document(format!(
-                    "the header has a Kind of {kind:?}, which is neither whole-root nor increment"
-                ))
-            })?,
+            kind: PlanKind::read(&header)?,
             suite: header.required("Suite", "the header")?,
             architecture: header.required("Architecture", "the header")?,
             packages: Vec::new(),
@@ -467,27 +460,16 @@ impl Plan {
                 continue;
             }
 
-            let index = stanza.get(ARCHIVES.field).ok_or_else(|| {
-                DebianError::plan_document(
-                    "a stanza is neither a package nor an archive".to_string(),
-                )
-            })?;
-            let expected = plan.archives.len();
-            ARCHIVES.check_number(&index, expected)?;
-            let at_archive = format!("archive {expected}");
+            let at_archive = ARCHIVES.next(&stanza, plan.archives.len())?;
             plan.archives.push(ResolvedArchive {
                 mirror: stanza.required("Mirror", &at_archive)?,
                 suite: stanza.required("Suite", &at_archive)?,
                 components: document::list(stanza.get("Components").as_deref()),
-                release_sha256: {
-                    let value = stanza.required("Release-SHA256", &at_archive)?;
-                    Digest::new(Algorithm::Sha256, &value).ok_or_else(|| {
-                        DebianError::plan_document(format!(
-                            "{at_archive} states the Release-SHA256 {value:?}, which is not a \
-                             SHA-256 digest in lowercase hex"
-                        ))
-                    })?
-                },
+                release_sha256: stanza.required_digest(
+                    "Release-SHA256",
+                    Algorithm::Sha256,
+                    &at_archive,
+                )?,
                 date: stanza.get("Date").map(Cow::into_owned),
                 valid_until: stanza.get("Valid-Until").map(Cow::into_owned),
                 signed_by: document::list(stanza.get("Signed-By").as_deref()),
@@ -586,8 +568,8 @@ const PACKAGE_FIELDS: &[&str] = &[
 fn planned_digest(stanza: &document::Stanza<'_>, at: &str) -> Result<Digest, DebianError> {
     let mut stated = RECORDED
         .iter()
-        .filter_map(|(algorithm, field)| Some((*algorithm, *field, stanza.get(field)?)));
-    let (algorithm, field, value) = stated.next().ok_or_else(|| {
+        .filter(|(_, field)| stanza.get(field).is_some());
+    let (algorithm, field) = stated.next().ok_or_else(|| {
         DebianError::plan_document(format!("{at} states neither a SHA256 nor a SHA512"))
     })?;
     if stated.next().is_some() {
@@ -595,12 +577,7 @@ fn planned_digest(stanza: &document::Stanza<'_>, at: &str) -> Result<Digest, Deb
             "{at} states both a SHA256 and a SHA512, and a plan records one"
         )));
     }
-    Digest::new(algorithm, &value).ok_or_else(|| {
-        DebianError::plan_document(format!(
-            "{at} states the {field} {value:?}, which is not a {} digest in lowercase hex",
-            algorithm.name(),
-        ))
-    })
+    Ok(stanza.required_digest(field, *algorithm, at)?)
 }
 
 #[cfg(test)]

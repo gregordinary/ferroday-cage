@@ -329,12 +329,11 @@ impl Alpine {
     /// installs, before anything is read: an increment given to a call that
     /// installs a whole root, or a whole root to one that stages an increment.
     pub(super) fn refuse_plan_of_another_kind(&self, call: PlanKind) -> Result<(), AlpineError> {
-        match self
-            .plan
-            .as_ref()
-            .and_then(|plan| plan.kind.refusal(call, "Alpine"))
-        {
-            Some(reason) => Err(AlpineError::config(reason)),
+        match &self.plan {
+            Some(plan) => plan
+                .kind
+                .refuse_for(call, "Alpine")
+                .map_err(AlpineError::config),
             None => Ok(()),
         }
     }

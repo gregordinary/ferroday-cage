@@ -36,6 +36,7 @@ use super::index::{Index, Package};
 use super::plan::Plan;
 use super::version::{self, Constraint};
 use crate::provision::digest::Digest;
+use crate::provision::settings;
 
 /// The versions and digests a pin holds a resolution to, keyed by package name.
 #[derive(Debug, Clone, Default)]
@@ -67,15 +68,8 @@ impl Pins {
     /// answer to which governs. A plan this library resolved cannot contain
     /// one; a hand-written document can.
     pub(super) fn of(plan: &Plan) -> Result<Pins, DebianError> {
-        if let Some((first, again)) =
-            crate::provision::settings::named_twice(&plan.packages, |package| &package.name)
-        {
-            return Err(DebianError::config(format!(
-                "the pin names the package {} twice, at {} and at {}, so there is no \
-                     version to hold it at",
-                again.name, first.version, again.version,
-            )));
-        }
+        settings::pin_names_once(&plan.packages, |package| (&package.name, &package.version))
+            .map_err(DebianError::config)?;
         let by_name = plan
             .packages
             .iter()

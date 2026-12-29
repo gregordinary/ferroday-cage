@@ -90,45 +90,100 @@ pub(crate) fn plan_with_selection(includes: &[String], excludes: &[String]) -> R
     Ok(())
 }
 
-/// Refuses a plan resolved for another architecture than the configured one.
+/// Refuses a plan and a pin given together. A pin holds a resolution to versions,
+/// and a build given a plan resolves nothing.
 ///
-/// The plan's value is quoted, since a document is a file the caller may have
+/// # Errors
+///
+/// Returns the reason, where both are.
+pub(crate) fn pin_with_plan(pin_given: bool, plan_given: bool) -> Result<(), String> {
+    if !(pin_given && plan_given) {
+        return Ok(());
+    }
+    Err(
+        "plan() installs a resolved plan instead of resolving, so there is no resolution for \
+         pin() to hold to versions; drop one of the two"
+            .to_string(),
+    )
+}
+
+/// Refuses a plan or a pin, which `given` says it is, resolved for another
+/// architecture than the configured one.
+///
+/// The `stated` value is quoted, since a document is a file the caller may have
 /// taken from elsewhere; the configured one has passed [`coordinate::check`].
 ///
 /// # Errors
 ///
 /// Returns the reason the two differ.
-pub(crate) fn plan_architecture(planned: &str, configured: &str) -> Result<(), String> {
-    if planned == configured {
+pub(crate) fn same_architecture(given: &str, stated: &str, configured: &str) -> Result<(), String> {
+    if stated == configured {
         return Ok(());
     }
     Err(format!(
-        "the plan resolves architecture {planned:?} but the bootstrap is configured for \
+        "the {given} resolves architecture {stated:?} but the bootstrap is configured for \
          {configured}"
     ))
 }
 
-/// The first package `packages` names twice, as its two entries, or `None`
-/// where every name appears once.
+/// Refuses a plan naming one package twice, each entry's name and version as
+/// `stated` reads them.
 ///
-/// A root holds one package of a name, and everything that reads a plan keys
-/// it by name: a pin holds each name to one version, and an install records one
-/// package per name. So two entries for one name are a plan with no single
-/// reading, whether or not they agree. A plan a layer resolved cannot contain
-/// one; a hand-written document or an edited plan can.
-pub(crate) fn named_twice<P>(packages: &[P], name: impl Fn(&P) -> &str) -> Option<(&P, &P)> {
-    let mut seen: HashMap<&str, &P> = HashMap::with_capacity(packages.len());
-    packages.iter().find_map(|package| {
-        seen.insert(name(package), package)
-            .map(|first| (first, package))
-    })
+/// Installed twice, a package would be laid down twice, recorded twice and its
+/// scripts run twice, in a root that holds one package of each name.
+///
+/// # Errors
+///
+/// Returns the reason, naming the two versions the entries state.
+pub(crate) fn plan_names_once<P>(
+    packages: &[P],
+    stated: impl Fn(&P) -> (&str, &str),
+) -> Result<(), String> {
+    match named_twice(packages, stated) {
+        None => Ok(()),
+        Some((name, first, again)) => Err(format!(
+            "the plan names the package {name} twice, at {first} and at {again}, and a root holds \
+             one package of each name"
+        )),
+    }
 }
 
-/// The refusal of a plan naming the package `name` twice, at the two versions
-/// its entries state.
-pub(crate) fn plan_names_twice(name: &str, first: &str, again: &str) -> String {
-    format!(
-        "the plan names the package {name} twice, at {first} and at {again}, and a root holds \
-         one package of each name"
-    )
+/// Refuses a pin naming one package twice, as [`plan_names_once`] refuses a plan
+/// that does.
+///
+/// A pin is keyed by name, so two entries for one name state two versions to hold
+/// it at, and there is no answer to which governs.
+///
+/// # Errors
+///
+/// Returns the reason, naming the two versions the entries state.
+pub(crate) fn pin_names_once<P>(
+    packages: &[P],
+    stated: impl Fn(&P) -> (&str, &str),
+) -> Result<(), String> {
+    match named_twice(packages, stated) {
+        None => Ok(()),
+        Some((name, first, again)) => Err(format!(
+            "the pin names the package {name} twice, at {first} and at {again}, so there is no \
+             version to hold it at"
+        )),
+    }
+}
+
+/// The first package `packages` names twice, and the version each of its two
+/// entries states, or `None` where every name appears once.
+///
+/// Two entries for one name are a plan with no single reading, whether or not
+/// they agree. A plan a layer resolved cannot contain one; a hand-written
+/// document or an edited plan can.
+fn named_twice<P>(
+    packages: &[P],
+    stated: impl Fn(&P) -> (&str, &str),
+) -> Option<(&str, &str, &str)> {
+    let mut seen: HashMap<&str, &str> = HashMap::with_capacity(packages.len());
+    packages.iter().find_map(|package| {
+        let (name, version) = stated(package);
+        seen.insert(name, version)
+            .map(|first| (name, first, version))
+    })
 }

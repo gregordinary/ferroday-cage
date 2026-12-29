@@ -57,6 +57,8 @@ use std::borrow::Cow;
 use std::fmt;
 use std::fmt::Write as _;
 
+use super::digest::{Algorithm, Digest};
+
 /// The stanzas of a document, in order, each read only as it is reached.
 ///
 /// Nothing is read ahead and nothing is copied out of the document, so reading
@@ -146,6 +148,43 @@ impl<'a> Stanza<'a> {
             Some(_) => Err(Refused(format!("{at} has an empty {field} field"))),
             None => Err(Refused(format!("{at} has no {field} field"))),
         }
+    }
+
+    /// Reads a required numeric field of a plan document, as
+    /// [`number`](Self::number) reads one.
+    ///
+    /// # Errors
+    ///
+    /// Refuses the document where the field is absent, or is no such number.
+    pub(super) fn required_number<T: std::str::FromStr + fmt::Display>(
+        &self,
+        field: &str,
+        at: &str,
+    ) -> Result<T, Refused> {
+        self.number(field, at)?
+            .ok_or_else(|| Refused(format!("{at} has no {field} field")))
+    }
+
+    /// Reads a required digest field of a plan document, in hex, as `algorithm`
+    /// makes one.
+    ///
+    /// # Errors
+    ///
+    /// Refuses the document where the field is absent or empty, or is not such a
+    /// digest. The value is quoted, since nothing has admitted it.
+    pub(super) fn required_digest(
+        &self,
+        field: &str,
+        algorithm: Algorithm,
+        at: &str,
+    ) -> Result<Digest, Refused> {
+        let value = self.required(field, at)?;
+        Digest::new(algorithm, &value).ok_or_else(|| {
+            Refused(format!(
+                "{at} states the {field} {value:?}, which is not a {} digest in lowercase hex",
+                algorithm.name(),
+            ))
+        })
     }
 
     /// Reads an optional numeric field of a plan document, absent giving no
@@ -429,21 +468,26 @@ impl Numbered {
         Ok(origin)
     }
 
-    /// Holds the number a numbered stanza states, `found`, to its place:
-    /// `expected` stanzas have been read before it. The number is held to the
-    /// spelling the writer gives it, as every number is.
+    /// Takes `stanza` as the next numbered one, `read` of them having been read
+    /// before it, and returns what a refusal calls it: its noun and its number.
+    /// The number is held to the spelling the writer gives it, as every number
+    /// is.
     ///
     /// # Errors
     ///
-    /// Refuses the document where `found` is not `expected` so spelled.
-    pub(super) fn check_number(&self, found: &str, expected: usize) -> Result<(), Refused> {
-        if found != expected.to_string() {
+    /// Refuses the document where the stanza states no number, so that it is
+    /// neither a numbered one nor a package's, or states another than its place.
+    pub(super) fn next(&self, stanza: &Stanza<'_>, read: usize) -> Result<String, Refused> {
+        let noun = self.noun;
+        let found = stanza
+            .get(self.field)
+            .ok_or_else(|| Refused(format!("a stanza is neither a package nor an {noun}")))?;
+        if found != read.to_string() {
             return Err(Refused(format!(
-                "the {} stanzas are numbered out of order: expected {expected}, found {found:?}",
-                self.noun,
+                "the {noun} stanzas are numbered out of order: expected {read}, found {found:?}",
             )));
         }
-        Ok(())
+        Ok(format!("{noun} {read}"))
     }
 }
 
@@ -557,6 +601,12 @@ impl Draft {
         if let Some(value) = value {
             self.put(name, value);
         }
+    }
+
+    /// Adds a numeric field only when the source carries one, spelled as
+    /// [`Stanza::number`] reads it.
+    pub(super) fn put_number(&mut self, name: &'static str, value: Option<impl fmt::Display>) {
+        self.put_optional(name, value.map(|value| value.to_string()).as_deref());
     }
 
     /// Adds a space-separated list field, which may be empty.

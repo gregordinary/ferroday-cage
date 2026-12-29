@@ -460,14 +460,8 @@ impl Plan {
             // field written between the older ones comes back from such a reader
             // with the stanza's lines reordered — and a record pinning the
             // document's digest reads that as the plan having changed.
-            stanza.put_optional("Size", package.size.map(|size| size.to_string()).as_deref());
-            stanza.put_optional(
-                "Installed-Size",
-                package
-                    .installed_size
-                    .map(|size| size.to_string())
-                    .as_deref(),
-            );
+            stanza.put_number("Size", package.size);
+            stanza.put_number("Installed-Size", package.installed_size);
             stanza.put_optional("Origin", package.origin.as_deref());
             stanza.put_carried(&package.carried);
             stanza.render(&mut out)?;
@@ -500,13 +494,8 @@ impl Plan {
     /// and the architecture is recorded in the root's installed database.
     pub fn parse_document(text: &str) -> Result<Plan, AlpineError> {
         let (header, rest) = document::header(document::parse(text), FORMAT)?;
-        let kind = header.required("Kind", "the header")?;
         let mut plan = Plan {
-            kind: PlanKind::spelled(&kind).ok_or_else(|| {
-                AlpineError::plan_document(format!(
-                    "the header has a Kind of {kind:?}, which is neither whole-root nor increment"
-                ))
-            })?,
+            kind: PlanKind::read(&header)?,
             release: header.required("Release", "the header")?,
             architecture: header.required("Architecture", "the header")?,
             packages: Vec::new(),
@@ -542,25 +531,12 @@ impl Plan {
                 continue;
             }
 
-            let at = stanza.get(INDEXES.field).ok_or_else(|| {
-                AlpineError::plan_document("a stanza is neither a package nor an index".to_string())
-            })?;
-            let expected = plan.indexes.len();
-            INDEXES.check_number(&at, expected)?;
-            let at_index = format!("index {expected}");
+            let at_index = INDEXES.next(&stanza, plan.indexes.len())?;
             plan.indexes.push(ResolvedIndex {
                 mirror: stanza.required("Mirror", &at_index)?,
                 release: stanza.required("Release", &at_index)?,
                 component: stanza.get("Component").map(Cow::into_owned),
-                sha256: {
-                    let value = stanza.required("SHA256", &at_index)?;
-                    Digest::new(Algorithm::Sha256, &value).ok_or_else(|| {
-                        AlpineError::plan_document(format!(
-                            "{at_index} states the SHA256 {value:?}, which is not a SHA-256 \
-                             digest in lowercase hex"
-                        ))
-                    })?
-                },
+                sha256: stanza.required_digest("SHA256", Algorithm::Sha256, &at_index)?,
                 signed_by: stanza.required("Signed-By", &at_index)?,
                 description: stanza.get("Description").map(Cow::into_owned),
                 carried: document::carried(&stanza, INDEX_FIELDS),

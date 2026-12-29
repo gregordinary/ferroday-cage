@@ -22,6 +22,7 @@ use std::os::fd::{AsFd, OwnedFd};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use super::document::{Refused, Stanza};
 use super::error::ProvisionError;
 use super::rooted::Rooted;
 use super::{Delegate, containment};
@@ -510,28 +511,42 @@ impl PlanKind {
         }
     }
 
-    /// The kind `spelling` names in a plan document, or `None` for none.
-    pub(crate) fn spelled(spelling: &str) -> Option<PlanKind> {
+    /// Reads the kind a plan document's `header` states.
+    ///
+    /// # Errors
+    ///
+    /// Refuses the document where the header states none, or a value that names
+    /// neither.
+    pub(super) fn read(header: &Stanza<'_>) -> Result<PlanKind, Refused> {
+        let stated = header.required("Kind", "the header")?;
         [PlanKind::WholeRoot, PlanKind::Increment]
             .into_iter()
-            .find(|kind| kind.spelling() == spelling)
+            .find(|kind| kind.spelling() == stated)
+            .ok_or_else(|| {
+                Refused(format!(
+                    "the header has a Kind of {stated:?}, which is neither whole-root nor increment"
+                ))
+            })
     }
 
-    /// Why a plan of this kind is refused by a call that installs the other,
-    /// or `None` where `call` installs this kind. `layer` names the layer's
-    /// type, as the calls are named in the refusal.
-    pub(crate) fn refusal(self, call: PlanKind, layer: &str) -> Option<String> {
+    /// Refuses a plan of this kind given to a `call` that installs the other.
+    /// `layer` names the layer's type, as the calls are named in the refusal.
+    ///
+    /// # Errors
+    ///
+    /// Returns the reason, where the two kinds differ.
+    pub(crate) fn refuse_for(self, call: PlanKind, layer: &str) -> Result<(), String> {
         match (self, call) {
-            (PlanKind::Increment, PlanKind::WholeRoot) => Some(format!(
+            (PlanKind::Increment, PlanKind::WholeRoot) => Err(format!(
                 "the plan is an increment, which {layer}::resolve_layer resolved over a base; \
                  it is staged over that base with {layer}::stage_layer, and a whole root is \
                  installed from a plan {layer}::resolve made"
             )),
-            (PlanKind::WholeRoot, PlanKind::Increment) => Some(format!(
+            (PlanKind::WholeRoot, PlanKind::Increment) => Err(format!(
                 "the plan is a whole root, which {layer}::resolve made; an increment is staged \
                  from a plan {layer}::resolve_layer resolved over the base"
             )),
-            _ => None,
+            _ => Ok(()),
         }
     }
 }

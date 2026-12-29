@@ -343,10 +343,7 @@ impl Plan {
         header.put("Format", FORMAT);
         header.put("Architecture", &self.architecture);
         header.put("Binhost", &self.binhost);
-        header.put_optional(
-            "Index-Timestamp",
-            self.index_timestamp.map(|at| at.to_string()).as_deref(),
-        );
+        header.put_number("Index-Timestamp", self.index_timestamp);
         header.put_carried(&self.carried);
         header.render(&mut out)?;
 
@@ -419,22 +416,16 @@ impl Plan {
             let package = PlannedPackage {
                 name: name.to_string(),
                 version: stanza.required("Version", &at)?,
-                build_id: stanza.number::<u64>("Build-Id", &at)?.ok_or_else(|| {
-                    GentooError::plan_document(format!("{at} states no Build-Id"))
-                })?,
+                build_id: stanza.required_number("Build-Id", &at)?,
                 path: stanza.required("Path", &at)?,
-                size: stanza
-                    .number::<u64>("Size", &at)?
-                    .ok_or_else(|| GentooError::plan_document(format!("{at} states no Size")))?,
+                size: stanza.required_number("Size", &at)?,
                 md5: stanza.required("MD5", &at)?,
                 slot: stanza.required("Slot", &at)?,
                 use_flags: stanza.get("Use").unwrap_or_default().to_string(),
                 iuse: stanza.get("Iuse").unwrap_or_default().to_string(),
                 rdepend: stanza.get("Rdepend").unwrap_or_default().to_string(),
                 pdepend: stanza.get("Pdepend").unwrap_or_default().to_string(),
-                build_time: stanza.number::<i64>("Build-Time", &at)?.ok_or_else(|| {
-                    GentooError::plan_document(format!("{at} states no Build-Time"))
-                })?,
+                build_time: stanza.required_number("Build-Time", &at)?,
                 carried: document::carried(&stanza, PACKAGE_FIELDS),
             };
             if let Some(reason) = package.unusable() {

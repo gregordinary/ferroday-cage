@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use super::super::coordinate::{self, Nesting};
 use super::super::openpgp::Keyring;
-use super::super::{Delegate, Fetch, HttpFetch, compose_mirrors};
+use super::super::{Delegate, Fetch, HttpFetch, compose_mirrors, settings};
 use super::error::GentooError;
 use super::keyring::{EMBEDDED_KEYRING, RELEASE_CERTIFICATES};
 use super::plan::Plan;
@@ -522,13 +522,8 @@ fn validate_plan(
     // the two happen to publish a tree of the same name, it does not
     // fail at all. Refusing the pair here is the diagnostic that names
     // what is actually wrong.
-    if plan.architecture != architecture {
-        return Err(GentooError::config(format!(
-            "the plan was resolved for the architecture {:?} and this builder provisions \
-             {:?}; build the plan's own architecture, or resolve a plan for this one",
-            plan.architecture, architecture,
-        )));
-    }
+    settings::same_architecture("plan", &plan.architecture, architecture)
+        .map_err(GentooError::config)?;
     if let Some(binhost) = binhost
         && binhost != plan.binhost
     {

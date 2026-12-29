@@ -268,6 +268,10 @@ impl AlpineBuilder {
     /// two versions to hold it at — when it resolves another architecture, or
     /// when an entry states a version this grammar cannot compare.
     ///
+    /// A pin resolved from another release than the builder's is accepted. It
+    /// holds the resolution to its versions whichever repositories offer them,
+    /// and one that none offers is refused as below.
+    ///
     /// A pin the repositories cannot supply fails the resolution with
     /// [`AlpineError::Pin`], naming every package at once — the repositories
     /// have published past the pinned version, dropped the package, or record a
@@ -623,20 +627,15 @@ impl AlpineBuilder {
 /// nothing and would be reported as a repository that had published past the pin
 /// rather than as the malformed entry it is.
 ///
-/// A refusal quotes the architecture the pin states, as [`validate_plan`] quotes
-/// a plan's.
+/// The release the pin was resolved from is not compared with the configured one,
+/// which is what lets a pin carry versions between them; a release that does not
+/// hold them fails the resolution.
 fn validate_pin(pin: &Plan, architecture: &str) -> Result<(), AlpineError> {
-    let contradiction = |reason: String| Err(AlpineError::config(reason));
-    if pin.architecture != architecture {
-        return contradiction(format!(
-            "the pin resolves architecture {:?} but the bootstrap is configured for \
-             {architecture}",
-            pin.architecture,
-        ));
-    }
+    settings::same_architecture("pin", &pin.architecture, architecture)
+        .map_err(AlpineError::config)?;
     for package in &pin.packages {
         if let Some(reason) = package.unaddressable() {
-            return contradiction(reason);
+            return Err(AlpineError::config(reason));
         }
     }
     Ok(())
@@ -675,14 +674,9 @@ fn validate_plan(
 ) -> Result<(), AlpineError> {
     let contradiction = |reason: String| Err(AlpineError::config(reason));
     settings::plan_with_selection(includes, excludes).map_err(AlpineError::config)?;
-    if pin_set {
-        return contradiction(
-            "plan() installs a resolved plan instead of resolving, so there is no resolution for \
-             pin() to hold to versions; drop one of the two"
-                .to_string(),
-        );
-    }
-    settings::plan_architecture(&plan.architecture, architecture).map_err(AlpineError::config)?;
+    settings::pin_with_plan(pin_set, true).map_err(AlpineError::config)?;
+    settings::same_architecture("plan", &plan.architecture, architecture)
+        .map_err(AlpineError::config)?;
     // Each package names the index it came from, and a bootstrap fetches it
     // through the repository that serves that index, so a plan resolved against
     // more indexes than the configuration publishes has packages with no mirror
@@ -738,15 +732,8 @@ fn validate_plan(
             ));
         }
     }
-    // Installed twice, a package would be recorded twice and its scripts run
-    // twice, into a root that can only hold it once.
-    if let Some((first, again)) = settings::named_twice(&plan.packages, |package| &package.name) {
-        return contradiction(settings::plan_names_twice(
-            &again.name,
-            &first.version,
-            &again.version,
-        ));
-    }
+    settings::plan_names_once(&plan.packages, |package| (&package.name, &package.version))
+        .map_err(AlpineError::config)?;
     Ok(())
 }
 

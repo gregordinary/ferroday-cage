@@ -946,7 +946,8 @@ pub(super) fn validate_plan(
             plan.suite,
         ));
     }
-    settings::plan_architecture(&plan.architecture, architecture).map_err(DebianError::config)?;
+    settings::same_architecture("plan", &plan.architecture, architecture)
+        .map_err(DebianError::config)?;
     // Each package names the archive it came from as an index, and a verbatim
     // install fetches through the repository at that index, so a plan resolved
     // against more repositories than are configured has packages with nowhere
@@ -982,16 +983,8 @@ pub(super) fn validate_plan(
             ));
         }
     }
-    // Installed twice, a package's files would be extracted twice, the later
-    // version's over the earlier's, into a root whose database records one
-    // package of each name.
-    if let Some((first, again)) = settings::named_twice(&plan.packages, |package| &package.name) {
-        return contradiction(settings::plan_names_twice(
-            &again.name,
-            &first.version,
-            &again.version,
-        ));
-    }
+    settings::plan_names_once(&plan.packages, |package| (&package.name, &package.version))
+        .map_err(DebianError::config)?;
     Ok(())
 }
 
@@ -1012,26 +1005,15 @@ pub(super) fn validate_pin(
     plan_set: bool,
 ) -> Result<(), DebianError> {
     let contradiction = |reason: String| Err(DebianError::config(reason));
-    if plan_set {
-        return contradiction(
-            "plan() installs a resolved plan instead of resolving, so there is no resolution \
-             for pin() to hold to versions; drop one of the two"
-                .to_string(),
-        );
-    }
+    settings::pin_with_plan(true, plan_set).map_err(DebianError::config)?;
     if pin.suite != suite {
         return contradiction(format!(
             "the pin resolves suite {:?} but the bootstrap is configured for {suite}",
             pin.suite,
         ));
     }
-    if pin.architecture != architecture {
-        return contradiction(format!(
-            "the pin resolves architecture {:?} but the bootstrap is configured for \
-             {architecture}",
-            pin.architecture,
-        ));
-    }
+    settings::same_architecture("pin", &pin.architecture, architecture)
+        .map_err(DebianError::config)?;
     // A pin is a plan document, read by the same reader, and an entry it would
     // refuse is worth refusing here too. Its digest needs no check: a `Digest`
     // is held to its algorithm's shape when it is made, so one spelled any other
