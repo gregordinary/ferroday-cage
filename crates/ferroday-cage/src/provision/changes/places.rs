@@ -11,7 +11,7 @@
 //! inside a protected directory leads to ([`Places::links_within`]) and the
 //! places git reads a repository at ([`super::git`]).
 
-use std::collections::{BTreeSet, HashSet, VecDeque};
+use std::collections::{BTreeSet, HashSet};
 use std::ffi::{CString, OsStr};
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
@@ -20,7 +20,7 @@ use std::path::{Path, PathBuf};
 use rustix::fs::{self, AtFlags, FileType, OFlags};
 use rustix::io::Errno;
 
-use super::super::containment::{self, MAX_FOLLOWS, splice};
+use super::super::containment::{self, Follow, Step};
 use super::super::status::EntryId;
 use super::entry::Cursor;
 use super::protect::Protected;
@@ -96,27 +96,20 @@ impl Places {
         mut at: PathBuf,
         rest: &Path,
     ) -> Result<Option<PathBuf>, Errno> {
-        let mut pending: VecDeque<Vec<u8>> = VecDeque::new();
-        splice(rest.as_os_str().as_bytes(), &mut pending);
-        let mut follows = 0;
+        let mut walk = Follow::of(rest.as_os_str().as_bytes());
         let mut buffer = [0u8; LINK_BUF];
-        while let Some(name) = pending.pop_front() {
-            match name.as_slice() {
-                b"" | b"." => continue,
-                b".." => {
-                    if !at.pop() {
-                        // Out of the target, which the rest can lead back into.
-                        let Some(inside) = self.back_inside(&pending) else {
-                            return Ok(None);
-                        };
-                        pending.clear();
-                        splice(inside.as_os_str().as_bytes(), &mut pending);
-                    }
-                    dir = self.held(&at)?;
-                    continue;
+        while let Some(step) = walk.next() {
+            let Step::To(name) = step else {
+                if !at.pop() {
+                    // Out of the target, which the rest can lead back into.
+                    let Some(inside) = self.back_inside(walk.rest()) else {
+                        return Ok(None);
+                    };
+                    walk.go_to(inside.as_os_str().as_bytes());
                 }
-                _ => {}
-            }
+                dir = self.held(&at)?;
+                continue;
+            };
             let Ok(leaf) = CString::new(name) else {
                 return Ok(None);
             };
@@ -132,24 +125,23 @@ impl Places {
             match (kind, &dir) {
                 (Some(FileType::Symlink), Some(held)) => {
                     self.found.insert(next);
-                    follows += 1;
-                    if follows > MAX_FOLLOWS {
-                        return Ok(None);
-                    }
                     let target = match containment::read_link(held.as_fd(), &leaf, &mut buffer) {
                         Ok(Some(target)) => target,
                         Ok(None) | Err(Errno::NOENT | Errno::INVAL) => return Ok(None),
                         Err(errno) => return Err(errno),
                     };
-                    if target.first() == Some(&b'/') {
+                    let followed = if target.first() == Some(&b'/') {
                         let Some(inside) = self.inside(Path::new(OsStr::from_bytes(target))) else {
                             return Ok(None);
                         };
                         at = PathBuf::new();
                         dir = self.held(&at)?;
-                        splice(inside.as_os_str().as_bytes(), &mut pending);
+                        walk.follow(inside.as_os_str().as_bytes())
                     } else {
-                        splice(target, &mut pending);
+                        walk.follow(target)
+                    };
+                    if !followed {
+                        return Ok(None);
                     }
                 }
                 (Some(FileType::Directory), Some(held)) => {
@@ -192,17 +184,13 @@ impl Places {
     /// target's top, leads back into the target, as [`inside`](Self::inside)
     /// answers it, or `None` where it does not. `../project/f` in a target the
     /// host names `/srv/project` is the target's own `f`.
-    fn back_inside(&self, rest: &VecDeque<Vec<u8>>) -> Option<PathBuf> {
+    fn back_inside<'n>(&self, rest: impl Iterator<Item = &'n [u8]>) -> Option<PathBuf> {
         // Nothing is above the host's own root, so a `..` there stays.
         let top = self.top.as_ref()?;
         let mut above = top.parent().unwrap_or(top).to_path_buf();
         // An empty name, of a slash that ends a path or follows another, says
         // nothing.
-        above.extend(
-            rest.iter()
-                .filter(|name| !name.is_empty())
-                .map(|name| OsStr::from_bytes(name)),
-        );
+        above.extend(rest.filter(|name| !name.is_empty()).map(OsStr::from_bytes));
         self.inside(&above)
     }
 

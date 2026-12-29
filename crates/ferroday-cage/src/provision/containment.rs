@@ -56,6 +56,7 @@ pub(crate) use crate::mechanism::postfork::containment::{
     open_typed_file, read_link, rename_noreplace, replacing,
 };
 
+use std::collections::VecDeque;
 use std::ffi::{CStr, CString};
 use std::io;
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd};
@@ -174,6 +175,93 @@ pub(crate) fn open_dir<C: AsRef<[u8]>>(
 /// resolution it stands in for would.
 pub(crate) const MAX_FOLLOWS: u32 = 40;
 
+/// The names a walk that resolves links itself has still to go through.
+///
+/// A walk made by hand is path resolution over again: an empty name and `.` say
+/// nothing, `..` climbs, a link's target goes before what was left of the path,
+/// and only so many links are followed. That much is here. Where the walk is,
+/// what holds each name, and what an absolute link or a `..` out of the tree
+/// means are each walk's own.
+pub(super) struct Follow {
+    /// The names still to go through, the next one first.
+    pending: VecDeque<Vec<u8>>,
+    /// How many links have been followed.
+    follows: u32,
+}
+
+/// The next step of a walk that resolves links itself.
+pub(super) enum Step {
+    /// To the directory above.
+    Up,
+    /// To what holds this name.
+    To(Vec<u8>),
+}
+
+impl Follow {
+    /// A walk of `components`, the names of a path.
+    #[cfg(feature = "tarball")]
+    pub(super) fn through<C: AsRef<[u8]>>(components: &[C]) -> Follow {
+        Follow {
+            pending: components.iter().map(|c| c.as_ref().to_vec()).collect(),
+            follows: 0,
+        }
+    }
+
+    /// A walk of the names `path` is made of. Whether it is absolute is the
+    /// caller's to have dealt with.
+    pub(super) fn of(path: &[u8]) -> Follow {
+        let mut walk = Follow {
+            pending: VecDeque::new(),
+            follows: 0,
+        };
+        walk.before(path);
+        walk
+    }
+
+    /// Puts the names of `path` before the names still to go through.
+    fn before(&mut self, path: &[u8]) {
+        for name in path.split(|byte| *byte == b'/').rev() {
+            self.pending.push_front(name.to_vec());
+        }
+    }
+
+    /// The next step, or `None` where the walk has come to its end.
+    pub(super) fn next(&mut self) -> Option<Step> {
+        loop {
+            let name = self.pending.pop_front()?;
+            match name.as_slice() {
+                b"" | b"." => {}
+                b".." => return Some(Step::Up),
+                _ => return Some(Step::To(name)),
+            }
+        }
+    }
+
+    /// Goes on through `target`, where the link the walk has come to leads, or
+    /// answers `false` where that is a link more than [`MAX_FOLLOWS`].
+    #[must_use]
+    pub(super) fn follow(&mut self, target: &[u8]) -> bool {
+        self.follows += 1;
+        if self.follows > MAX_FOLLOWS {
+            return false;
+        }
+        self.before(target);
+        true
+    }
+
+    /// The names still to go through.
+    pub(super) fn rest(&self) -> impl Iterator<Item = &[u8]> {
+        self.pending.iter().map(Vec::as_slice)
+    }
+
+    /// Goes through the names of `path` in place of those left. The links
+    /// followed so far still count.
+    pub(super) fn go_to(&mut self, path: &[u8]) {
+        self.pending.clear();
+        self.before(path);
+    }
+}
+
 /// The names from `root` down to the directory `components` reaches there, with
 /// no link among them.
 ///
@@ -233,19 +321,13 @@ pub(super) fn walk_real<C: AsRef<[u8]>>(
     mut enter: impl FnMut(BorrowedFd<'_>, &[Vec<u8>]) -> Result<(), Errno>,
 ) -> Result<Vec<Vec<u8>>, Errno> {
     let mut real: Vec<Vec<u8>> = Vec::new();
-    let mut pending: std::collections::VecDeque<Vec<u8>> =
-        components.iter().map(|c| c.as_ref().to_vec()).collect();
-    let mut follows = 0u32;
+    let mut walk = Follow::through(components);
     let mut buffer = [0u8; LINK_BUF];
-    while let Some(name) = pending.pop_front() {
-        match name.as_slice() {
-            b"" | b"." => continue,
-            b".." => {
-                real.pop();
-                continue;
-            }
-            _ => {}
-        }
+    while let Some(step) = walk.next() {
+        let Step::To(name) = step else {
+            real.pop();
+            continue;
+        };
         let dir = open_unlinked(root, &real)?;
         enter(dir.as_fd(), &real)?;
         let leaf = joined(std::slice::from_ref(&name))?;
@@ -260,24 +342,14 @@ pub(super) fn walk_real<C: AsRef<[u8]>>(
             }
             Err(errno) => return Err(errno),
         };
-        follows += 1;
-        if follows > MAX_FOLLOWS {
+        if !walk.follow(target) {
             return Err(Errno::LOOP);
         }
         if target.first() == Some(&b'/') {
             real.clear();
         }
-        splice(target, &mut pending);
     }
     Ok(real)
-}
-
-/// Puts the names of a symbolic link's `target` before the names `pending`
-/// still to resolve, as path resolution goes on from a link it follows.
-pub(super) fn splice(target: &[u8], pending: &mut std::collections::VecDeque<Vec<u8>>) {
-    for component in target.split(|byte| *byte == b'/').rev() {
-        pending.push_front(component.to_vec());
-    }
 }
 
 /// A directory a chain walk made, handed to the caller so it can state the

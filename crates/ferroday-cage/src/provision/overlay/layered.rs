@@ -2,7 +2,6 @@
 //! and so only a build with a provisioner in it: the increment's extraction and
 //! the host-side steps after it both write the upper through this walk.
 
-use std::collections::VecDeque;
 use std::ffi::{CStr, CString};
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 
@@ -16,8 +15,8 @@ use super::{OPAQUE, is_opaque, is_whiteout};
 use crate::file_capability;
 use crate::mechanism::bounds::LINK_BUF;
 use crate::provision::containment::{
-    CREATION_MODE, MAX_FOLLOWS, Made, as_owner, held_path, host_assigned_xattr, is_restorable,
-    make_dir, open_child_dir, open_dir, read_link, splice,
+    CREATION_MODE, Follow, Made, Step, as_owner, held_path, host_assigned_xattr, is_restorable,
+    make_dir, open_child_dir, open_dir, read_link,
 };
 use crate::provision::reown::{Owed, Owner};
 use crate::provision::status::EntryId;
@@ -221,7 +220,8 @@ impl Path {
 /// link in place, and the caller's own resolution refuses it exactly as it
 /// refuses one the tree held all along; under `RESOLVE_IN_ROOT` an absolute
 /// link restarts at the root and `..` stops there. A walk past
-/// [`MAX_FOLLOWS`] links stops the same way, for the kernel to refuse the loop.
+/// [`MAX_FOLLOWS`](crate::provision::containment::MAX_FOLLOWS) links stops the
+/// same way, for the kernel to refuse the loop.
 ///
 /// The lower is only ever read. Every directory of it is opened with
 /// `O_NOFOLLOW` from the one above, starting from a descriptor contained under
@@ -252,24 +252,16 @@ pub(in crate::provision) fn copy_up<C: AsRef<[u8]>>(
         },
         below: Vec::new(),
     };
-    let mut pending: VecDeque<Vec<u8>> = components
-        .iter()
-        .map(|component| component.as_ref().to_vec())
-        .collect();
-    let mut follows = 0u32;
+    let mut walk = Follow::through(components);
     let mut buffer = [0u8; LINK_BUF];
 
-    while let Some(name) = pending.pop_front() {
-        match name.as_slice() {
-            b"" | b"." => continue,
-            b".." => {
-                if path.below.pop().is_none() && containment.contains(ResolveFlags::BENEATH) {
-                    return Ok(Reached::Short);
-                }
-                continue;
+    while let Some(step) = walk.next() {
+        let Step::To(name) = step else {
+            if path.below.pop().is_none() && containment.contains(ResolveFlags::BENEATH) {
+                return Ok(Reached::Short);
             }
-            _ => {}
-        }
+            continue;
+        };
         let leaf = CString::new(name.clone()).map_err(|_| Errno::INVAL)?;
         let top = path.top()?;
 
@@ -316,8 +308,7 @@ pub(in crate::provision) fn copy_up<C: AsRef<[u8]>>(
             }
         };
 
-        follows += 1;
-        if follows > MAX_FOLLOWS {
+        if !walk.follow(target) {
             return Ok(Reached::Short);
         }
         if target.first() == Some(&b'/') {
@@ -326,7 +317,6 @@ pub(in crate::provision) fn copy_up<C: AsRef<[u8]>>(
             }
             path.below.clear();
         }
-        splice(target, &mut pending);
     }
     path.top()?;
     let reached = match path.below.pop() {

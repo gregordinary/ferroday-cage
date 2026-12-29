@@ -37,7 +37,7 @@ use std::path::PathBuf;
 use rustix::fs::{FileType, Stat};
 use rustix::io::Errno;
 
-use super::containment;
+use super::containment::{Follow, Step};
 use super::rooted::{Rooted, components};
 use super::status::Status;
 use super::xattr::Named;
@@ -219,18 +219,13 @@ pub(crate) fn merged_lookup(
 /// Returns the failure of any lookup the walk needed, as [`merged_lookup`] does.
 pub(super) fn merged_resolve(layers: &[&Rooted], relative: &Path) -> io::Result<Option<PathBuf>> {
     let mut found = PathBuf::new();
-    let mut pending = std::collections::VecDeque::new();
-    containment::splice(relative.as_os_str().as_bytes(), &mut pending);
-    let mut follows = 0;
-    while let Some(name) = pending.pop_front() {
-        match name.as_slice() {
-            b"" | b"." => continue,
-            b".." => {
-                found.pop();
-                continue;
-            }
-            _ => found.push(OsStr::from_bytes(&name)),
-        }
+    let mut walk = Follow::of(relative.as_os_str().as_bytes());
+    while let Some(step) = walk.next() {
+        let Step::To(name) = step else {
+            found.pop();
+            continue;
+        };
+        found.push(OsStr::from_bytes(&name));
         // No link is on the path so far, so one at the name is all there is to
         // follow.
         let Merged::Entry { layer, status } = merged_lookup(layers, &found, AncestorLink::Hides)?
@@ -243,8 +238,7 @@ pub(super) fn merged_resolve(layers: &[&Rooted], relative: &Path) -> io::Result<
         let Some(target) = layers[layer].link_target(&found)? else {
             continue;
         };
-        follows += 1;
-        if follows > containment::MAX_FOLLOWS {
+        if !walk.follow(&target) {
             return Ok(None);
         }
         match target.first() {
@@ -253,7 +247,6 @@ pub(super) fn merged_resolve(layers: &[&Rooted], relative: &Path) -> io::Result<
                 found.pop();
             }
         }
-        containment::splice(&target, &mut pending);
     }
     Ok(Some(found))
 }
