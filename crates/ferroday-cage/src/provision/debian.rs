@@ -403,7 +403,7 @@ impl Debian {
             )
             .into());
         }
-        preflight(self)?;
+        let ownership = preflight(self)?;
 
         // The base's configured set seeds the resolver, and reading it refuses a
         // base that is not a configured bootstrap. One that is also where the
@@ -425,7 +425,7 @@ impl Debian {
         super::preflight::overlay_preflight(upper)
             .map_err(|reason| ProvisionError::from(DebianError::config(reason)))?;
 
-        install(self, upper, Some(&base), observer)?;
+        install(self, upper, Some(&base), &ownership, observer)?;
         Ok(staging.finish())
     }
 }
@@ -481,8 +481,8 @@ impl Debian {
         observer: &mut dyn DebianObserver,
     ) -> Result<(), ProvisionError> {
         self.refuse_plan_of_another_kind(PlanKind::WholeRoot)?;
-        preflight(self)?;
-        install(self, request.staging(), None, observer)
+        let ownership = preflight(self)?;
+        install(self, request.staging(), None, &ownership, observer)
     }
 
     /// Refuses a [`plan`](DebianBuilder::plan) of another kind than `call`

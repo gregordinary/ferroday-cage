@@ -367,6 +367,13 @@ impl AlpineBuilder {
     /// bootstrap with [`AlpineError::Ownership`] rather than flattening the
     /// entry.
     ///
+    /// The allocation behind a range map is read once, before the first
+    /// download, and every sandbox of the run gets the map it gave. If the
+    /// allocation is edited during the run so that it no longer covers that map,
+    /// the helper that writes the map refuses it, and the run fails. A delegate
+    /// of your own ([`id_mapper`](Self::id_mapper)) is asked for each sandbox
+    /// instead.
+    ///
     /// [`extract_only`](Self::extract_only) runs no `.pre-install`, so it gives
     /// no owner under either map.
     pub fn identity_map(mut self, map: IdentityMap) -> Self {

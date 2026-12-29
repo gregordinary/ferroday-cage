@@ -52,6 +52,11 @@ consumer upgrading can skip it.
 - Building a sandbox with many mounts asks the filesystem far less: each question
   about a mount's source and target is asked once, and only where its answer
   decides something.
+- A provisioning run through `IdentityMap::Subordinate` asks for the caller's
+  allocation once, in its preflight, and owns the tree through the map it was
+  given then, where each package script's sandbox asked again. An allocation
+  edited during a run so that it no longer covers the map is refused by the
+  helper that writes it. A range map runs `id` once, not once an id space.
 
 ### Fixed
 

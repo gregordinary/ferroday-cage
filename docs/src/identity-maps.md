@@ -177,6 +177,13 @@ only if the host's `nsswitch.conf` lists no other `subid` source. Otherwise
 `build` fails, so an allocation from a directory service is never missed. The
 shadow suite follows the same rule about `nsswitch.conf`.
 
+Each `build` reads the allocation again. The Debian and Alpine provisioners
+start many sandboxes in one run, so they read it once, before they download
+anything, and use the same map for the whole run. If you take away ids during a
+run that the map uses, `newuidmap` or `newgidmap` refuses the map at the next
+sandbox, and the run fails. A delegate that you wrote yourself is asked for
+every sandbox.
+
 ### Explicit ranges
 
 To choose the exact map yourself, list its ranges:

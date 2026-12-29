@@ -1,7 +1,7 @@
 //! The subordinate-id delegate: `newuidmap` and `newgidmap`.
 
 use std::ffi::OsStr;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use super::{IdMapError, IdMapper, IdRange, IdentityMap, ResolvedMap};
@@ -99,8 +99,9 @@ impl IdMapper for SubidMapper {
             IdentityMap::Subordinate => {
                 let euid = rustix::process::geteuid().as_raw();
                 let egid = rustix::process::getegid().as_raw();
-                let uid_alloc = subordinate_ranges(Kind::Uid)?;
-                let gid_alloc = subordinate_ranges(Kind::Gid)?;
+                let caller = Caller::ask();
+                let uid_alloc = caller.subordinate_ranges(Kind::Uid)?;
+                let gid_alloc = caller.subordinate_ranges(Kind::Gid)?;
                 Ok(ResolvedMap::new(
                     compose_subordinate(euid, &uid_alloc),
                     compose_subordinate(egid, &gid_alloc),
@@ -113,8 +114,10 @@ impl IdMapper for SubidMapper {
                 // time with the offending extent named.
                 let euid = rustix::process::geteuid().as_raw();
                 let egid = rustix::process::getegid().as_raw();
-                check_allocated(Kind::Uid, euid, uid, subordinate_ranges)?;
-                check_allocated(Kind::Gid, egid, gid, subordinate_ranges)?;
+                let caller = std::cell::OnceCell::new();
+                let allocated = |kind| caller.get_or_init(Caller::ask).subordinate_ranges(kind);
+                check_allocated(Kind::Uid, euid, uid, allocated)?;
+                check_allocated(Kind::Gid, egid, gid, allocated)?;
                 Ok(ResolvedMap::new(uid.clone(), gid.clone()))
             }
         }
@@ -232,19 +235,6 @@ impl Kind {
     }
 }
 
-/// The caller's subordinate allocation for one id space, as `(start,
-/// count)` pairs in the order granted.
-///
-/// The query prefers `getsubids`, which consults the same NSS `subid`
-/// sources the helpers do. When `getsubids` is absent, the subordinate
-/// files are read directly only if `nsswitch.conf` names no `subid`
-/// module beyond `files` — on any other host the files are not the
-/// authority and reading them could silently miss (or invent) an
-/// allocation, so the query fails naming the missing tool instead.
-pub(crate) fn subordinate_ranges(kind: Kind) -> Result<Vec<(u32, u32)>, IdMapError> {
-    allocation(kind).map_err(|unusable| IdMapError::unsatisfiable(unusable.to_string(kind)))
-}
-
 /// Why the caller's subordinate allocation cannot be used.
 ///
 /// The two are different diagnoses with different remedies, and the host
@@ -277,54 +267,95 @@ impl AllocationUnusable {
     }
 }
 
-/// The caller's allocation for one id space, or why it could not be had.
-pub(crate) fn allocation(kind: Kind) -> Result<Vec<(u32, u32)>, AllocationUnusable> {
-    // The helpers honour a subordinate entry under the user name and one
-    // under the literal uid string alike, so the allocation is the entries
-    // of both keys. The name lookup is delegated to `id`, whose NSS-aware
-    // resolution covers directory-service users that /etc/passwd does not
-    // list.
-    //
-    // Resolved through `find_on_path` rather than by bare name, for the
-    // reason that lookup exists: `Command`'s own search is `execvp`'s, which
-    // honours a relative or empty `PATH` entry and so would run whatever
-    // binary of that name the process's working directory happens to hold.
-    let mut keys: Vec<String> = Vec::new();
-    if let Some(id) = crate::host::find_on_path("id")
-        && let Ok(output) = tool(&id, &["-un".to_string()])
-        && output.success
-        && let Ok(name) = String::from_utf8(output.stdout)
-    {
-        let name = name.trim().to_string();
-        if !name.is_empty() {
-            keys.push(name);
+/// The calling user as an allocation query names it, and the tool that answers
+/// one: what both id spaces' queries share, worked out once for the two.
+struct Caller {
+    /// The owners the caller's entries are kept under: its user name, where it
+    /// has one, and its uid.
+    ///
+    /// The helpers honour a subordinate entry under the user name and one
+    /// under the literal uid string alike, so the allocation is the entries
+    /// of both keys.
+    keys: Vec<String>,
+    /// `getsubids`, where the host has it.
+    getsubids: Option<PathBuf>,
+}
+
+impl Caller {
+    /// Asks the host who the caller is.
+    ///
+    /// The name lookup is delegated to `id`, whose NSS-aware resolution covers
+    /// directory-service users that /etc/passwd does not list.
+    ///
+    /// Both tools are resolved through
+    /// [`find_on_path`](crate::host::find_on_path), the same lookup the helpers
+    /// themselves go through, rather than by bare name: `Command`'s own search
+    /// is `execvp`'s, which honours a relative or empty `PATH` entry and so
+    /// would run whatever binary of that name the process's working directory
+    /// happens to hold. What they answer decides what allocation the delegate
+    /// believes the caller has. A lookup that finds no `getsubids` is the tool
+    /// being absent, which is the case the files may still answer.
+    fn ask() -> Caller {
+        let mut keys: Vec<String> = Vec::new();
+        if let Some(id) = crate::host::find_on_path("id")
+            && let Ok(output) = tool(&id, &["-un".to_string()])
+            && output.success
+            && let Ok(name) = String::from_utf8(output.stdout)
+        {
+            let name = name.trim().to_string();
+            if !name.is_empty() {
+                keys.push(name);
+            }
+        }
+        keys.push(rustix::process::geteuid().as_raw().to_string());
+        Caller {
+            keys,
+            getsubids: crate::host::find_on_path("getsubids"),
         }
     }
-    keys.push(rustix::process::geteuid().as_raw().to_string());
 
-    let modules = || Ok(host_file(NSSWITCH)?.and_then(|text| non_files_subid_modules(&text)));
-    match query_getsubids(kind, &keys) {
-        Ok(answer) => return judge(answer, modules()),
-        Err(GetsubidsUnusable::Absent) => {}
-        Err(GetsubidsUnusable::Failed(detail)) => {
+    /// The caller's subordinate allocation for one id space, as `(start,
+    /// count)` pairs in the order granted.
+    ///
+    /// The query prefers `getsubids`, which consults the same NSS `subid`
+    /// sources the helpers do. When `getsubids` is absent, the subordinate
+    /// files are read directly only if `nsswitch.conf` names no `subid`
+    /// module beyond `files` — on any other host the files are not the
+    /// authority and reading them could silently miss (or invent) an
+    /// allocation, so the query fails naming the missing tool instead.
+    fn subordinate_ranges(&self, kind: Kind) -> Result<Vec<(u32, u32)>, IdMapError> {
+        self.allocation(kind)
+            .map_err(|unusable| IdMapError::unsatisfiable(unusable.to_string(kind)))
+    }
+
+    /// The caller's allocation for one id space, or why it could not be had.
+    fn allocation(&self, kind: Kind) -> Result<Vec<(u32, u32)>, AllocationUnusable> {
+        let modules = || Ok(host_file(NSSWITCH)?.and_then(|text| non_files_subid_modules(&text)));
+        if let Some(getsubids) = &self.getsubids {
+            match query_getsubids(getsubids, kind, &self.keys) {
+                Ok(answer) => return judge(answer, modules()),
+                Err(GetsubidsUnusable::Absent) => {}
+                Err(GetsubidsUnusable::Failed(detail)) => {
+                    return Err(AllocationUnusable::Unknown(format!(
+                        "getsubids could not report the allocation: {detail}"
+                    )));
+                }
+            }
+        }
+
+        if let Some(modules) = modules()? {
             return Err(AllocationUnusable::Unknown(format!(
-                "getsubids could not report the allocation: {detail}"
+                "nsswitch.conf sources subordinate ids from `{modules}` and getsubids is \
+                         not installed, so the allocation cannot be determined; install getsubids \
+                         (shadow 4.10 or later)",
             )));
         }
-    }
 
-    if let Some(modules) = modules()? {
-        return Err(AllocationUnusable::Unknown(format!(
-            "nsswitch.conf sources subordinate ids from `{modules}` and getsubids is \
-                     not installed, so the allocation cannot be determined; install getsubids \
-                     (shadow 4.10 or later)",
-        )));
+        finish(match host_file(kind.file())? {
+            Some(text) => parse_subid_file(&text, &self.keys),
+            None => Vec::new(),
+        })
     }
-
-    finish(match host_file(kind.file())? {
-        Some(text) => parse_subid_file(&text, &keys),
-        None => Vec::new(),
-    })
 }
 
 /// The file that names the host's sources of subordinate ids.
@@ -392,7 +423,7 @@ fn finish(ranges: Vec<(u32, u32)>) -> Result<Vec<(u32, u32)>, AllocationUnusable
 
 /// Why a `getsubids` query produced no answer.
 enum GetsubidsUnusable {
-    /// The tool is not installed; the files may still be authoritative.
+    /// The tool is gone; the files may still be authoritative.
     Absent,
     /// The tool exists but failed; its answer is not safely replaceable
     /// by a file read.
@@ -406,23 +437,16 @@ enum GetsubidsUnusable {
 /// asked for a user name lists the entries under that user's uid as well,
 /// and asking for the uid then lists them again; the duplicate is harmless,
 /// since composing the map skips ids an earlier entry already granted.
-///
-/// The tool is resolved through
-/// [`find_on_path`](crate::host::find_on_path), the same lookup the helpers
-/// themselves go through, so only absolute `PATH` entries are searched: what
-/// this query answers decides what allocation the delegate believes the
-/// caller has, and it is not a question to put to a binary found in whatever
-/// directory the process happens to be in. A lookup that finds nothing is
-/// the tool being absent, which is the case the files may still answer.
-fn query_getsubids(kind: Kind, keys: &[String]) -> Result<Answer, GetsubidsUnusable> {
-    let Some(getsubids) = crate::host::find_on_path("getsubids") else {
-        return Err(GetsubidsUnusable::Absent);
-    };
+fn query_getsubids(
+    getsubids: &Path,
+    kind: Kind,
+    keys: &[String],
+) -> Result<Answer, GetsubidsUnusable> {
     let mut answer = Answer::default();
     for key in keys {
         let space = (kind == Kind::Gid).then(|| "-g".to_string());
         let args: Vec<String> = space.into_iter().chain([key.clone()]).collect();
-        let output = tool(&getsubids, &args).map_err(|err| {
+        let output = tool(getsubids, &args).map_err(|err| {
             if err.kind() == std::io::ErrorKind::NotFound {
                 GetsubidsUnusable::Absent
             } else {
@@ -481,7 +505,7 @@ fn lines(text: &[u8]) -> impl Iterator<Item = &[u8]> {
 /// only refuses at build a map the helpers would have written.
 ///
 /// Only reached when the files are the host's authority; see
-/// [`subordinate_ranges`].
+/// [`Caller::subordinate_ranges`].
 fn parse_subid_file(text: &[u8], keys: &[String]) -> Vec<(u32, u32)> {
     let mut ranges = Vec::new();
     for line in lines(text).filter(|line| !line.starts_with(b"#")) {
@@ -530,8 +554,9 @@ fn span(start: u32, count: u32) -> Option<(u32, u32)> {
 /// reports conditions, and the condition it reports has to be the one whose
 /// remedy is right. See [`AllocationUnusable`].
 pub(crate) fn probe_allocation() -> Option<(Kind, AllocationUnusable)> {
+    let caller = Caller::ask();
     for kind in [Kind::Uid, Kind::Gid] {
-        if let Err(unusable) = allocation(kind) {
+        if let Err(unusable) = caller.allocation(kind) {
             return Some((kind, unusable));
         }
     }
@@ -1097,7 +1122,9 @@ mod tests {
     fn the_allocation_s_tools_see_nothing_of_the_caller_s_environment() {
         if let Some(dir) = std::env::var_os(TOOL_ENVIRONMENT) {
             let keys = [(100_000, 65_536)];
-            let allocation = subordinate_ranges(Kind::Uid).expect("the stand-in answers");
+            let allocation = Caller::ask()
+                .subordinate_ranges(Kind::Uid)
+                .expect("the stand-in answers");
             assert!(allocation.starts_with(&keys), "{allocation:?}");
             for tool in ["id", "getsubids"] {
                 let seen = std::fs::read_to_string(Path::new(&dir).join(format!("{tool}.env")))
@@ -1185,7 +1212,7 @@ mod tests {
             // downloads.
             let refusal =
                 crate::provision::identity::Ownership::new(&IdentityMap::Subordinate, None)
-                    .establishable()
+                    .settle()
                     .expect_err("the preflight refuses the map");
             assert!(refusal.to_string().contains(expected), "{refusal}");
             return;

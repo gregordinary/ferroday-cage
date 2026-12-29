@@ -11,8 +11,7 @@ use crate::{IdMapper, IdentityMap};
 
 /// Whether the cages a bootstrap's waves run in can launch on this host, as far
 /// as the network filter they carry decides it: the preflight a layer takes
-/// before it downloads anything, beside
-/// [`Ownership::establishable`].
+/// before it downloads anything, beside [`Ownership::settle`].
 ///
 /// [`Rooting::script_cage`] leaves a wave's cage without vsock, the default, so
 /// every wave installs the network filter. A host where
@@ -37,7 +36,8 @@ pub(crate) fn network_filter_preflight() -> Result<(), String> {
 /// Whether the sandboxes a bootstrap runs the target's binaries in can launch on
 /// this host, asked before it downloads anything: the network filter they carry
 /// ([`network_filter_preflight`]) and the identity map they run under
-/// ([`Ownership::establishable`]).
+/// ([`Ownership::settle`]). Answers the ownership to run them under, which holds
+/// the map resolved here for the length of the run.
 ///
 /// Each is a configuration problem, cheaper to report now than once a closure
 /// has been fetched, and the identity posture is never quietly downgraded to
@@ -52,10 +52,10 @@ pub(crate) fn network_filter_preflight() -> Result<(), String> {
 pub(crate) fn sandbox_preflight(
     identity_map: &IdentityMap,
     id_mapper: Option<&Arc<dyn IdMapper>>,
-) -> Result<(), String> {
+) -> Result<Ownership, String> {
     network_filter_preflight()?;
     Ownership::new(identity_map, id_mapper)
-        .establishable()
+        .settle()
         .map_err(|refusal| crate::ErrorChain::new(&refusal).to_string())
 }
 

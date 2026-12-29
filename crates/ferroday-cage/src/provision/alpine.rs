@@ -509,7 +509,7 @@ impl Alpine {
         // before anything is created or downloaded, and one that is also where
         // the increment would be written is refused there too.
         self.refuse_plan_of_another_kind(PlanKind::Increment)?;
-        preflight(self).map_err(ProvisionError::from)?;
+        let ownership = preflight(self).map_err(ProvisionError::from)?;
         let base = {
             let read = Base::read(base, &self.architecture).map_err(ProvisionError::from)?;
             refuse_overlap(base, upper, |reason| AlpineError::config(reason).into())?;
@@ -535,7 +535,7 @@ impl Alpine {
                 .map_err(|reason| ProvisionError::from(AlpineError::config(reason)))?;
         }
 
-        install(self, upper, Some(&base), observer)?;
+        install(self, upper, Some(&base), &ownership, observer)?;
         Ok(staging.finish())
     }
 }

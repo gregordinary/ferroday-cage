@@ -235,7 +235,14 @@ fn an_increment_with_nothing_in_it_is_staged_as_any_other_is() {
         // Past the preflights, which ask for the sandbox a script would run
         // in: an increment of nothing runs none.
         let base = Base::read(&base_dir, &alpine.architecture).expect("a base");
-        install(&mut alpine, &upper, Some(&base), &mut Silent).expect("it stages");
+        install(
+            &mut alpine,
+            &upper,
+            Some(&base),
+            &Ownership::default(),
+            &mut Silent,
+        )
+        .expect("it stages");
 
         assert_eq!(
             std::fs::read(upper.join("etc/build.conf")).expect("the overlay is laid"),

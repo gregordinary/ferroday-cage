@@ -37,9 +37,15 @@ const APK_CACHE: &str = ".fcage-apks";
 /// A caller-supplied plan is not checked here: it is checked by
 /// `validate_plan` at `build()`, where the configuration is frozen and where
 /// the refusal reaches a caller who never provisions at all.
-pub(super) fn preflight(alpine: &Alpine) -> Result<(), AlpineError> {
+///
+/// Answers the ownership the run's sandboxes and its carried-up directories
+/// take; see [`sandbox_preflight`](crate::provision::preflight::sandbox_preflight).
+pub(super) fn preflight(alpine: &Alpine) -> Result<Ownership, AlpineError> {
     if alpine.extract_only {
-        return Ok(());
+        return Ok(Ownership::new(
+            &alpine.identity_map,
+            alpine.id_mapper.as_ref(),
+        ));
     }
     preflight_foreign(&host_architecture(), &alpine.architecture)?;
     crate::provision::preflight::sandbox_preflight(&alpine.identity_map, alpine.id_mapper.as_ref())
@@ -53,8 +59,8 @@ pub(super) fn bootstrap_release(
     observer: &mut dyn AlpineObserver,
 ) -> Result<(), ProvisionError> {
     alpine.refuse_plan_of_another_kind(PlanKind::WholeRoot)?;
-    preflight(alpine).map_err(ProvisionError::from)?;
-    install(alpine, staging, None, observer)
+    let ownership = preflight(alpine).map_err(ProvisionError::from)?;
+    install(alpine, staging, None, &ownership, observer)
 }
 
 /// Resolve or read the plan, fetch and verify every package, lay the closure
@@ -62,13 +68,16 @@ pub(super) fn bootstrap_release(
 ///
 /// `into` is the tree being written — a whole root for a bootstrap, the overlay
 /// upper for a layered build — and `base` is the provisioned root beneath it
-/// where there is one. One body serves both so that a layered build differs from
+/// where there is one. `ownership` is what [`preflight`] answered: what a
+/// directory the host side carries up from the base is re-owned through, and the
+/// map the install scripts run under. One body serves both so that a layered build differs from
 /// a bootstrap in what it resolves against and where its scripts are rooted, and
 /// in nothing else.
 pub(super) fn install(
     alpine: &mut Alpine,
     into: &Path,
     base: Option<&Base>,
+    ownership: &Ownership,
     observer: &mut dyn AlpineObserver,
 ) -> Result<(), ProvisionError> {
     // A plan is the resolution: no index is fetched, which is the whole of what
@@ -99,16 +108,13 @@ pub(super) fn install(
         })
         .transpose()
         .map_err(ProvisionError::from)?;
-    // What a directory the host side carries up from the base is re-owned
-    // through: the map the install scripts run under.
-    let ownership = Ownership::new(&alpine.identity_map, alpine.id_mapper.as_ref());
     let state = bootstrap::State {
         world: &world,
         architecture: &alpine.architecture,
         sources: &sources,
         repositories: &alpine.repositories,
         beneath: beneath.as_ref(),
-        ownership: &ownership,
+        ownership,
     };
 
     if let Some(base) = base {
@@ -146,7 +152,7 @@ pub(super) fn install(
     // shipped, and before any script runs, so a script reads what was injected.
     if let Some(overlay) = &alpine.overlay {
         TreeOverlay::new(into, overlay)
-            .over(base.map(|base| (base.path(), &ownership)))
+            .over(base.map(|base| (base.path(), ownership)))
             .run()?;
     }
 
@@ -173,8 +179,8 @@ pub(super) fn install(
         bootstrap::Site {
             staging: into,
             rooting: Rooting::over(base.map(Base::path)),
-            identity_map: &alpine.identity_map,
-            id_mapper: alpine.id_mapper.as_ref(),
+            identity_map: ownership.map(),
+            id_mapper: ownership.mapper(),
             source_date_epoch: alpine.source_date_epoch,
         },
         &mut database,

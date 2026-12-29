@@ -24,7 +24,7 @@ use super::error::ProvisionError;
 use crate::IdentityMap;
 use crate::error::ConfigError;
 use crate::failure::ErrorChain;
-use crate::idmap::{IdMapper, IdRange, ResolvedMap};
+use crate::idmap::{IdMapError, IdMapper, IdRange, ResolvedMap};
 use crate::mechanism::ChildMap;
 
 /// The identity map a tree is owned through, and the delegate that establishes
@@ -34,7 +34,7 @@ use crate::mechanism::ChildMap;
 /// steps that do the same for it. The default is the single-identity map, as
 /// it is for each of those builders: a tree built with every default was built
 /// under it.
-#[derive(Clone, Default)]
+#[derive(Debug, Clone, Default)]
 pub(crate) struct Ownership {
     /// The map.
     map: IdentityMap,
@@ -52,24 +52,79 @@ impl Ownership {
         }
     }
 
-    /// Whether the map can be established, through the caller's delegate or the
-    /// bundled chain: the preflight a provisioner takes before it downloads
+    /// This ownership with its range map resolved, or why the map cannot be
+    /// established: the preflight a provisioner takes before it downloads
     /// anything, so an unavailable range map is a configuration refusal rather
     /// than a failure partway through a run. The single-identity map needs no
     /// delegate and always can be.
     ///
-    /// The map is resolved here and dropped; each sandbox the run launches
-    /// resolves its own at its build.
-    pub(crate) fn establishable(&self) -> Result<(), ConfigError> {
-        match self.map {
-            IdentityMap::Single => Ok(()),
-            _ => crate::idmap::resolve_delegate(&self.map, self.mapper.as_ref()).map(drop),
+    /// Through the bundled chain the map is resolved here for the whole run.
+    /// The ownership answered carries it, so every sandbox built under it and
+    /// every child forked under it is given the map this read, and the host's
+    /// allocation is asked for once rather than once a script. An allocation
+    /// edited meanwhile is not seen: the helpers hold each map to the
+    /// allocation as they write it, and refuse one it no longer covers.
+    ///
+    /// A delegate of the caller's own is asked here and again at each
+    /// sandbox's build, which is when [`IdMapper::resolve`] says it is asked.
+    pub(crate) fn settle(&self) -> Result<Ownership, ConfigError> {
+        if self.map == IdentityMap::Single {
+            return Ok(self.clone());
         }
+        let (mapper, map) = crate::idmap::resolve_delegate(&self.map, self.mapper.as_ref())?;
+        Ok(match &self.mapper {
+            Some(_) => self.clone(),
+            None => Ownership {
+                map: self.map.clone(),
+                mapper: Some(Arc::new(Settled {
+                    mapper,
+                    request: self.map.clone(),
+                    map,
+                })),
+            },
+        })
+    }
+
+    /// The map.
+    pub(crate) fn map(&self) -> &IdentityMap {
+        &self.map
+    }
+
+    /// The delegate a sandbox under the map is given, or `None` for the
+    /// bundled chain.
+    pub(crate) fn mapper(&self) -> Option<&Arc<dyn IdMapper>> {
+        self.mapper.as_ref()
     }
 
     /// The child's map for this ownership; see [`compose_child_map`].
     pub(super) fn child_map(&self) -> Result<ChildMapSource, String> {
         compose_child_map(&self.map, self.mapper.as_ref())
+    }
+}
+
+/// A delegate that answers one request with the map another resolved for it,
+/// which [`Ownership::settle`] gives a run.
+#[derive(Debug)]
+struct Settled {
+    /// The delegate that resolved the map, and applies it.
+    mapper: Arc<dyn IdMapper>,
+    /// The request it resolved the map for.
+    request: IdentityMap,
+    /// The map.
+    map: ResolvedMap,
+}
+
+impl IdMapper for Settled {
+    fn resolve(&self, request: &IdentityMap) -> Result<ResolvedMap, IdMapError> {
+        if *request == self.request {
+            Ok(self.map.clone())
+        } else {
+            self.mapper.resolve(request)
+        }
+    }
+
+    fn apply(&self, pid: u32, map: &ResolvedMap) -> Result<(), IdMapError> {
+        self.mapper.apply(pid, map)
     }
 }
 
@@ -283,7 +338,7 @@ fn inside(extents: &[IdRange], host: u32, which: &str, path: &Path) -> Result<u3
 mod tests {
     use super::*;
     use crate::idmap::IdRange;
-    use crate::idmap::testing::Scripted;
+    use crate::idmap::testing::{Asked, Scripted};
 
     #[test]
     fn a_provisioning_child_map_is_validated_as_a_build_is() {
@@ -304,6 +359,73 @@ mod tests {
         };
         assert!(reason.contains("the identity map is invalid"), "{reason}");
         assert_eq!(obliging.asked(), []);
+    }
+
+    /// The mapper a settled ownership hands a sandbox answers the map that was
+    /// resolved, and asks the one it was resolved through nothing but to apply
+    /// it and to resolve another request.
+    #[test]
+    fn a_settled_map_is_answered_without_asking_again() {
+        let extents = vec![IdRange {
+            inside: 0,
+            outside: 1000,
+            count: 1,
+        }];
+        let request = IdentityMap::ranges(extents.clone(), extents.clone());
+        let map = ResolvedMap::new(extents.clone(), extents);
+        let resolved = Scripted::requested();
+        let settled = Settled {
+            mapper: Arc::new(resolved.clone()),
+            request: IdentityMap::Subordinate,
+            map: map.clone(),
+        };
+        for _ in 0..2 {
+            assert_eq!(settled.resolve(&IdentityMap::Subordinate).unwrap(), map);
+        }
+        assert_eq!(resolved.asked(), []);
+
+        settled.resolve(&request).expect("the delegate answers");
+        assert_eq!(resolved.asked(), [Asked::Resolve(request)]);
+    }
+
+    /// A delegate of the caller's own is asked at the preflight and by each
+    /// sandbox, as its trait says it is.
+    #[test]
+    fn a_caller_s_delegate_is_asked_again_after_the_preflight() {
+        let root = IdRange {
+            inside: 0,
+            outside: 1000,
+            count: 1,
+        };
+        let own = Scripted::resolving(ResolvedMap::new(vec![root], vec![root]));
+        let delegate: Arc<dyn IdMapper> = Arc::new(own.clone());
+        let ownership = Ownership::new(&IdentityMap::Subordinate, Some(&delegate))
+            .settle()
+            .expect("the delegate answers");
+        assert_eq!(own.asked(), [Asked::Resolve(IdentityMap::Subordinate)]);
+        ownership.child_map().expect("the delegate answers");
+        assert_eq!(own.asked().len(), 2);
+    }
+
+    /// Through the bundled chain, a run holds the map its preflight resolved:
+    /// what is asked of the ownership later is answered with it.
+    #[test]
+    fn a_run_through_the_bundled_chain_resolves_its_map_once() {
+        let asked = Ownership::new(&IdentityMap::Subordinate, None);
+        let settled = match asked.settle() {
+            Ok(settled) => settled,
+            Err(refusal) => {
+                ferroday_cage_testkit::require::SUBID.skip(ErrorChain::new(&refusal));
+                return;
+            }
+        };
+        let mapper = settled.mapper().expect("the resolved map's own delegate");
+        let map = mapper.resolve(settled.map()).unwrap();
+        // Settled again, the ownership keeps the delegate it has.
+        let again = settled.settle().expect("the map is in hand");
+        assert!(Arc::ptr_eq(mapper, again.mapper().unwrap()));
+        assert!(asked.mapper().is_none());
+        assert!(!map.uid().is_empty() && !map.gid().is_empty());
     }
 
     #[test]

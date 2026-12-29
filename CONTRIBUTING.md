@@ -841,7 +841,7 @@ subjects, so search all of them before concluding that a question is not asked.
 | What owner other than root does a package's archive state for an entry, and which ids is it in the root? | `provision::stated::StatedOwner`, by the names first, as dpkg and apk both read it |
 | Write a forked child's own identity map, or take the child into a mapped user namespace of its own | `mechanism::postfork::child::userns::establish_map`, and `child::enter_mapped_namespace` for the whole entry, other namespaces beside it included |
 | Resolve a range identity map into the extents a delegate writes, validated | `idmap::resolve_delegate`, through the configured delegate or the bundled chain |
-| Can a provisioner establish its range map, asked before it downloads anything? | `provision::identity::Ownership::establishable` |
+| Can a provisioner establish its range map, asked before it downloads anything, and which map does every sandbox of the run get? | `provision::identity::Ownership::settle`, whose answer carries the map the bundled chain resolved |
 | Which ids does the kernel report an owner as to a namespace whose map does not hold it? | `host::overflow_ids` |
 | Can the shadow helpers establish a range map on this host at all, and where are they? | `host::shadow_helpers`, which `SubidMapper` and `host::range_map_blocker` both ask, and whose paths `SubidMapper` runs |
 | Can this caller write a range map directly, without a delegate? | `idmap::direct_write_refusal`, over `idmap::effective_capabilities`, which `DirectMapper` asks of a request and `host::range_map_blocker` of no extent at all |
@@ -858,7 +858,7 @@ subjects, so search all of them before concluding that a question is not asked.
 | What Debian architecture is the host? | `provision::debian::host_architecture` |
 | What Alpine architecture is the host? | `provision::alpine::host_architecture` |
 | Read this process's mount table, and the mounts it lists | `host::mount_table`, read as bytes, each line read by `host::MountEntry` |
-| Can the sandboxes a provisioner runs the target's binaries in launch here, asked before it downloads anything? | `provision::preflight::sandbox_preflight`, over `preflight::network_filter_preflight`, which asks `host::seccomp_available`, and `provision::identity::Ownership::establishable`; `preflight::overlay_preflight` for a layered build's overlay |
+| Can the sandboxes a provisioner runs the target's binaries in launch here, asked before it downloads anything? | `provision::preflight::sandbox_preflight`, over `preflight::network_filter_preflight`, which asks `host::seccomp_available`, and `provision::identity::Ownership::settle`; `preflight::overlay_preflight` for a layered build's overlay |
 | Can this process install a seccomp filter? | `host::seccomp_available`, which installs one in a forked child through `mechanism::seccomp::installable` |
 | Can this process install a seccomp filter with a listener, and why not? | `host::seccomp_listener_blocker`, which installs one in a forked child through `mechanism::seccomp::listener_blocker` |
 | Can a sandbox with a PID namespace of its own mount its procfs here, and why not? | `host::procfs_blocker`, which mounts one in a forked child through `mechanism::probe_procfs_mount`, and `host::procfs_refusal` for the explanation alone |
