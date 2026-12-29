@@ -392,7 +392,7 @@ fn extract_image(
             if entry.kind() != EntryKind::Directory
                 && !described.contains_key(&path)
                 && holds_other_than_a_directory(layers, &path)
-                    .map_err(GentooError::at("inspecting", root.join(&path)))?
+                    .map_err(|err| GentooError::at("inspecting", root.join(&path))(err))?
             {
                 replaced.push(path.clone());
             }
@@ -489,11 +489,12 @@ fn render_contents(root: &Path, rooted: &Rooted, laid: &[Laid]) -> Result<String
                 let _ = writeln!(out, "fif /{path}");
             }
             Laid::File(path, mtime) => {
-                let mut file = rooted
-                    .reader(path)
-                    .map_err(GentooError::at("digesting a merged file", root.join(path)))?;
-                let (md5, _) = md5::stream_in(&mut file, &mut chunk)
-                    .map_err(GentooError::at("digesting a merged file", root.join(path)))?;
+                // The path is composed only for a failure: a package can hold
+                // thousands of files.
+                let digesting =
+                    |err| GentooError::at("digesting a merged file", root.join(path))(err);
+                let mut file = rooted.reader(path).map_err(digesting)?;
+                let (md5, _) = md5::stream_in(&mut file, &mut chunk).map_err(digesting)?;
                 let _ = writeln!(out, "obj /{path} {md5} {mtime}");
             }
         }
