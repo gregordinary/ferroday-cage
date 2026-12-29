@@ -21,7 +21,10 @@ use ferroday_cage::{
     Cage, CageBuilder, ConfigError, Error, Mount, NetStackBuilder, Network, Overlay, Stdio,
 };
 
-use crate::args::{CapsChoice, Joining, KILL_AFTER, Options, compose_seccomp, set_each};
+use crate::args::{
+    CapsChoice, EXEC_STATES_STREAMS, Joining, KILL_AFTER, Options, SESSION_HAS_AN_INIT,
+    compose_seccomp, refused_beside, set_each,
+};
 use crate::events::{EndReason, Event, Fault};
 use crate::exit::{Diagnostic, Failure, fail, usage_error};
 use crate::netstack::{LearnFile, Learner, unbounded};
@@ -79,10 +82,7 @@ pub(crate) fn run(options: Options) -> ExitCode {
     let rootfs = options.rootfs.clone();
 
     // A provisioning run with no command and no profile provisions and exits.
-    if options.process.command_line.is_empty()
-        && options.profiles.is_empty()
-        && options.serve.is_none()
-    {
+    if options.launches_nothing() {
         let rootfs = rootfs.as_deref().expect("checked at parse time");
         let provisioner = provisioner.as_mut().expect("checked at parse time");
         return match provision(rootfs, provisioner) {
@@ -379,12 +379,9 @@ impl Launch<CageBuilder> {
         // The same of what `--serve` refuses on the command line: a profile can
         // share the PID namespace, and state the command and its streams, and
         // the parse saw only the flags.
-        if options.serve.is_some()
-            && let Some((setting, why)) = beside_a_session(&builder, options.pid_namespace)
-        {
-            return Err(usage_error(format_args!(
-                "--serve cannot be used with a profile that sets {setting}: {why}"
-            )));
+        if options.serve.is_some() {
+            refuse_beside_a_session(&builder, options.pid_namespace)
+                .map_err(|message| usage_error(format_args!("{message}")))?;
         }
 
         // The seccomp flags against the profile's own policy, which is known
@@ -652,65 +649,59 @@ impl Launch<CageBuilder> {
     }
 }
 
-/// What a profile states that `--serve` leaves nothing to state, and why, as
-/// the refusal names them, or `None` where `builder`, loaded from the profile
-/// alone, states nothing of the kind.
+/// Refuses `--serve` beside a profile that states what a session leaves
+/// nothing to state. `builder` is loaded from the profile alone.
 ///
 /// The parse refuses the same on the command line. `isolated` is what the
 /// flags say of the PID namespace, which wins over the profile's.
 ///
 /// A stream a profile states as `inherit` reads as one it does not state, so
 /// it is not refused: the disposition is the default.
-fn beside_a_session(
-    builder: &CageBuilder,
-    isolated: Option<bool>,
-) -> Option<(&'static str, &'static str)> {
-    let streams = "each exec request states its own streams";
-    [
-        (
-            isolated.is_none() && !builder.get_pid_namespace(),
-            "pid-namespace = false",
-            "a session's sandbox is held by an init of its own",
-        ),
-        (
-            builder.get_command().is_some(),
-            "command",
-            "each exec request names its own",
-        ),
-        (
-            !builder.get_args().is_empty(),
-            "args",
-            "each exec request names its own",
-        ),
-        (
-            !matches!(builder.get_stdin(), Stdio::Inherit),
-            "stdin",
-            streams,
-        ),
-        (
-            !matches!(builder.get_stdout(), Stdio::Inherit),
-            "stdout",
-            streams,
-        ),
-        (
-            !matches!(builder.get_stderr(), Stdio::Inherit),
-            "stderr",
-            streams,
-        ),
-    ]
-    .into_iter()
-    .find_map(|(stated, setting, why)| stated.then_some((setting, why)))
+fn refuse_beside_a_session(builder: &CageBuilder, isolated: Option<bool>) -> Result<(), String> {
+    let redirected = |stream: &Stdio| !matches!(stream, Stdio::Inherit);
+    let own_command = "each exec request names its own";
+    refused_beside(
+        "--serve",
+        &[
+            (
+                isolated.is_none() && !builder.get_pid_namespace(),
+                "a profile that sets pid-namespace = false",
+                SESSION_HAS_AN_INIT,
+            ),
+            (
+                builder.get_command().is_some(),
+                "a profile that sets command",
+                own_command,
+            ),
+            (
+                !builder.get_args().is_empty(),
+                "a profile that sets args",
+                own_command,
+            ),
+            (
+                redirected(builder.get_stdin()),
+                "a profile that sets stdin",
+                EXEC_STATES_STREAMS,
+            ),
+            (
+                redirected(builder.get_stdout()),
+                "a profile that sets stdout",
+                EXEC_STATES_STREAMS,
+            ),
+            (
+                redirected(builder.get_stderr()),
+                "a profile that sets stderr",
+                EXEC_STATES_STREAMS,
+            ),
+        ],
+    )
 }
 
 /// The host's paths a run makes before its launch is built: the root
 /// filesystem it provisions and the cache the provisioner keeps, or `None` for
 /// a run that provisions nothing.
 fn made_by_provisioning(options: &Options) -> Option<Vec<PathBuf>> {
-    let provisions = options.provision_tar.is_some()
-        || options.provision_debian.is_some()
-        || options.provision_alpine.is_some()
-        || options.provision_gentoo.is_some();
-    provisions.then(|| {
+    options.provisions().then(|| {
         [
             &options.rootfs,
             &options.debian.cache_dir,

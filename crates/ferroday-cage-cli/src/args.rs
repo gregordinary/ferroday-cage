@@ -668,36 +668,32 @@ fn launch_invocation(
         if !options.process.command_line.is_empty() {
             return Err("--serve takes no command: each exec request names its own".to_string());
         }
-        let refused = [
-            (
-                options.terminal,
-                "--terminal",
-                "a terminal is an exec's own",
-            ),
-            (
-                options.timeout.is_some(),
-                "--timeout",
-                "each exec request states its own",
-            ),
-            (
-                options.process.stdin.is_some(),
-                "--stdin",
-                "each exec request states its own streams",
-            ),
-            (
-                options.pid_namespace == Some(false),
-                "--share-pid",
-                "a session's sandbox is held by an init of its own",
-            ),
-            (
-                options.print_resolved,
-                "--print-resolved",
-                "it prints a launch's inputs and starts nothing",
-            ),
-        ];
-        if let Some((_, flag, why)) = refused.iter().find(|(given, _, _)| *given) {
-            return Err(format!("--serve cannot be used with {flag}: {why}"));
-        }
+        refused_beside(
+            "--serve",
+            &[
+                (
+                    options.terminal,
+                    "--terminal",
+                    "a terminal is an exec's own",
+                ),
+                (
+                    options.timeout.is_some(),
+                    "--timeout",
+                    "each exec request states its own",
+                ),
+                (
+                    options.process.stdin.is_some(),
+                    "--stdin",
+                    EXEC_STATES_STREAMS,
+                ),
+                (
+                    options.pid_namespace == Some(false),
+                    "--share-pid",
+                    SESSION_HAS_AN_INIT,
+                ),
+                prints_and_starts_nothing(&options),
+            ],
+        )?;
     }
 
     // The native stack configures the isolated network; sharing the host
@@ -725,53 +721,44 @@ fn launch_invocation(
     // server, whatever a profile says of either. A flag that says otherwise
     // asks for two different runs.
     if options.netstack_learn.is_some() {
-        let refused = [
-            (
-                !options.netstack_allow.is_empty(),
-                "--netstack-allow",
-                "the run it learns from is held to no allow rule",
-            ),
-            (
-                options.netstack_report_servers == Some(false),
-                "--netstack-no-report-servers",
-                "it learns from the server each flow asks for",
-            ),
-            (
-                options.netstack_ask.is_some(),
-                "--netstack-ask",
-                "the run it learns from is held to no allow rule, so nothing is asked about",
-            ),
-            (
-                options.print_resolved,
-                "--print-resolved",
-                "it prints a launch's inputs and starts nothing",
-            ),
-        ];
-        if let Some((_, flag, why)) = refused.iter().find(|(given, _, _)| *given) {
-            return Err(format!(
-                "--netstack-learn cannot be used with {flag}: {why}"
-            ));
-        }
+        refused_beside(
+            "--netstack-learn",
+            &[
+                (
+                    !options.netstack_allow.is_empty(),
+                    "--netstack-allow",
+                    "the run it learns from is held to no allow rule",
+                ),
+                (
+                    options.netstack_report_servers == Some(false),
+                    "--netstack-no-report-servers",
+                    "it learns from the server each flow asks for",
+                ),
+                (
+                    options.netstack_ask.is_some(),
+                    "--netstack-ask",
+                    "the run it learns from is held to no allow rule, so nothing is asked about",
+                ),
+                prints_and_starts_nothing(&options),
+            ],
+        )?;
     }
     if options.netstack_ask_timeout.is_some() && options.netstack_ask.is_none() {
         return Err("--netstack-ask-timeout requires --netstack-ask".to_string());
     }
     if options.netstack_ask.is_some() {
-        let refused = [
-            (
-                options.netstack_ask == options.serve,
-                "the same socket as --serve",
-                "a client that may answer for the sandbox need not be one that runs commands in it",
-            ),
-            (
-                options.print_resolved,
-                "--print-resolved",
-                "it prints a launch's inputs and starts nothing",
-            ),
-        ];
-        if let Some((_, flag, why)) = refused.iter().find(|(given, _, _)| *given) {
-            return Err(format!("--netstack-ask cannot be used with {flag}: {why}"));
-        }
+        refused_beside(
+            "--netstack-ask",
+            &[
+                (
+                    options.netstack_ask == options.serve,
+                    "the same socket as --serve",
+                    "a client that may answer for the sandbox need not be one that runs commands \
+                     in it",
+                ),
+                prints_and_starts_nothing(&options),
+            ],
+        )?;
     }
     // A forward listens on the isolated network's loopback, which neither of
     // the other two networks gives the sandbox.
@@ -837,35 +824,31 @@ fn launch_invocation(
     }
     // One rootfs is provisioned one way, and by something that was told where
     // to put it. Both refusals name the flag rather than reporting "a
-    // provisioner", so the two are enumerated once here.
-    let provisioners: Vec<&str> = [
-        (options.provision_tar.is_some(), "--provision-tar"),
-        (options.provision_debian.is_some(), "--provision-debian"),
-        (options.provision_alpine.is_some(), "--provision-alpine"),
-        (options.provision_gentoo.is_some(), "--provision-gentoo"),
-    ]
-    .into_iter()
-    .filter_map(|(given, flag)| given.then_some(flag))
-    .collect();
-    if let [first, second, ..] = provisioners[..] {
-        return Err(format!("{first} and {second} are mutually exclusive"));
+    // provisioner".
+    let mut selected = PROVISIONERS.iter().filter(|one| (one.given)(&options));
+    if let Some(first) = selected.next() {
+        if let Some(second) = selected.next() {
+            return Err(format!(
+                "{} and {} are mutually exclusive",
+                first.flag, second.flag
+            ));
+        }
+        if options.rootfs.is_none() {
+            return Err(format!(
+                "{} requires --rootfs to name the destination",
+                first.flag
+            ));
+        }
     }
-    if let [only] = provisioners[..]
-        && options.rootfs.is_none()
+    for Provisioner {
+        flag,
+        family,
+        given,
+    } in &PROVISIONERS
     {
-        return Err(format!("{only} requires --rootfs to name the destination"));
-    }
-    if options.provision_tar.is_none() && family_given(&applied, TAR_FLAGS) {
-        return Err("the --tar-* options require --provision-tar".to_string());
-    }
-    if options.provision_debian.is_none() && family_given(&applied, DEBIAN_FLAGS) {
-        return Err("the --debian-* options require --provision-debian".to_string());
-    }
-    if options.provision_alpine.is_none() && family_given(&applied, ALPINE_FLAGS) {
-        return Err("the --alpine-* options require --provision-alpine".to_string());
-    }
-    if options.provision_gentoo.is_none() && family_given(&applied, GENTOO_FLAGS) {
-        return Err("the --gentoo-* options require --provision-gentoo".to_string());
+        if !given(&options) && family_given(&applied, family) {
+            return Err(format!("the {family}* options require {flag}"));
+        }
     }
     // A plan is a resolution that already happened, so a flag that shapes a
     // resolution has nothing to shape beside one. Every layer refuses such a
@@ -915,36 +898,55 @@ fn launch_invocation(
                 .to_string(),
         );
     }
-    // A provisioning run without a command provisions and exits; otherwise a
-    // command (or a profile that names one) is required.
-    let provisioning = options.provision_tar.is_some()
-        || options.provision_debian.is_some()
-        || options.provision_alpine.is_some()
-        || options.provision_gentoo.is_some();
-    if options.process.command_line.is_empty()
-        && options.profiles.is_empty()
-        && options.serve.is_none()
-        && !provisioning
-    {
-        return Err("no command given".to_string());
-    }
-    // Nothing is launched, so a flag that configures a launch has nothing to
-    // configure. Every other no-effect combination is refused above, and
-    // silently dropping this one leaves a caller believing a sandbox was shaped
-    // the way the command line said.
-    if options.process.command_line.is_empty()
-        && options.profiles.is_empty()
-        && options.serve.is_none()
-        && let Some(flag) = applied.into_iter().find(|flag| !provisions(flag.long))
-    {
-        return Err(format!(
-            "{} configures a launch, and a provisioning run without a command does not \
-             launch one",
-            flag.long,
-        ));
+    if options.launches_nothing() {
+        // A provisioning run without a command provisions and exits; otherwise
+        // a command (or a profile that names one) is required.
+        if !options.provisions() {
+            return Err("no command given".to_string());
+        }
+        // Nothing is launched, so a flag that configures a launch has nothing
+        // to configure. Every other no-effect combination is refused above, and
+        // silently dropping this one leaves a caller believing a sandbox was
+        // shaped the way the command line said.
+        if let Some(flag) = applied
+            .into_iter()
+            .find(|flag| !is_for_provisioning(flag.long))
+        {
+            return Err(format!(
+                "{} configures a launch, and a provisioning run without a command does not \
+                 launch one",
+                flag.long,
+            ));
+        }
     }
     Ok(Invocation::Run(Box::new(options)))
 }
+
+/// Refuses `flag` beside the first of `beside` that was given: each is whether
+/// it was, what to call it, and why the two do not go together.
+pub(crate) fn refused_beside(flag: &str, beside: &[(bool, &str, &str)]) -> Result<(), String> {
+    match beside.iter().find(|(given, ..)| *given) {
+        Some((_, other, why)) => Err(format!("{flag} cannot be used with {other}: {why}")),
+        None => Ok(()),
+    }
+}
+
+/// `--print-resolved`, as [`refused_beside`] refuses it to a flag that says
+/// what a launch does once it has started.
+fn prints_and_starts_nothing(options: &Options) -> (bool, &'static str, &'static str) {
+    (
+        options.print_resolved,
+        "--print-resolved",
+        "it prints a launch's inputs and starts nothing",
+    )
+}
+
+/// Why `--serve` refuses a stream stated for the sandbox, by a flag or a
+/// profile.
+pub(crate) const EXEC_STATES_STREAMS: &str = "each exec request states its own streams";
+
+/// Why `--serve` refuses a shared PID namespace, by a flag or a profile.
+pub(crate) const SESSION_HAS_AN_INIT: &str = "a session's sandbox is held by an init of its own";
 
 /// Refuses `plan`, where it was given, beside any flag in `shaping` that was
 /// given too: each shapes a resolution, which a plan replaces.
@@ -961,41 +963,72 @@ fn plan_alone(plan: &str, given: bool, shaping: &[(bool, &str)]) -> Result<(), S
 /// Whether `flag` has something to say to a run that provisions and exits,
 /// rather than to a launch.
 ///
-/// The provisioning vocabulary is short enough to name: the destination, the
-/// four provisioners, and each provisioner's family of modifiers. `--events`
-/// is beside it, since such a run reports its progress and its failure as any
+/// The provisioning vocabulary is short enough to name: the destination, and
+/// each of the [`PROVISIONERS`] with its family of modifiers. `--events` is
+/// beside it, since such a run reports its progress and its failure as any
 /// other does. Everything else shapes a sandbox, which a provision-and-exit
 /// run never builds.
-fn provisions(flag: &str) -> bool {
-    matches!(
-        flag,
-        "--rootfs"
-            | "--provision-tar"
-            | "--provision-debian"
-            | "--provision-alpine"
-            | "--provision-gentoo"
-            | "--events"
-    ) || [TAR_FLAGS, DEBIAN_FLAGS, ALPINE_FLAGS, GENTOO_FLAGS]
-        .iter()
-        .any(|family| flag.starts_with(family))
+fn is_for_provisioning(flag: &str) -> bool {
+    matches!(flag, "--rootfs" | "--events")
+        || PROVISIONERS
+            .iter()
+            .any(|one| flag == one.flag || flag.starts_with(one.family))
 }
 
-/// The name prefix of the tarball provisioner's modifier flags.
-///
-/// A family of modifiers is its prefix, here as in [`provisions`], so a flag
-/// added to one counts as given, and as a provisioning flag, without a list
-/// learning of it.
-const TAR_FLAGS: &str = "--tar-";
-/// The name prefix of the Debian bootstrap's modifier flags.
-const DEBIAN_FLAGS: &str = "--debian-";
-/// The name prefix of the Alpine bootstrap's modifier flags.
-const ALPINE_FLAGS: &str = "--alpine-";
-/// The name prefix of the Gentoo bootstrap's modifier flags.
-const GENTOO_FLAGS: &str = "--gentoo-";
+/// One way a root filesystem is provisioned.
+struct Provisioner {
+    /// The flag that selects it.
+    flag: &'static str,
+    /// The name prefix of the flags that modify it. A family of modifiers is
+    /// its prefix, so a flag added to one counts as given, and as a
+    /// provisioning flag, without a list learning of it.
+    family: &'static str,
+    /// Whether the options select it.
+    given: fn(&Options) -> bool,
+}
+
+/// Every provisioner, in the order a refusal names two of them.
+const PROVISIONERS: [Provisioner; 4] = [
+    Provisioner {
+        flag: "--provision-tar",
+        family: "--tar-",
+        given: |options| options.provision_tar.is_some(),
+    },
+    Provisioner {
+        flag: "--provision-debian",
+        family: "--debian-",
+        given: |options| options.provision_debian.is_some(),
+    },
+    Provisioner {
+        flag: "--provision-alpine",
+        family: "--alpine-",
+        given: |options| options.provision_alpine.is_some(),
+    },
+    Provisioner {
+        flag: "--provision-gentoo",
+        family: "--gentoo-",
+        given: |options| options.provision_gentoo.is_some(),
+    },
+];
+
+impl Options {
+    /// Whether the run provisions its root filesystem.
+    pub(crate) fn provisions(&self) -> bool {
+        PROVISIONERS.iter().any(|one| (one.given)(self))
+    }
+
+    /// Whether the run has nothing to launch once its root filesystem is
+    /// there: no command, no profile that could name one, and no session to
+    /// serve.
+    pub(crate) fn launches_nothing(&self) -> bool {
+        self.process.command_line.is_empty() && self.profiles.is_empty() && self.serve.is_none()
+    }
+}
+
 /// The name prefix of the native network stack's modifier flags.
 const NETSTACK_FLAGS: &str = "--netstack-";
 
-/// Whether a flag of the family `prefix` names, such as [`DEBIAN_FLAGS`], is
+/// Whether a flag of the family `prefix` names, such as [`NETSTACK_FLAGS`], is
 /// among the flags `applied`.
 fn family_given(applied: &[&Flag], prefix: &str) -> bool {
     applied.iter().any(|flag| flag.long.starts_with(prefix))
