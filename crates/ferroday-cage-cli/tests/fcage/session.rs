@@ -1088,13 +1088,11 @@ fn a_server_out_of_descriptors_waits_for_one_rather_than_spin() {
             .is_some_and(|text| text.contains("taking a connection")),
         "{warning}"
     );
-    let ticks = || {
-        common::cpu_ticks(pid.as_raw_nonzero().get() as u32).expect("the server's times are read")
-    };
-    let before = ticks();
-    std::thread::sleep(Duration::from_secs(1));
-    let used = ticks() - before;
-    assert!(used < 30, "the server spun: {used} ticks over one second");
+    common::idle_over(
+        pid.as_raw_nonzero().get() as u32,
+        Duration::from_secs(1),
+        30,
+    );
 
     // With one to be had again, the connection that waited is served.
     rustix::process::prlimit(Some(pid), resource, found).expect("the server's limit is restored");

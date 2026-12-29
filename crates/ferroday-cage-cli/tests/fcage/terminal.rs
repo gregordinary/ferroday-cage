@@ -65,16 +65,10 @@ fn a_retired_standard_input_does_not_spin() {
     // Closing the write end hangs the pipe up, which is the trigger.
     drop(child.stdin.take());
 
-    std::thread::sleep(Duration::from_millis(1500));
-    let ticks = common::cpu_ticks(child.id()).expect("the relay is still running");
+    // The launch itself is within the window, and is a few ticks of it. A
+    // spinning relay uses about a hundred and fifty.
+    common::idle_over(child.id(), Duration::from_millis(1500), 25);
     let status = common::finish_bounded(child, PATIENCE).status;
-
-    // The kernel counts in 10ms ticks on every configuration this runs on, so
-    // an idle 1.5 seconds is a handful of them and a spinning one is ~150.
-    assert!(
-        ticks < 25,
-        "the relay used {ticks} clock ticks over 1.5 idle seconds, which is a spin",
-    );
     assert!(status.success(), "{status}");
 }
 

@@ -1089,10 +1089,13 @@ fn a_refused_raw_mount_names_the_mount() {
 /// ICMP needs `CAP_NET_RAW` over the network namespace and the command holds no
 /// capability over a namespace its own user namespace does not own; see
 /// [`the_nested_namespace_costs_the_command_its_network_capabilities`].
-const LOOPBACK_TCP: &str = "\
-    busybox nc -l -p 9000 -e /bin/true >/dev/null 2>&1 & \
-    sleep 1; \
-    busybox nc -w 2 127.0.0.1 9000 </dev/null >/dev/null 2>&1";
+fn loopback_tcp() -> String {
+    format!(
+        "busybox nc -l -p 9000 -e /bin/true >/dev/null 2>&1 & \
+         {}busybox nc -w 2 127.0.0.1 9000 </dev/null >/dev/null 2>&1",
+        common::await_listener(9000),
+    )
+}
 
 #[test]
 fn the_isolated_network_has_only_a_working_loopback() {
@@ -1103,7 +1106,8 @@ fn the_isolated_network_has_only_a_working_loopback() {
     // only one, and it must be up to carry the connection.
     let script = format!(
         "[ \"$(sed -n '3,$p' /proc/net/dev | wc -l)\" = 1 ] && \
-         grep -q 'lo:' /proc/net/dev && {LOOPBACK_TCP}",
+         grep -q 'lo:' /proc/net/dev || exit 1; {}",
+        loopback_tcp(),
     );
     let status = run_sh(rootfs, &script);
     assert!(
@@ -1122,13 +1126,18 @@ fn the_denied_network_has_no_loopback_connectivity() {
     let status = Cage::builder()
         .rootfs(rootfs)
         .command("/bin/sh")
-        .args(["-c", LOOPBACK_TCP])
+        .args(["-c", &loopback_tcp()])
         .network(Network::None)
         .build()
         .expect("a valid sandbox configuration")
         .run()
         .expect("the sandbox launches");
-    assert!(!status.success(), "a denied network cannot reach loopback");
+    // The client's own failure, and not a listener that never came up.
+    assert_eq!(
+        status.code(),
+        Some(1),
+        "a denied network cannot reach loopback"
+    );
 }
 
 #[test]

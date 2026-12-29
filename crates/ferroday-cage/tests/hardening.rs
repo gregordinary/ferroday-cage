@@ -28,9 +28,13 @@ use ferroday_cage::{Restriction, SeccompAction};
 /// evidence that every one of them was.
 ///
 /// busybox `sh` redirects a backgrounded job's stdin from `/dev/null`, so the
-/// tests grant `/dev`; the client binds its ephemeral source port explicitly,
-/// so they grant `NetAccess::BIND` on port 0.
-const NET_ROUNDTRIP: &str = "echo cage-net-ok | nc -l -p 50505 & sleep 1; nc -w 3 127.0.0.1 50505";
+/// tests grant `/dev`, and the wait for the listener reads `/proc`, so they
+/// grant that; the client binds its ephemeral source port explicitly, so they
+/// grant `NetAccess::BIND` on port 0.
+fn net_roundtrip() -> String {
+    let up = common::await_listener(NET_PORT);
+    format!("echo {NET_TOKEN} | nc -l -p {NET_PORT} & {up}nc -w 3 127.0.0.1 {NET_PORT}")
+}
 /// The token the round trip carries when the connection is permitted.
 const NET_TOKEN: &str = "cage-net-ok";
 /// The fixed TCP port the round trip's listener binds.
@@ -42,12 +46,18 @@ const NET_PORT: u16 = 50505;
 /// The deny test grants `CONNECT` on one port and not the other, so the two
 /// halves differ in nothing but that grant. The granted half is the test's
 /// positive control: an absent token means the round trip itself did not work
-/// — a busybox without the `nc` applet, a port already bound, a loaded runner
-/// outrunning the `sleep` — which would otherwise make the denied half's empty
-/// stdout pass for enforcement.
-const NET_TWO_PORT_ROUNDTRIP: &str = "echo cage-net-granted | nc -l -p 50505 & \
-     echo cage-net-ungranted | nc -l -p 50506 & \
-     sleep 1; nc -w 3 127.0.0.1 50505; nc -w 3 127.0.0.1 50506";
+/// — a busybox without the `nc` applet, a port already bound — which would
+/// otherwise make the denied half's empty stdout pass for enforcement. Both
+/// listeners are up before either connect, so neither refusal is a late one's.
+fn net_two_port_roundtrip() -> String {
+    let up = [NET_PORT, NET_UNGRANTED_PORT].map(common::await_listener);
+    format!(
+        "echo {NET_GRANTED_TOKEN} | nc -l -p {NET_PORT} & \
+         echo {NET_UNGRANTED_TOKEN} | nc -l -p {NET_UNGRANTED_PORT} & \
+         {}nc -w 3 127.0.0.1 {NET_PORT}; nc -w 3 127.0.0.1 {NET_UNGRANTED_PORT}",
+        up.concat(),
+    )
+}
 /// The token carried on the port the deny test grants `CONNECT` on.
 const NET_GRANTED_TOKEN: &str = "cage-net-granted";
 /// The token carried on the port it does not.
@@ -439,7 +449,8 @@ fn landlock_net_allows_a_granted_bind_and_connect() {
     let output = Cage::builder()
         .rootfs(rootfs)
         .command("/bin/busybox")
-        .args(["sh", "-c", NET_ROUNDTRIP])
+        .args(["sh", "-c", &net_roundtrip()])
+        .landlock_fs(FsAccess::READ, "/proc")
         .landlock_fs(FsAccess::READ | FsAccess::EXECUTE, "/bin")
         .landlock_fs(FsAccess::READ | FsAccess::EXECUTE, "/lib")
         .landlock_fs(FsAccess::READ, "/dev")
@@ -480,7 +491,8 @@ fn landlock_net_denies_a_connect_outside_the_grant() {
     let output = Cage::builder()
         .rootfs(rootfs)
         .command("/bin/busybox")
-        .args(["sh", "-c", NET_TWO_PORT_ROUNDTRIP])
+        .args(["sh", "-c", &net_two_port_roundtrip()])
+        .landlock_fs(FsAccess::READ, "/proc")
         .landlock_fs(FsAccess::READ | FsAccess::EXECUTE, "/bin")
         .landlock_fs(FsAccess::READ | FsAccess::EXECUTE, "/lib")
         .landlock_fs(FsAccess::READ, "/dev")

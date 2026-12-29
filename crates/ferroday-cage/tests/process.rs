@@ -542,11 +542,6 @@ fn a_tracer_holding_the_commands_exit_does_not_hold_the_outcome() {
     assert_eq!(status.code(), Some(TRACED_EXIT), "{status}");
 }
 
-/// How many clock ticks the launch stage may use over the second it is watched
-/// below. One spinning on a readable pidfd uses the whole second, a hundred
-/// ticks.
-const IDLE_TICKS: u64 = 20;
-
 #[test]
 fn without_a_pid_namespace_the_launch_stage_sleeps_while_a_tracer_holds_the_exit() {
     if !common::require::userns() {
@@ -557,7 +552,7 @@ fn without_a_pid_namespace_the_launch_stage_sleeps_while_a_tracer_holds_the_exit
     // for it to let go. The command's pidfd turns
     // readable at its exit and stays so; polled on, it would wake the stage on
     // every pass of its loop for as long as the tracer holds.
-    let mut running = traced_exit(false, Duration::from_secs(5))
+    let mut running = traced_exit(false, Duration::from_secs(2))
         .spawn()
         .expect("the sandbox launches");
     let command = running.pid();
@@ -567,14 +562,9 @@ fn without_a_pid_namespace_the_launch_stage_sleeps_while_a_tracer_holds_the_exit
         panic!("the command never exited under its tracer");
     }
     let launch_stage = u32::try_from(launch_stage.as_raw_nonzero().get()).expect("a pid fits");
-    let before = common::cpu_ticks(launch_stage).expect("the launch stage is alive");
-    std::thread::sleep(Duration::from_secs(1));
-    let after = common::cpu_ticks(launch_stage).expect("the launch stage is alive");
-    assert!(
-        after - before < IDLE_TICKS,
-        "the launch stage spun: {} ticks while the tracer held the exit",
-        after - before,
-    );
+    // Spinning on a readable pidfd, it would use the whole of the half second,
+    // fifty ticks. The tracer holds on for well past it.
+    common::idle_over(launch_stage, Duration::from_millis(500), 10);
     let status = common::outcome_within(&mut running, Duration::from_secs(30));
     assert_eq!(status.code(), Some(TRACED_EXIT), "{status}");
 }

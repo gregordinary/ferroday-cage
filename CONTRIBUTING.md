@@ -1134,6 +1134,8 @@ report name a package and its version bare.
 | What does a process's `stat` record say of it in a test: its processor time, its state, its parent, its process group, its program's name, its controlling terminal? | `ferroday_cage_testkit::process::cpu_ticks`, `thread_ticks`, `process_state`, `process_parent`, `process_group_of`, `process_name`, `controlling_terminal` |
 | Name a child process of a test's to a system call | `ferroday_cage_testkit::process::pid_of` |
 | Bind or connect to a unix socket in a scratch directory, however deep it is | `ferroday_cage_testkit::scratch::through_descriptor`, the directory's path through a descriptor for it |
+| Hold a process to sleeping rather than spinning in a test | `ferroday_cage_testkit::process::idle_over`, which watches its processor time over a window |
+| Wait in a sandbox's script until a listener it started is up | `common::await_listener` in the library's suites, shell commands that read the kernel's list of listeners and spend no connection |
 | Read a field of the `status` record a command in a sandbox printed | `ferroday_cage_testkit::process::status_field` |
 
 #### What holds the table to the code

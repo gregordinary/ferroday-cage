@@ -677,13 +677,19 @@ fn udp_echo() -> (u16, mpsc::Receiver<Vec<u8>>) {
     udp_echo_on(Ipv4Addr::LOCALHOST)
 }
 
-/// [`udp_echo`], bound to `address`.
-fn udp_echo_on(address: Ipv4Addr) -> (u16, mpsc::Receiver<Vec<u8>>) {
+/// A host UDP socket on `address`, and its port.
+fn udp_socket_on(address: Ipv4Addr) -> (u16, UdpSocket) {
     let socket = UdpSocket::bind((address, 0)).expect("a host UDP socket binds");
     let port = socket
         .local_addr()
         .expect("the socket has an address")
         .port();
+    (port, socket)
+}
+
+/// [`udp_echo`], bound to `address`.
+fn udp_echo_on(address: Ipv4Addr) -> (u16, mpsc::Receiver<Vec<u8>>) {
+    let (port, socket) = udp_socket_on(address);
     let (send, recv) = mpsc::channel();
     std::thread::spawn(move || {
         socket
@@ -1061,29 +1067,18 @@ fn a_transport_rule_carries_its_own_transport_alone() {
     assert!(stdout.trim().is_empty(), "{stdout}");
 }
 
-/// A host UDP socket on `address` that collects what arrives at it for three
-/// seconds. Returns its port and the datagrams it received.
-fn udp_collector_on(address: Ipv4Addr) -> (u16, std::thread::JoinHandle<Vec<Vec<u8>>>) {
-    let socket = UdpSocket::bind((address, 0)).expect("a host UDP socket binds");
-    let port = socket
-        .local_addr()
-        .expect("the socket has an address")
-        .port();
-    let collector = std::thread::spawn(move || {
-        let deadline = Instant::now() + Duration::from_secs(3);
-        let mut received = Vec::new();
-        let mut buf = [0u8; 2048];
-        while let Some(left) = deadline.checked_duration_since(Instant::now()) {
-            socket
-                .set_read_timeout(Some(left.max(Duration::from_millis(1))))
-                .expect("the read timeout is set");
-            if let Ok((len, _)) = socket.recv_from(&mut buf) {
-                received.push(buf[..len].to_vec());
-            }
-        }
-        received
-    });
-    (port, collector)
+/// Every datagram that has reached `socket`, taken once the run that sent them
+/// and the stack that carried them have ended, so that all of them are there.
+fn datagrams_at(socket: &UdpSocket) -> Vec<Vec<u8>> {
+    socket
+        .set_read_timeout(Some(Duration::from_millis(50)))
+        .expect("the read timeout is set");
+    let mut buf = [0u8; 2048];
+    std::iter::from_fn(|| {
+        let (len, _) = socket.recv_from(&mut buf).ok()?;
+        Some(buf[..len].to_vec())
+    })
+    .collect()
 }
 
 #[test]
@@ -1141,10 +1136,10 @@ fn a_quic_connection_is_held_to_the_deny_name_rules() {
     };
 
     // Under a deny rule for another name, the Initial is carried as it is.
-    let (port, collector) = udp_collector_on(host);
+    let (port, socket) = udp_socket_on(host);
     let stack = ruled(NetStack::builder(), &[], &["other.example".to_string()]);
     let reports = run(&stack, port);
-    let received = collector.join().expect("the collector finishes");
+    let received = datagrams_at(&socket);
     assert_eq!(received, [initial.clone(), b"datagram\n".to_vec()]);
     let destination = SocketAddr::from((host, port));
     let reported = |decision: &str| (Transport::Udp, destination, decision.to_string());
@@ -1159,10 +1154,10 @@ fn a_quic_connection_is_held_to_the_deny_name_rules() {
 
     // Under a deny rule for its name, the Initial is refused and reported, and
     // the flow carries the rest.
-    let (port, collector) = udp_collector_on(host);
+    let (port, socket) = udp_socket_on(host);
     let stack = ruled(NetStack::builder(), &[], &["example.com".to_string()]);
     let reports = run(&stack, port);
-    let received = collector.join().expect("the collector finishes");
+    let received = datagrams_at(&socket);
     assert_eq!(received, [b"datagram\n".to_vec()]);
     let destination = SocketAddr::from((host, port));
     assert!(

@@ -45,6 +45,29 @@ pub fn cpu_ticks(pid: u32) -> Option<u64> {
     ticks_of(&Stat::of(&format!("/proc/{pid}/stat"))?)
 }
 
+/// Watches the process `pid` for `window`, and fails the test where it uses
+/// `ticks` of processor time or more over it: how a test holds a loop with
+/// nothing to do to blocking rather than spinning.
+///
+/// The kernel counts a hundred ticks to the second. A loop that spins uses all
+/// of them where the machine is idle and its share of them where it is not, and
+/// one that blocks uses a handful, so `ticks` sits between the two.
+///
+/// # Panics
+///
+/// Where the process spun, or is gone before the window ends.
+#[track_caller]
+pub fn idle_over(pid: u32, window: Duration, ticks: u64) {
+    let used = || cpu_ticks(pid).unwrap_or_else(|| panic!("the process {pid} is gone"));
+    let before = used();
+    std::thread::sleep(window);
+    let spent = used() - before;
+    assert!(
+        spent < ticks,
+        "the process {pid} spun: {spent} ticks of processor time over {window:?}, not under {ticks}",
+    );
+}
+
 /// The processor time the thread `tid` of this process has used, in clock
 /// ticks, as [`cpu_ticks`] reads a process's.
 pub fn thread_ticks(tid: i32) -> u64 {
@@ -424,6 +447,19 @@ mod tests {
             .trim()
             .parse()
             .expect("a pid")
+    }
+
+    #[test]
+    fn a_process_that_sleeps_is_idle_and_one_that_loops_is_not() {
+        let watched = |script: &str| {
+            let mut child = spawn_grouped(Command::new("sh").args(["-c", script]));
+            let window = Duration::from_millis(500);
+            let held = std::panic::catch_unwind(|| idle_over(child.id(), window, 10));
+            end_group(pid_of(&child), &mut child);
+            held.is_ok()
+        };
+        assert!(watched("exec sleep 30"), "a sleep was taken for a spin");
+        assert!(!watched("while :; do :; done"), "a spin was taken for idle");
     }
 
     #[test]

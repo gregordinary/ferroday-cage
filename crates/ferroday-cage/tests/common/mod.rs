@@ -22,7 +22,7 @@ pub use ferroday_cage_testkit::fd::{is_open, readable_by, with_standard_streams_
 pub use ferroday_cage_testkit::overlay;
 pub use ferroday_cage_testkit::probe;
 pub use ferroday_cage_testkit::process::{
-    controlling_terminal, cpu_ticks, finish_bounded, own_group, pid_of, process_exists,
+    controlling_terminal, finish_bounded, idle_over, own_group, pid_of, process_exists,
     process_group_of, process_name, process_parent, process_state, rerun, rerun_args, run_bounded,
     spawn_grouped, status_field, wait_gone,
 };
@@ -225,6 +225,23 @@ pub fn grant_system_trees(
         }
     }
     builder
+}
+
+/// Shell commands that wait until something in the sandbox's network namespace
+/// listens on TCP port `port`, for a script to run between starting a listener
+/// and connecting to it. The script exits with 90 where nothing has after some
+/// twenty seconds.
+///
+/// They read the kernel's own list, so they need `/proc`, and no connection is
+/// spent on asking: a script whose connection is to be refused learns that the
+/// refusal is not a listener that was late.
+pub fn await_listener(port: u16) -> String {
+    // An address, its port, no peer, and the state LISTEN.
+    let listening = format!(":{port:04X} 0*:0000 0A ");
+    format!(
+        "i=0; until busybox grep -qs '{listening}' /proc/net/tcp /proc/net/tcp6; do \
+         i=$((i+1)); [ $i -lt 1000 ] || exit 90; busybox sleep 0.02; done; "
+    )
 }
 
 /// A script that tries to lift the read-only bind at `/mnt` and to write its

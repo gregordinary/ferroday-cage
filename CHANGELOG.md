@@ -85,6 +85,9 @@ consumer upgrading can skip it.
   `sandbox::Milestones`, an observer that keeps a launch's milestones;
   `scratch::through_descriptor`, a path short enough for a socket however deep a
   scratch directory is; `overlay::settle`; `pty::resize`; and `fixture::copy`.
+- `ferroday_cage_testkit::process::idle_over` holds a process to sleeping rather
+  than spinning over a window, and the library suites' `common::await_listener`
+  waits in a sandbox's script until a listener is up.
 
 ## [0.8.0] - 2026-12-28
 
