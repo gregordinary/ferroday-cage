@@ -156,6 +156,11 @@ consumer upgrading can skip it.
   handle is made in one place, and `hardening::seccomp::errno_name` and
   `hardening::seccomp::syscall_name` name an errno and a syscall from their
   numbers.
+- `netstack::plan::Plan::side` and `Plan::sides` answer for the guest's, the
+  gateway's and the nameserver's addresses in one family, or in each that is on.
+  The published ports, the fixed refusals and the plan's own questions read them
+  there. One macro declares `GuestSubnetV4` and `GuestSubnetV6`, whose API is
+  unchanged.
 
 ## [0.8.0] - 2026-12-28
 

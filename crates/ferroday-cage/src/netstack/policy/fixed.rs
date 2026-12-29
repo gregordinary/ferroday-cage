@@ -10,7 +10,7 @@ use std::sync::Arc;
 use smoltcp::wire::IpEndpoint;
 
 use super::super::pins::Pins;
-use super::super::plan::{Plan, PlanV4, PlanV6};
+use super::super::plan::Plan;
 use super::super::prefix;
 use super::super::report::{FlowAdmission, FlowRefusal};
 use super::rule::{DestinationRule, Transport};
@@ -107,29 +107,19 @@ pub(in crate::netstack) fn host_target(
         name: latest.cloned(),
         ask: None,
     };
+    let side = plan
+        .side(address)
+        .ok_or_else(|| refused(FlowRefusal::ProtocolDisabled))?;
+    if address == side.gateway {
+        let loopback = match address {
+            IpAddr::V4(_) => IpAddr::V4(std::net::Ipv4Addr::LOCALHOST),
+            IpAddr::V6(_) => IpAddr::V6(std::net::Ipv6Addr::LOCALHOST),
+        };
+        return gateway(plan, SocketAddr::new(loopback, dst.port), latest).map_err(refused);
+    }
     let fixed = match address {
-        IpAddr::V4(addr) => {
-            let v4 = plan
-                .v4
-                .as_ref()
-                .ok_or_else(|| refused(FlowRefusal::ProtocolDisabled))?;
-            if addr == v4.gateway {
-                let loopback = SocketAddr::from((std::net::Ipv4Addr::LOCALHOST, dst.port));
-                return gateway(plan, loopback, latest).map_err(refused);
-            }
-            refusal_v4(addr, Some(v4))
-        }
-        IpAddr::V6(addr) => {
-            let v6 = plan
-                .v6
-                .as_ref()
-                .ok_or_else(|| refused(FlowRefusal::ProtocolDisabled))?;
-            if addr == v6.gateway {
-                let loopback = SocketAddr::from((std::net::Ipv6Addr::LOCALHOST, dst.port));
-                return gateway(plan, loopback, latest).map_err(refused);
-            }
-            refusal_v6(addr, v6, plan.v4.as_ref())
-        }
+        IpAddr::V4(addr) => refusal_v4(addr, plan),
+        IpAddr::V6(addr) => refusal_v6(addr, plan),
     };
     if let Some(refusal) = fixed {
         return Err(refused(refusal));
@@ -213,10 +203,7 @@ fn gateway(
 /// The gateway is the caller's to settle first, since a connection to it may
 /// map to host loopback. Reached through NAT64 it is just an address on the
 /// guest's subnet, and refused as one.
-fn refusal_v4(addr: std::net::Ipv4Addr, v4: Option<&PlanV4>) -> Option<FlowRefusal> {
-    let on_link = v4.is_some_and(|v4| {
-        prefix::contains(IpAddr::V4(v4.gateway), v4.prefix_len, IpAddr::V4(addr))
-    });
+fn refusal_v4(addr: std::net::Ipv4Addr, plan: &Plan) -> Option<FlowRefusal> {
     // 0.0.0.0/8: `is_unspecified` covers only 0.0.0.0 itself, and the rest of
     // the block is no more routable.
     if addr.octets()[0] == 0 {
@@ -231,7 +218,7 @@ fn refusal_v4(addr: std::net::Ipv4Addr, v4: Option<&PlanV4>) -> Option<FlowRefus
         Some(FlowRefusal::LinkLocal)
     } else if let Some(cloud) = instance_services(IpAddr::V4(addr)) {
         Some(FlowRefusal::InstanceServices { cloud })
-    } else if on_link {
+    } else if on_link(addr.into(), plan) {
         Some(FlowRefusal::GuestNetwork)
     } else {
         None
@@ -243,11 +230,11 @@ fn refusal_v4(addr: std::net::Ipv4Addr, v4: Option<&PlanV4>) -> Option<FlowRefus
 /// IPv4 one, the clouds' instance services, and the guest's own subnet.
 ///
 /// An address under NAT64's well-known prefix is refused for its embedded
-/// address's reason, which [`refusal_v4`] gives against `v4`, the plan's IPv4
-/// side where it has one. The gateway is the caller's to settle first, as for
+/// address's reason, which [`refusal_v4`] gives, against the plan's IPv4 side
+/// where it has one. The gateway is the caller's to settle first, as for
 /// `refusal_v4`, and a block that falls in the guest's subnet is refused for
 /// the block.
-fn refusal_v6(addr: std::net::Ipv6Addr, v6: &PlanV6, v4: Option<&PlanV4>) -> Option<FlowRefusal> {
+fn refusal_v6(addr: std::net::Ipv6Addr, plan: &Plan) -> Option<FlowRefusal> {
     if addr.is_unspecified() {
         Some(FlowRefusal::Unspecified)
     } else if addr.is_multicast() {
@@ -262,16 +249,23 @@ fn refusal_v6(addr: std::net::Ipv6Addr, v6: &PlanV6, v4: Option<&PlanV4>) -> Opt
         // would let `::a.b.c.d` through.
         Some(FlowRefusal::EmbeddedIpv4)
     } else if let Some(embedded) = prefix::nat64_embedded(addr)
-        && let Some(refusal) = refusal_v4(embedded, v4)
+        && let Some(refusal) = refusal_v4(embedded, plan)
     {
         Some(refusal)
     } else if let Some(cloud) = instance_services(IpAddr::V6(addr)) {
         Some(FlowRefusal::InstanceServices { cloud })
-    } else if prefix::contains(IpAddr::V6(v6.gateway), v6.prefix_len, IpAddr::V6(addr)) {
+    } else if on_link(addr.into(), plan) {
         Some(FlowRefusal::GuestNetwork)
     } else {
         None
     }
+}
+
+/// Whether `addr` is on the guest's subnet in its family, where the plan has a
+/// side of it.
+fn on_link(addr: IpAddr, plan: &Plan) -> bool {
+    plan.side(addr)
+        .is_some_and(|side| prefix::contains(side.gateway, side.prefix_len, addr))
 }
 
 /// The addresses clouds serve an instance's own services at outside the

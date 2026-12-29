@@ -293,9 +293,7 @@ impl NetStack {
         if !self.plan.nameserver {
             return Vec::new();
         }
-        let v4 = self.plan.v4.iter().map(|v4| IpAddr::V4(v4.nameserver));
-        let v6 = self.plan.v6.iter().map(|v6| IpAddr::V6(v6.nameserver));
-        v4.chain(v6).collect()
+        self.plan.sides().map(|side| side.nameserver).collect()
     }
 
     /// How long the sandbox's resolver is to wait for the stack's nameserver,

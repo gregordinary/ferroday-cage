@@ -3,7 +3,6 @@
 //! that failed to accept sits out; and the local ports a published
 //! connection's guest-facing socket connects from.
 
-use std::net::SocketAddr;
 use std::os::fd::OwnedFd;
 use std::time::Duration;
 
@@ -56,20 +55,11 @@ impl PublishedPorts {
         let ports = listeners
             .into_iter()
             .filter_map(|listener| {
-                let (guest, local) = match listener.bound {
-                    SocketAddr::V4(_) => {
-                        let v4 = plan.v4.as_ref()?;
-                        (IpAddress::from(v4.guest), IpAddress::from(v4.gateway))
-                    }
-                    SocketAddr::V6(_) => {
-                        let v6 = plan.v6.as_ref()?;
-                        (IpAddress::from(v6.guest), IpAddress::from(v6.gateway))
-                    }
-                };
+                let side = plan.side(listener.bound.ip())?;
                 Some(Inbound {
                     socket: listener.socket,
-                    guest: IpEndpoint::new(guest, listener.guest_port),
-                    local,
+                    guest: IpEndpoint::new(side.guest.into(), listener.guest_port),
+                    local: side.gateway.into(),
                     retry_at: None,
                 })
             })

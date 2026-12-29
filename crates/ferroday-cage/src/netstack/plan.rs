@@ -65,36 +65,42 @@ pub(super) struct Plan {
 }
 
 impl Plan {
+    /// The side of the plan in `address`'s family, or `None` where that family is
+    /// off.
+    pub(super) fn side(&self, address: IpAddr) -> Option<Side> {
+        match address {
+            IpAddr::V4(_) => self.v4.as_ref().map(Side::from),
+            IpAddr::V6(_) => self.v6.as_ref().map(Side::from),
+        }
+    }
+
+    /// The sides of the plan that are on, IPv4 first.
+    pub(super) fn sides(&self) -> impl Iterator<Item = Side> + '_ {
+        let v4 = self.v4.iter().map(Side::from);
+        v4.chain(self.v6.iter().map(Side::from))
+    }
+
     /// The addresses the stack's interface holds, each with its network's
     /// prefix length: in each enabled family the gateway, then the
     /// nameserver where the stack serves one.
     pub(super) fn held(&self) -> impl Iterator<Item = (IpAddr, u8)> + '_ {
-        let v4 = self.v4.iter().flat_map(move |v4| {
-            let nameserver = self.nameserver.then_some(IpAddr::V4(v4.nameserver));
-            [Some(IpAddr::V4(v4.gateway)), nameserver]
-                .into_iter()
-                .flatten()
-                .map(move |address| (address, v4.prefix_len))
-        });
-        let v6 = self.v6.iter().flat_map(move |v6| {
-            let nameserver = self.nameserver.then_some(IpAddr::V6(v6.nameserver));
-            [Some(IpAddr::V6(v6.gateway)), nameserver]
-                .into_iter()
-                .flatten()
-                .map(move |address| (address, v6.prefix_len))
-        });
-        v4.chain(v6)
+        self.sides().flat_map(|side| {
+            let nameserver = self.nameserver.then_some(side.nameserver);
+            std::iter::once(side.gateway)
+                .chain(nameserver)
+                .map(move |address| (address, side.prefix_len))
+        })
     }
 
     /// Whether `destination` is the stack's nameserver: port 53 of a
     /// nameserver address, where the stack serves one.
     pub(super) fn serves(&self, destination: IpEndpoint) -> bool {
+        let address = IpAddr::from(destination.addr);
         self.nameserver
             && destination.port == nameserver::PORT
-            && match IpAddr::from(destination.addr) {
-                IpAddr::V4(addr) => self.v4.as_ref().is_some_and(|v4| v4.nameserver == addr),
-                IpAddr::V6(addr) => self.v6.as_ref().is_some_and(|v6| v6.nameserver == addr),
-            }
+            && self
+                .side(address)
+                .is_some_and(|side| side.nameserver == address)
     }
 
     /// Whether `addr` is the guest's own address in its family.
@@ -106,10 +112,8 @@ impl Plan {
     /// address that never arrives, and a UDP reply waiting at the head of its
     /// port's transmit ring holds up every reply queued behind it.
     pub(super) fn is_guest(&self, addr: IpAddress) -> bool {
-        match IpAddr::from(addr) {
-            IpAddr::V4(addr) => self.v4.as_ref().is_some_and(|v4| v4.guest == addr),
-            IpAddr::V6(addr) => self.v6.as_ref().is_some_and(|v6| v6.guest == addr),
-        }
+        let addr = IpAddr::from(addr);
+        self.side(addr).is_some_and(|side| side.guest == addr)
     }
 }
 
@@ -192,6 +196,38 @@ impl PlanV6 {
             gateway: Ipv6Addr::from(base | GATEWAY_HOST_V6),
             nameserver: Ipv6Addr::from(base | NAMESERVER_HOST_V6),
             prefix_len: subnet.prefix_len(),
+        }
+    }
+}
+
+/// One family's side of the plan, for a caller that asks the same of either:
+/// [`PlanV4`] or [`PlanV6`], with its addresses in the type both share.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Side {
+    pub(super) guest: IpAddr,
+    pub(super) gateway: IpAddr,
+    pub(super) nameserver: IpAddr,
+    pub(super) prefix_len: u8,
+}
+
+impl From<&PlanV4> for Side {
+    fn from(v4: &PlanV4) -> Side {
+        Side {
+            guest: v4.guest.into(),
+            gateway: v4.gateway.into(),
+            nameserver: v4.nameserver.into(),
+            prefix_len: v4.prefix_len,
+        }
+    }
+}
+
+impl From<&PlanV6> for Side {
+    fn from(v6: &PlanV6) -> Side {
+        Side {
+            guest: v6.guest.into(),
+            gateway: v6.gateway.into(),
+            nameserver: v6.nameserver.into(),
+            prefix_len: v6.prefix_len,
         }
     }
 }

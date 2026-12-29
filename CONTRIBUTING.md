@@ -953,6 +953,7 @@ subjects, so search all of them before concluding that a question is not asked.
 | Which names did the stack's nameserver resolve to an address, and through which aliases a deny rule matches? | `netstack::pins::Pins`, which the nameserver fills from `netstack::dns::read_answer` |
 | Read a destination rule, or write one back | `DestinationRule`'s `FromStr` and `Display`, which the builder, the stack's profile format and `fcage` share |
 | Is this network one the guest's link can be on, and what is its `address/length` text? | `GuestSubnetV4` and `GuestSubnetV6`: `new`, `FromStr` and `Display`, which hold the address plan's bounds, and which the builder, the stack's profile format and `fcage` share |
+| What are the guest's, the gateway's and the nameserver's addresses in the family of this one, or in each family that is on? | `netstack::plan::Plan::side` and `Plan::sides`, as a `Side` |
 | A prefix length's mask, whether a network holds an address, and the IPv4 address NAT64's well-known prefix embeds | `netstack::prefix` |
 | Read a DNS message a guest sent, or write the reply the stack's nameserver gives in place of an answer | `netstack::dns`: `read_query`, `refusal`, `failure`, `blocked`, `no_records`, `truncated` |
 | Which addresses does an answer give the name its question asked about, and which aliases does it pass through? | `netstack::dns::read_answer` |
