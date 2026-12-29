@@ -716,6 +716,10 @@ item = "provision::status::EntryId::of"
 why = "Made from the kernel's own answer, which `Status::id` does for a layer."
 
 [[kept]]
+item = "provision::status::EntryId::of_statx"
+why = "Made from the kernel's fuller answer, which a change set's apply takes."
+
+[[kept]]
 item = "provision::status::EntryId::device"
 why = "What `Reown` tells its child of the entry."
 

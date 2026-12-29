@@ -208,6 +208,9 @@ consumer upgrading can skip it.
 - The bundled HTTP transport reads a body through a 64 KiB buffer in place of
   an 8 KiB one, and sets the socket's timeout only when it changes, so a
   download takes far fewer system calls.
+- Applying a change set asks which protected path an entry touches of an index
+  rather than of each protected path in turn, and reads an entry's status and
+  mount in one call.
 
 ## [0.8.0] - 2026-12-28
 

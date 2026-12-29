@@ -5,7 +5,7 @@
 //! [`Rooted::remove_if`]: crate::provision::rooted::Rooted::remove_if
 //! [`Rooted::truncate_if`]: crate::provision::rooted::Rooted::truncate_if
 
-use rustix::fs::{FileType, Stat};
+use rustix::fs::{FileType, Stat, Statx};
 
 use super::overlay;
 
@@ -104,6 +104,14 @@ impl EntryId {
         EntryId {
             dev: stat.st_dev,
             ino: stat.st_ino,
+        }
+    }
+
+    /// The entry `statx` describes.
+    pub(super) fn of_statx(statx: &Statx) -> EntryId {
+        EntryId {
+            dev: rustix::fs::makedev(statx.stx_dev_major, statx.stx_dev_minor),
+            ino: statx.stx_ino,
         }
     }
 

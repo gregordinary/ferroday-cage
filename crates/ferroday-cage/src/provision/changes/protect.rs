@@ -2,7 +2,7 @@
 //! a tool acts on what it finds before the user runs anything of the project's
 //! ([`Protected::defaults`]), and those the caller adds.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::ffi::{CString, OsStr, OsString};
 use std::fmt;
 use std::os::fd::{AsFd, BorrowedFd};
@@ -265,40 +265,153 @@ impl Protected {
         });
         names.into_iter().chain(paths).chain(lefthook).collect()
     }
+}
 
-    /// Whether `change` touches this, as far as the paths alone tell: what the
-    /// target holds beneath a directory a change removes is looked for there.
+/// The paths one apply refuses to change, settled so that asking a change of
+/// them costs a lookup a name rather than a comparison with each.
+///
+/// Each answer is the first of them in the order they were given, which is the
+/// one a refusal names. Names are compared as [`same_name`] compares them, so
+/// each is held in lowercase.
+#[derive(Default)]
+pub(super) struct ProtectedSet {
+    /// Every one, in the order given.
+    all: Vec<Protected>,
+    /// The first that protects everything.
+    everything: Option<usize>,
+    /// The first [`Protected::Name`] of each name.
+    names: HashMap<Vec<u8>, usize>,
+    /// The first [`Protected::Path`] at each path.
+    paths: HashMap<Vec<u8>, usize>,
+    /// The first [`Protected::Path`] at or beneath each path that one lies at
+    /// or beneath.
+    above: HashMap<Vec<u8>, usize>,
+    /// How many names the longest of `paths` has, past which no path is looked
+    /// up in them.
+    deepest: usize,
+}
+
+impl ProtectedSet {
+    /// The paths `protected` names.
+    pub(super) fn new(protected: impl IntoIterator<Item = Protected>) -> ProtectedSet {
+        let mut set = ProtectedSet::default();
+        set.extend(protected);
+        set
+    }
+
+    /// Adds the paths `protected` names after those the set holds.
+    pub(super) fn extend(&mut self, protected: impl IntoIterator<Item = Protected>) {
+        for one in protected {
+            let at = self.all.len();
+            match &one {
+                _ if one.is_everything() => {
+                    self.everything.get_or_insert(at);
+                }
+                Protected::Name(name) => {
+                    self.names.entry(folded(name)).or_insert(at);
+                }
+                Protected::Path(path) => {
+                    let mut key = Vec::new();
+                    let mut depth = 0;
+                    for name in path.iter() {
+                        push_folded(&mut key, name);
+                        depth += 1;
+                        self.above.entry(key.clone()).or_insert(at);
+                    }
+                    self.paths.entry(key).or_insert(at);
+                    self.deepest = self.deepest.max(depth);
+                }
+            }
+            self.all.push(one);
+        }
+    }
+
+    /// Whether one of them is the name `.git` ([`Protected::is_git`]).
+    pub(super) fn covers_git(&self) -> bool {
+        self.all.iter().any(Protected::is_git)
+    }
+
+    /// The first of them `change` touches, as far as the paths alone tell: what
+    /// the target holds beneath a directory a change removes is looked for
+    /// there.
     ///
     /// A change above a protected path touches it where it removes what is
     /// there, or leaves anything but a directory: a symbolic link a run adds
     /// at `.github` would have the protected `.github/workflows` resolve into
     /// whatever directory the link names.
-    pub(super) fn touched_by(&self, change: &Change) -> bool {
-        let path = change.path();
-        match self {
-            _ if self.is_everything() => true,
-            Protected::Path(protected) => {
-                lies_within(path, protected)
-                    || (lies_within(protected, path)
-                        && (removes(change.kind()) || change.now() != Some(EntryKind::Directory)))
-            }
-            Protected::Name(name) => path
-                .components()
-                .any(|component| same_name(component.as_os_str(), name)),
+    pub(super) fn touched_by(&self, change: &Change) -> Option<&Protected> {
+        let hides = removes(change.kind()) || change.now() != Some(EntryKind::Directory);
+        let above = match hides {
+            true => self.key(change.path()),
+            false => None,
         }
+        .and_then(|key| self.above.get(&key));
+        self.first([self.holding(change.path()), above.copied()])
     }
 
-    /// Whether the entry at `path`, beneath a directory a change removes, is
-    /// this or lies beneath it.
-    pub(super) fn holds(&self, path: &Path) -> bool {
-        match self {
-            _ if self.is_everything() => true,
-            Protected::Path(protected) => lies_within(path, protected),
-            Protected::Name(name) => path
-                .components()
-                .any(|component| same_name(component.as_os_str(), name)),
-        }
+    /// The first of them that is `path`, or that `path` lies beneath.
+    pub(super) fn holds(&self, path: &Path) -> Option<&Protected> {
+        self.first([self.holding(path)])
     }
+
+    /// [`holds`](Self::holds) of the entry `name` of the directory `dir`, which
+    /// the set was asked of and does not hold: only what the entry adds to
+    /// that answer, its own name and its own path, is asked.
+    pub(super) fn holds_in(&self, dir: &Path, name: &OsStr) -> Option<&Protected> {
+        let path = (dir.iter().take(self.deepest).count() < self.deepest)
+            .then(|| self.key(&dir.join(name)))
+            .flatten()
+            .and_then(|key| self.paths.get(&key));
+        let name = self.names.get(&folded(name));
+        self.first([self.everything, name.copied(), path.copied()])
+    }
+
+    /// The place of the first that is `path` or that `path` lies beneath.
+    fn holding(&self, path: &Path) -> Option<usize> {
+        let mut found = self.everything;
+        let mut key = Vec::new();
+        for (depth, name) in path.iter().enumerate() {
+            let mut held = [self.names.get(&folded(name)), None];
+            if depth < self.deepest {
+                push_folded(&mut key, name);
+                held[1] = self.paths.get(&key);
+            }
+            found = held.into_iter().flatten().copied().chain(found).min();
+        }
+        found
+    }
+
+    /// The key `path` is held by in `paths` and `above`, or `None` where it has
+    /// more names than any of them.
+    fn key(&self, path: &Path) -> Option<Vec<u8>> {
+        let mut key = Vec::new();
+        for (depth, name) in path.iter().enumerate() {
+            if depth == self.deepest {
+                return None;
+            }
+            push_folded(&mut key, name);
+        }
+        Some(key)
+    }
+
+    /// The first given of those at `places`.
+    fn first<const N: usize>(&self, places: [Option<usize>; N]) -> Option<&Protected> {
+        places.into_iter().flatten().min().map(|at| &self.all[at])
+    }
+}
+
+/// `name` as [`same_name`] compares it: two names are the same where these are.
+fn folded(name: &OsStr) -> Vec<u8> {
+    name.as_bytes().to_ascii_lowercase()
+}
+
+/// Puts `name` at the end of the path `key` holds, both as [`folded`] gives
+/// them.
+fn push_folded(key: &mut Vec<u8>, name: &OsStr) {
+    if !key.is_empty() {
+        key.push(b'/');
+    }
+    key.extend(name.as_bytes().iter().map(u8::to_ascii_lowercase));
 }
 
 /// The paths of the target `protected` covers besides those it names, each a
@@ -327,11 +440,11 @@ impl Protected {
 pub(super) fn through_target(
     target: BorrowedFd<'_>,
     target_path: &Path,
-    protected: &[Protected],
+    protected: &ProtectedSet,
     changes: &[&Change],
 ) -> Result<Vec<Protected>, (PathBuf, Errno)> {
     let mut places = Places::new(target, target_path).map_err(|errno| (PathBuf::new(), errno))?;
-    for one in protected {
+    for one in &protected.all {
         if let Protected::Path(path) = one
             && !one.is_everything()
         {
@@ -342,6 +455,7 @@ pub(super) fn through_target(
         }
     }
     let names: Vec<CString> = protected
+        .all
         .iter()
         .filter(|one| !one.is_everything() && !one.is_git())
         .filter_map(|one| match one {
@@ -349,10 +463,8 @@ pub(super) fn through_target(
             Protected::Path(_) => None,
         })
         .collect();
-    Git::new().user(&mut places, |path| {
-        protected.iter().any(|one| one.holds(path))
-    })?;
-    let mut git = protected.iter().any(Protected::is_git).then(Git::new);
+    Git::new().user(&mut places, |path| protected.holds(path).is_some())?;
+    let mut git = protected.covers_git().then(Git::new);
     if git.is_some() {
         git::completed(&mut places, changes)?;
     }
@@ -421,18 +533,6 @@ pub(super) fn same_name(a: &OsStr, b: &OsStr) -> bool {
     a.as_bytes().eq_ignore_ascii_case(b.as_bytes())
 }
 
-/// Whether `path` is `within` or lies beneath it, component by component as
-/// [`same_name`] compares them: [`Path::starts_with`] without regard to ASCII
-/// case.
-fn lies_within(path: &Path, within: &Path) -> bool {
-    let mut components = path.components();
-    within.components().all(|wanted| {
-        components
-            .next()
-            .is_some_and(|got| same_name(got.as_os_str(), wanted.as_os_str()))
-    })
-}
-
 impl fmt::Display for Protected {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -454,6 +554,8 @@ impl fmt::Display for Protected {
 #[cfg(test)]
 mod tests {
     use std::os::unix::fs::symlink;
+
+    use rustix::fs::FileType;
 
     use super::*;
     use crate::provision::changes::apply::fixture::{after_a_tick, layers, write};
@@ -567,6 +669,125 @@ mod tests {
             "{refused:#?}"
         );
         drop(scratch);
+    }
+
+    /// Whether `path` is `within` or lies beneath it, component by component as
+    /// [`same_name`] compares them: [`Path::starts_with`] without regard to
+    /// ASCII case.
+    fn lies_within(path: &Path, within: &Path) -> bool {
+        let mut components = path.components();
+        within.components().all(|wanted| {
+            components
+                .next()
+                .is_some_and(|got| same_name(got.as_os_str(), wanted.as_os_str()))
+        })
+    }
+
+    /// Whether `protected` is the entry at `path`, or holds it, asked of it
+    /// alone.
+    fn holds(protected: &Protected, path: &Path) -> bool {
+        match protected {
+            _ if protected.is_everything() => true,
+            Protected::Path(protected) => lies_within(path, protected),
+            Protected::Name(name) => path
+                .components()
+                .any(|component| same_name(component.as_os_str(), name)),
+        }
+    }
+
+    /// A set answers what comparing a path with each of what it holds answers,
+    /// in the order they were given, for every shape of path and of change: at
+    /// one of them, beneath it, above it and beside it, in either case.
+    #[test]
+    fn a_set_answers_with_the_first_that_each_compared_alone_would() {
+        let file = Some(FileType::RegularFile);
+        let dir = Some(FileType::Directory);
+        let link = Some(FileType::Symlink);
+        let change = |path: &str, before, now| Change {
+            path: PathBuf::from(path),
+            before,
+            now,
+            size: None,
+            differs: Default::default(),
+            readable: true,
+            upper: None,
+            link: None,
+        };
+        let given = [
+            Protected::path("a/b/c"),
+            Protected::path("A/b"),
+            Protected::name(".GIT"),
+            Protected::path("a"),
+            Protected::name("x"),
+            Protected::path("x/y"),
+            Protected::path("a/b"),
+            Protected::name(".git"),
+        ];
+        let paths = [
+            "a",
+            "A",
+            "ab",
+            "a/b",
+            "a/B/c",
+            "a/b/c/d/e",
+            "a/bc",
+            "x",
+            "x/y",
+            "X/Y/z",
+            "q/x/y",
+            ".git",
+            "q/.Git/config",
+            "q/w/e/r/t/y",
+            "q",
+        ];
+        let everything = Protected::path("");
+        // Each run of them, so each is the first of some set, with and without
+        // one that protects everything between.
+        for from in 0..given.len() {
+            for all in [
+                given[from..].to_vec(),
+                [
+                    &given[from..from + 1],
+                    std::slice::from_ref(&everything),
+                    &given[from + 1..],
+                ]
+                .concat(),
+            ] {
+                let set = ProtectedSet::new(all.clone());
+                for path in paths {
+                    let at = Path::new(path);
+                    let first = all.iter().find(|one| holds(one, at));
+                    assert_eq!(set.holds(at), first, "{path} in {all:?}");
+                    // Asked of an entry whose directory the set does not hold.
+                    let parent = at.parent().unwrap();
+                    if set.holds(parent).is_none() {
+                        let name = at.file_name().unwrap();
+                        assert_eq!(set.holds_in(parent, name), first, "{path} in {all:?}");
+                    }
+                    for (before, now) in [
+                        (None, file),
+                        (None, dir),
+                        (None, link),
+                        (dir, dir),
+                        (file, None),
+                        (dir, None),
+                        (dir, link),
+                        (file, dir),
+                    ] {
+                        let change = change(path, before, now);
+                        let hides =
+                            removes(change.kind()) || change.now() != Some(EntryKind::Directory);
+                        let first = all.iter().find(|one| {
+                            holds(one, at)
+                                || matches!(one, Protected::Path(one)
+                                    if hides && lies_within(one, at))
+                        });
+                        assert_eq!(set.touched_by(&change), first, "{change:?} in {all:?}");
+                    }
+                }
+            }
+        }
+        assert_eq!(ProtectedSet::default().holds(Path::new("a")), None);
     }
 
     /// What is protected is read into the form a change's path has: a spelling
