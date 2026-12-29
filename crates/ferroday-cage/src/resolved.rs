@@ -1388,10 +1388,13 @@ mod tests {
     #[test]
     fn a_restrictions_cgroup_alone_is_the_one_its_record_holds() {
         let (limit, unapplied) = unapplied_limit();
-        // Limits on a restriction need its writes governed, which takes Landlock,
-        // and `clone3` refused, which takes the filter.
-        if crate::host::landlock_abi().is_none() {
-            ferroday_cage_testkit::require::LANDLOCK.skip("this kernel offers no Landlock");
+        // Limits on a restriction need its writes and its connections to unix
+        // sockets governed, which takes Landlock's right over them, and `clone3`
+        // refused, which takes the filter.
+        if !ferroday_cage_testkit::require::landlock_resolve_unix(
+            crate::host::landlock_abi(),
+            crate::host::landlock_enforces_fs(crate::FsAccess::RESOLVE_UNIX),
+        ) {
             return;
         }
         let plain = crate::Restriction::builder()
