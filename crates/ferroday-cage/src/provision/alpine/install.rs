@@ -124,7 +124,7 @@ pub(super) fn install(
     // The cache disposes of itself when this frame ends, on the failure paths
     // below as on the success path.
     let cache = PackageCache::beside(into, alpine.cache_dir.as_deref(), APK_CACHE)?;
-    let acquired = acquire(
+    let mut acquired = acquire(
         &mut *alpine.fetcher,
         &plan,
         &alpine.repositories,
@@ -142,7 +142,7 @@ pub(super) fn install(
         into,
         base.map(|base| (base.path(), ownership.clone())),
         carried,
-        &acquired,
+        &mut acquired,
         &alpine.architecture,
         &order,
         observer,

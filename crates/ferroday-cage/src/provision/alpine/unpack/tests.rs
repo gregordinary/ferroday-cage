@@ -37,7 +37,7 @@ fn the_database_written_is_the_one_apk_writes() {
         &staging,
         None,
         Carried::default(),
-        &acquired,
+        &mut acquired,
         "x86_64",
         &order,
         &mut Silent,
@@ -103,12 +103,12 @@ fn an_entry_stating_another_owner_is_laid_down_as_root_and_declared() {
     let planned = planned_from(&container, "x86_64");
     let path = cache.join(planned.file_name());
     cache::seed(&path, &container);
-    let acquired = [acquired_at(&path, &planned)];
+    let mut acquired = [acquired_at(&path, &planned)];
     let (database, subjects) = lay_down(
         &staging,
         None,
         Carried::default(),
-        &acquired,
+        &mut acquired,
         "x86_64",
         &[0],
         &mut Silent,
@@ -175,14 +175,14 @@ fn a_cache_entry_replaced_after_the_cache_pass_is_not_laid_down() {
     let planned = planned_from(fixtures::MUSL, "x86_64");
     let path = scratch.join(planned.file_name());
     cache::seed(&path, fixtures::MUSL);
-    let acquired = [acquired_at(&path, &planned)];
+    let mut acquired = [acquired_at(&path, &planned)];
 
     cache::seed(&path, fixtures::ALPINE_BASELAYOUT);
     let err = lay_down(
         &staging,
         None,
         Carried::default(),
-        &acquired,
+        &mut acquired,
         "x86_64",
         &[0],
         &mut Silent,
@@ -216,7 +216,7 @@ fn a_package_is_checked_again_unless_it_is_the_file_the_run_checked() {
     let mut acquired = [acquired_at(&path, &planned)];
     acquired[0].planned.control_identity =
         planned_from(fixtures::ALPINE_BASELAYOUT, "x86_64").control_identity;
-    let laid = |acquired: &[Acquired], root: &str| {
+    let laid = |acquired: &mut [Acquired], root: &str| {
         let staging = scratch.join(root);
         std::fs::create_dir_all(&staging).expect("the staging tree is creatable");
         lay_down(
@@ -231,16 +231,16 @@ fn a_package_is_checked_again_unless_it_is_the_file_the_run_checked() {
         .map(|_| staging.join("lib/ld-musl-x86_64.so.1").is_file())
     };
 
-    laid(&acquired, "caller").expect_err("an entry with no record of its check is checked");
+    laid(&mut acquired, "caller").expect_err("an entry with no record of its check is checked");
 
     let open = || std::fs::File::open(&path).expect("the entry opens");
     acquired[0].checked = Some(cache::Checked::of(&open()));
-    assert!(laid(&acquired, "own").expect("the file checked is laid down"));
+    assert!(laid(&mut acquired, "own").expect("the file checked is laid down"));
 
     let mut longer = fixtures::MUSL.to_vec();
     longer.push(0);
     std::fs::write(&path, longer).expect("the entry is writable");
-    laid(&acquired, "written").expect_err("a file written since is checked");
+    laid(&mut acquired, "written").expect_err("a file written since is checked");
 }
 
 #[test]
@@ -538,7 +538,7 @@ fn lay_root(
     let cache = scratch.join("cache");
     std::fs::create_dir_all(&cache).expect("the cache is creatable");
     std::fs::create_dir_all(staging).expect("the staging tree is creatable");
-    let acquired: Vec<Acquired> = packages
+    let mut acquired: Vec<Acquired> = packages
         .iter()
         .map(|package| acquired_from(&cache, package))
         .collect();
@@ -553,7 +553,7 @@ fn lay_root(
         staging,
         base.map(|base| (base, Ownership::default())),
         carried,
-        &acquired,
+        &mut acquired,
         "x86_64",
         &order,
         &mut Silent,
@@ -978,7 +978,7 @@ fn a_directory_its_owner_cannot_search_holds_what_the_packages_ship_in_it() {
         &staging,
         None,
         Carried::default(),
-        &[shipping("aa"), shipping("bb")],
+        &mut [shipping("aa"), shipping("bb")],
         "x86_64",
         &[0, 1],
         &mut Silent,
@@ -1019,7 +1019,7 @@ fn a_package_s_record_states_the_owner_it_does_whoever_the_directory_has() {
             ),
         )
     };
-    let declared = |packages: &[Acquired]| -> Vec<(String, u32, bool)> {
+    let declared = |packages: &mut [Acquired]| -> Vec<(String, u32, bool)> {
         let root = staging.join(packages.len().to_string());
         std::fs::create_dir_all(&root).expect("creatable");
         let order: Vec<usize> = (0..packages.len()).collect();
@@ -1045,7 +1045,7 @@ fn a_package_s_record_states_the_owner_it_does_whoever_the_directory_has() {
     };
     // `aa` describes it, laid down after one it outranks and before another.
     assert_eq!(
-        declared(&[
+        declared(&mut [
             shipping("bb", Some(5)),
             shipping("aa", Some(7)),
             shipping("cc", Some(9)),
@@ -1059,7 +1059,7 @@ fn a_package_s_record_states_the_owner_it_does_whoever_the_directory_has() {
     // And where the package that describes it states root, nothing is given and
     // the other's record says what it states.
     assert_eq!(
-        declared(&[shipping("bb", Some(5)), shipping("aa", None)]),
+        declared(&mut [shipping("bb", Some(5)), shipping("aa", None)]),
         [("bb".to_string(), 5, false)],
     );
 }

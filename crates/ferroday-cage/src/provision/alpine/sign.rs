@@ -135,22 +135,19 @@ pub(super) fn identity_for_test(seed: &str) -> String {
     identity(&Sha1::digest(seed.as_bytes()))
 }
 
-/// The same identity in hexadecimal: `X1` and the SHA-1.
+/// The identity [`identity`] spells, in hexadecimal: `X1` and the SHA-1.
 ///
 /// The installed database's `scripts.tar` names each member
 /// `<package>-<version>.<this>.<script>`, and apk reads the package back out of
 /// that name, so the spelling is the format's rather than a choice.
-pub(super) fn control_identity_hex(payload: &[u8]) -> String {
-    format!(
-        "{IDENTITY_HEX_PREFIX}{}",
-        digest::hex(&Sha1::digest(payload)),
-    )
+pub(super) fn identity_hex(digest: &IdentityDigest) -> String {
+    format!("{IDENTITY_HEX_PREFIX}{}", digest::hex(digest))
 }
 
 /// The `Q1` identity an `X1` spelling names, or `None` for anything but `X1`
 /// and the forty lowercase hex digits of a SHA-1.
 ///
-/// The inverse of [`control_identity_hex`]'s spelling. The installed database
+/// The inverse of [`identity_hex`]'s spelling. The installed database
 /// names a package by `Q1`, and its script archive names the same package by
 /// `X1`, so a reader holding one of each compares them as one identity, which
 /// is how `apk` itself finds the record an archived script belongs to.
@@ -431,7 +428,7 @@ mod tests {
             "Q1G2xQQm08BlbpxaVnpaWWAcf0MHo=",
         );
         assert_eq!(
-            control_identity_hex(&metadata.compressed),
+            identity_hex(&sha1(&metadata.compressed)),
             "X11b6c50426d3c0656e9c5a567a5a59601c7f4307a",
         );
     }

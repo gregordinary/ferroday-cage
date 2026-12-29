@@ -564,10 +564,8 @@ pub(super) fn read_package<R: Read>(
     // segment happened to be laid out.
     let mut scripts: Vec<(ScriptKind, Vec<u8>)> = metadata
         .members
-        .iter()
-        .filter_map(|member| {
-            ScriptKind::of_member(&member.name).map(|kind| (kind, member.data.clone()))
-        })
+        .into_iter()
+        .filter_map(|member| Some((ScriptKind::of_member(&member.name)?, member.data)))
         .collect();
     scripts.sort_by_key(|(kind, _)| *kind);
 
@@ -610,11 +608,12 @@ pub(super) fn read_package<R: Read>(
         });
     }
 
+    let digest = super::sign::sha1(&metadata.compressed);
     Ok(Package {
         info,
         scripts,
-        control_identity: super::sign::control_identity(&metadata.compressed),
-        control_identity_hex: super::sign::control_identity_hex(&metadata.compressed),
+        control_identity: super::sign::identity(&digest),
+        control_identity_hex: super::sign::identity_hex(&digest),
         data_at,
     })
 }

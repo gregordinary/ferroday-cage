@@ -7,6 +7,7 @@ use std::borrow::Cow;
 use std::collections::HashMap;
 use std::ffi::OsStr;
 use std::io::Seek as _;
+use std::mem;
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 
@@ -49,10 +50,11 @@ const ROOTFS_ROOT_MODE: u32 = 0o755;
 /// `datahash` over its file tree. The file tree is then decoded from that same
 /// descriptor, so what is laid down is what that check read, whatever the
 /// cache's name held in between, and the record, the scripts and the triggers
-/// are that read's too. One package's descriptor is open at a time; `acquired`
-/// is what the cache pass found, which says which entry to open and what it
-/// must be. The check costs a second digest of each file before it is
-/// decoded, which a file the cache pass has just read serves from memory.
+/// are that read's too. An entry that is still the file the cache pass checked,
+/// in a cache of the run's own ([`cache::Checked`]), is not read again: its
+/// record and its scripts are the cache pass's, moved out of `acquired`. One
+/// package's descriptor is open at a time; `acquired` is what the cache pass
+/// found, which says which entry to open and what it must be.
 ///
 /// `architecture` is the one the bootstrap targets, which a package is held to
 /// as it was in the cache.
@@ -81,7 +83,7 @@ pub(super) fn lay_down(
     staging: &Path,
     over: Option<(&Path, Ownership)>,
     carried: Carried,
-    acquired: &[Acquired],
+    acquired: &mut [Acquired],
     architecture: &str,
     order: &[usize],
     observer: &mut dyn AlpineObserver,
@@ -124,19 +126,19 @@ pub(super) fn lay_down(
         if observer.cancelled() {
             return Err(ProvisionError::Cancelled);
         }
-        let found = &acquired[*at];
+        let found = &mut acquired[*at];
         let file = cache::open_own_entry(&found.path)
             .map_err(AlpineError::at("reading a package", &found.path))
             .map_err(ProvisionError::from)?;
-        let again;
-        let (held, mut file) = match &found.checked {
-            Some(checked) if checked.is(&file) => (found, file),
-            _ => {
-                let (read, file) = read_acquired(file, &found.path, &found.planned, architecture)
-                    .map_err(ProvisionError::from)?;
-                again = read;
-                (&again, file)
-            }
+        let mut again;
+        let checked = found.checked.as_ref();
+        let (held, mut file) = if checked.is_some_and(|checked| checked.is(&file)) {
+            (found, file)
+        } else {
+            let (read, file) = read_acquired(file, &found.path, &found.planned, architecture)
+                .map_err(ProvisionError::from)?;
+            again = read;
+            (&mut again, file)
         };
         observer.progress(AlpineEvent::Extracting {
             package: &held.package.info.name,
@@ -149,8 +151,8 @@ pub(super) fn lay_down(
             // record apk writes — says the repository's.
             &held.planned.architecture,
             held.size,
-            held.package.control_identity.clone(),
-            held.package.control_identity_hex.clone(),
+            mem::take(&mut held.package.control_identity),
+            mem::take(&mut held.package.control_identity_hex),
         )
         .with_scripts(held.package.scripts.clone());
         let at = database.add(record);
@@ -185,21 +187,16 @@ pub(super) fn lay_down(
             &mut || observer.cancelled(),
         )?;
 
+        let info = &mut held.package.info;
         subjects.push(ScriptSubject {
-            name: held.package.info.name.clone(),
-            version: held.package.info.version.clone(),
-            scripts: held
-                .package
-                .scripts
-                .iter()
-                .map(|(kind, body)| (*kind, Cow::Owned(body.clone())))
+            name: mem::take(&mut info.name),
+            version: mem::take(&mut info.version),
+            scripts: mem::take(&mut held.package.scripts)
+                .into_iter()
+                .map(|(kind, body)| (kind, Cow::Owned(body)))
                 .collect(),
-            triggers: held
-                .package
-                .info
-                .triggers
-                .iter()
-                .cloned()
+            triggers: mem::take(&mut info.triggers)
+                .into_iter()
                 .map(Cow::Owned)
                 .collect(),
             declared: Vec::new(),
