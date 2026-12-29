@@ -1255,8 +1255,6 @@ pub(crate) mod fixture {
 mod tests {
     use ferroday_cage_testkit::fd::readable_by;
     use rustix::pipe::{PipeFlags, pipe_with};
-    use rustix::process;
-    use rustix::process::{Pid, PidfdFlags};
 
     use super::fixture::pidfd_of;
     use super::*;
@@ -1266,6 +1264,67 @@ mod tests {
     /// blocks. A spinning wait uses the whole window, a hundred and more.
     const IDLE_TICKS: u64 = 20;
 
+    /// What stands for a supervisor that has exited and been reaped before the
+    /// wait: the pid it had, and a pidfd of it.
+    fn reaped_supervisor() -> (u32, OwnedFd) {
+        let mut supervisor = std::process::Command::new("true")
+            .spawn()
+            .expect("a process to stand for the supervisor");
+        let pidfd = pidfd_of(&supervisor);
+        supervisor.wait().expect("the stand-in is reaped");
+        (supervisor.id(), pidfd)
+    }
+
+    /// A status pipe that already holds the outcome of a command that exited
+    /// with `code`.
+    fn exited_with(code: i32) -> OwnedFd {
+        let (status, status_write) = pipe_with(PipeFlags::CLOEXEC).expect("a pipe");
+        let record = mechanism::encode_status(mechanism::STATUS_EXITED, code, None);
+        rustix::io::write(&status_write, &record).expect("the record fits the pipe");
+        status
+    }
+
+    /// A handle to a sandbox that `supervisor`, a pid and its pidfd, stands for,
+    /// reading `status` and the captured `stdout`, and the far end of its
+    /// control channel, which the test holds for as long as the sandbox is to
+    /// have one.
+    fn stand_in<'obs>(
+        supervisor: (u32, OwnedFd),
+        status: OwnedFd,
+        stdout: Option<OwnedFd>,
+        observer: Option<&'obs mut dyn Observer>,
+    ) -> Result<(Running<'obs>, OwnedFd), Error> {
+        let (pid, pidfd) = supervisor;
+        let (control, peer) = rustix::net::socketpair(
+            rustix::net::AddressFamily::UNIX,
+            rustix::net::SocketType::STREAM,
+            rustix::net::SocketFlags::CLOEXEC,
+            None,
+        )
+        .expect("a socket pair stands in for the control channel");
+        let launched = mechanism::Launched {
+            pidfd,
+            pid,
+            control,
+            status,
+            stdout,
+            stderr: None,
+            reap: None,
+            foreground: None,
+            #[cfg(feature = "hardening")]
+            seccomp_reports: None,
+        };
+        let running = Running::from_launched(
+            launched,
+            observer,
+            PlaceholderGuard::default(),
+            Readiness::new().expect("an epoll set"),
+            None,
+            None,
+        )?;
+        Ok((running, peer))
+    }
+
     /// A reaped process's pidfd reports a hangup whatever is asked of it, and
     /// the pump holds the supervisor's for as long as it waits. Without a PID
     /// namespace the supervisor is reaped as soon as it exits, while a
@@ -1273,20 +1332,10 @@ mod tests {
     /// that stream must block, not spin on the pidfd.
     #[test]
     fn a_wait_on_a_stream_that_outlives_the_supervisor_blocks() {
-        // The supervisor: a process that exits and is reaped before the wait.
-        let mut supervisor = std::process::Command::new("true")
-            .spawn()
-            .expect("a process to stand for the supervisor");
-        let pid = Pid::from_raw(i32::try_from(supervisor.id()).expect("a pid fits"))
-            .expect("a process id is not zero");
-        let pidfd = process::pidfd_open(pid, PidfdFlags::empty()).expect("a pidfd");
-        supervisor.wait().expect("the stand-in is reaped");
+        let supervisor = reaped_supervisor();
 
         // The outcome is already waiting in the status pipe.
-        let (status, status_write) = pipe_with(PipeFlags::CLOEXEC).expect("a pipe");
-        let record = mechanism::encode_status(mechanism::STATUS_EXITED, 0, None);
-        rustix::io::write(&status_write, &record).expect("the record fits the pipe");
-        drop(status_write);
+        let status = exited_with(0);
 
         // A descendant's hold on standard output, released after the window.
         let window = Duration::from_millis(1500);
@@ -1296,34 +1345,9 @@ mod tests {
             drop(stdout_write);
         });
 
-        let (control, _peer) = rustix::net::socketpair(
-            rustix::net::AddressFamily::UNIX,
-            rustix::net::SocketType::STREAM,
-            rustix::net::SocketFlags::CLOEXEC,
-            None,
-        )
-        .expect("a socket pair stands in for the control channel");
         let mut observer = |_: Progress| {};
-        let mut running = Running::from_launched(
-            mechanism::Launched {
-                pidfd,
-                pid: supervisor.id(),
-                control,
-                status,
-                stdout: Some(stdout),
-                stderr: None,
-                reap: None,
-                foreground: None,
-                #[cfg(feature = "hardening")]
-                seccomp_reports: None,
-            },
-            Some(&mut observer),
-            PlaceholderGuard::default(),
-            Readiness::new().expect("an epoll set"),
-            None,
-            None,
-        )
-        .expect("the channels join the readiness set");
+        let (mut running, _peer) = stand_in(supervisor, status, Some(stdout), Some(&mut observer))
+            .expect("the channels join the readiness set");
 
         let thread = rustix::thread::gettid().as_raw_nonzero().get();
         let before = ferroday_cage_testkit::process::thread_ticks(thread);
@@ -1348,42 +1372,10 @@ mod tests {
     /// rather than reporting the deadline passed before reading anything.
     #[test]
     fn a_wait_whose_deadline_has_passed_serves_what_is_ready() {
-        let mut supervisor = std::process::Command::new("true")
-            .spawn()
-            .expect("a process to stand for the supervisor");
-        let pidfd = pidfd_of(&supervisor);
-        supervisor.wait().expect("the stand-in is reaped");
-        let (status, status_write) = pipe_with(PipeFlags::CLOEXEC).expect("a pipe");
-        let record = mechanism::encode_status(mechanism::STATUS_EXITED, 3, None);
-        rustix::io::write(&status_write, &record).expect("the record fits the pipe");
-        drop(status_write);
-        let (control, _peer) = rustix::net::socketpair(
-            rustix::net::AddressFamily::UNIX,
-            rustix::net::SocketType::STREAM,
-            rustix::net::SocketFlags::CLOEXEC,
-            None,
-        )
-        .expect("a socket pair stands in for the control channel");
-        let mut running = Running::from_launched(
-            mechanism::Launched {
-                pidfd,
-                pid: supervisor.id(),
-                control,
-                status,
-                stdout: None,
-                stderr: None,
-                reap: None,
-                foreground: None,
-                #[cfg(feature = "hardening")]
-                seccomp_reports: None,
-            },
-            None,
-            PlaceholderGuard::default(),
-            Readiness::new().expect("an epoll set"),
-            None,
-            None,
-        )
-        .expect("the channels join the readiness set");
+        let supervisor = reaped_supervisor();
+        let status = exited_with(3);
+        let (mut running, _peer) =
+            stand_in(supervisor, status, None, None).expect("the channels join the readiness set");
         // One wait reads the record and the next sees the supervisor gone.
         let outcome = (0..3).find_map(|_| {
             running
@@ -1403,32 +1395,12 @@ mod tests {
             .expect("a process to stand for the supervisor");
         let (status, _status_write) = pipe_with(PipeFlags::CLOEXEC).expect("a pipe");
         let (stdout, stdout_write) = pipe_with(PipeFlags::CLOEXEC).expect("a pipe");
-        let (control, _peer) = rustix::net::socketpair(
-            rustix::net::AddressFamily::UNIX,
-            rustix::net::SocketType::STREAM,
-            rustix::net::SocketFlags::CLOEXEC,
-            None,
-        )
-        .expect("a socket pair stands in for the control channel");
         let mut collect = Collect::default();
-        let mut running = Running::from_launched(
-            mechanism::Launched {
-                pidfd: pidfd_of(&supervisor),
-                pid: supervisor.id(),
-                control,
-                status,
-                stdout: Some(stdout),
-                stderr: None,
-                reap: None,
-                foreground: None,
-                #[cfg(feature = "hardening")]
-                seccomp_reports: None,
-            },
+        let (mut running, _peer) = stand_in(
+            (supervisor.id(), pidfd_of(&supervisor)),
+            status,
+            Some(stdout),
             Some(&mut collect),
-            PlaceholderGuard::default(),
-            Readiness::new().expect("an epoll set"),
-            None,
-            None,
         )
         .expect("the channels join the readiness set");
         let written = vec![b'x'; 60_000];
@@ -1460,29 +1432,9 @@ mod tests {
             .expect("a process to stand for the supervisor");
         // A regular file is nothing an epoll set holds.
         let status = std::fs::File::open("/proc/self/exe").expect("the test binary opens");
-        let (control, _peer) = rustix::net::socketpair(
-            rustix::net::AddressFamily::UNIX,
-            rustix::net::SocketType::STREAM,
-            rustix::net::SocketFlags::CLOEXEC,
-            None,
-        )
-        .expect("a socket pair stands in for the control channel");
-        let made = Running::from_launched(
-            mechanism::Launched {
-                pidfd: pidfd_of(&supervisor),
-                pid: supervisor.id(),
-                control,
-                status: status.into(),
-                stdout: None,
-                stderr: None,
-                reap: None,
-                foreground: None,
-                #[cfg(feature = "hardening")]
-                seccomp_reports: None,
-            },
-            None,
-            PlaceholderGuard::default(),
-            Readiness::new().expect("an epoll set"),
+        let made = stand_in(
+            (supervisor.id(), pidfd_of(&supervisor)),
+            status.into(),
             None,
             None,
         );
@@ -1499,12 +1451,7 @@ mod tests {
     /// and an event loop waiting on the set spins.
     #[test]
     fn a_closed_channel_leaves_the_readiness_set_while_a_copy_of_it_lives() {
-        // The supervisor: a process that exits and is reaped before the wait.
-        let mut supervisor = std::process::Command::new("true")
-            .spawn()
-            .expect("a process to stand for the supervisor");
-        let pidfd = pidfd_of(&supervisor);
-        supervisor.wait().expect("the stand-in is reaped");
+        let supervisor = reaped_supervisor();
 
         let (status, status_write) = pipe_with(PipeFlags::CLOEXEC).expect("a pipe");
         let (stdout, stdout_write) = pipe_with(PipeFlags::CLOEXEC).expect("a pipe");
@@ -1512,34 +1459,9 @@ mod tests {
         // descriptions, under descriptors of its own.
         let copies = [&status, &stdout].map(|fd| fd.try_clone().expect("a duplicate"));
 
-        let (control, _peer) = rustix::net::socketpair(
-            rustix::net::AddressFamily::UNIX,
-            rustix::net::SocketType::STREAM,
-            rustix::net::SocketFlags::CLOEXEC,
-            None,
-        )
-        .expect("a socket pair stands in for the control channel");
         let mut collect = Collect::default();
-        let mut running = Running::from_launched(
-            mechanism::Launched {
-                pidfd,
-                pid: supervisor.id(),
-                control,
-                status,
-                stdout: Some(stdout),
-                stderr: None,
-                reap: None,
-                foreground: None,
-                #[cfg(feature = "hardening")]
-                seccomp_reports: None,
-            },
-            Some(&mut collect),
-            PlaceholderGuard::default(),
-            Readiness::new().expect("an epoll set"),
-            None,
-            None,
-        )
-        .expect("the channels join the readiness set");
+        let (mut running, _peer) = stand_in(supervisor, status, Some(stdout), Some(&mut collect))
+            .expect("the channels join the readiness set");
         let quiet = |running: &Running<'_>| {
             !readable_by(running, Instant::now() + Duration::from_millis(100))
         };

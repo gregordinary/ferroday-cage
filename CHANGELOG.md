@@ -300,6 +300,7 @@ consumer upgrading can skip it.
   does it through one function.
 - The plan's frozen paths are read back as paths by `mechanism::frozen_path`.
 - `wire_enum!` generates the test that each step decodes back to itself.
+- The unit tests of a running sandbox share one stand-in for a launch.
 
 ## [0.8.0] - 2026-12-28
 
