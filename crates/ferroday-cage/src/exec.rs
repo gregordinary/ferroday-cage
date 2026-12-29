@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 
 use crate::command::{self, CommandRequest, Variables, setting};
 use crate::error::Error;
-use crate::mechanism::{LaunchPlan, ManagedPlaceholders, StdioPlan};
+use crate::mechanism::{LaunchPlan, ManagedPlaceholders, MountProfile, StdioPlan};
 use crate::spec::Stdio;
 
 /// A further command to run in a sandbox that is already running, confined as
@@ -272,7 +272,7 @@ impl Exec {
             exec_label: command.exec_label,
             hostname: None,
             configure_loopback: false,
-            ops: Vec::new(),
+            ops: MountProfile::default(),
             op_labels: Vec::new(),
             managed_placeholders: ManagedPlaceholders::default(),
             cgroup: None,

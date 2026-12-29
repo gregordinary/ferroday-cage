@@ -219,7 +219,8 @@ use crate::error::{ConfigError, Error};
 use crate::hardening::{LandlockScope, Request, SeccompPolicy};
 use crate::limits::{Limit, Resource};
 use crate::mechanism::{
-    Confinement, HardeningPlan, IdentityPlan, LaunchPlan, ManagedPlaceholders, RootPlan, StdioPlan,
+    Confinement, HardeningPlan, IdentityPlan, LaunchPlan, ManagedPlaceholders, MountProfile,
+    RootPlan, StdioPlan,
 };
 use crate::observer::{Observer, Output};
 use crate::running::Running;
@@ -1121,7 +1122,7 @@ impl RestrictionBuilder {
                 network: crate::Network::Host,
                 allow_vsock: self.allow_vsock,
                 workdir,
-                ops: Vec::new(),
+                ops: MountProfile::default(),
                 // A restriction establishes no mount, so none of its own rests
                 // on a name.
                 mount_filter: false,

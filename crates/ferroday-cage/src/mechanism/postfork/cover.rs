@@ -67,7 +67,19 @@ pub(crate) fn latest_cover<'o, 'p>(
     path: &'p CStr,
     admits: impl Fn(&Cover<'o, 'p>) -> bool,
 ) -> Option<Cover<'o, 'p>> {
-    earlier.iter().enumerate().rev().find_map(|(at, op)| {
+    latest_cover_among(earlier, (0..earlier.len()).rev(), path, admits)
+}
+
+/// [`latest_cover`] of the ops of `ops` that `latest_first` names, for a caller
+/// that knows which can cover `path`.
+pub(crate) fn latest_cover_among<'o, 'p>(
+    ops: &'o [MountOp],
+    mut latest_first: impl Iterator<Item = usize>,
+    path: &'p CStr,
+    admits: impl Fn(&Cover<'o, 'p>) -> bool,
+) -> Option<Cover<'o, 'p>> {
+    latest_first.find_map(|at| {
+        let op = ops.get(at)?;
         let (over, _) = op.action.arrival()?;
         let cover = Cover {
             at,

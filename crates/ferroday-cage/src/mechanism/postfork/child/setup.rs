@@ -6,7 +6,6 @@
 //! profile over it, each read-only restriction once the profile is in place,
 //! the swap into the root, and the working directory.
 
-use std::cell::Cell;
 use std::os::fd::{AsFd, OwnedFd};
 
 use rustix::fs::OFlags;
@@ -19,7 +18,7 @@ use super::mount::{
     attach, clone_tree, mount_empty_root, mount_host_root, nosuid_root, open_frozen,
     read_only_beneath, read_only_mount,
 };
-use super::profile::{Profile, execute_op, hold_name, is_directory, last_led};
+use super::profile::{MountSlot, Profile, execute_op, hold_name};
 use super::userns::{ensure_procfs, nested_procfs_op};
 use super::{Context, Failure, detail};
 use crate::error::SetupStep;
@@ -130,15 +129,13 @@ pub(super) fn setup_sandbox(context: &Context<'_>) -> Result<Option<OwnedFd>, Fa
     // step still resolves beneath it, and a hidden directory's tmpfs until
     // nothing more is made in it.
     let procfs_op = nested_procfs_op(context);
-    let profile = Profile {
-        root: newroot.as_fd(),
-        ops: &plan.ops,
-        slots: context.mounts,
-        procfs: procfs_op,
-        setattr: context.setattr,
-        last_led: last_led(&plan.ops),
-        led_into_procfs: Cell::new(false),
-    };
+    let profile = Profile::new(
+        newroot.as_fd(),
+        &plan.ops,
+        context.mounts,
+        procfs_op,
+        context.setattr,
+    );
     for index in 0..plan.ops.len() {
         execute_op(&profile, index, context.report_fd)
             .map_err(|(step, errno)| (step, errno, detail(index)))?;
@@ -150,11 +147,11 @@ pub(super) fn setup_sandbox(context: &Context<'_>) -> Result<Option<OwnedFd>, Fa
     // none for a configuration that reaches here.
     let procfs = match procfs_op {
         Some(op) => {
-            let procfs = context
-                .mounts
-                .get(op)
-                .and_then(|slot| slot.mount.take())
-                .ok_or((SetupStep::OpenSandboxProcfs, Errno::BADF, 0))?;
+            let procfs = context.mounts.get(op).and_then(MountSlot::release).ok_or((
+                SetupStep::OpenSandboxProcfs,
+                Errno::BADF,
+                0,
+            ))?;
             ensure_procfs(procfs.as_fd())
                 .map_err(|errno| (SetupStep::OpenSandboxProcfs, errno, 0))?;
             Some(procfs)
@@ -174,7 +171,7 @@ pub(super) fn setup_sandbox(context: &Context<'_>) -> Result<Option<OwnedFd>, Fa
 
     // Nothing past the profile resolves beneath a mount it kept.
     for slot in context.mounts {
-        drop(slot.mount.take());
+        drop(slot.release());
     }
 
     process::fchdir(&newroot).map_err(|errno| (SetupStep::EnterRootfs, errno, 0))?;
@@ -213,15 +210,11 @@ pub(super) fn finish_profile(
         let Some(slot) = profile.slots.get(index) else {
             continue;
         };
-        if let Some(hidden) = slot.mount.take() {
-            let made = is_directory(hidden.as_fd())
-                .and_then(|directory| match directory {
-                    true => read_only_mount(hidden.as_fd(), profile.setattr),
-                    false => Ok(()),
-                })
-                .map_err(|errno| (SetupStep::HidePath, errno, detail(index)));
-            slot.mount.set(Some(hidden));
-            made?;
+        // A file is read-only from the start.
+        if slot.root().is_some_and(|root| root.directory) {
+            slot.lend(|hidden| read_only_mount(hidden, profile.setattr))
+                .transpose()
+                .map_err(|errno| (SetupStep::HidePath, errno, detail(index)))?;
         }
     }
     if let Some(step) = read_only_root {

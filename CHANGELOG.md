@@ -110,6 +110,11 @@ consumer upgrading can skip it.
 - Publishing a `.deb` the Debian pool already holds takes one digest where it
   took two, and one that differs from the pool's is read only as far as the
   difference before it is copied.
+- A launch with many mounts starts faster. It asked the kernel about every
+  earlier mount again for each new one, so the cost grew with the square of
+  their number. Now it asks about each mount once. A launch with 100 hides
+  beneath a bind makes 121 `statx` calls where it made 5,924, and one with 300
+  makes 321 where it made 47,624.
 
 ### Fixed
 

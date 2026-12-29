@@ -19,7 +19,6 @@ use rustix::thread;
 
 use super::super::frame;
 use super::mount::{Setattr, attach, attach_read_only, empty_tmpfs, open_in_root_with};
-use super::profile::is_directory;
 use super::stack::fd_path;
 use crate::error::SetupStep;
 use crate::mechanism::protocol::report_created;
@@ -236,8 +235,9 @@ fn share_target(file: &OwnedFd) -> Result<(), Errno> {
     taken
 }
 
-/// Hides what `target` names: an empty tmpfs over a directory, and an empty
-/// read-only file of the launch's own over anything else.
+/// Hides what `target` names, a directory where `directory` says so: an empty
+/// tmpfs over a directory, and an empty read-only file of the launch's own over
+/// anything else.
 ///
 /// Returns what it mounted there: a hidden directory's tmpfs, writable, so that
 /// a later op can still make a mount point in it, which the setup makes
@@ -247,10 +247,11 @@ fn share_target(file: &OwnedFd) -> Result<(), Errno> {
 pub(super) fn hide(
     root: BorrowedFd<'_>,
     target: BorrowedFd<'_>,
+    directory: bool,
     setattr: Setattr,
 ) -> Result<OwnedFd, (SetupStep, Errno)> {
     let failed = |errno| (SetupStep::HidePath, errno);
-    if is_directory(target).map_err(failed)? {
+    if directory {
         let tmpfs = empty_tmpfs(OWN_TMPFS_ATTRIBUTES).map_err(failed)?;
         attach(tmpfs.as_fd(), target).map_err(failed)?;
         return Ok(tmpfs);

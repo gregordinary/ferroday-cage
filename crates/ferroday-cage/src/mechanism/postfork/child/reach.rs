@@ -29,7 +29,7 @@ use rustix::fs::{self, Mode, OFlags, ResolveFlags};
 use rustix::io::Errno;
 
 use super::mount::open_in_root;
-use super::profile::{Identity, Profile, is_directory};
+use super::profile::{Identity, MountSlot, Profile};
 use super::stack::StackBuf;
 use crate::mechanism::bounds::LINK_BUF;
 use crate::mechanism::postfork::resolve;
@@ -123,10 +123,12 @@ impl Profile<'_> {
                 .map(|fd| Look::Reached(Reached::opened(fd)));
         };
         let beneath = self.beneath(anchor, path).ok_or(Errno::INVAL)?;
+        let root = self.slots.get(anchor.held).and_then(MountSlot::root);
+        let directory = root.is_some_and(|root| root.directory);
         self.within(anchor, |at| {
             if beneath.is_empty() {
                 // `O_DIRECTORY` holds for the mount as an open would hold to it.
-                if oflags.contains(OFlags::DIRECTORY) && !is_directory(at)? {
+                if oflags.contains(OFlags::DIRECTORY) && !directory {
                     return Err(Errno::NOTDIR);
                 }
                 return Ok(Look::Reached(Reached {
@@ -198,7 +200,7 @@ impl Profile<'_> {
                         (dir, depth) = (open_above(dir.as_fd())?, up);
                         continue;
                     }
-                    if Identity::of(dir.as_fd())?.is(Identity::of(self.root)?) {
+                    if Identity::of(dir.as_fd())?.is(self.root_identity()?) {
                         // `..` stays at the sandbox's root.
                         continue;
                     }

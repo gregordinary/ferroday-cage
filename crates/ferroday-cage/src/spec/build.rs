@@ -34,7 +34,8 @@ use crate::idmap::{self, Identity, IdentityMap, PresentedIdentity};
 #[cfg(feature = "hardening")]
 use crate::mechanism::HardeningPlan;
 use crate::mechanism::{
-    Confinement, IdentityPlan, LaunchPlan, MountOp, PresentPlan, RootPlan, RunAsPlan, StdioPlan,
+    Confinement, IdentityPlan, LaunchPlan, MountOp, MountProfile, PresentPlan, RootPlan, RunAsPlan,
+    StdioPlan,
 };
 use crate::placeholder::created_file_targets;
 
@@ -198,7 +199,7 @@ impl CageBuilder {
                 network: self.network,
                 allow_vsock: self.get_allow_vsock(),
                 workdir,
-                ops: lowering.ops,
+                ops: MountProfile::of(lowering.ops),
                 mount_filter,
                 noexec_writable: self.noexec_writable,
                 op_labels: lowering.labels,

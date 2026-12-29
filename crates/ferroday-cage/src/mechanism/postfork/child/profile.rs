@@ -16,7 +16,7 @@ use std::cell::Cell;
 use std::ffi::CStr;
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 
-use rustix::fs::{self, AtFlags, Mode, OFlags, ResolveFlags, StatxFlags};
+use rustix::fs::{self, AtFlags, FileType, Mode, OFlags, ResolveFlags, StatxFlags};
 use rustix::io::Errno;
 use rustix::mount;
 
@@ -29,7 +29,8 @@ use super::stack::{StackBuf, fd_path};
 use super::targets::{create_mount_dir, hide, hold_file_target, place_file};
 use crate::error::SetupStep;
 use crate::mechanism::bounds::LINK_BUF;
-use crate::mechanism::{Arrival, MountAction, MountOp, latest_cover};
+use crate::mechanism::postfork::cover::Cover;
+use crate::mechanism::{MountAction, MountOp, MountProfile, latest_cover, latest_cover_among};
 use crate::provision::containment::{self, MAX_FOLLOWS};
 use crate::spec::{beneath, covers};
 
@@ -65,14 +66,17 @@ use crate::spec::{beneath, covers};
 ///
 /// That is recorded of a mount a later path of the profile lies beneath by name.
 /// A link can lead a path into any other, so while a later step can meet such a
-/// link (see [`last_led`](Self::last_led)) every directory mounted is held, and
+/// link (see [`MountProfile::last_led`]) every directory mounted is held, and
 /// whether the one a link leads to is still in view is asked when it is met, by
 /// [`settle_view`](Self::settle_view).
 pub(super) struct Profile<'a> {
     /// The new root.
     pub(super) root: BorrowedFd<'a>,
+    /// What the new root is, once a step has asked; see
+    /// [`root_identity`](Self::root_identity).
+    root_identity: Cell<Option<Identity>>,
     /// The ops, in the order they run.
-    pub(super) ops: &'a [MountOp],
+    pub(super) ops: &'a MountProfile,
     /// One slot per op, allocated by the caller.
     pub(super) slots: &'a [MountSlot],
     /// The op whose procfs the command's nested identity map is written
@@ -81,41 +85,10 @@ pub(super) struct Profile<'a> {
     /// What an `ENOSYS` from `mount_setattr` means for the ops that make a
     /// mount read-only.
     pub(super) setattr: Setattr,
-    /// The last op whose path a link can lead out of the mount it lies in, as
-    /// [`last_led`] finds it.
-    pub(super) last_led: Option<usize>,
     /// Whether [`reach`](Self::reach) refused a path that a link leads into a
     /// procfs, which its `ELOOP` alone does not tell from a path of too many
     /// links.
     pub(super) led_into_procfs: Cell<bool>,
-}
-
-/// The last of `ops` whose path lies in a tree a link can lead it out of: one an
-/// earlier op brought from elsewhere, or one past a link an earlier op made.
-///
-/// A filesystem of the launch's own holds no link but those. One a raw mount
-/// names can hold any.
-pub(super) fn last_led(ops: &[MountOp]) -> Option<usize> {
-    (1..ops.len()).rev().find(|at| {
-        let Some(path) = ops.get(*at).map(|op| op.action.anchored_path()) else {
-            return false;
-        };
-        ops.iter().take(*at).any(|op| match &op.action {
-            MountAction::Symlink { parent, .. } => covers_strictly(parent, path),
-            MountAction::Raw { target, flags, .. } => {
-                Arrival::of_raw(*flags).is_some() && covers_strictly(target, path)
-            }
-            action => action.arrival().is_some_and(|(over, arrival)| {
-                arrival != Arrival::Fresh && covers_strictly(over, path)
-            }),
-        })
-    })
-}
-
-/// Whether `path` lies beneath `over`, rather than at it. The root's top, the
-/// empty path, is above every other.
-fn covers_strictly(over: &CStr, path: &CStr) -> bool {
-    over != path && (over.is_empty() || covers(over, path))
 }
 
 /// What the setup keeps of one op of the mount profile, in a slot the caller
@@ -125,13 +98,53 @@ pub(in crate::mechanism) struct MountSlot {
     /// What the op mounted, while a later step resolves a path beneath it or
     /// stacks onto it, and a hidden directory's tmpfs until it is made
     /// read-only.
-    pub(super) mount: Cell<Option<OwnedFd>>,
+    mount: Cell<Option<OwnedFd>>,
+    /// The root of [`mount`](Self::mount), asked once, when the mount is kept,
+    /// and `None` exactly where nothing is.
+    ///
+    /// It stays true for as long as the mount is held. A mount keeps its id from
+    /// its creation until its last reference goes, whatever attaches it, moves
+    /// it, remounts it or takes it out of the tree, and the descriptor is such a
+    /// reference, so no other mount takes the id meanwhile. The directory a
+    /// mount is rooted at is fixed when it is made.
+    root: Cell<Option<Identity>>,
     /// The later op whose mount came to rest on this one's root and stands
     /// over its whole tree.
     covered_by: Cell<Option<usize>>,
     /// The first later op whose mount came to rest on a directory this one
     /// stands beneath, and covers it along with the rest of that directory.
     out_of_view_by: Cell<Option<usize>>,
+}
+
+impl MountSlot {
+    /// Keeps `mount`, whose root is `root`.
+    fn keep(&self, mount: OwnedFd, root: Identity) {
+        self.mount.set(Some(mount));
+        self.root.set(Some(root));
+    }
+
+    /// Gives up the mount, where the slot holds one.
+    pub(super) fn release(&self) -> Option<OwnedFd> {
+        self.root.set(None);
+        self.mount.take()
+    }
+
+    /// The root of the mount the slot holds, or `None` where it holds none.
+    pub(super) fn root(&self) -> Option<Identity> {
+        self.root.get()
+    }
+
+    /// Calls `f` with the mount the slot holds, or answers `None` where it holds
+    /// none.
+    ///
+    /// The mount is out of the slot for the call, so `f` does not reach the slot
+    /// again.
+    pub(super) fn lend<R>(&self, f: impl FnOnce(BorrowedFd<'_>) -> R) -> Option<R> {
+        let mount = self.mount.take()?;
+        let done = f(mount.as_fd());
+        self.mount.set(Some(mount));
+        Some(done)
+    }
 }
 
 /// Where a path of an op is resolved from: beneath the target of the `op`th
@@ -145,7 +158,49 @@ pub(super) struct Anchor {
     pub(super) held: usize,
 }
 
-impl Profile<'_> {
+impl<'a> Profile<'a> {
+    /// The profile `ops` of the root `root`, with no op of it run, and `slots`
+    /// for what each will mount. `procfs` and `setattr` are the fields'.
+    pub(super) fn new(
+        root: BorrowedFd<'a>,
+        ops: &'a MountProfile,
+        slots: &'a [MountSlot],
+        procfs: Option<usize>,
+        setattr: Setattr,
+    ) -> Profile<'a> {
+        Profile {
+            root,
+            root_identity: Cell::new(None),
+            ops,
+            slots,
+            procfs,
+            setattr,
+            led_into_procfs: Cell::new(false),
+        }
+    }
+
+    /// The directory the sandbox's root is, asked of the kernel once: the
+    /// profile holds the root for as long as it lives, and the root is attached
+    /// before the first op runs, so the answer stays true as a slot's does.
+    pub(super) fn root_identity(&self) -> Result<Identity, Errno> {
+        if let Some(root) = self.root_identity.get() {
+            return Ok(root);
+        }
+        let root = Identity::of(self.root)?;
+        self.root_identity.set(Some(root));
+        Ok(root)
+    }
+
+    /// What `reached` is: the root of a mount the setup holds, or whatever its
+    /// descriptor names.
+    fn identity(&self, reached: &Reached) -> Result<Identity, Errno> {
+        let held = reached.on.and_then(|on| self.slots.get(on)?.root());
+        match held {
+            Some(root) => Ok(root),
+            None => Identity::of(reached.fd.as_fd()),
+        }
+    }
+
     /// Where a path the `before`th op names is resolved from: the latest op
     /// before it whose mount stands at or above `path`, of those whose mount
     /// the setup holds, or `None` where there is none and `path` is resolved
@@ -174,11 +229,23 @@ impl Profile<'_> {
         path: &CStr,
         admits: impl Fn(&CStr) -> bool,
     ) -> Option<Anchor> {
-        let ops = self.ops.get(..before).unwrap_or(self.ops);
-        let op = latest_cover(ops, path, |cover| {
+        let ops: &[MountOp] = self.ops;
+        let admits = |cover: &Cover<'_, '_>| {
             admits(cover.over) && self.in_view(cover.at, before) && self.holds(cover.at)
-        })?
-        .at;
+        };
+        // Every path an op names is its anchored path or leads to it, so what
+        // covers it is among what covers that one, which the build settled. A
+        // path a link names is looked for among them all.
+        let named = ops.get(before).map(|op| op.action.anchored_path());
+        let above = match named.is_some_and(|named| covers(path, named)) {
+            true => self.ops.above(before),
+            false => None,
+        };
+        let cover = match above {
+            Some(above) => latest_cover_among(ops, above.iter().copied(), path, admits),
+            None => latest_cover(ops.get(..before).unwrap_or(ops), path, admits),
+        };
+        let op = cover?.at;
         // Each cover is a later op, so the walk ends.
         let mut held = op;
         while let Some(over) = self.slots.get(held).and_then(|slot| slot.covered_by.get())
@@ -200,43 +267,43 @@ impl Profile<'_> {
         })
     }
 
-    /// Records the mounts the setup holds that `mount`, which the `index`th op
-    /// brought to rest, has put out of view: those that stand beneath the
-    /// directory it came to rest on.
+    /// Records the mounts the setup holds that the mount rooted at `over`, which
+    /// the `index`th op brought to rest in the mount `place` lies in, has put out
+    /// of view: those that stand beneath the directory it came to rest on.
     ///
     /// One whose target this op's covers needs no record. This op is the later
     /// of the two, so a path beneath both is resolved from its mount. Nor does
     /// one no op after this one resolves a path beneath, and a mount of a file
-    /// covers nothing.
-    fn put_out_of_view(&self, index: usize, mount: BorrowedFd<'_>) -> Result<(), Errno> {
+    /// covers nothing. Nor does the mount `place` lies in: this op's stands on a
+    /// directory of that mount, and climbing out of a mount never comes back to
+    /// a directory within it.
+    fn put_out_of_view(&self, index: usize, over: Identity, place: Identity) -> Result<(), Errno> {
         let Some((target, _)) = self.ops.get(index).and_then(|op| op.action.arrival()) else {
             return Ok(());
         };
-        if !is_directory(mount)? {
+        if !over.directory {
             return Ok(());
         }
-        let over = Identity::of(mount)?;
-        for at in 0..index.min(self.slots.len()) {
+        for (at, slot) in self.slots.iter().enumerate().take(index) {
+            let Some(held) = slot.root() else {
+                continue;
+            };
+            if slot.out_of_view_by.get().is_some()
+                || !self.ops.anchors_after(at, index)
+                || held.shares_mount(place)
+            {
+                continue;
+            }
             let covered_by_path = self
                 .ops
                 .get(at)
                 .and_then(|op| op.action.arrival())
                 .is_some_and(|(earlier, _)| covers(target, earlier));
-            let Some(slot) = self.slots.get(at) else {
-                continue;
-            };
-            if covered_by_path
-                || slot.out_of_view_by.get().is_some()
-                || !anchors_after(self.ops, at, index)
-            {
+            if covered_by_path {
                 continue;
             }
-            let Some(held) = slot.mount.take() else {
-                continue;
-            };
-            let beneath = self.stands_beneath(held.as_fd(), over);
-            slot.mount.set(Some(held));
-            if beneath? {
+            let beneath = slot.lend(|mount| self.stands_beneath(mount, held, over));
+            if beneath.transpose()? == Some(true) {
                 slot.out_of_view_by.set(Some(index));
             }
         }
@@ -252,33 +319,23 @@ impl Profile<'_> {
     /// a link has led to, which no name in the profile told of.
     pub(super) fn settle_view(&self, before: usize, path: &CStr) -> Result<(), Errno> {
         while let Some(Anchor { op, .. }) = self.anchor(before, path) {
+            let Some(slot) = self.slots.get(op) else {
+                return Ok(());
+            };
             let mut covered = false;
             for later in op.saturating_add(1)..before {
-                let mount = self.slots.get(later).and_then(|slot| slot.mount.take());
-                let Some(mount) = mount else {
+                let over = self.slots.get(later).and_then(MountSlot::root);
+                let Some(over) = over.filter(|over| over.directory) else {
                     continue;
                 };
-                let over = match is_directory(mount.as_fd()) {
-                    Ok(true) => Identity::of(mount.as_fd()).map(Some),
-                    Ok(false) => Ok(None),
-                    Err(errno) => Err(errno),
-                };
-                if let Some(slot) = self.slots.get(later) {
-                    slot.mount.set(Some(mount));
-                }
-                let Some(slot) = self.slots.get(op) else {
+                let Some(held) = slot.root() else {
                     continue;
                 };
-                if let Some(over) = over?
-                    && let Some(held) = slot.mount.take()
-                {
-                    let beneath = self.stands_beneath(held.as_fd(), over);
-                    slot.mount.set(Some(held));
-                    if beneath? {
-                        slot.out_of_view_by.set(Some(later));
-                        covered = true;
-                        break;
-                    }
+                let beneath = slot.lend(|mount| self.stands_beneath(mount, held, over));
+                if beneath.transpose()? == Some(true) {
+                    slot.out_of_view_by.set(Some(later));
+                    covered = true;
+                    break;
                 }
             }
             if !covered {
@@ -288,7 +345,7 @@ impl Profile<'_> {
         Ok(())
     }
 
-    /// Whether the mount `held` names stands beneath the directory that the
+    /// Whether `mount`, rooted at `held`, stands beneath the directory that the
     /// mount rooted at `over` came to rest on: climbing from it arrives at
     /// `over`, as a `..` into a covered directory arrives in what covers it.
     ///
@@ -296,14 +353,19 @@ impl Profile<'_> {
     /// beneath it. One that a process renaming the directories above it has
     /// taken out of the root, where the climb ends short of the root or cannot
     /// go on, is beneath nothing the command sees.
-    fn stands_beneath(&self, held: BorrowedFd<'_>, over: Identity) -> Result<bool, Errno> {
-        if !is_directory(held)? {
+    fn stands_beneath(
+        &self,
+        mount: BorrowedFd<'_>,
+        held: Identity,
+        over: Identity,
+    ) -> Result<bool, Errno> {
+        if !held.directory {
             return Ok(false);
         }
-        let root = Identity::of(self.root)?;
-        let mut below = Identity::of(held)?;
+        let root = self.root_identity()?;
+        let mut below = held;
         let mut dir = fs::openat(
-            held,
+            mount,
             c".",
             OFlags::PATH | OFlags::DIRECTORY | OFlags::CLOEXEC,
             Mode::empty(),
@@ -333,12 +395,7 @@ impl Profile<'_> {
 
     /// Whether the setup holds the mount the `at`th op made.
     fn holds(&self, at: usize) -> bool {
-        self.slots.get(at).is_some_and(|slot| {
-            let held = slot.mount.take();
-            let holds = held.is_some();
-            slot.mount.set(held);
-            holds
-        })
+        self.slots.get(at).is_some_and(|slot| slot.root().is_some())
     }
 
     /// The part of `path` beneath the target of the op `anchor` names, empty
@@ -362,31 +419,17 @@ impl Profile<'_> {
         f: impl FnOnce(BorrowedFd<'_>) -> Result<R, Errno>,
     ) -> Result<R, Errno> {
         let slot = self.slots.get(anchor.held).ok_or(Errno::BADF)?;
-        let held = slot.mount.take().ok_or(Errno::BADF)?;
-        let done = f(held.as_fd());
-        slot.mount.set(Some(held));
-        done
+        slot.lend(f).ok_or(Errno::BADF)?
     }
 
     /// The op before the `before`th whose mount the setup holds and has its
-    /// root where `place` is, if any: the mount a step that brings its own to
-    /// rest at `place` stacks onto.
-    fn held_at(&self, before: usize, place: BorrowedFd<'_>) -> Result<Option<usize>, Errno> {
-        let place = Identity::of(place)?;
-        for at in (0..before.min(self.slots.len())).rev() {
-            let Some(slot) = self.slots.get(at) else {
-                continue;
-            };
-            let Some(held) = slot.mount.take() else {
-                continue;
-            };
-            let there = Identity::of(held.as_fd());
-            slot.mount.set(Some(held));
-            if place.is(there?) {
-                return Ok(Some(at));
-            }
-        }
-        Ok(None)
+    /// root at `place`, if any: the mount a step that brings its own to rest at
+    /// `place` stacks onto.
+    fn held_at(&self, before: usize, place: Identity) -> Option<usize> {
+        let earlier = self.slots.get(..before).unwrap_or(self.slots);
+        earlier
+            .iter()
+            .rposition(|slot| slot.root().is_some_and(|root| place.is(root)))
     }
 }
 
@@ -402,12 +445,15 @@ pub(super) struct Identity {
     mount: Option<u64>,
     device: (u32, u32),
     inode: u64,
+    /// Whether it is a directory at all, rather than a file a mount stands on or
+    /// is rooted at.
+    pub(super) directory: bool,
 }
 
 impl Identity {
-    /// The directory of a mount `fd` names.
+    /// The directory of a mount `fd` names, or the file.
     pub(super) fn of(fd: BorrowedFd<'_>) -> Result<Identity, Errno> {
-        let flags = StatxFlags::INO | StatxFlags::MNT_ID;
+        let flags = StatxFlags::TYPE | StatxFlags::INO | StatxFlags::MNT_ID;
         match fs::statx(fd, c"", AtFlags::EMPTY_PATH, flags) {
             Ok(stat) => {
                 let reported = StatxFlags::from_bits_retain(stat.stx_mask);
@@ -417,6 +463,7 @@ impl Identity {
                         .then_some(stat.stx_mnt_id),
                     device: (stat.stx_dev_major, stat.stx_dev_minor),
                     inode: stat.stx_ino,
+                    directory: is_directory(stat.stx_mode.into()),
                 })
             }
             Err(Errno::NOSYS | Errno::PERM) => {
@@ -425,6 +472,7 @@ impl Identity {
                     mount: None,
                     device: (fs::major(stat.st_dev), fs::minor(stat.st_dev)),
                     inode: stat.st_ino,
+                    directory: is_directory(stat.st_mode),
                 })
             }
             Err(errno) => Err(errno),
@@ -439,18 +487,17 @@ impl Identity {
         };
         mounts && (self.device, self.inode) == (other.device, other.inode)
     }
+
+    /// Whether the two are known to lie in one mount, which a kernel that
+    /// reports no mount id does not say.
+    fn shares_mount(self, other: Identity) -> bool {
+        self.mount.is_some() && self.mount == other.mount
+    }
 }
 
-/// Whether an op of `ops` later than the `after`th resolves a path beneath what
-/// the `index`th mounts, so the setup keeps that mount's descriptor until the
-/// profile is in place.
-fn anchors_after(ops: &[MountOp], index: usize, after: usize) -> bool {
-    let Some((target, _)) = ops.get(index).and_then(|op| op.action.arrival()) else {
-        return false;
-    };
-    ops.iter()
-        .skip(after.saturating_add(1))
-        .any(|later| covers(target, later.action.anchored_path()))
+/// Whether `mode` is a directory's.
+fn is_directory(mode: fs::RawMode) -> bool {
+    FileType::from_raw_mode(mode) == FileType::Directory
 }
 
 /// Where an op brought a mount of its own to rest.
@@ -458,12 +505,13 @@ enum Place {
     /// Nowhere: a link, a hide of nothing, a raw remount or propagation change.
     Nowhere,
     /// On what the op's target leads to.
-    At(Reached),
-}
-
-/// Whether `fd` names a directory.
-pub(super) fn is_directory(fd: BorrowedFd<'_>) -> Result<bool, Errno> {
-    fs::fstat(fd).map(|stat| fs::FileType::from_raw_mode(stat.st_mode) == fs::FileType::Directory)
+    At {
+        /// The op whose mount that is the root of, where the path names the
+        /// target of an earlier op whose mount the setup holds.
+        on: Option<usize>,
+        /// What it is, asked before the mount came to rest on it.
+        target: Identity,
+    },
 }
 
 /// Executes the profile's `index`th op, and keeps what it mounted where the
@@ -471,6 +519,9 @@ pub(super) fn is_directory(fd: BorrowedFd<'_>) -> Result<bool, Errno> {
 /// it by a link, or stacks onto its root, the procfs a delegate writes the
 /// nested map through, and a hidden directory's tmpfs, to make it read-only
 /// once the profile is in place.
+///
+/// What it mounted is told by its [`Identity`], asked once here, after the last
+/// call that makes the mount: it is attached already, and carries its flags.
 ///
 /// Every path the op names, its target, the directories made on the way to it
 /// and the file a bind needs there, is resolved to what the command reaches at
@@ -510,47 +561,40 @@ fn execute(
         .map_err(|errno| (SetupStep::CreateMountTarget, errno))?;
     let (place, mut mounted) = perform(profile, index, &op.action)?;
 
-    // The mount this one came to rest on the root of, if the setup holds it.
-    let failed = |errno| (SetupStep::OpenMountTarget, errno);
-    let arrived = matches!(place, Place::At(_));
-    let stacked = match place {
-        Place::Nowhere => None,
-        Place::At(Reached { on: Some(on), .. }) => Some(on),
-        Place::At(Reached { fd, on: None }) => {
-            profile.held_at(index, fd.as_fd()).map_err(failed)?
-        }
+    let Place::At { on, target } = place else {
+        return Ok(());
     };
-    // A mount of a file has nothing beneath it for a link to lead to.
-    let led_to = profile.last_led.is_some_and(|last| last > index)
-        && match &mounted {
-            Some(mount) => is_directory(mount.as_fd()).map_err(failed)?,
-            None => true,
-        };
+
+    let failed = |errno| (SetupStep::OpenMountTarget, errno);
+    // The mount this one came to rest on the root of, if the setup holds it.
+    let stacked = on.or_else(|| profile.held_at(index, target));
+    // The kernel mounts a directory on a directory alone, and a file on a file,
+    // which has nothing beneath it for a link to lead to.
+    let led_to = target.directory && profile.ops.last_led().is_some_and(|last| last > index);
     let kept = stacked.is_some()
         || profile.procfs == Some(index)
         || led_to
-        || anchors_after(profile.ops, index, index);
+        || profile.ops.anchors_after(index, index);
     if matches!(op.action, MountAction::Raw { .. })
-        && arrived
-        && (kept || (0..index).any(|at| profile.holds(at)))
+        && (kept || (target.directory && (0..index).any(|at| profile.holds(at))))
     {
         let reached = profile
             .reach(index, path, OFlags::PATH, Own::Crossed)
             .map_err(failed)?;
         mounted = Some(reached.fd);
     }
-    if let Some(mount) = &mounted {
-        profile
-            .put_out_of_view(index, mount.as_fd())
-            .map_err(failed)?;
-    }
-    let Some(slot) = profile.slots.get(index) else {
+    let Some(mount) = mounted.filter(|_| kept || target.directory) else {
         return Ok(());
     };
-    if let Some(mount) = mounted
-        && (kept || matches!(op.action, MountAction::Hide { .. }))
+    let root = Identity::of(mount.as_fd()).map_err(failed)?;
+    profile
+        .put_out_of_view(index, root, target)
+        .map_err(failed)?;
+    // A hidden directory is made read-only once the profile is in place.
+    if (kept || matches!(op.action, MountAction::Hide { .. }))
+        && let Some(slot) = profile.slots.get(index)
     {
-        slot.mount.set(Some(mount));
+        slot.keep(mount, root);
         if let Some(under) = stacked.and_then(|under| profile.slots.get(under)) {
             under.covered_by.set(Some(index));
         }
@@ -604,6 +648,26 @@ fn make_targets(
     })
 }
 
+/// What an op's target leads to, for a mount to come to rest on.
+struct Target {
+    /// A descriptor of it.
+    fd: OwnedFd,
+    /// The op whose mount it is the root of, as [`Reached::on`] says.
+    on: Option<usize>,
+    /// What it is.
+    is: Identity,
+}
+
+impl Target {
+    /// Where a mount made on it has come to rest.
+    fn place(self) -> Place {
+        Place::At {
+            on: self.on,
+            target: self.is,
+        }
+    }
+}
+
 /// Performs `action`, the `index`th op's, on its target, and returns where it
 /// brought a mount to rest, with that mount where it holds a descriptor of it:
 /// every action but a raw mount, which `mount(2)` makes by path.
@@ -615,13 +679,17 @@ fn perform(
     let (root, setattr) = (profile.root, profile.setattr);
     let reach = |oflags| {
         let reached = profile.reach(index, action.anchored_path(), oflags, Own::Held)?;
+        let target = profile.identity(&reached)?;
         // A link can lead to the root itself, which is no place for a mount: one
         // there would cover every mount the profile has made.
-        let makes_a_mount = !matches!(action, MountAction::Symlink { .. });
-        if makes_a_mount && Identity::of(reached.fd.as_fd())?.is(Identity::of(root)?) {
+        if target.is(profile.root_identity()?) {
             return Err(Errno::BUSY);
         }
-        Ok(reached)
+        Ok(Target {
+            fd: reached.fd,
+            on: reached.on,
+            is: target,
+        })
     };
     let open = |oflags| reach(oflags).map_err(|errno| (SetupStep::OpenMountTarget, errno));
     let (target, mount) = match action {
@@ -635,7 +703,8 @@ fn perform(
                 }
                 Err(errno) => return Err((SetupStep::OpenMountTarget, errno)),
             };
-            let mount = hide(root, target.fd.as_fd(), setattr)?;
+            let directory = target.is.directory;
+            let mount = hide(root, target.fd.as_fd(), directory, setattr)?;
             (target, mount)
         }
         MountAction::File { contents, .. } => {
@@ -702,13 +771,18 @@ fn perform(
             )
             .map_err(|errno| (SetupStep::MountRaw, errno))?;
             let place = match crate::mechanism::Arrival::of_raw(*flags) {
-                Some(_) => Place::At(target),
+                Some(_) => target.place(),
                 None => Place::Nowhere,
             };
             return Ok((place, None));
         }
         MountAction::Symlink { leaf, content, .. } => {
-            let dir = open(OFlags::PATH | OFlags::DIRECTORY)?.fd;
+            // No mount, so the root itself is as good a place as any.
+            let oflags = OFlags::PATH | OFlags::DIRECTORY;
+            let dir = profile
+                .reach(index, action.anchored_path(), oflags, Own::Held)
+                .map_err(|errno| (SetupStep::OpenMountTarget, errno))?
+                .fd;
             return match fs::symlinkat(content.as_c_str(), dir.as_fd(), leaf.as_c_str()) {
                 Ok(()) => Ok((Place::Nowhere, None)),
                 // The link this op makes, made by an earlier launch over the
@@ -720,7 +794,7 @@ fn perform(
             };
         }
     };
-    Ok((Place::At(target), Some(mount)))
+    Ok((target.place(), Some(mount)))
 }
 
 /// The most directories [`hold_name`] binds for one path: more than a path the
@@ -889,13 +963,14 @@ mod tests {
         let slot = MountSlot::default();
         let held =
             fs::open(c"/", OFlags::PATH | OFlags::CLOEXEC, Mode::empty()).expect("the root opens");
-        slot.mount.set(Some(held));
+        let root = Identity::of(held.as_fd()).expect("the root is asked of");
+        slot.keep(held, root);
         slot
     }
 
     #[test]
     fn a_path_is_resolved_from_the_latest_held_mount_above_it() {
-        let ops = [
+        let ops = MountProfile::of(vec![
             op(MountAction::Tmpfs {
                 target: c"work".into(),
                 fs: FreshFs {
@@ -920,7 +995,7 @@ mod tests {
                 leaf: c"link".into(),
                 content: c"target".into(),
             }),
-        ];
+        ]);
         // The hide found nothing, so it holds no slot.
         let slots = [
             held_slot(),
@@ -929,15 +1004,7 @@ mod tests {
             MountSlot::default(),
         ];
         let root = open_root(std::path::Path::new("/"));
-        let profile = Profile {
-            root: root.as_fd(),
-            ops: &ops,
-            slots: &slots,
-            procfs: None,
-            setattr: Setattr::Offered,
-            last_led: last_led(&ops),
-            led_into_procfs: Cell::new(false),
-        };
+        let profile = Profile::new(root.as_fd(), &ops, &slots, None, Setattr::Offered);
         let anchored = |before, path: &CStr| {
             let anchor = profile.anchor(before, path)?;
             Some((anchor.op, profile.beneath(anchor, path)?.to_owned()))
@@ -968,7 +1035,7 @@ mod tests {
 
     #[test]
     fn a_path_beneath_a_mount_resolves_from_whatever_stacked_on_its_root() {
-        let ops = [
+        let ops = MountProfile::of(vec![
             op(MountAction::Hide {
                 target: c"run".into(),
                 required: false,
@@ -977,20 +1044,12 @@ mod tests {
                 target: c"var/run".into(),
                 required: false,
             }),
-        ];
+        ]);
         let slots = [held_slot(), held_slot()];
         // The second hide reached the first's root through a link.
         slots[0].covered_by.set(Some(1));
         let root = open_root(std::path::Path::new("/"));
-        let profile = Profile {
-            root: root.as_fd(),
-            ops: &ops,
-            slots: &slots,
-            procfs: None,
-            setattr: Setattr::Offered,
-            last_led: last_led(&ops),
-            led_into_procfs: Cell::new(false),
-        };
+        let profile = Profile::new(root.as_fd(), &ops, &slots, None, Setattr::Offered);
         let anchor = profile.anchor(2, c"run/x").expect("the hide covers it");
         // Beneath the first hide's target, from the second's mount.
         assert_eq!((anchor.op, anchor.held), (0, 1));
@@ -1040,7 +1099,7 @@ mod tests {
                 None,
                 || {},
                 |profile| {
-                    let Some(top) = profile.slots.first().and_then(|slot| slot.mount.take()) else {
+                    let Some(top) = profile.slots.first().and_then(MountSlot::release) else {
                         return 1;
                     };
                     let top = top.as_fd();
@@ -1333,6 +1392,90 @@ mod tests {
     }
 
     #[test]
+    fn what_a_slot_says_of_its_mount_stays_true_to_the_end_of_the_profile() {
+        if !ferroday_cage_testkit::require::userns() {
+            return;
+        }
+        // Each mount is asked what it is once, as it is kept. Afterwards the
+        // directory it stands in is renamed, others are made over and beneath
+        // it, a raw remount changes it and a hidden directory is made read-only,
+        // and none of them changes the answer. A hidden file is made read-only
+        // from the start and nothing is made beneath it, so it is not kept.
+        let dir = Scratch::new("slot-identity");
+        let base = std::fs::canonicalize(dir.path()).expect("the scratch directory resolves");
+        let (root, project) = (base.join("root"), base.join("project"));
+        std::fs::create_dir_all(root.join("work")).unwrap();
+        std::fs::create_dir(&project).unwrap();
+        std::fs::create_dir(project.join("cache")).unwrap();
+        std::fs::create_dir(project.join("deep")).unwrap();
+        std::fs::write(project.join(".env"), b"secret").unwrap();
+        let hide = |target: &CStr| {
+            op(MountAction::Hide {
+                target: target.into(),
+                required: true,
+            })
+        };
+        let ops = [
+            op(MountAction::Bind {
+                source: c_path(&project),
+                target: c"work".into(),
+                read_only: false,
+                noexec: false,
+            }),
+            hide(c"work/.env"),
+            hide(c"work/cache"),
+            op(MountAction::Raw {
+                source: c"".into(),
+                target: c"work".into(),
+                fstype: c"".into(),
+                flags: mount::MountFlags::from_bits_retain(crate::mechanism::MS_REMOUNT)
+                    | mount::MountFlags::BIND
+                    | mount::MountFlags::NOSUID,
+                data: c"".into(),
+            }),
+            op(MountAction::ReadOnly {
+                target: c"work/cache".into(),
+            }),
+            hide(c"work/deep"),
+        ];
+        let code = run_profile(
+            &c_path(&root),
+            &ops,
+            None,
+            || std::fs::rename(root.join("work"), root.join("moved")).unwrap(),
+            |profile| {
+                if finish_profile(profile, None).is_err() {
+                    return 1;
+                }
+                let mut held = 0;
+                for slot in profile.slots {
+                    let (Some(said), Some(Ok(is))) = (slot.root(), slot.lend(Identity::of)) else {
+                        continue;
+                    };
+                    if !is.is(said) || is.directory != said.directory || !said.directory {
+                        return 2;
+                    }
+                    held += 1;
+                }
+                // The bind, the two hidden directories, and the path made
+                // read-only, which stands on the first of them.
+                match (held, profile.holds(1)) {
+                    (4, false) => 0,
+                    (_, true) => 3,
+                    _ => 4,
+                }
+            },
+        );
+        assert_eq!(
+            code,
+            Some(0),
+            "1: the profile was not finished; 2: a slot's answer went stale; 3: the hidden \
+             file was kept; 4: another count of mounts was; 100 and up: the child could not \
+             set up",
+        );
+    }
+
+    #[test]
     fn a_mount_stacked_on_another_through_a_link_takes_the_paths_beneath_it() {
         if !ferroday_cage_testkit::require::userns() {
             return;
@@ -1469,8 +1612,7 @@ mod tests {
                 procfs,
                 || {},
                 |profile| {
-                    let Some(held) = profile.slots.first().and_then(|slot| slot.mount.take())
-                    else {
+                    let Some(held) = profile.slots.first().and_then(MountSlot::release) else {
                         return 1;
                     };
                     match fs::fstatfs(held.as_fd()) {

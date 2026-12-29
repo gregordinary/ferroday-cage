@@ -19,8 +19,8 @@ pub(crate) use hardening::{
     HardeningPlan, LandlockNetRule, LandlockRule, ReportedFilter, SeccompReports,
 };
 pub(crate) use mount::{
-    Arrival, FreshFs, FsParam, MS_REMOUNT, MountAction, MountDir, MountOp, TmpfsLimits,
-    raw_mount_flags,
+    Arrival, FreshFs, FsParam, MS_REMOUNT, MountAction, MountDir, MountOp, MountProfile,
+    TmpfsLimits, raw_mount_flags,
 };
 
 use std::ffi::{CStr, CString, OsStr};
@@ -530,7 +530,7 @@ pub(crate) struct LaunchPlan {
     pub(crate) workdir: Option<CString>,
     /// The mount profile, lowered into frozen ops the sandbox stage executes
     /// in order between binding the rootfs and pivoting into it.
-    pub(crate) ops: Vec<MountOp>,
+    pub(crate) ops: MountProfile,
     /// Whether the command carries the mount filter: its profile rests on a
     /// name in a tree the command can write, or lets no writable mount run a
     /// program, and the caller left the filter on.

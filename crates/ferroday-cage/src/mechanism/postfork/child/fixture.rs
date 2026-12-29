@@ -1,7 +1,6 @@
 //! What the stages' tests share: a root opened as the setup holds it, and a
 //! mount profile run in a child of its own.
 
-use std::cell::Cell;
 use std::ffi::CStr;
 use std::os::fd::{AsFd, AsRawFd, OwnedFd};
 
@@ -11,9 +10,9 @@ use rustix::net::{AddressFamily, SocketFlags, SocketType};
 use rustix::thread;
 
 use super::mount::Setattr;
-use super::profile::{MountSlot, Profile, execute_op, last_led};
+use super::profile::{MountSlot, Profile, execute_op};
 use super::userns::{HOST_PROCFS, MapDuty, enter_mapped_namespace};
-use crate::mechanism::{MountAction, MountOp, sys};
+use crate::mechanism::{MountAction, MountOp, MountProfile, sys};
 
 /// Opens a directory the way the sandbox stage holds its new root.
 pub(super) fn open_root(path: &std::path::Path) -> OwnedFd {
@@ -47,6 +46,7 @@ pub(super) fn run_profile(
     check: impl FnOnce(&Profile<'_>) -> i32,
 ) -> Option<i32> {
     let (uid_line, gid_line) = crate::idmap::single_identity_lines();
+    let ops = MountProfile::of(ops.to_vec());
     let slots: Vec<MountSlot> = ops.iter().map(|_| MountSlot::default()).collect();
     let null = fs::open(c"/dev/null", OFlags::RDWR | OFlags::CLOEXEC, Mode::empty())
         .expect("/dev/null opens");
@@ -83,15 +83,8 @@ pub(super) fn run_profile(
             ) else {
                 sys::exit_group(101)
             };
-            let profile = Profile {
-                root: root.as_fd(),
-                ops,
-                slots: &slots,
-                procfs,
-                setattr: Setattr::of_running_kernel(),
-                last_led: last_led(ops),
-                led_into_procfs: Cell::new(false),
-            };
+            let setattr = Setattr::of_running_kernel();
+            let profile = Profile::new(root.as_fd(), &ops, &slots, procfs, setattr);
             if execute_op(&profile, 0, null.as_fd()).is_err() {
                 sys::exit_group(102)
             }

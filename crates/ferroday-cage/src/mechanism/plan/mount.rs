@@ -14,6 +14,114 @@ use rustix::fs::RawMode;
 use rustix::mount::{MountAttrFlags, MountFlags, MountPropagationFlags};
 
 use super::OverlayPlan;
+use crate::spec::covers;
+
+/// The mount profile, frozen: its ops in the order they run, and what their
+/// paths say of one another, which the setup asks at every op.
+///
+/// The answers are pure functions of the ops, settled once here, where they can
+/// be allocated, rather than by each launch after its fork. The ops are fixed
+/// from then on, so the two cannot come apart: it dereferences to the ops and
+/// gives nobody a mutable one.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct MountProfile {
+    /// The ops.
+    ops: Vec<MountOp>,
+    /// For each op, the earlier ones whose target its path lies at or beneath,
+    /// the latest first.
+    above: Vec<Vec<usize>>,
+    /// For each op, the last later one whose path lies at or beneath its
+    /// target.
+    last_beneath: Vec<Option<usize>>,
+    /// The last op whose path a link can lead out of the mount it lies in.
+    last_led: Option<usize>,
+}
+
+impl MountProfile {
+    /// Freezes `ops`, in the order they run.
+    pub(crate) fn of(ops: Vec<MountOp>) -> MountProfile {
+        let mut above = Vec::with_capacity(ops.len());
+        let mut last_beneath = vec![None; ops.len()];
+        for (index, op) in ops.iter().enumerate() {
+            let path = op.action.anchored_path();
+            let over: Vec<usize> = (0..index)
+                .rev()
+                .filter(|at| {
+                    let arrival = ops[*at].action.arrival();
+                    arrival.is_some_and(|(target, _)| covers(target, path))
+                })
+                .collect();
+            for at in &over {
+                last_beneath[*at] = Some(index);
+            }
+            above.push(over);
+        }
+        MountProfile {
+            last_led: last_led(&ops),
+            ops,
+            above,
+            last_beneath,
+        }
+    }
+
+    /// The ops before the `index`th whose target the `index`th's path lies at
+    /// or beneath, the latest first, or `None` where there is no `index`th op.
+    ///
+    /// A directory on the way to that path lies at or beneath no other target
+    /// of an earlier op, though it need not lie beneath each of these.
+    pub(crate) fn above(&self, index: usize) -> Option<&[usize]> {
+        self.above.get(index).map(Vec::as_slice)
+    }
+
+    /// Whether an op later than the `after`th resolves a path beneath what the
+    /// `index`th mounts.
+    pub(crate) fn anchors_after(&self, index: usize, after: usize) -> bool {
+        let last = self.last_beneath.get(index).copied().flatten();
+        last.is_some_and(|last| last > after)
+    }
+
+    /// The last op whose path lies in a tree a link can lead it out of: one an
+    /// earlier op brought from elsewhere, or one past a link an earlier op made.
+    pub(crate) fn last_led(&self) -> Option<usize> {
+        self.last_led
+    }
+}
+
+impl std::ops::Deref for MountProfile {
+    type Target = [MountOp];
+
+    fn deref(&self) -> &[MountOp] {
+        &self.ops
+    }
+}
+
+/// The last of `ops` whose path lies in a tree a link can lead it out of: one an
+/// earlier op brought from elsewhere, or one past a link an earlier op made.
+///
+/// A filesystem of the launch's own holds no link but those. One a raw mount
+/// names can hold any.
+fn last_led(ops: &[MountOp]) -> Option<usize> {
+    (1..ops.len()).rev().find(|at| {
+        let Some(path) = ops.get(*at).map(|op| op.action.anchored_path()) else {
+            return false;
+        };
+        ops.iter().take(*at).any(|op| match &op.action {
+            MountAction::Symlink { parent, .. } => covers_strictly(parent, path),
+            MountAction::Raw { target, flags, .. } => {
+                Arrival::of_raw(*flags).is_some() && covers_strictly(target, path)
+            }
+            action => action.arrival().is_some_and(|(over, arrival)| {
+                arrival != Arrival::Fresh && covers_strictly(over, path)
+            }),
+        })
+    })
+}
+
+/// Whether `path` lies beneath `over`, rather than at it. The root's top, the
+/// empty path, is above every other.
+fn covers_strictly(over: &CStr, path: &CStr) -> bool {
+    over != path && (over.is_empty() || covers(over, path))
+}
 
 /// One frozen mount operation.
 ///
@@ -389,5 +497,89 @@ impl MountAction {
             | MountAction::ReadOnly { target, .. }
             | MountAction::Overlay { target, .. } => target,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::mechanism::latest_cover;
+
+    fn op(action: MountAction) -> MountOp {
+        MountOp {
+            dirs: Vec::new(),
+            create_file: None,
+            action,
+        }
+    }
+
+    fn hide(target: &CStr) -> MountOp {
+        op(MountAction::Hide {
+            target: target.into(),
+            required: false,
+        })
+    }
+
+    fn bind(target: &CStr) -> MountOp {
+        op(MountAction::Bind {
+            source: c"/srv".into(),
+            target: target.into(),
+            read_only: false,
+            noexec: false,
+        })
+    }
+
+    #[test]
+    fn a_frozen_profile_answers_as_its_ops_do() {
+        // Every pair of an op and a path it names, its own and each directory
+        // above it: what the build settled is what a walk of the ops finds.
+        let profile = MountProfile::of(vec![
+            bind(c"work"),
+            hide(c"work/a/b"),
+            op(MountAction::Symlink {
+                parent: c"work/a".into(),
+                leaf: c"link".into(),
+                content: c"b".into(),
+            }),
+            bind(c"work/a"),
+            hide(c"work/a/b/c"),
+            hide(c"workshop"),
+            bind(c"work"),
+            hide(c"work/a/b/c"),
+        ]);
+        for (index, op) in profile.iter().enumerate() {
+            let named = op.action.anchored_path();
+            let above = profile.above(index).expect("the op is there");
+            let paths = profile.iter().map(|op| op.action.anchored_path());
+            for path in paths.filter(|path| covers(path, named)) {
+                let walked = std::cell::RefCell::new(Vec::new());
+                latest_cover(&profile[..index], path, |cover| {
+                    walked.borrow_mut().push(cover.at);
+                    false
+                });
+                let settled: Vec<usize> = above
+                    .iter()
+                    .copied()
+                    .filter(|at| {
+                        let arrival = profile[*at].action.arrival();
+                        arrival.is_some_and(|(target, _)| covers(target, path))
+                    })
+                    .collect();
+                assert_eq!(settled, walked.into_inner(), "op {index} at {path:?}");
+            }
+            for after in index..profile.len() {
+                let walked = op.action.arrival().is_some_and(|(target, _)| {
+                    let later = profile.iter().skip(after + 1);
+                    let mut paths = later.map(|later| later.action.anchored_path());
+                    paths.any(|path| covers(target, path))
+                });
+                assert_eq!(
+                    profile.anchors_after(index, after),
+                    walked,
+                    "op {index} after {after}"
+                );
+            }
+        }
+        assert_eq!(profile.above(profile.len()), None);
     }
 }

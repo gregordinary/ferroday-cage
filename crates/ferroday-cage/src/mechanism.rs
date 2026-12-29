@@ -167,15 +167,15 @@ pub(crate) use overlay::{
 pub use plan::SockFilter;
 pub(crate) use plan::{
     Arrival, Confinement, FreshFs, FsParam, IdentityPlan, JoinTarget, LaunchPlan, MS_REMOUNT,
-    ManagedPlaceholders, ManagedTarget, MountAction, MountDir, MountOp, NestedMap, NestedPlan,
-    OverlayPlan, PresentPlan, RlimitPlan, RootPlan, RunAsPlan, StdioPlan, TmpfsLimits,
+    ManagedPlaceholders, ManagedTarget, MountAction, MountDir, MountOp, MountProfile, NestedMap,
+    NestedPlan, OverlayPlan, PresentPlan, RlimitPlan, RootPlan, RunAsPlan, StdioPlan, TmpfsLimits,
     raw_mount_flags,
 };
 #[cfg(feature = "hardening")]
 pub(crate) use plan::{
     HardeningPlan, LandlockNetRule, LandlockRule, ReportedFilter, SeccompReports,
 };
-pub(crate) use postfork::cover::latest_cover;
+pub(crate) use postfork::cover::{latest_cover, latest_cover_among};
 #[cfg(feature = "hardening")]
 pub(crate) use postfork::harden::probe_landlock_abi;
 #[cfg(feature = "hardening")]
