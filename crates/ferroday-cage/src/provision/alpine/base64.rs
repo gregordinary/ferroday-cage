@@ -2,13 +2,25 @@
 //!
 //! The Alpine layer spells a package's identity in it and reads a signing
 //! key's PEM in it. Written here rather than taken from a crate because it is
-//! fifty lines and this layer is the library's only user: irongall decodes
+//! short and this layer is the library's only user: irongall decodes
 //! the OpenPGP side's armor itself, and every other digest the crate renders is
 //! hexadecimal. `fcage`, a crate apart, encodes the bytes its event stream
 //! carries with an encoder of its own.
 
 /// The alphabet, in the order of the six-bit values it spells.
 const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+/// The six bits each byte spells, its place in [`ALPHABET`], or `None` for one
+/// outside it.
+const VALUES: [Option<u8>; 256] = {
+    let mut values = [None; 256];
+    let mut at = 0;
+    while at < ALPHABET.len() {
+        values[ALPHABET[at] as usize] = Some(at as u8);
+        at += 1;
+    }
+    values
+};
 
 /// `bytes` in base64, padded.
 pub(super) fn encode(bytes: &[u8]) -> String {
@@ -39,11 +51,36 @@ pub(super) fn encode(bytes: &[u8]) -> String {
 /// (RFC 4648 section 3.5). The text is taken whole, so a caller strips what
 /// surrounds it, such as a PEM body's line breaks, first.
 pub(super) fn decode(text: &str) -> Option<Vec<u8>> {
+    let mut out = Vec::with_capacity(text.len() / 4 * 3);
+    each_group(text, |bytes| out.extend_from_slice(bytes))?;
+    Some(out)
+}
+
+/// The `N` bytes `text` spells, or `None` where [`decode`] refuses the text or
+/// reads another number of bytes from it.
+///
+/// For a digest, whose width is part of what it is: an index's every record
+/// spells one.
+pub(super) fn decode_array<const N: usize>(text: &str) -> Option<[u8; N]> {
+    let mut out = [0; N];
+    let mut filled = 0;
+    each_group(text, |bytes| {
+        let end = filled + bytes.len();
+        if let Some(room) = out.get_mut(filled..end) {
+            room.copy_from_slice(bytes);
+        }
+        filled = end;
+    })?;
+    (filled == N).then_some(out)
+}
+
+/// Hands `take` the bytes each four characters of `text` spell, in order, or
+/// answers `None` at the first that [`decode`] refuses.
+fn each_group(text: &str, mut take: impl FnMut(&[u8])) -> Option<()> {
     let (groups, rest) = text.as_bytes().as_chunks::<4>();
     if !rest.is_empty() {
         return None;
     }
-    let mut out = Vec::with_capacity(groups.len() * 3);
     for (at, group) in groups.iter().enumerate() {
         let pads = group.iter().rev().take_while(|&&c| c == b'=').count();
         if pads > 2 || (pads > 0 && at + 1 != groups.len()) {
@@ -51,17 +88,16 @@ pub(super) fn decode(text: &str) -> Option<Vec<u8>> {
         }
         let mut packed = 0u32;
         for &character in &group[..4 - pads] {
-            let value = ALPHABET.iter().position(|&a| a == character)?;
-            packed = (packed << 6) | value as u32;
+            packed = (packed << 6) | u32::from(VALUES[usize::from(character)]?);
         }
         let [_, bytes @ ..] = (packed << (6 * pads)).to_be_bytes();
         let (kept, padded) = bytes.split_at(3 - pads);
         if padded.iter().any(|&byte| byte != 0) {
             return None;
         }
-        out.extend_from_slice(kept);
+        take(kept);
     }
-    Some(out)
+    Some(())
 }
 
 #[cfg(test)]
@@ -92,6 +128,15 @@ mod tests {
         // which a round trip alone would pass, is caught.
         assert!(encode(&bytes).starts_with("AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8g"));
         assert_eq!(decode(&encode(&bytes)), Some(bytes));
+    }
+
+    #[test]
+    fn a_fixed_width_is_read_at_that_width_and_no_other() {
+        assert_eq!(decode_array("Zm9vYg=="), Some(*b"foob"));
+        assert_eq!(decode_array::<3>("Zm9vYg=="), None, "one byte too many");
+        assert_eq!(decode_array::<5>("Zm9vYg=="), None, "one byte too few");
+        assert_eq!(decode_array::<4>("Zm9vYh=="), None, "refused by `decode`");
+        assert_eq!(decode_array(""), Some([]));
     }
 
     #[test]

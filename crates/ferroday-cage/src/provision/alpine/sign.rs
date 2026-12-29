@@ -124,9 +124,7 @@ pub(super) fn identity(digest: &[u8]) -> String {
 /// it decodes `...IHI=`, and a value compared as text would then be refused as
 /// a mismatch long after it was admitted.
 pub(super) fn identity_digest(spelled: &str) -> Option<IdentityDigest> {
-    base64::decode(spelled.strip_prefix(IDENTITY_PREFIX)?)?
-        .try_into()
-        .ok()
+    base64::decode_array(spelled.strip_prefix(IDENTITY_PREFIX)?)
 }
 
 /// A well-formed control identity, distinct per `seed`, for a test that needs
