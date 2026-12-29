@@ -807,6 +807,7 @@ mod tests {
     use ferroday_cage_testkit::{overlay, xattr};
 
     use super::*;
+    use crate::provision::changes::apply::fixture::write;
     use crate::provision::changes::{ChangeKind, EntryKind};
 
     /// A scratch tree with an upper and the lowers named, each created empty,
@@ -831,11 +832,6 @@ mod tests {
             .iter()
             .map(|change| (change.path().display().to_string(), change.kind()))
             .collect()
-    }
-
-    fn write(path: PathBuf, content: &str) {
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        std::fs::write(path, content).unwrap();
     }
 
     /// Makes a named pipe or a socket at `path`, at a mode no umask narrows.

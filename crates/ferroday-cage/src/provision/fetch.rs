@@ -969,7 +969,44 @@ pub(crate) mod fixture {
     use std::io::Write;
     use std::sync::{Arc, Mutex};
 
-    use super::{Fetch, FetchError, FetchRequest};
+    use super::{Fetch, FetchError, FetchRequest, Watch};
+
+    /// A watch recording what it heard, answering "stop" once it has been
+    /// asked `allowed` times.
+    pub(crate) struct Watching {
+        /// The URLs it was told were fetched, in order.
+        pub(crate) fetched: Vec<String>,
+        /// How often it was asked whether to stop.
+        pub(crate) asked: usize,
+        allowed: usize,
+    }
+
+    impl Watching {
+        /// A watch that never answers "stop".
+        pub(crate) fn patient() -> Watching {
+            Watching::stopping_after(usize::MAX)
+        }
+
+        /// A watch that answers "stop" once it has been asked `allowed` times.
+        pub(crate) fn stopping_after(allowed: usize) -> Watching {
+            Watching {
+                fetched: Vec::new(),
+                asked: 0,
+                allowed,
+            }
+        }
+    }
+
+    impl Watch for Watching {
+        fn fetching(&mut self, url: &str) {
+            self.fetched.push(url.to_string());
+        }
+
+        fn cancelled(&mut self) -> bool {
+            self.asked += 1;
+            self.asked > self.allowed
+        }
+    }
 
     /// The URLs a transport was asked for, in order.
     pub(crate) type Asked = Arc<Mutex<Vec<String>>>;
@@ -1117,6 +1154,7 @@ pub(crate) mod fixture {
 
 #[cfg(test)]
 mod tests {
+    use super::fixture::Watching;
     use super::*;
 
     #[test]
@@ -1280,39 +1318,6 @@ mod tests {
         }
     }
 
-    /// A watch recording what it heard, answering "stop" once it has been
-    /// asked `allowed` times.
-    struct Asked {
-        fetched: Vec<String>,
-        asked: usize,
-        allowed: usize,
-    }
-
-    impl Asked {
-        fn patient() -> Asked {
-            Asked::stopping_after(usize::MAX)
-        }
-
-        fn stopping_after(allowed: usize) -> Asked {
-            Asked {
-                fetched: Vec::new(),
-                asked: 0,
-                allowed,
-            }
-        }
-    }
-
-    impl Watch for Asked {
-        fn fetching(&mut self, url: &str) {
-            self.fetched.push(url.to_string());
-        }
-
-        fn cancelled(&mut self) -> bool {
-            self.asked += 1;
-            self.asked > self.allowed
-        }
-    }
-
     /// A transport that refuses every URL beginning with `refused` with a
     /// fixed error and serves `body` for any other, recording every URL it was
     /// asked for and the size each request stated.
@@ -1356,7 +1361,7 @@ mod tests {
     fn walk<'m>(
         fetcher: &mut Failing,
         mirrors: &'m [String],
-        watch: &mut Asked,
+        watch: &mut Watching,
     ) -> Result<Fetched<'m>, Walked> {
         fetch_first(
             fetcher,
@@ -1391,7 +1396,7 @@ mod tests {
         ] {
             let mut fetcher = Failing::refusing(PRIMARY, refusal);
             let mirrors = both();
-            let mut watch = Asked::patient();
+            let mut watch = Watching::patient();
             let served = walk(&mut fetcher, &mirrors, &mut watch).expect("the backstop answers");
             assert_eq!(served.body, b"from the backstop");
             // The mirror that served, not the one asked first: a plan resolved
@@ -1412,7 +1417,7 @@ mod tests {
         // carries it.
         let mut fetcher = Failing::refusing(PRIMARY, |url| FetchError::url(url, "unsupported"));
         let mirrors = both();
-        let result = walk(&mut fetcher, &mirrors, &mut Asked::patient());
+        let result = walk(&mut fetcher, &mirrors, &mut Watching::patient());
         assert!(
             matches!(&result, Err(Walked::Fetch(FetchError::Url { url, .. })) if url.starts_with(PRIMARY)),
             "{result:?}",
@@ -1431,7 +1436,7 @@ mod tests {
         // perfectly healthy.
         let mut fetcher = Failing::refusing("https://", |url| FetchError::status(url, 503));
         let mirrors = both();
-        let result = walk(&mut fetcher, &mirrors, &mut Asked::patient());
+        let result = walk(&mut fetcher, &mirrors, &mut Watching::patient());
         assert!(
             matches!(&result, Err(Walked::Fetch(FetchError::Status { url, .. })) if url.starts_with(BACKSTOP)),
             "{result:?}",
@@ -1447,13 +1452,13 @@ mod tests {
         // rather than a failure the walk advances past.
         let mut fetcher = Failing::refusing(PRIMARY, |url| FetchError::status(url, 503));
         let mirrors = both();
-        let mut watch = Asked::stopping_after(1);
+        let mut watch = Watching::stopping_after(1);
         let result = walk(&mut fetcher, &mirrors, &mut watch);
         assert!(matches!(result, Err(Walked::Cancelled)), "{result:?}");
         assert_eq!(fetcher.asked.len(), 1, "the backstop was never asked");
 
         let mut fetcher = Failing::refusing(PRIMARY, |url| FetchError::status(url, 503));
-        let result = walk(&mut fetcher, &mirrors, &mut Asked::stopping_after(0));
+        let result = walk(&mut fetcher, &mirrors, &mut Watching::stopping_after(0));
         assert!(matches!(result, Err(Walked::Cancelled)), "{result:?}");
         assert!(fetcher.asked.is_empty(), "nothing is fetched once stopped");
     }
@@ -1505,7 +1510,7 @@ mod tests {
             &mirrors,
             "Release",
             64,
-            &mut Asked::stopping_after(usize::MAX),
+            &mut Watching::stopping_after(usize::MAX),
             || Walked::Cancelled,
         )
         .expect_err("the body is over its size");

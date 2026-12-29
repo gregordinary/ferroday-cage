@@ -498,12 +498,8 @@ mod tests {
     use ferroday_cage_testkit::scratch::Scratch;
     use ferroday_cage_testkit::{overlay, xattr as test_xattr};
 
+    use super::super::apply::fixture::write;
     use super::*;
-
-    fn write(path: PathBuf, content: &str) {
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        std::fs::write(path, content).unwrap();
-    }
 
     /// What a change set lists, without the upper's own identities.
     fn listed(overlay: &Overlay) -> Vec<(PathBuf, ChangeKindAndKinds)> {

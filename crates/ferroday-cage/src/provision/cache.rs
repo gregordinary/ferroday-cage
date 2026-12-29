@@ -1089,7 +1089,7 @@ mod tests {
     use ferroday_cage_testkit::scratch::Scratch;
 
     use super::*;
-    use crate::provision::fetch::fixture::Uniform;
+    use crate::provision::fetch::fixture::{Uniform, Watching};
 
     /// A transport serving one body for every URL but one naming `missing`.
     fn serving(body: &[u8]) -> Uniform {
@@ -1097,35 +1097,6 @@ mod tests {
         fetcher.chunk = usize::MAX;
         fetcher.missing = Some("missing");
         fetcher
-    }
-
-    /// A watch that records what it heard and cancels once asked `allowed`
-    /// times.
-    struct Watching {
-        fetched: Vec<String>,
-        asked: usize,
-        allowed: usize,
-    }
-
-    impl Watching {
-        fn patient() -> Watching {
-            Watching {
-                fetched: Vec::new(),
-                asked: 0,
-                allowed: usize::MAX,
-            }
-        }
-    }
-
-    impl Watch for Watching {
-        fn fetching(&mut self, url: &str) {
-            self.fetched.push(url.to_string());
-        }
-
-        fn cancelled(&mut self) -> bool {
-            self.asked += 1;
-            self.asked > self.allowed
-        }
     }
 
     /// A check that accepts a body equal to `want`, handing back its bytes.
@@ -1290,12 +1261,8 @@ mod tests {
         let path = dir.join("package");
         let mut fetcher = serving(&[b'x'; 64 * 1024]);
         fetcher.chunk = 512;
-        let mut watch = Watching {
-            fetched: Vec::new(),
-            asked: 0,
-            // The mirror boundary, and three writes.
-            allowed: 4,
-        };
+        // The mirror boundary, and three writes.
+        let mut watch = Watching::stopping_after(4);
         let err = download(
             &mut fetcher,
             &["http://serves.example".to_string()],
@@ -1632,11 +1599,7 @@ mod tests {
             },
         }];
         let mut fetcher = serving(b"a body");
-        let mut watch = Watching {
-            fetched: Vec::new(),
-            asked: 0,
-            allowed: 0,
-        };
+        let mut watch = Watching::stopping_after(0);
         let outcome = prefetch(&mut fetcher, &jobs, &mut watch, |_, _| Ok::<(), ()>(()));
         assert!(matches!(outcome, Err(Failure::Cancelled)));
         assert!(fetcher.asked().is_empty(), "nothing was fetched");
