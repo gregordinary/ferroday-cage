@@ -166,6 +166,9 @@ consumer upgrading can skip it.
   among them, and `tcp::lost_its_guest` says whether a guest-facing socket is
   still bound to the guest endpoint it was opened for.
 - `netstack::dns::Header` reads the fields of a DNS message's header.
+- The network stack's tests take a DNS name's wire form from the testkit's
+  `dns::wire`, and one test helper, `GuestPeer`, plays the guest's end of a TCP
+  connection.
 
 ## [0.8.0] - 2026-12-28
 

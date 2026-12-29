@@ -984,6 +984,8 @@ fn exercise_answer(query: &Query<'_>, message: &[u8]) {
 
 #[cfg(test)]
 mod tests {
+    use ferroday_cage_testkit::dns::wire;
+
     use super::*;
 
     /// The response code of a message that holds a header.
@@ -1502,17 +1504,6 @@ mod tests {
         assert!(reply.len() <= OWN_REPLY);
         let opt = &reply[read.question_end..];
         assert_eq!(opt[9..], [0, 6, 0, 15, 0, 2, 0, 15]);
-    }
-
-    /// The wire form of a dotted name.
-    fn wire(name: &str) -> Vec<u8> {
-        let mut bytes = Vec::new();
-        for label in name.split('.').filter(|label| !label.is_empty()) {
-            bytes.push(u8::try_from(label.len()).unwrap());
-            bytes.extend_from_slice(label.as_bytes());
-        }
-        bytes.push(0);
-        bytes
     }
 
     /// An answer to `query`, stating `rcode`, with `records` in its answer
