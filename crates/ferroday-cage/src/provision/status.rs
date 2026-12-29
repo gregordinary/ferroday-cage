@@ -11,7 +11,7 @@ use super::overlay;
 
 /// The entry a name in a tree holds, as the kernel described it when it was
 /// looked at.
-#[derive(Clone, Copy)]
+#[derive(Debug, Clone, Copy)]
 pub(crate) struct Status(Stat);
 
 impl Status {

@@ -39,6 +39,7 @@ use rustix::io::Errno;
 
 use super::containment;
 use super::rooted::{Rooted, components};
+use super::status::Status;
 use super::xattr::Named;
 
 #[cfg(feature = "tarball")]
@@ -118,6 +119,8 @@ pub(crate) enum Merged {
     Entry {
         /// The index of the layer that holds it.
         layer: usize,
+        /// What it is there, as the lookup found it.
+        status: Status,
     },
     /// Nothing: the layer at index `layer` hides the path from every layer
     /// beneath it. Where `whiteout`, by a whiteout at the path itself;
@@ -172,7 +175,7 @@ pub(crate) fn merged_lookup(
                     whiteout: true,
                 });
             }
-            Some(_) => return Ok(Merged::Entry { layer: at }),
+            Some(status) => return Ok(Merged::Entry { layer: at, status }),
             None => {}
         }
         if at + 1 == layers.len() {
@@ -230,9 +233,13 @@ pub(super) fn merged_resolve(layers: &[&Rooted], relative: &Path) -> io::Result<
         }
         // No link is on the path so far, so one at the name is all there is to
         // follow.
-        let Merged::Entry { layer } = merged_lookup(layers, &found, AncestorLink::Hides)? else {
+        let Merged::Entry { layer, status } = merged_lookup(layers, &found, AncestorLink::Hides)?
+        else {
             return Ok(None);
         };
+        if !status.is_symlink() {
+            continue;
+        }
         let Some(target) = layers[layer].link_target(&found)? else {
             continue;
         };
@@ -307,7 +314,7 @@ mod tests {
 
         assert!(matches!(
             merged_lookup(&layers, x, AncestorLink::PassesDown).unwrap(),
-            Merged::Entry { layer: 1 }
+            Merged::Entry { layer: 1, .. }
         ));
         assert!(matches!(
             merged_lookup(&layers, x, AncestorLink::Hides).unwrap(),
@@ -330,7 +337,7 @@ mod tests {
         upper.write("usr/lib/x", b"upper").unwrap();
         assert!(matches!(
             merged_lookup(&layers, x, AncestorLink::Hides).unwrap(),
-            Merged::Entry { layer: 0 }
+            Merged::Entry { layer: 0, .. }
         ));
         assert!(matches!(
             merged_lookup(&layers, Path::new("lib/y"), AncestorLink::PassesDown).unwrap(),
@@ -355,7 +362,7 @@ mod tests {
             assert!(
                 matches!(
                     merged_lookup(&layers, Path::new(spelled), AncestorLink::PassesDown),
-                    Ok(Merged::Entry { layer: 1 })
+                    Ok(Merged::Entry { layer: 1, .. })
                 ),
                 "{spelled}"
             );

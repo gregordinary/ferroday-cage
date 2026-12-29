@@ -213,6 +213,8 @@ consumer upgrading can skip it.
   mount in one call.
 - An export builds each entry's name on the path of the directory it is in, and
   a change set's apply reaches the directories it looks in with fewer lookups.
+- A lookup through a layered build's merged view answers with the entry's
+  status, which its callers no longer read again.
 
 ## [0.8.0] - 2026-12-28
 

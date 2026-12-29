@@ -975,7 +975,7 @@ pub(super) fn merged(lower: &Path, upper: &Path) -> Result<Installed, GentooErro
     // the base holding the entry the merged view shows there.
     let shows = |path: &Path| {
         merged_lookup(&layers, path, AncestorLink::Hides)
-            .map(|merged| matches!(merged, Merged::Entry { layer: 1 }))
+            .map(|merged| matches!(merged, Merged::Entry { layer: 1, .. }))
             .map_err(GentooError::at("reading the overlay upper", upper))
     };
     let mut budget = Budget::new();

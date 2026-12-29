@@ -8,7 +8,6 @@ use std::path::{Path, PathBuf};
 
 use super::overlay::{AncestorLink, Merged, merged_lookup};
 use super::rooted::Rooted;
-use super::status::Status;
 
 /// The file a root names its users in, and the one it names its groups in.
 pub(super) const ACCOUNTS: [&str; 2] = ["etc/passwd", "etc/group"];
@@ -66,7 +65,7 @@ pub(super) fn read_accounts(
     let layers: Vec<&Rooted> = std::iter::once(tree).chain(beneath).collect();
     let merged = merged_lookup(&layers, Path::new(path), AncestorLink::PassesDown)
         .map_err(Failure::at("inspecting the accounts", tree, path))?;
-    let Merged::Entry { layer } = merged else {
+    let Merged::Entry { layer, .. } = merged else {
         return Ok(None);
     };
     let holder = layers[layer];
@@ -94,14 +93,11 @@ pub(super) fn version(
     let layers: Vec<&Rooted> = std::iter::once(tree).chain(beneath).collect();
     let merged = merged_lookup(&layers, Path::new(path), AncestorLink::PassesDown)
         .map_err(Failure::at("inspecting the accounts", tree, path))?;
-    let Merged::Entry { layer } = merged else {
+    let Merged::Entry { layer, status } = merged else {
         return Ok(None);
     };
-    let holder = layers[layer];
-    let stat = holder
-        .stat(path)
-        .map_err(Failure::at("inspecting the accounts", holder, path))?;
-    Ok(stat.as_ref().map(Status::stat).map(|stat| Version {
+    let stat = status.stat();
+    Ok(Some(Version {
         layer,
         identity: [
             i128::from(stat.st_dev),

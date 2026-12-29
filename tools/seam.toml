@@ -411,7 +411,7 @@ why = "The run's cancellation check, which each layer's extraction asks through 
 
 [[reach]]
 item = "provision::extract::Placement"
-code = 18
+code = 17
 tests = 5
 cost = "share"
 operation = "extraction"
@@ -506,7 +506,7 @@ why = "What a symbolic link above a path does in an overlay's merged view, for a
 
 [[reach]]
 item = "provision::overlay::Merged"
-code = 9
+code = 10
 cost = "share"
 operation = "rooted"
 why = "As above: what the merged view shows."

@@ -131,15 +131,14 @@ impl RuleFiles {
             else {
                 continue;
             };
-            let Merged::Entry { layer } =
-                merged_lookup(layers, &found, AncestorLink::Hides).map_err(at(reading, &path))?
+            let Merged::Entry {
+                layer,
+                status: stat,
+            } = merged_lookup(layers, &found, AncestorLink::Hides).map_err(at(reading, &path))?
             else {
                 continue;
             };
             let holder = layers[layer];
-            let Some(stat) = holder.stat(&found).map_err(at(reading, &path))? else {
-                continue;
-            };
             if stat.is_directory() {
                 continue;
             }

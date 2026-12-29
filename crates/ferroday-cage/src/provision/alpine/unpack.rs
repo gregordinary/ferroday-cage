@@ -255,6 +255,7 @@ impl Beneath<'_> {
         let held =
             merged_lookup(&layers, relative, AncestorLink::PassesDown).and_then(
                 |shown| match shown {
+                    Merged::Entry { layer: 1, status } => Ok(Some(status)),
                     Merged::Entry { .. } => base.stat(relative),
                     _ => Ok(None),
                 },
@@ -297,14 +298,11 @@ impl Beneath<'_> {
         let relative = Path::new(OsStr::from_bytes(path));
         let layers = [self.upper, base];
         let at = |layer: usize| layers[layer].path(relative);
-        let Merged::Entry { layer } = merged_lookup(&layers, relative, AncestorLink::PassesDown)
+        let Merged::Entry {
+            layer,
+            status: stat,
+        } = merged_lookup(&layers, relative, AncestorLink::PassesDown)
             .map_err(ProvisionError::at("inspecting", at(1)))?
-        else {
-            return Ok(Placement::Write);
-        };
-        let Some(stat) = layers[layer]
-            .stat(relative)
-            .map_err(ProvisionError::at("inspecting", at(layer)))?
         else {
             return Ok(Placement::Write);
         };

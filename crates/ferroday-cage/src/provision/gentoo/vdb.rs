@@ -444,13 +444,8 @@ fn extract_image(
 /// Whether the merged view of `layers` holds something other than a
 /// directory at `path`: what an image entry there replaces.
 fn holds_other_than_a_directory(layers: &[&Rooted], path: &str) -> std::io::Result<bool> {
-    let Merged::Entry { layer } = merged_lookup(layers, Path::new(path), AncestorLink::PassesDown)?
-    else {
-        return Ok(false);
-    };
-    Ok(layers[layer]
-        .stat(path)?
-        .is_some_and(|stat| !stat.is_directory()))
+    let shown = merged_lookup(layers, Path::new(path), AncestorLink::PassesDown)?;
+    Ok(matches!(shown, Merged::Entry { status, .. } if !status.is_directory()))
 }
 
 /// `bytes` as text a `CONTENTS` line can hold, or why it cannot hold it.

@@ -665,7 +665,7 @@ impl Tree {
             // No link stands at a directory of the path in the merged view, so
             // a layer that holds one there is one the view does not show.
             match merged_lookup(&layers, relative, AncestorLink::Hides) {
-                Ok(Merged::Entry { layer }) => layers[layer],
+                Ok(Merged::Entry { layer, .. }) => layers[layer],
                 Ok(Merged::Hidden { layer, whiteout }) => {
                     let whiteout = whiteout && layer == 0 && opened.upper;
                     return Entry::Missing { whiteout };
