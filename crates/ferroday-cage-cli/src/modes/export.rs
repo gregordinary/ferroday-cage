@@ -11,7 +11,7 @@ use ferroday_cage::provision::ProvisionError;
 use crate::args::{Invocation, Options, selected};
 use crate::events::Fault;
 use crate::exit::{Diagnostic, USAGE, fail};
-use crate::output;
+use crate::{output, terminal};
 
 /// What an export takes of its own: the tree to read, where to write it, and
 /// the modification-time ceiling.
@@ -84,8 +84,6 @@ impl ExportRequest {
     /// vocabulary ("while opening an entry in the exported tree"), which names
     /// the step rather than the mistake.
     pub(crate) fn run(self) -> ExitCode {
-        use std::io::IsTerminal as _;
-
         let ExportRequest {
             source,
             dest,
@@ -93,7 +91,7 @@ impl ExportRequest {
             clamp_mtime,
         } = self;
         let (source, dest) = (source.as_path(), dest.as_deref());
-        if dest.is_none() && std::io::stdout().is_terminal() {
+        if dest.is_none() && terminal::is_terminal(std::io::stdout()) {
             output::report(format_args!(
                 "fcage: refusing to write an archive to the terminal"
             ));

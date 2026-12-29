@@ -16,7 +16,7 @@ use ferroday_cage::{Pty, Running, Terminal};
 use rustix::termios;
 
 /// Whether `stream` is a terminal.
-fn is_terminal(stream: impl AsFd) -> bool {
+pub fn is_terminal(stream: impl AsFd) -> bool {
     termios::tcgetattr(stream).is_ok()
 }
 
