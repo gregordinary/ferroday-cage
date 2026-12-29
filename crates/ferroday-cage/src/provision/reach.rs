@@ -184,6 +184,7 @@ mod tests {
     use ferroday_cage_testkit::{require, xattr};
 
     use super::*;
+    use crate::provision::extract::fixture::extract_all;
     use crate::provision::extract::{Extraction, Placement};
     use crate::provision::tar::TarReader;
 
@@ -192,13 +193,7 @@ mod tests {
 
     /// Extracts `archive` into `root` as an extraction of its own.
     fn extract(root: &Path, archive: &Tar) -> Result<(), ProvisionError> {
-        let mut extraction = Extraction::new(root)?;
-        extraction.extract(
-            &mut TarReader::in_memory(&archive.finish()[..]),
-            &mut |_, _| Ok(Placement::Write),
-            &mut || false,
-        )?;
-        extraction.finalize()
+        extract_all(root, &archive.finish())
     }
 
     /// Gives the directory at `path` `mode`, and the time [`THEN`].

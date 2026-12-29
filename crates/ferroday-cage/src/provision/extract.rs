@@ -596,6 +596,29 @@ fn strip_prefix<'p>(path: &'p [u8], prefix: &[u8]) -> Option<&'p [u8]> {
     }
 }
 
+/// What the tests of an extraction extract by.
+#[cfg(test)]
+pub(super) mod fixture {
+    use std::path::Path;
+
+    use super::{ListDisagreement, Placement, ProvisionError, TarReader, extract_archive};
+
+    /// Extracts every entry of `archive`, an uncompressed tar, into `root`, as
+    /// a provisioner that keeps no record and is never cancelled does.
+    pub(in crate::provision) fn extract_all(
+        root: &Path,
+        archive: &[u8],
+    ) -> Result<(), ProvisionError> {
+        extract_archive(
+            &mut TarReader::in_memory(archive),
+            root,
+            ListDisagreement::Refuse,
+            &mut |_, _| Ok(Placement::Write),
+            &mut || false,
+        )
+    }
+}
+
 // The prefix strip serves an archive that wraps the tree it describes in a
 // directory, as a Gentoo binary package's image archive does.
 #[cfg(test)]
@@ -718,7 +741,7 @@ mod mode_tests {
     use ferroday_cage_testkit::scratch::Scratch;
     use ferroday_cage_testkit::tar::Tar;
 
-    use super::{ListDisagreement, Placement, TarReader, extract_archive};
+    use super::fixture::extract_all;
 
     #[test]
     fn a_path_through_a_loop_of_links_is_refused_rather_than_called_an_escape() {
@@ -729,14 +752,7 @@ mod mode_tests {
         tar.symlink("a", "b")
             .symlink("b", "a")
             .file("a/x", 0o644, b"x");
-        let err = extract_archive(
-            &mut TarReader::in_memory(&tar.finish()[..]),
-            &root,
-            ListDisagreement::Refuse,
-            &mut |_, _| Ok(Placement::Write),
-            &mut || false,
-        )
-        .expect_err("the path does not resolve");
+        let err = extract_all(&root, &tar.finish()[..]).expect_err("the path does not resolve");
         assert!(
             matches!(&err, crate::provision::ProvisionError::EntryRefused { reason, .. }
                 if reason.contains("loop")),
@@ -754,14 +770,7 @@ mod mode_tests {
         let mut tar = Tar::new();
         tar.entry("write-only", b'6', 0o220, 0, 0, "", b"")
             .entry("shared", b'6', 0o666, 0, 0, "", b"");
-        extract_archive(
-            &mut TarReader::in_memory(&tar.finish()[..]),
-            &root,
-            ListDisagreement::Refuse,
-            &mut |_, _| Ok(Placement::Write),
-            &mut || false,
-        )
-        .expect("the pipes extract");
+        extract_all(&root, &tar.finish()[..]).expect("the pipes extract");
 
         for (name, mode) in [("write-only", 0o220), ("shared", 0o666)] {
             let found = std::fs::symlink_metadata(root.join(name)).expect("the pipe is laid");
@@ -777,14 +786,7 @@ mod mode_tests {
         let root = Scratch::for_test("extract", "fifo-time");
         let mut tar = Tar::new().stamped(1_234_567_890);
         tar.fifo("pipe", 0o640);
-        extract_archive(
-            &mut TarReader::in_memory(&tar.finish()[..]),
-            &root,
-            ListDisagreement::Refuse,
-            &mut |_, _| Ok(Placement::Write),
-            &mut || false,
-        )
-        .expect("the pipe extracts");
+        extract_all(&root, &tar.finish()[..]).expect("the pipe extracts");
 
         let found = std::fs::symlink_metadata(root.join("pipe")).expect("the pipe is laid");
         assert!(found.file_type().is_fifo());
@@ -805,14 +807,7 @@ mod mode_tests {
             .dir("dir", 0o755)
             .pax(&pax_record("mtime", "1234567890.25"))
             .fifo("pipe", 0o644);
-        extract_archive(
-            &mut TarReader::in_memory(&tar.finish()[..]),
-            &root,
-            ListDisagreement::Refuse,
-            &mut |_, _| Ok(Placement::Write),
-            &mut || false,
-        )
-        .expect("the archive extracts");
+        extract_all(&root, &tar.finish()[..]).expect("the archive extracts");
 
         for (name, nanos) in [("file", 500_000_000), ("dir", 7), ("pipe", 250_000_000)] {
             let found = std::fs::symlink_metadata(root.join(name)).expect("the entry is laid");
@@ -989,18 +984,11 @@ mod alias_tests {
     use ferroday_cage_testkit::scratch::mode_of;
     use ferroday_cage_testkit::tar::Tar;
 
-    use super::{ListDisagreement, Placement, TarReader, extract_archive};
+    use super::fixture::extract_all;
 
     fn extracted(tar: &Tar, name: &str) -> Scratch {
         let root = Scratch::for_test("extract", name);
-        extract_archive(
-            &mut TarReader::in_memory(&tar.finish()[..]),
-            &root,
-            ListDisagreement::Refuse,
-            &mut |_, _| Ok(Placement::Write),
-            &mut || false,
-        )
-        .expect("the archive extracts");
+        extract_all(&root, &tar.finish()[..]).expect("the archive extracts");
         root
     }
 
@@ -1058,7 +1046,7 @@ mod naming_tests {
     use ferroday_cage_testkit::scratch::Scratch;
     use ferroday_cage_testkit::tar::Tar;
 
-    use super::{ListDisagreement, Placement, TarReader, extract_archive};
+    use super::fixture::extract_all;
     use crate::ErrorChain;
 
     #[test]
@@ -1080,14 +1068,7 @@ mod naming_tests {
             ("a component that is a file", under_a_file),
         ] {
             let root = Scratch::for_test("extract", "hostile-name");
-            let err = extract_archive(
-                &mut TarReader::in_memory(&archive.finish()[..]),
-                &root,
-                ListDisagreement::Refuse,
-                &mut |_, _| Ok(Placement::Write),
-                &mut || false,
-            )
-            .expect_err(case);
+            let err = extract_all(&root, &archive.finish()[..]).expect_err(case);
             hostile::assert_escaped(&ErrorChain::new(&err).to_string());
         }
     }
@@ -1097,6 +1078,7 @@ mod naming_tests {
 // rather than leaving the mode to stand for them.
 #[cfg(test)]
 mod list_tests {
+    use super::fixture::extract_all;
     use super::{ListDisagreement, Placement, ProvisionError, TarReader, extract_archive};
     use ferroday_cage_testkit::scratch::mode_of;
     use ferroday_cage_testkit::tar::{Tar, pax_record};
@@ -1215,14 +1197,7 @@ mod list_tests {
             .concat(),
         );
         tar.dir("dir", 0o770).file("dir/inside", 0o644, b"plain\n");
-        extract_archive(
-            &mut TarReader::in_memory(&tar.finish()[..]),
-            &root,
-            ListDisagreement::Refuse,
-            &mut |_, _| Ok(Placement::Write),
-            &mut || false,
-        )
-        .expect("the archive extracts");
+        extract_all(&root, &tar.finish()[..]).expect("the archive extracts");
 
         assert_eq!(
             xattr::get(&root.join("shared"), "system.posix_acl_access"),
@@ -1259,14 +1234,7 @@ mod list_tests {
             b"not a list",
         ));
         tar.file("file", 0o640, b"x");
-        let err = extract_archive(
-            &mut TarReader::in_memory(&tar.finish()[..]),
-            &root,
-            ListDisagreement::Refuse,
-            &mut |_, _| Ok(Placement::Write),
-            &mut || false,
-        )
-        .expect_err("a malformed list is refused");
+        let err = extract_all(&root, &tar.finish()[..]).expect_err("a malformed list is refused");
         assert!(err.to_string().contains("access control list"), "{err}",);
     }
 
@@ -1283,13 +1251,7 @@ mod list_tests {
             &shuffled,
         ));
         tar.file("file", 0o640, b"x");
-        match extract_archive(
-            &mut TarReader::in_memory(&tar.finish()[..]),
-            &root,
-            ListDisagreement::Refuse,
-            &mut |_, _| Ok(Placement::Write),
-            &mut || false,
-        ) {
+        match extract_all(&root, &tar.finish()[..]) {
             Err(ProvisionError::EntryRefused { path, reason }) => {
                 assert_eq!(path, Path::new("file"));
                 assert!(reason.contains("out of order"), "{reason}");
@@ -1451,14 +1413,7 @@ mod list_tests {
         );
         tar.pax(&pax_record(b"SCHILY.acl.access", text("late")));
         tar.file("after", 0o660, b"x");
-        extract_archive(
-            &mut TarReader::in_memory(&tar.finish()[..]),
-            &root,
-            ListDisagreement::Refuse,
-            &mut |_, _| Ok(Placement::Write),
-            &mut || false,
-        )
-        .expect("the archive extracts");
+        extract_all(&root, &tar.finish()[..]).expect("the archive extracts");
 
         assert_eq!(
             xattr::get(&root.join("before"), "system.posix_acl_access"),
@@ -1484,14 +1439,7 @@ mod list_tests {
                 b"user::rwx,group::r-x,other::r-x",
             ));
             tar.file("special", mode, b"x");
-            let err = extract_archive(
-                &mut TarReader::in_memory(&tar.finish()[..]),
-                &root,
-                ListDisagreement::Refuse,
-                &mut |_, _| Ok(Placement::Write),
-                &mut || false,
-            )
-            .expect_err("the archive is refused");
+            let err = extract_all(&root, &tar.finish()[..]).expect_err("the archive is refused");
             assert!(
                 matches!(&err, ProvisionError::Archive { reason, .. } if *reason == ferrotape::ErrorKind::SpecialBitsWithAcl.to_string()),
                 "{mode:o}: {err:?}"
@@ -1564,14 +1512,7 @@ mod list_tests {
             .concat(),
         );
         tar.dir("text-and-value", 0o770);
-        extract_archive(
-            &mut TarReader::in_memory(&tar.finish()[..]),
-            &root,
-            ListDisagreement::Refuse,
-            &mut |_, _| Ok(Placement::Write),
-            &mut || false,
-        )
-        .expect("the archive extracts");
+        extract_all(&root, &tar.finish()[..]).expect("the archive extracts");
         for name in ["text-only", "text-and-value"] {
             let dir = root.join(name);
             assert_eq!(
@@ -1592,13 +1533,7 @@ mod list_tests {
             .file("etc/group", 0o644, b"admin:x:0:\n");
         tar.pax(records);
         tar.file("file", 0o640, b"x");
-        match extract_archive(
-            &mut TarReader::in_memory(&tar.finish()[..]),
-            &Scratch::for_test("extract", test),
-            ListDisagreement::Refuse,
-            &mut |_, _| Ok(Placement::Write),
-            &mut || false,
-        ) {
+        match extract_all(&Scratch::for_test("extract", test), &tar.finish()[..]) {
             Err(ProvisionError::EntryRefused { path, reason }) => {
                 assert_eq!(path, Path::new("file"), "{test}");
                 reason
@@ -1620,14 +1555,7 @@ mod list_tests {
                 .pax(&pax_record(record, &junk))
                 .dir("holding", 0o755)
                 .file("after", 0o644, b"x");
-            let err = extract_archive(
-                &mut TarReader::in_memory(&tar.finish()[..]),
-                &root,
-                ListDisagreement::Refuse,
-                &mut |_, _| Ok(Placement::Write),
-                &mut || false,
-            )
-            .expect_err("the record states no list");
+            let err = extract_all(&root, &tar.finish()[..]).expect_err("the record states no list");
             assert!(
                 matches!(&err, ProvisionError::EntryRefused { path, .. }
                     if path.as_os_str().as_encoded_bytes().starts_with(b"holding")),
@@ -1665,14 +1593,7 @@ mod list_tests {
             );
             tar.file(name, 0o660, b"x");
         }
-        extract_archive(
-            &mut TarReader::in_memory(&tar.finish()[..]),
-            &root,
-            ListDisagreement::Refuse,
-            &mut |_, _| Ok(Placement::Write),
-            &mut || false,
-        )
-        .expect("the archive extracts");
+        extract_all(&root, &tar.finish()[..]).expect("the archive extracts");
         for name in ["by-name", "by-id"] {
             assert_eq!(
                 xattr::get(&root.join(name), "system.posix_acl_access"),
@@ -1733,12 +1654,9 @@ mod list_tests {
         let mut tar = Tar::new();
         tar.pax(&text(8187));
         tar.file("file", 0o640, b"x");
-        let outcome = extract_archive(
-            &mut TarReader::in_memory(&tar.finish()[..]),
+        let outcome = extract_all(
             &Scratch::for_test("extract", "text-longest"),
-            ListDisagreement::Refuse,
-            &mut |_, _| Ok(Placement::Write),
-            &mut || false,
+            &tar.finish()[..],
         );
         if let Err(ProvisionError::EntryRefused { reason, .. }) = &outcome {
             panic!("the longest list is refused: {reason}");
