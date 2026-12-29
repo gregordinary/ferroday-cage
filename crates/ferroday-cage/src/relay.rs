@@ -489,6 +489,14 @@ impl<'fd> Relay<'fd> {
         let mut output = Output::new(self.output);
         // Whether the last pass found the session in the background.
         let mut behind = false;
+        // Only a terminal has a background to be in, and nothing turns the input
+        // into one, or a terminal into something else.
+        let terminal = termios::isatty(self.input);
+        // Whether a pass is to ask first which of the two the session is in: the
+        // first one, one after a signal, which a stop and a continue is, and
+        // each one while the answer is the background. Otherwise what is asked
+        // before the read is enough, and output alone costs no question.
+        let mut unsettled = terminal;
 
         loop {
             // Nothing is left to watch once the command is known to have ended,
@@ -500,7 +508,8 @@ impl<'fd> Relay<'fd> {
             // it produces: with a full pending buffer, reading more would grow
             // it without bound. And only while it may be read at all; see
             // `reads_input`.
-            let forward = self.reads_input();
+            let forward = !unsettled || self.reads_input();
+            unsettled = !forward;
             if std::mem::replace(&mut behind, !forward) && forward {
                 self.resume(Some(pty), guard)?;
             }
@@ -563,6 +572,7 @@ impl<'fd> Relay<'fd> {
 
             if ready[SIGNALS].intersects(PollFlags::IN) {
                 self.handle_signals(command, signals, Some(pty), guard)?;
+                unsettled = terminal;
             }
 
             // Drain whatever the primary can take of the pending buffer, then
@@ -574,12 +584,16 @@ impl<'fd> Relay<'fd> {
             // hung up, in error, or naming no open description at all. The last
             // is a caller started with its input closed, which reports
             // `POLLNVAL` and would otherwise be ready forever without anything
-            // acting on it. Asked again before the read, because a continue
-            // handled above may have left this process in the background.
-            if ready[INPUT]
-                .intersects(PollFlags::IN | PollFlags::HUP | PollFlags::ERR | PollFlags::NVAL)
-                && self.reads_input()
-            {
+            // acting on it. The foreground is asked about before the read,
+            // because a continue handled above may have left this process in the
+            // background, and so may whatever holds the terminal now. Found
+            // there, the next pass asks again before it watches the input.
+            let input_ready = ready[INPUT]
+                .intersects(PollFlags::IN | PollFlags::HUP | PollFlags::ERR | PollFlags::NVAL);
+            if input_ready {
+                unsettled = terminal && !self.reads_input();
+            }
+            if input_ready && !unsettled {
                 match rustix::io::read(self.input, &mut buf) {
                     // End of input. There is no way to close a
                     // pseudoterminal's write side, so this is sent as the

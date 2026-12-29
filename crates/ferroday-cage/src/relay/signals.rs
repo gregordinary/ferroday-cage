@@ -566,15 +566,11 @@ fn read_one(signals: &OwnedFd) -> bool {
 
 /// Unblocks `SIGINT` on the calling thread, and nothing else.
 fn unblock_interrupt() {
-    // SAFETY: `None` asks only for the current mask, and nothing is set.
-    let Ok(current) = (unsafe { sys::sigprocmask(How::Block, None) }) else {
-        return;
-    };
     // SAFETY: the set is a live local of exactly the type the call takes. Only
     // `SIGINT` is unblocked, on a thread that blocked it for a hold alone, so
     // it then does what the process's disposition for it says, as it would
     // have without the hold.
-    let _ = unsafe { sys::sigprocmask(How::SetMask, Some(&current.without(&[Signal::INT]))) };
+    let _ = unsafe { sys::sigprocmask(How::Unblock, Some(&SigSet::of(&[Signal::INT]))) };
 }
 
 #[cfg(test)]

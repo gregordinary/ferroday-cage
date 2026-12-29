@@ -49,6 +49,7 @@ use std::time::{Duration, Instant};
 
 use ferroday_cage::relay::{Escalation, Relay, RelayError, Remote, Signals, restore_terminal};
 use ferroday_cage::{Cage, Error, ExitStatus, Pty, Running, Terminal};
+use rustix::event::{PollFd, PollFlags, Timespec};
 use rustix::process::{Pid, Signal};
 use rustix::termios::{self, LocalModes, Termios};
 
@@ -1203,8 +1204,13 @@ fn restricted_shell(script: &str) -> Option<ferroday_cage::Restriction> {
 /// [`a_session_started_in_the_background_leaves_the_terminal_to_its_shell`].
 const BACKGROUND_HELPER: &str = "FERRODAY_CAGE_TEST_BACKGROUND_RELAY";
 
+/// What the helper prints when its driver is ready for the test to type a line.
+const TYPE_A_LINE: &str = "type a line now";
+
 /// A relay started in the background leaves the terminal's settings to the
-/// shell in the foreground, and enters raw mode once `fg` brings it forward.
+/// shell in the foreground, and enters raw mode once `fg` brings it forward. It
+/// does not read what is typed at a shell that took the terminal from it, and
+/// follows a change of size it missed there once the foreground is its own.
 ///
 /// The relay blocks `SIGTTOU`, so a `tcsetattr` from the background succeeds
 /// rather than stopping it, and only the relay's own check keeps it from
@@ -1229,10 +1235,15 @@ fn a_session_started_in_the_background_leaves_the_terminal_to_its_shell() {
     // Drained throughout, so neither the helper's report nor the sandbox's
     // output can fill the terminal and stall the helper.
     let mut seen = String::new();
+    let mut typed = false;
     let deadline = Instant::now() + PATIENCE;
     let status = loop {
         if let Some(status) = child.try_wait().expect("the helper can be waited for") {
             break status;
+        }
+        if !typed && seen.contains(TYPE_A_LINE) {
+            rustix::io::write(&primary, b"typed\n").expect("the terminal takes a line");
+            typed = true;
         }
         if Instant::now() >= deadline {
             let _ = child.kill();
@@ -1311,6 +1322,17 @@ fn helper_relay_started_in_the_background() {
         .is_ok()
     };
     let raw_now = || termios::tcgetattr(terminal).is_ok_and(|settings| pty::is_raw(&settings));
+    let resized = termios::Winsize {
+        ws_row: 31,
+        ws_col: 97,
+        ws_xpixel: 0,
+        ws_ypixel: 0,
+    };
+    // Whether the terminal holds input nothing has read.
+    let unread = || {
+        let mut slot = [PollFd::new(&terminal, PollFlags::IN)];
+        rustix::event::poll(&mut slot, Some(&Timespec::default())).is_ok_and(|ready| ready > 0)
+    };
 
     let (outcome, report) = std::thread::scope(|scope| {
         // The driver records what it saw and always ends the session, so a
@@ -1329,8 +1351,33 @@ fn helper_relay_started_in_the_background() {
             let moved = termios::tcsetpgrp(terminal, common::own_group()).is_ok();
             raised(Signal::CONT);
             let after_fg = common::wait::within(PROMPTLY, &raw_now);
+
+            // The shell takes the terminal back, the session is continued behind
+            // it, and the terminal changes size, of which the kernel tells the
+            // foreground alone. The foreground then returns with no signal to
+            // say so, as it does from a shell that continues a job before it
+            // hands the terminal over.
+            let _ = termios::tcsetpgrp(terminal, shell_group);
+            raised(Signal::CONT);
+            std::thread::sleep(Duration::from_millis(300));
+            let _ = termios::tcsetwinsize(terminal, resized);
+            let _ = termios::tcsetpgrp(terminal, common::own_group());
+            let followed = common::wait::within(PROMPTLY, || {
+                termios::tcgetwinsize(&pty).is_ok_and(|size| (size.ws_row, size.ws_col) == (31, 97))
+            });
+
+            // The shell takes the terminal with nothing to tell the session,
+            // and a line is typed at it.
+            let _ = termios::tcsetpgrp(terminal, shell_group);
+            let _ = rustix::io::write(terminal, TYPE_A_LINE.as_bytes());
+            let arrived = common::wait::within(PROMPTLY, &unread);
+            std::thread::sleep(Duration::from_millis(300));
+            let left = unread();
+            let _ = termios::tcsetpgrp(terminal, common::own_group());
+            let taken = common::wait::within(PROMPTLY, || !unread());
             raised(Signal::TERM);
-            (at_start, after_bg, moved, after_fg)
+            let later = (followed, arrived, left, taken);
+            (at_start, after_bg, moved, after_fg, later)
         });
         let outcome = Relay::new(terminal, rustix::stdio::stdout()).raw(true).run(
             &mut running,
@@ -1342,7 +1389,8 @@ fn helper_relay_started_in_the_background() {
     let _ = foreground.kill();
     let _ = foreground.wait();
 
-    let (at_start, after_bg, moved, after_fg) = report;
+    let (at_start, after_bg, moved, after_fg, later) = report;
+    let (followed, arrived, left, taken) = later;
     assert!(
         !at_start,
         "a session started in the background put the shell's terminal into raw mode",
@@ -1355,6 +1403,16 @@ fn helper_relay_started_in_the_background() {
     assert!(
         after_fg,
         "brought to the foreground, the session stayed cooked"
+    );
+    assert!(
+        followed,
+        "given the foreground without a signal, the session kept the old size",
+    );
+    assert!(arrived, "the line typed at the shell did not arrive");
+    assert!(left, "a session in the background read the shell's input");
+    assert!(
+        taken,
+        "back in the foreground, the session left its input unread"
     );
     assert!(
         !raw_now(),

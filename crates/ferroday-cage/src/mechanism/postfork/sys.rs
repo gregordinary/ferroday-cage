@@ -445,17 +445,6 @@ impl SigSet {
         set
     }
 
-    /// This set without `signals`.
-    pub(crate) const fn without(mut self, mut signals: &[Signal]) -> SigSet {
-        while let [signal, rest @ ..] = signals {
-            if let Some((word, bit)) = self.word(*signal) {
-                *word &= !bit;
-            }
-            signals = rest;
-        }
-        self
-    }
-
     /// The word of the set that holds `signal`'s bit, and the bit; `None` for
     /// a number past the set's 64, which no signal has.
     const fn word(&mut self, signal: Signal) -> Option<(&mut c_ulong, c_ulong)> {
@@ -936,20 +925,6 @@ mod tests {
         high = high.with(unsafe { Signal::from_raw_unchecked(64) });
         assert_eq!(high.0[SIGSET_WORDS - 1], 1 << (c_ulong::BITS - 1));
         assert!(!high.contains(Signal::HUP));
-    }
-
-    /// A set without some signals clears their bits and keeps every other,
-    /// and a set without none is the set.
-    #[test]
-    fn a_set_without_signals_keeps_the_rest() {
-        let set = SigSet::of(&[Signal::INT, Signal::TERM, Signal::CHILD]);
-        let less = set.without(&[Signal::INT]);
-        assert!(!less.contains(Signal::INT));
-        assert!(less.contains(Signal::TERM));
-        assert!(less.contains(Signal::CHILD));
-        assert!(!less.contains(Signal::HUP));
-        assert_eq!(less, SigSet::of(&[Signal::TERM, Signal::CHILD]));
-        assert_eq!(set.without(&[]), set);
     }
 
     #[test]

@@ -121,6 +121,9 @@ consumer upgrading can skip it.
 - `Export` and `CopyIn` make far fewer system calls for a tree of small files.
   An export of a tree of 528 entries makes 2,875 where it made 8,259, and a copy
   of it 6,079 where it made 11,441. The archives are the same, byte for byte.
+- `Relay` no longer asks which process group has the terminal for every piece of
+  output. It asks before it reads input, after a signal, and while another group
+  has the terminal.
 
 ### Fixed
 
