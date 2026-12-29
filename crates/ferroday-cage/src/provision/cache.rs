@@ -46,6 +46,7 @@
 //! as is a cache directory that cannot be created ([`PackageCache::beside`]): neither is about
 //! a format, so neither is a layer's error.
 
+use std::convert::Infallible;
 use std::fs::{self, File};
 use std::io::{self, BufWriter, Seek, Write};
 use std::path::{Path, PathBuf};
@@ -463,6 +464,26 @@ impl<E> Failover for Failure<E> {
     }
 }
 
+impl<E> From<ProvisionError> for Failure<E> {
+    /// A failure of the host's own.
+    fn from(err: ProvisionError) -> Failure<E> {
+        Failure::Io(err)
+    }
+}
+
+impl Failure<Infallible> {
+    /// The failure of a step no check of the layer's runs in, as one of a
+    /// download that has a check.
+    fn unrefused<E>(self) -> Failure<E> {
+        match self {
+            Failure::Fetch(err) => Failure::Fetch(err),
+            Failure::Refused(never) => match never {},
+            Failure::Cancelled => Failure::Cancelled,
+            Failure::Io(err) => Failure::Io(err),
+        }
+    }
+}
+
 impl<E: From<FetchError>> Failure<E> {
     /// The failure as the provisioning error a caller is shown, `wrap`
     /// surfacing the layer's own.
@@ -610,15 +631,15 @@ fn flush(buffered: BufWriter<&mut File>) -> io::Result<()> {
 /// report a failed write however it likes, and a stop is something this crate
 /// knows first-hand. So is a failure of the staging file, which [`Recording`]
 /// keeps the same way.
-struct Stoppable<'a, S, W: ?Sized> {
+struct Stoppable<'a, S> {
     inner: S,
-    watch: &'a mut W,
+    cancelled: &'a mut dyn FnMut() -> bool,
     stopped: bool,
 }
 
-impl<S: Write, W: Watch + ?Sized> Write for Stoppable<'_, S, W> {
+impl<S: Write> Write for Stoppable<'_, S> {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        if self.watch.cancelled() {
+        if (self.cancelled)() {
             self.stopped = true;
             // Not `Interrupted`, which `io::copy` and `write_all` retry: a
             // cancellation is the one write failure that must not be retried.
@@ -692,57 +713,138 @@ fn fetch<T, E, W: Watch + ?Sized>(
     watch: &mut W,
     verify: impl FnOnce(File, &mut W) -> Result<T, E>,
 ) -> Result<T, Failure<E>> {
-    let (staged, mut file) = entry
-        .stage()
-        .map_err(|err| Failure::Io(ProvisionError::io("staging a download of", entry.path, err)))?;
+    let mut arriving = Arriving::new(entry)?;
+    arriving
+        .receive(fetcher, url, &mut || watch.cancelled())
+        .map_err(Failure::unrefused)?;
+    arriving.publish(|file| verify(file, watch))
+}
 
-    let (fetched, overlong, stopped, written) = {
-        let mut body = Stoppable {
-            inner: sink(&mut file, entry.size),
-            watch: &mut *watch,
-            stopped: false,
-        };
-        let fetched = fetcher.fetch(&request(url, entry.size), &mut body);
-        let overlong = body.inner.refused(url);
-        let written = finish(body.inner, fetched.is_ok());
-        (fetched, overlong, body.stopped, written)
-    };
+/// An entry being downloaded, and the staging file its body fills.
+///
+/// What a walk and a batch do with one alike, apart from the layer's check and
+/// watch, so that none of it is compiled again for each layer.
+struct Arriving<'a> {
+    entry: Entry<'a>,
+    staged: Staged,
+    file: File,
+}
 
-    // A stopped write reaches the transport as a write failure, which is what
-    // the sink has to answer it with. What it means is the run's own outcome,
-    // and reporting it as a transport failure would send a walk to the next
-    // mirror to do the same thing again.
-    if stopped {
-        return Err(Failure::Cancelled);
+impl<'a> Arriving<'a> {
+    /// Stages a download of `entry`.
+    fn new(entry: Entry<'a>) -> Result<Arriving<'a>, ProvisionError> {
+        let (staged, file) = entry
+            .stage()
+            .map_err(ProvisionError::at("staging a download of", entry.path))?;
+        Ok(Arriving {
+            entry,
+            staged,
+            file,
+        })
     }
-    // The same holds for a write the staging file refused, which comes back
-    // from the transport as the transport's failure: it is this host's disk,
-    // and the next mirror would meet it too. So it is answered before the
-    // transport's outcome is.
-    written.map_err(|err| {
-        Failure::Io(ProvisionError::io(
-            "writing a download to",
-            staged.path(),
-            err,
-        ))
-    })?;
-    overlong.and(fetched).map_err(Failure::Fetch)?;
-    file.rewind().map_err(|err| {
-        Failure::Io(ProvisionError::io(
+
+    /// Fetches `url` into the staging file, asking `cancelled` on every write
+    /// of the body.
+    fn receive(
+        &mut self,
+        fetcher: &mut dyn Fetch,
+        url: &str,
+        cancelled: &mut dyn FnMut() -> bool,
+    ) -> Result<(), Failure<Infallible>> {
+        let size = self.entry.size;
+        let (fetched, overlong, stopped, written) = {
+            let mut body = Stoppable {
+                inner: sink(&mut self.file, size),
+                cancelled,
+                stopped: false,
+            };
+            let fetched = fetcher.fetch(&request(url, size), &mut body);
+            let overlong = body.inner.refused(url);
+            let written = finish(body.inner, fetched.is_ok());
+            (fetched, overlong, body.stopped, written)
+        };
+
+        // A stopped write reaches the transport as a write failure, which is
+        // what the sink has to answer it with. What it means is the run's own
+        // outcome, and reporting it as a transport failure would send a walk to
+        // the next mirror to do the same thing again.
+        if stopped {
+            return Err(Failure::Cancelled);
+        }
+        // The same holds for a write the staging file refused, which comes back
+        // from the transport as the transport's failure: it is this host's
+        // disk, and the next mirror would meet it too. So it is answered before
+        // the transport's outcome is.
+        written.map_err(|err| self.unwritten(err))?;
+        overlong.and(fetched).map_err(Failure::Fetch)
+    }
+
+    /// The failure `err` of a write of the body the staging file refused.
+    fn unwritten(&self, err: io::Error) -> ProvisionError {
+        ProvisionError::io("writing a download to", self.staged.path(), err)
+    }
+
+    /// Hands the complete body to `verify`, from its start, and publishes it
+    /// where `verify` accepts it, answering what that made of it. A body it
+    /// refuses goes with the staging file.
+    fn publish<T, E>(mut self, verify: impl FnOnce(File) -> Result<T, E>) -> Result<T, Failure<E>> {
+        self.file.rewind().map_err(ProvisionError::at(
             "reading back a download at",
-            staged.path(),
-            err,
-        ))
-    })?;
-    let verified = verify(file, watch).map_err(Failure::Refused)?;
-    staged.publish().map_err(|err| {
-        Failure::Io(ProvisionError::io(
+            self.staged.path(),
+        ))?;
+        let verified = verify(self.file).map_err(Failure::Refused)?;
+        self.staged.publish().map_err(ProvisionError::at(
             "publishing a download at",
-            entry.path,
-            err,
-        ))
-    })?;
-    Ok(verified)
+            self.entry.path,
+        ))?;
+        Ok(verified)
+    }
+}
+
+/// Fetches the bodies of `batch` at once, each into its staging file of
+/// `arriving`, answering whether each arrived whole and reached the disk.
+///
+/// A write a staging file refused is this host's disk rather than the job's
+/// mirror, so the walk would meet it at its first mirror. The batch fails for
+/// the first of them rather than leaving each job to find that out, and every
+/// staging file of the batch goes unpublished.
+fn receive_batch(
+    fetcher: &mut dyn Fetch,
+    batch: &[Job<'_>],
+    arriving: &mut [Arriving<'_>],
+) -> Result<Vec<bool>, ProvisionError> {
+    let mut sinks: Vec<Sink<'_>> = arriving
+        .iter_mut()
+        .map(|arriving| sink(&mut arriving.file, arriving.entry.size))
+        .collect();
+    let outcomes = {
+        let mut fetching: Vec<FetchJob<'_>> = sinks
+            .iter_mut()
+            .zip(batch)
+            .map(|(sink, job)| FetchJob::new(request(&job.url, job.entry.size), sink))
+            .collect();
+        fetcher.fetch_all(&mut fetching)
+    };
+    // A job past the outcomes a transport answered with did not arrive.
+    let mut arrived = vec![false; batch.len()];
+    let mut refused = None;
+    for (at, (sink, outcome)) in sinks.into_iter().zip(outcomes).enumerate() {
+        // Asked of the sink as well as of the outcome, as the walk asks it: a
+        // transport of the caller's may answer a body its size refused as one
+        // that arrived. Such a job is left to the walk, which reports it as
+        // the body past its size it is rather than as one `verify` refuses.
+        let whole = outcome.is_ok() && sink.refused(&batch[at].url).is_ok();
+        match finish(sink, whole) {
+            Ok(()) => arrived[at] = whole,
+            Err(err) => {
+                refused.get_or_insert((at, err));
+            }
+        }
+    }
+    match refused {
+        Some((at, err)) => Err(arriving[at].unwritten(err)),
+        None => Ok(arrived),
+    }
 }
 
 /// How many downloads one batch asks for.
@@ -818,98 +920,33 @@ pub(crate) fn prefetch<T, E, W: Watch + ?Sized>(
         if watch.cancelled() {
             return Err(Failure::Cancelled);
         }
-        let mut staged: Vec<(Staged, File)> = Vec::with_capacity(batch.len());
+        let mut arriving = Vec::with_capacity(batch.len());
         for job in batch {
             watch.fetching(&job.url);
-            staged.push(job.entry.stage().map_err(|err| {
-                Failure::Io(ProvisionError::io(
-                    "staging a download of",
-                    job.entry.path,
-                    err,
-                ))
-            })?);
+            arriving.push(Arriving::new(job.entry)?);
         }
-
-        // Whether each job's body arrived whole and reached the disk, and the
-        // first job whose staging file refused a write.
-        let mut arrived = vec![false; batch.len()];
-        let mut refused = None;
-        {
-            let mut sinks: Vec<(usize, Sink<'_>)> = staged
-                .iter_mut()
-                .enumerate()
-                .map(|(at, (_, file))| (at, sink(file, batch[at].entry.size)))
-                .collect();
-            let outcomes = {
-                let mut fetching: Vec<FetchJob<'_>> = sinks
-                    .iter_mut()
-                    .map(|(at, sink)| {
-                        let job = &batch[*at];
-                        FetchJob::new(request(&job.url, job.entry.size), sink)
-                    })
-                    .collect();
-                fetcher.fetch_all(&mut fetching)
-            };
-            for ((at, sink), outcome) in sinks.into_iter().zip(outcomes) {
-                // Asked of the sink as well as of the outcome, as the walk asks
-                // it: a transport of the caller's may answer a body its size
-                // refused as one that arrived. Such a job is left to the walk,
-                // which reports it as the body past its size it is rather than
-                // as one `verify` refuses.
-                let arrived_whole = outcome.is_ok() && sink.refused(&batch[at].url).is_ok();
-                match finish(sink, arrived_whole) {
-                    Ok(()) => arrived[at] = arrived_whole,
-                    Err(err) => {
-                        refused.get_or_insert((at, err));
-                    }
-                }
-            }
-        }
-
-        // A write the staging file refused is this host's disk rather than
-        // the job's mirror, so the walk would meet it at its first mirror. The
-        // batch stops here rather than leaving each job to find that out, and
-        // every staging file of the batch goes unpublished.
-        if let Some((at, err)) = refused {
-            return Err(Failure::Io(ProvisionError::io(
-                "writing a download to",
-                staged[at].0.path(),
-                err,
-            )));
-        }
+        let arrived = receive_batch(fetcher, batch, &mut arriving)?;
 
         // A job that did not arrive, or that its check refuses, drops its
         // staging file here, unpublished.
         let first = verified.len();
         let mut refusal = None;
-        for ((at, (staged, mut file)), arrived) in staged.into_iter().enumerate().zip(arrived) {
-            if !arrived {
-                verified.push(None);
-                continue;
-            }
-            file.rewind().map_err(|err| {
-                Failure::Io(ProvisionError::io(
-                    "reading back a download at",
-                    staged.path(),
-                    err,
-                ))
-            })?;
-            let checked = match verify(first + at, file) {
-                Ok(checked) => checked,
-                Err(err) => {
-                    refusal.get_or_insert(err);
+        for (at, (arriving, arrived)) in arriving.into_iter().zip(arrived).enumerate() {
+            let checked = match arrived {
+                true => arriving.publish(|file| verify(first + at, file)),
+                false => {
                     verified.push(None);
                     continue;
                 }
             };
-            staged.publish().map_err(|err| {
-                Failure::Io(ProvisionError::io(
-                    "publishing a download at",
-                    batch[at].entry.path,
-                    err,
-                ))
-            })?;
-            verified.push(Some(checked));
+            verified.push(match checked {
+                Ok(checked) => Some(checked),
+                Err(Failure::Refused(err)) => {
+                    refusal.get_or_insert(err);
+                    None
+                }
+                Err(err) => return Err(err),
+            });
         }
         if let Some(refusal) = refusal {
             return Err(Failure::Refused(refusal));

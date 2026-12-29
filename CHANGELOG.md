@@ -190,6 +190,9 @@ consumer upgrading can skip it.
   place of an 8 KiB one.
 - An export's driver is compiled once rather than once for each writer it is
   given.
+- The package cache's single download and its batch share the staging, the
+  sink and the publishing of an entry, which are compiled once rather than for
+  each layer.
 
 ## [0.8.0] - 2026-12-28
 
