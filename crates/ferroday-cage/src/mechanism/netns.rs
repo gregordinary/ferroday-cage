@@ -263,18 +263,6 @@ pub(crate) fn listen(
 mod tests {
     use super::*;
 
-    /// Every step decodes back to itself, and every step names itself in prose.
-    #[test]
-    fn listen_step_wire_round_trip() {
-        for &step in ListenStep::ALL {
-            assert_eq!(ListenStep::from_wire(step.wire()), Some(step));
-            assert!(!step.describe().is_empty(), "{step:?} describes itself");
-        }
-        assert_eq!(ListenStep::from_wire(0), None);
-        assert_eq!(ListenStep::from_wire(ListenStep::past_the_last()), None);
-        assert_eq!(ListenStep::from_wire(RECORD_DONE), None);
-    }
-
     /// The namespaces a pid names are refused once the process the pidfd
     /// refers to has exited, and taken while it lives.
     ///

@@ -5,11 +5,11 @@
 //! reports a failure the same way: a small integer naming the step it was on,
 //! and the errno the kernel gave. The step is an enum on both sides of the
 //! pipe, and each such enum needs four things that must agree: the variants
-//! with their wire values, a decoder, a phrase describing each step, and a list
-//! of every variant for the round-trip test.
+//! with their wire values, a decoder, a phrase describing each step, and the
+//! test that holds the three together.
 //!
-//! Written out, those are four parallel lists per enum, kept in step by hand
-//! and watched only by a test. [`wire_enum`] declares them once instead. The
+//! Written out, those are four parallel lists per enum, kept in step by hand.
+//! [`wire_enum`] declares them once instead. The
 //! decoder's match arms are the same literals the variants are declared with,
 //! so a value used twice is a compile error rather than a test failure: the
 //! enum refuses the duplicate discriminant, and the decoder's match refuses the
@@ -28,7 +28,8 @@
 /// and the phrase that describes it — and the macro generates the enum,
 /// [`wire`](#method.wire), [`from_wire`](#method.from_wire),
 /// [`describe`](#method.describe), a [`Display`](std::fmt::Display) impl, and
-/// (under `cfg(test)`) `ALL`.
+/// a unit test in a module `wire_round_trip` beside the enum, so a module
+/// declares one such enum at most.
 ///
 /// Attributes and visibility on the enum pass through, so a public enum keeps
 /// its `#[non_exhaustive]` and its own documentation. The generated methods are
@@ -176,12 +177,6 @@ macro_rules! wire_enum {
         }
 
         impl $name {
-            /// Every step, in declaration order. Used by the wire-protocol
-            /// tests.
-            #[cfg(test)]
-            #[allow(dead_code)]
-            pub(crate) const ALL: &'static [$name] = &[$($name::$variant,)+];
-
             /// One past the largest wire value any step carries: the smallest
             /// value above the set that the decoder must refuse.
             ///
@@ -236,6 +231,33 @@ macro_rules! wire_enum {
         impl ::std::fmt::Display for $name {
             fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
                 f.write_str(self.describe())
+            }
+        }
+
+        #[cfg(test)]
+        mod wire_round_trip {
+            use super::$name;
+
+            /// Every step decodes back to itself and names itself in prose, and
+            /// neither zero, the value past the last step, nor the finished
+            /// record's own is a step.
+            ///
+            /// The compiler refuses a value used twice, as a duplicate
+            /// discriminant and a duplicate pattern. What this checks is that
+            /// the variants and the encoding agree about which values exist.
+            #[test]
+            fn every_step_decodes_back_to_itself() {
+                for step in [$($name::$variant,)+] {
+                    assert_eq!($name::from_wire(step.wire()), Some(step));
+                    assert!(!step.describe().is_empty(), "{step:?} describes itself");
+                }
+                for value in [
+                    0,
+                    $name::past_the_last(),
+                    crate::mechanism::frame::RECORD_DONE,
+                ] {
+                    assert_eq!($name::from_wire(value), None, "{value} is no step");
+                }
             }
         }
     };

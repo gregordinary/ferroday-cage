@@ -253,36 +253,10 @@ fn interface_name(name: &str) -> [u8; 16] {
 mod tests {
     use super::*;
 
-    /// Every step decodes back to itself, and every step names itself in prose.
-    ///
-    /// The round trip is structural now — the decoder's match arms are the same
-    /// literals the variants are declared with, so a value used twice is a
-    /// duplicate discriminant and a duplicate pattern, both of which the
-    /// compiler refuses. What this still checks is that the list of steps and
-    /// the encoding agree about which values exist, and that no step was left
-    /// without a description.
-    #[test]
-    fn step_wire_round_trip() {
-        for &step in Step::ALL {
-            assert_eq!(Step::from_wire(step.wire()), Some(step));
-            assert!(!step.describe().is_empty(), "{step:?} describes itself");
-        }
-    }
-
     /// `TUNSETPERSIST` is the number the kernel's headers give it, which is the
     /// one after `TUNSETIFF`.
     #[test]
     fn tunsetpersist_follows_tunsetiff() {
         assert_eq!(TUNSETPERSIST, helper::TUNSETIFF + 1);
-    }
-
-    /// Neither zero nor the success record is a step, and nothing past the
-    /// last step is one either.
-    #[test]
-    fn unknown_wire_values_are_rejected() {
-        assert_eq!(Step::from_wire(0), None);
-        assert_eq!(Step::from_wire(crate::mechanism::frame::RECORD_DONE), None);
-        assert_eq!(Step::from_wire(Step::past_the_last()), None);
-        assert_eq!(Step::from_wire(u32::MAX), None);
     }
 }

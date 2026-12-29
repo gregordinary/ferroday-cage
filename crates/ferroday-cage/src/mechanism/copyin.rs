@@ -161,7 +161,7 @@ wire_enum! {
         }
         /// Forking the copy process or speaking to it. Reported by the caller
         /// alone: the child has no channel to report it on.
-        Spawn = 0 => "forking the copy process",
+        Spawn = 26 => "forking the copy process",
         /// The destination rootfs could not be opened.
         OpenRoot = 6 => "opening the destination rootfs",
         /// A frame could not be read from the parent.
@@ -417,28 +417,6 @@ pub(crate) fn start_copy_in(rootfs: &CStr, map: ChildMap<'_>) -> Result<CopyChil
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// Every step decodes back to itself, and every step names itself in prose.
-    ///
-    /// The round trip is structural now — the decoder's match arms are the same
-    /// literals the variants are declared with, so a value used twice is a
-    /// duplicate discriminant and a duplicate pattern, both of which the
-    /// compiler refuses. What this still checks is that the list of steps and
-    /// the encoding agree about which values exist, and that no step was left
-    /// without a description.
-    #[test]
-    fn copy_step_wire_round_trip() {
-        for &step in CopyStep::ALL {
-            assert_eq!(CopyStep::from_wire(step.wire()), Some(step));
-            assert!(!step.describe().is_empty(), "{step:?} describes itself");
-        }
-    }
-
-    #[test]
-    fn copy_step_unknown_wire_value_is_rejected() {
-        assert_eq!(CopyStep::from_wire(CopyStep::past_the_last()), None);
-        assert_eq!(CopyStep::from_wire(frame::RECORD_DONE), None);
-    }
 
     /// A copy child killed before it reports ends the wait for its outcome,
     /// while another process holds its end of the gate.

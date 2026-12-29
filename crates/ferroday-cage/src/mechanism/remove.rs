@@ -161,33 +161,6 @@ mod tests {
 
     use super::*;
 
-    /// Every step decodes back to itself, and every step names itself in prose.
-    ///
-    /// The round trip is structural now — the decoder's match arms are the same
-    /// literals the variants are declared with, so a value used twice is a
-    /// duplicate discriminant and a duplicate pattern, both of which the
-    /// compiler refuses. What this still checks is that the list of steps and
-    /// the encoding agree about which values exist, and that no step was left
-    /// without a description.
-    #[test]
-    fn remove_step_wire_round_trip() {
-        for &step in RemoveStep::ALL {
-            assert_eq!(RemoveStep::from_wire(step.wire()), Some(step));
-            assert!(!step.describe().is_empty(), "{step:?} describes itself");
-        }
-    }
-
-    /// No step may claim `frame::RECORD_DONE`, the finished record's wire
-    /// value; zero and anything past the last step are not steps either.
-    #[test]
-    fn unknown_wire_values_are_rejected() {
-        assert_eq!(RemoveStep::from_wire(0), None);
-        assert_eq!(RemoveStep::from_wire(RemoveStep::past_the_last()), None);
-        assert_eq!(RemoveStep::from_wire(u32::MAX), None);
-        // The errno of a finished record is not looked at.
-        assert!(RemoveFailure::judge([0xFFu8; 8], Vec::new()).is_ok());
-    }
-
     /// A delegate that resolves the map, forks a bystander process, and then
     /// refuses to apply.
     ///

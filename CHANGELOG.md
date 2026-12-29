@@ -299,6 +299,7 @@ consumer upgrading can skip it.
   the nested identity map's gate, and every child that makes its mounts private
   does it through one function.
 - The plan's frozen paths are read back as paths by `mechanism::frozen_path`.
+- `wire_enum!` generates the test that each step decodes back to itself.
 
 ## [0.8.0] - 2026-12-28
 
