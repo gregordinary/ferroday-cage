@@ -20,7 +20,6 @@
 //! enumerates is its variant in kebab case, written out here, and `other` past
 //! those.
 
-use std::os::unix::ffi::OsStrExt as _;
 use std::path::Path;
 
 use ferroday_cage::provision::{
@@ -85,7 +84,7 @@ impl ChangeEntry {
         };
         ChangeEntry {
             kind,
-            path: path_bytes(change.path()),
+            path: Bytes::of_path(change.path()),
             before: change.before().map(entry_kind),
             now: change.now().map(entry_kind),
             size: change.size(),
@@ -162,12 +161,12 @@ impl ApplyListing {
             applied: report
                 .applied()
                 .iter()
-                .map(|path| path_bytes(path))
+                .map(|path| Bytes::of_path(path))
                 .collect(),
             skipped: report
                 .skipped()
                 .iter()
-                .map(|path| path_bytes(path))
+                .map(|path| Bytes::of_path(path))
                 .collect(),
             refused: Vec::new(),
         }
@@ -211,7 +210,7 @@ pub struct Refused {
 impl Refused {
     fn of(refusal: &ApplyRefusal) -> Refused {
         let mut refused = Refused {
-            path: path_bytes(refusal.path()),
+            path: Bytes::of_path(refusal.path()),
             reason: "other",
             protected_path: None,
             protected_name: None,
@@ -221,9 +220,9 @@ impl Refused {
         refused.reason = match refusal.reason() {
             ApplyRefusalReason::Protected(protected) => {
                 match protected {
-                    Protected::Path(path) => refused.protected_path = Some(path_bytes(path)),
+                    Protected::Path(path) => refused.protected_path = Some(Bytes::of_path(path)),
                     Protected::Name(name) => {
-                        refused.protected_name = Some(Bytes(name.as_bytes().to_vec()));
+                        refused.protected_name = Some(Bytes::of_path(Path::new(name)));
                     }
                     _ => {}
                 }
@@ -237,7 +236,7 @@ impl Refused {
             ApplyRefusalReason::OtherFilesystem => "other-filesystem",
             ApplyRefusalReason::Unreadable => "unreadable",
             ApplyRefusalReason::LinkLeadsOut(target) => {
-                refused.link_target = Some(path_bytes(target));
+                refused.link_target = Some(Bytes::of_path(target));
                 "link-leads-out"
             }
             ApplyRefusalReason::Denied => "denied",
@@ -250,9 +249,4 @@ impl Refused {
 /// The line the apply's text says a refusal in.
 pub fn refusal_line(refusal: &ApplyRefusal) -> String {
     format!("fcage: refused {:?}: {}", refusal.path(), refusal.reason())
-}
-
-/// `path` as the byte string it is.
-fn path_bytes(path: &Path) -> Bytes {
-    Bytes(path.as_os_str().as_bytes().to_vec())
 }

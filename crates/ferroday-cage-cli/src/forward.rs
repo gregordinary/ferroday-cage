@@ -1296,8 +1296,9 @@ mod tests {
     use std::fs::File;
     use std::io::{Read, Write};
     use std::net::TcpStream;
-    use std::os::fd::AsRawFd as _;
     use std::os::unix::net::UnixListener;
+
+    use ferroday_cage_testkit::scratch::through_descriptor;
 
     use super::*;
     use crate::output::tests::Kept;
@@ -1838,7 +1839,7 @@ mod tests {
         // Through the directory's descriptor, so the path fits an address
         // however long the scratch directory's is. The listener is bound and
         // the relay connects while it is held.
-        let path = PathBuf::from(format!("/proc/self/fd/{}/target", held.as_raw_fd()));
+        let path = through_descriptor(&held).join("target");
         let target = UnixListener::bind(&path).expect("the target binds");
         let (mut relay, address, stop, heard) = relay_to(SocketAddr::from(([127, 0, 0, 1], 1)));
         relay.target = Target::Unix(path)
@@ -2106,7 +2107,7 @@ mod tests {
         std::fs::create_dir_all(&directory).expect("the directories are made");
         // Bound by a path short enough, through the directory's descriptor.
         let held = File::open(&directory).expect("the directory opens");
-        let short = format!("/proc/self/fd/{}/target.sock", held.as_raw_fd());
+        let short = through_descriptor(&held).join("target.sock");
         let listener = UnixListener::bind(short).expect("the target binds");
         let target = held_unix(directory.join("target.sock"));
         let (socket, attempt) = target.connect().expect("the target is reached");
@@ -2133,8 +2134,8 @@ mod tests {
     /// directory's length.
     fn listen_in(directory: &Path, name: &str) -> UnixListener {
         let held = File::open(directory).expect("the directory opens");
-        let listener = UnixListener::bind(format!("/proc/self/fd/{}/{name}", held.as_raw_fd()))
-            .expect("the socket binds");
+        let listener =
+            UnixListener::bind(through_descriptor(&held).join(name)).expect("the socket binds");
         listener
             .set_nonblocking(true)
             .expect("the socket is made non-blocking");
