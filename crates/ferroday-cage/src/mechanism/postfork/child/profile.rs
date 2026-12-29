@@ -1496,13 +1496,17 @@ mod tests {
             }),
             hide(c"work/.env"),
             hide(c"work/cache"),
+            // Every flag the scratch directory's own mount may have, which a user
+            // namespace may not take off: a `/tmp` of its own is often nodev.
             op(MountAction::Raw {
                 source: c"".into(),
                 target: c"work".into(),
                 fstype: c"".into(),
                 flags: mount::MountFlags::from_bits_retain(crate::mechanism::MS_REMOUNT)
                     | mount::MountFlags::BIND
-                    | mount::MountFlags::NOSUID,
+                    | mount::MountFlags::NOSUID
+                    | mount::MountFlags::NODEV
+                    | mount::MountFlags::NOEXEC,
                 data: c"".into(),
             }),
             op(MountAction::ReadOnly {
