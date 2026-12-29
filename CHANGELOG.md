@@ -243,6 +243,8 @@ consumer upgrading can skip it.
 - The Alpine layer checks a pin in one pass over the index, records a package's
   files without searching their directory for each, and writes a base's records
   into an increment's database without copying them on the way.
+- Two Gentoo versions are compared without allocating, and a build's dependency
+  classes are parsed once however many answers a refused atom has.
 
 ## [0.8.0] - 2026-12-28
 

@@ -65,25 +65,30 @@ const SUFFIXES: [&str; 5] = ["alpha", "beta", "pre", "rc", "p"];
 /// run out of suffixes is compared as carrying.
 const RANK_P: usize = SUFFIXES.len() - 1;
 
-/// A parsed version, borrowing the text it was parsed from.
+/// A version found to be one, as the parts of the text it was read from.
 ///
-/// The fields are in comparison order and [`Ord`] compares them in that order:
+/// The parts are in comparison order and [`Ord`] compares them in that order:
 /// the numeric components, then the letter, then the suffixes, then the
-/// revision. That order is the format's rather than a choice.
-#[derive(Debug)]
+/// revision. That order is the format's rather than a choice. The components
+/// and the suffixes are each held as the run they were written in and walked
+/// as they are compared, so reading a version and ordering it hold nothing but
+/// the text.
+#[derive(Debug, Clone, Copy)]
 pub(super) struct Version<'a> {
-    /// The dotted components, as written, at least one.
-    numbers: Vec<&'a str>,
+    /// The dotted components, as written: at least one, and each of them
+    /// digits.
+    numbers: &'a str,
     /// The single trailing lowercase letter, where there is one.
     letter: Option<u8>,
-    /// The `_name123` suffixes, in the order written.
-    suffixes: Vec<Suffix<'a>>,
+    /// The `_name123` suffixes, as written, each of which [`Suffix::read`]
+    /// reads; empty where there is none.
+    suffixes: &'a str,
     /// The `-r` revision's digits, as written; absent reads as zero.
     revision: Option<&'a str>,
 }
 
 /// One `_name123` suffix: where it ranks, and the number it carries.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy)]
 struct Suffix<'a> {
     /// The index of the suffix name in [`SUFFIXES`].
     rank: usize,
@@ -92,11 +97,24 @@ struct Suffix<'a> {
     number: &'a str,
 }
 
+impl<'a> Suffix<'a> {
+    /// The suffix `text` spells, the underscore before it dropped, or `None`
+    /// for a name the format does not define or a number that is not digits.
+    fn read(text: &'a str) -> Option<Suffix<'a>> {
+        let (name, number) = text.split_at(
+            text.find(|character: char| character.is_ascii_digit())
+                .unwrap_or(text.len()),
+        );
+        let rank = SUFFIXES.iter().position(|known| *known == name)?;
+        (number.is_empty() || number::is_digits(number)).then_some(Suffix { rank, number })
+    }
+}
+
 impl Ord for Version<'_> {
     fn cmp(&self, other: &Version<'_>) -> Ordering {
-        compare_numbers(&self.numbers, &other.numbers)
+        compare_numbers(self.numbers, other.numbers)
             .then_with(|| self.letter.cmp(&other.letter))
-            .then_with(|| compare_suffixes(&self.suffixes, &other.suffixes))
+            .then_with(|| compare_suffixes(self.suffixes(), other.suffixes()))
             .then_with(|| {
                 compare_digit_runs(self.revision.unwrap_or("0"), other.revision.unwrap_or("0"))
             })
@@ -126,32 +144,21 @@ impl PartialEq for Version<'_> {
 impl Eq for Version<'_> {}
 
 impl<'a> Version<'a> {
-    /// The version with its revision removed, which is what `~` matches over.
-    ///
-    /// A borrow rather than a clone of the whole: the operator asks whether two
-    /// versions are equal but for their revisions, and dropping the revision
-    /// from both sides is the whole of that question.
-    fn without_revision(&self) -> Version<'_> {
+    /// The version with its revision removed, which is what `~` matches over:
+    /// the operator asks whether two versions are equal but for their
+    /// revisions.
+    fn without_revision(self) -> Version<'a> {
         Version {
-            numbers: self.numbers.clone(),
-            letter: self.letter,
-            suffixes: self
-                .suffixes
-                .iter()
-                .map(|suffix| Suffix {
-                    rank: suffix.rank,
-                    number: suffix.number,
-                })
-                .collect(),
             revision: None,
+            ..self
         }
     }
 
-    /// The components before the letter, for the caller that renders a version
-    /// back. Unused outside this module's own tests today.
-    #[cfg(test)]
-    fn numbers(&self) -> &[&'a str] {
-        &self.numbers
+    /// The suffixes, in the order written.
+    fn suffixes(&self) -> impl Iterator<Item = Suffix<'a>> {
+        // What is before the first underscore is not a suffix, and nothing is
+        // there. Each of the rest was read as the version was.
+        self.suffixes.split('_').skip(1).filter_map(Suffix::read)
     }
 }
 
@@ -162,15 +169,15 @@ impl<'a> Version<'a> {
 /// zero, in which case both are stripped of trailing zeros and compared as
 /// text. A run that continues past the other is the greater, the shared
 /// components being equal.
-fn compare_numbers(a: &[&str], b: &[&str]) -> Ordering {
-    // Both runs are non-empty: the grammar requires at least one component.
-    let first = compare_digit_runs(a[0], b[0]);
-    if first != Ordering::Equal {
-        return first;
-    }
-    for at in 1..a.len().min(b.len()) {
-        let (left, right) = (a[at], b[at]);
-        let order = if left.starts_with('0') || right.starts_with('0') {
+fn compare_numbers(a: &str, b: &str) -> Ordering {
+    let (mut a, mut b) = (a.split('.'), b.split('.'));
+    let mut first = true;
+    loop {
+        let (left, right) = match (a.next(), b.next()) {
+            (Some(left), Some(right)) => (left, right),
+            (left, right) => return left.is_some().cmp(&right.is_some()),
+        };
+        let order = if !first && (left.starts_with('0') || right.starts_with('0')) {
             // A leading zero reads as a decimal fraction, so the pair is
             // compared as text with trailing zeros removed: `1.01` and `1.010`
             // are one version, and both sit below `1.1`.
@@ -181,8 +188,8 @@ fn compare_numbers(a: &[&str], b: &[&str]) -> Ordering {
         if order != Ordering::Equal {
             return order;
         }
+        first = false;
     }
-    a.len().cmp(&b.len())
 }
 
 /// Orders two runs of ASCII digits by the numbers they spell, without parsing
@@ -205,39 +212,28 @@ fn compare_digit_runs(a: &str, b: &str) -> Ordering {
 /// carrying a number below every real one. That single rule places an
 /// unsuffixed version above `_rc` and below `_p1`, and orders two versions that
 /// share a prefix of suffixes.
-fn compare_suffixes(a: &[Suffix<'_>], b: &[Suffix<'_>]) -> Ordering {
-    for at in 0..a.len().max(b.len()) {
-        let left = a.get(at);
-        let right = b.get(at);
-        let order = left
-            .map_or(RANK_P, |suffix| suffix.rank)
-            .cmp(&right.map_or(RANK_P, |suffix| suffix.rank))
+fn compare_suffixes<'a, 'b>(
+    mut a: impl Iterator<Item = Suffix<'a>>,
+    mut b: impl Iterator<Item = Suffix<'b>>,
+) -> Ordering {
+    loop {
+        let (left, right) = (a.next(), b.next());
+        let rank = |suffix: Option<Suffix<'_>>| suffix.map_or(RANK_P, |suffix| suffix.rank);
+        let order = rank(left)
+            .cmp(&rank(right))
             .then_with(|| match (left, right) {
-                // Both present: an absent number is zero.
-                (Some(left), Some(right)) => compare_digit_runs(
-                    if left.number.is_empty() {
-                        "0"
-                    } else {
-                        left.number
-                    },
-                    if right.number.is_empty() {
-                        "0"
-                    } else {
-                        right.number
-                    },
-                ),
+                // Both present: an absent number is zero, as an empty run of digits
+                // is.
+                (Some(left), Some(right)) => compare_digit_runs(left.number, right.number),
                 // One run has ended. Its stand-in `_p` carries a number below
                 // every real one, so the run that continues wins whatever
                 // number its `_p` states -- including none, which is zero.
-                (None, Some(_)) => Ordering::Less,
-                (Some(_), None) => Ordering::Greater,
-                (None, None) => Ordering::Equal,
+                (left, right) => left.is_some().cmp(&right.is_some()),
             });
-        if order != Ordering::Equal {
+        if order != Ordering::Equal || (left.is_none() && right.is_none()) {
             return order;
         }
     }
-    Ordering::Equal
 }
 
 /// Parses `text` as a version, or `None` where it is not one.
@@ -256,28 +252,20 @@ pub(super) fn parse(text: &str) -> Option<Version<'_>> {
         _ => (text, None),
     };
 
-    // Then the suffixes, from the right, so the numeric run and its letter are
-    // what remains.
-    let mut suffixes = Vec::new();
-    let mut head = rest;
-    while let Some((before, suffix)) = head.rsplit_once('_') {
-        let (name, number) = suffix.split_at(
-            suffix
-                .find(|character: char| character.is_ascii_digit())
-                .unwrap_or(suffix.len()),
-        );
-        let rank = SUFFIXES.iter().position(|known| *known == name)?;
-        if !number.is_empty() && !number::is_digits(number) {
-            return None;
-        }
-        suffixes.push(Suffix { rank, number });
-        head = before;
+    // Then the suffixes, everything from the first underscore on, so the numeric
+    // run and its letter are what remains.
+    let (head, suffixes) = rest.split_at(rest.find('_').unwrap_or(rest.len()));
+    if !suffixes
+        .split('_')
+        .skip(1)
+        .all(|suffix| Suffix::read(suffix).is_some())
+    {
+        return None;
     }
-    suffixes.reverse();
 
     // The letter, which is a single lowercase one and only ever the last
     // character of the numeric run.
-    let (head, letter) = match head.as_bytes().last() {
+    let (numbers, letter) = match head.as_bytes().last() {
         Some(last) if last.is_ascii_lowercase() => (&head[..head.len() - 1], Some(*last)),
         _ => (head, None),
     };
@@ -285,8 +273,7 @@ pub(super) fn parse(text: &str) -> Option<Version<'_>> {
     // `split` always yields at least one part, so an empty head arrives here as
     // a single empty component and is refused by the digit check rather than by
     // a length test of its own.
-    let numbers: Vec<&str> = head.split('.').collect();
-    if !numbers.iter().all(number::is_digits) {
+    if !numbers.split('.').all(number::is_digits) {
         return None;
     }
     Some(Version {
@@ -544,9 +531,13 @@ mod tests {
     #[test]
     fn an_ordinary_version_parses_into_its_parts() {
         let version = parse("1.2.3b_rc2_p1-r4").expect("a version");
-        assert_eq!(version.numbers(), ["1", "2", "3"]);
+        assert_eq!(version.numbers, "1.2.3");
         assert_eq!(version.letter, Some(b'b'));
-        assert_eq!(version.suffixes.len(), 2);
+        let suffixes: Vec<(&str, &str)> = version
+            .suffixes()
+            .map(|suffix| (SUFFIXES[suffix.rank], suffix.number))
+            .collect();
+        assert_eq!(suffixes, [("rc", "2"), ("p", "1")]);
         assert_eq!(version.revision, Some("4"));
     }
 
