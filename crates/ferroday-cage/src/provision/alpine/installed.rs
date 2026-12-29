@@ -233,13 +233,17 @@ impl Record {
     /// recorded under a directory the record never named — which `apk` treats
     /// as a broken package rather than reading on.
     fn directory_at(&mut self, path: &[u8]) -> &mut DirectoryLines {
-        let at = *self.at.entry(path.to_vec()).or_insert_with(|| {
+        // Asked first, since a file's entry finds its directory open and has no
+        // use for a copy of the path.
+        let at = self.at.get(path).copied().unwrap_or_else(|| {
             self.directories.push(DirectoryLines {
                 path: path.to_vec(),
                 acl: None,
                 files: Vec::new(),
             });
-            self.directories.len() - 1
+            let at = self.directories.len() - 1;
+            self.at.insert(path.to_vec(), at);
+            at
         });
         &mut self.directories[at]
     }
@@ -263,9 +267,8 @@ impl Record {
     /// A regular file stating none is refused before it gets here, as `apk`
     /// refuses one.
     ///
-    /// A path this record already holds is described again rather than twice:
-    /// tar permits one archive to carry a path more than once, and the entry
-    /// that survives on disk is the last of them.
+    /// `path` is one this record does not hold, as [`Database::claim`] says of
+    /// it: [`file_again`](Self::file_again) describes one it does.
     pub(super) fn file(
         &mut self,
         path: &[u8],
@@ -275,18 +278,26 @@ impl Record {
         digest: Option<[u8; 20]>,
     ) {
         let (directory, name) = split_leaf(path);
-        let acl = OwnerMode { uid, gid, mode };
-        let files = &mut self.directory_at(directory).files;
-        match files.iter_mut().find(|file| file.name == name) {
-            Some(file) => {
-                file.acl = acl;
-                file.digest = digest;
-            }
-            None => files.push(FileLines {
-                name: name.to_vec(),
-                acl,
-                digest,
-            }),
+        self.directory_at(directory).files.push(FileLines {
+            name: name.to_vec(),
+            acl: OwnerMode { uid, gid, mode },
+            digest,
+        });
+    }
+
+    /// Records the later of two entries one archive carries at `path`, which is
+    /// the one that survives on disk, in the place of the earlier.
+    pub(super) fn file_again(
+        &mut self,
+        path: &[u8],
+        uid: u32,
+        gid: u32,
+        mode: u32,
+        digest: Option<[u8; 20]>,
+    ) {
+        if let Some(file) = self.held_mut(path) {
+            file.acl = OwnerMode { uid, gid, mode };
+            file.digest = digest;
         }
     }
 
@@ -302,6 +313,13 @@ impl Record {
             .digest
     }
 
+    /// The file or link this record holds at `path`, to change what it says.
+    fn held_mut(&mut self, path: &[u8]) -> Option<&mut FileLines> {
+        let (directory, name) = split_leaf(path);
+        let directory = &mut self.directories[*self.at.get(directory)?];
+        directory.files.iter_mut().find(|file| file.name == name)
+    }
+
     /// Records `uid` and `gid` as the owner of the entry at `path`, a directory
     /// or a file this record already holds, keeping its mode.
     ///
@@ -315,14 +333,7 @@ impl Record {
                 .get(path)
                 .and_then(|at| self.directories[*at].acl.as_mut())
         } else {
-            let (parent, name) = split_leaf(path);
-            self.at.get(parent).and_then(|at| {
-                self.directories[*at]
-                    .files
-                    .iter_mut()
-                    .find(|file| file.name == name)
-                    .map(|file| &mut file.acl)
-            })
+            self.held_mut(path).map(|file| &mut file.acl)
         };
         if let Some(acl) = acl {
             acl.uid = uid;
@@ -806,6 +817,9 @@ pub(super) enum Claim {
     /// A directory another package of the install describes: record it, and
     /// leave it as that package states it.
     Shared,
+    /// This package has laid it down already, which tar permits: its later entry
+    /// is the one on disk, so its record of the path is described again.
+    Again,
     /// The later package's metadata says it may take it.
     Replaces,
     /// The earlier package's metadata says it keeps it.
@@ -983,11 +997,8 @@ impl Database {
             return Claim::Free;
         };
         if owner == Holder::Own(at) {
-            // The same package shipping one path twice, which tar permits. The
-            // later entry is the one on disk, as it is for the extraction, and
-            // `Record::file` describes it again rather than twice.
             self.owner.insert(path.to_vec(), Owner::Own(at, shape));
-            return Claim::Replaces;
+            return Claim::Again;
         }
 
         let (earlier, later) = (self.standing(owner), self.standing(Holder::Own(at)));
@@ -1962,7 +1973,7 @@ mod tests {
         );
         assert_eq!(
             database.claim(only, b"usr/bin/tool", Shape::Link),
-            Claim::Replaces
+            Claim::Again
         );
     }
 

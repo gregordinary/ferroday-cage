@@ -408,8 +408,8 @@ fn lay_package<R: std::io::Read>(
     extraction.extract(
         archive,
         &mut |entry, components| {
-            let recorded = record_entry(database, at, entry, components, &mut through)?;
             let path = components.join(&b'/');
+            let recorded = record_entry(database, at, entry, &path, &mut through)?;
             let placement = match recorded {
                 Recorded::Kept => return Ok(Placement::Skip),
                 Recorded::Shared => Placement::Skip,
@@ -490,13 +490,12 @@ fn record_entry(
     database: &mut Database,
     at: usize,
     entry: &Entry,
-    components: &[Vec<u8>],
+    path: &[u8],
     through: &mut Vec<(Vec<u8>, String)>,
 ) -> Result<Recorded, ProvisionError> {
-    let path = components.join(&b'/');
     if path.contains(&b'\n') {
         return Err(ProvisionError::entry_refused(
-            OsStr::from_bytes(&path),
+            OsStr::from_bytes(path),
             "holds a newline, which the installed database cannot record",
         ));
     }
@@ -510,7 +509,7 @@ fn record_entry(
     // none it lays down with no `Z:` line, and a hard link takes its target's.
     if checksum.is_none() && entry.kind() == EntryKind::File {
         return Err(ProvisionError::entry_refused(
-            OsStr::from_bytes(&path),
+            OsStr::from_bytes(path),
             "its package states no apk file checksum for it, a format apk refuses as \
              obsolete",
         ));
@@ -537,20 +536,22 @@ fn record_entry(
         ProvisionError::from(AlpineError::Collision {
             owner,
             claimant: database.record(at).name.clone(),
-            path: String::from_utf8_lossy(&path).into_owned(),
+            path: String::from_utf8_lossy(path).into_owned(),
             directory,
         })
     };
 
     let mut recorded = Recorded::Taken {
         digest: checksum,
-        prior: database.recorded(&path),
+        prior: database.recorded(path),
     };
-    match database.claim(at, &path, shape) {
+    let mut again = false;
+    match database.claim(at, path, shape) {
         Claim::Free | Claim::Replaces => {}
+        Claim::Again => again = true,
         Claim::Shared => recorded = Recorded::Shared,
         Claim::Kept => return Ok(Recorded::Kept),
-        Claim::Through { owner } => through.push((path.clone(), owner)),
+        Claim::Through { owner } => through.push((path.to_vec(), owner)),
         Claim::Contested { owner } => return Err(collision(database, owner, None)),
         Claim::Unlike { owner, directory } => {
             return Err(collision(database, owner, Some(directory)));
@@ -560,11 +561,16 @@ fn record_entry(
     match shape {
         // Directories are shared by construction — every package ships the
         // ones it writes into — so every package that ships one records it.
-        Shape::Directory => database.record(at).directory(&path, uid, gid, entry.mode()),
+        Shape::Directory => database.record(at).directory(path, uid, gid, entry.mode()),
+        Shape::Link | Shape::File if again => {
+            database
+                .record(at)
+                .file_again(path, uid, gid, entry.mode(), checksum);
+        }
         Shape::Link | Shape::File => {
             database
                 .record(at)
-                .file(&path, uid, gid, entry.mode(), checksum);
+                .file(path, uid, gid, entry.mode(), checksum);
         }
     }
     Ok(recorded)

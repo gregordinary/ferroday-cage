@@ -1252,6 +1252,29 @@ fn a_kept_claim_leaves_the_earlier_package_s_file_on_disk() {
 }
 
 #[test]
+fn a_path_one_archive_carries_twice_is_recorded_once_as_its_later_entry() {
+    let mut tree = ferroday_cage_testkit::tar::Tar::new();
+    tree.dir("usr", 0o755);
+    checked_file(&mut tree, "usr/tool", 0o644, b"first");
+    checked_file(&mut tree, "usr/other", 0o644, b"other");
+    checked_file(&mut tree, "usr/tool", 0o755, b"second");
+    let (scratch, laid) = lay(&[("only", "", tree.finish())]);
+    let database = laid.expect("tar permits it");
+    let installed = String::from_utf8(database.installed()).expect("the database is text");
+    let digest = |contents: &[u8]| sign::identity(&sign::sha1(contents));
+    let expected = format!(
+        "F:usr\nR:tool\na:0:0:755\nZ:{}\nR:other\nZ:{}\n",
+        digest(b"second"),
+        digest(b"other"),
+    );
+    assert!(installed.contains(&expected), "{installed}");
+    assert_eq!(
+        std::fs::read(scratch.join("root/usr/tool")).expect("laid"),
+        b"second",
+    );
+}
+
+#[test]
 fn a_replacing_claim_leaves_one_owner_whichever_way_the_names_sort() {
     // The replacer taking the path over has to take the file line with it.
     // Alpine's own case has the replacer sorting after the replaced, which
