@@ -12,7 +12,7 @@ use ferroday_cage::{
 use serde_json::{Value, json};
 
 use super::Launch;
-use super::start::Launcher;
+use super::start::{Launcher, build};
 use crate::events::{Bytes, Fault};
 use crate::exit::{Diagnostic, fail};
 use crate::output;
@@ -29,9 +29,9 @@ impl<B: Launcher> Launch<B> {
     /// one, so the TOML document is refused, naming it.
     pub(super) fn print_resolved(self, json: bool) -> ExitCode {
         let around = self.around();
-        let built = match self.builder.build() {
+        let built = match build(self.builder) {
             Ok(built) => built,
-            Err(error) => return fail(error),
+            Err(failure) => return failure.report(),
         };
         let mut inputs = B::resolved_inputs(&built);
         let aside = PutAside::of(&mut inputs);

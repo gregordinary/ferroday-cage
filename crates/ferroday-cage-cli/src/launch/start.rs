@@ -11,9 +11,9 @@ use ferroday_cage::{
     Running, Stdio, Terminal,
 };
 
-use crate::events::Event;
-use crate::exit::{Ended, Failure, conclude, fail, finish};
-use crate::{output, seccomp, streams, terminal};
+use crate::events::{Event, Fault};
+use crate::exit::{Diagnostic, Ended, Failure, conclude, fail, finish};
+use crate::{apparmor, output, seccomp, streams, terminal};
 
 /// A launch builder as `fcage` drives one: [`CageBuilder`] or
 /// [`RestrictionBuilder`], built, asked what the build records, and started
@@ -30,6 +30,13 @@ pub(super) trait Launcher: Sized {
 
     /// What the build resolved its inputs to.
     fn resolved_inputs(built: &Self::Built) -> ResolvedInputs;
+
+    /// The cgroup the launch is placed in, or the limits it runs without.
+    fn resolved_cgroup(built: &Self::Built) -> Option<ResolvedCgroup>;
+
+    /// Why `fcage` starts no such launch though it builds, where the AppArmor
+    /// profile `fcage` ships is in force and would leave the command too much.
+    fn refused_under_the_profile(built: &Self::Built) -> Option<String>;
 
     /// Starts the built launch's command on the streams its builder holds.
     fn spawn(built: &Self::Built) -> Result<Running<'static>, Error>;
@@ -60,6 +67,15 @@ impl Launcher for CageBuilder {
 
     fn resolved_inputs(built: &Cage) -> ResolvedInputs {
         built.resolved_inputs()
+    }
+
+    fn resolved_cgroup(built: &Cage) -> Option<ResolvedCgroup> {
+        built.resolved_cgroup()
+    }
+
+    /// The profile holds a sandbox's command to its child profile.
+    fn refused_under_the_profile(_: &Cage) -> Option<String> {
+        None
     }
 
     fn spawn(built: &Cage) -> Result<Running<'static>, Error> {
@@ -95,6 +111,18 @@ impl Launcher for RestrictionBuilder {
         built.resolved_inputs()
     }
 
+    fn resolved_cgroup(built: &Restriction) -> Option<ResolvedCgroup> {
+        built.resolved_cgroup()
+    }
+
+    /// A restricted command with no Landlock domain could reach the user's
+    /// other `fcage` processes, which [`apparmor::restriction_refusal`]
+    /// explains.
+    fn refused_under_the_profile(built: &Restriction) -> Option<String> {
+        apparmor::in_force()
+            .then(|| apparmor::restriction_refusal(&built.resolved_inputs().hardening))?
+    }
+
     fn spawn(built: &Restriction) -> Result<Running<'static>, Error> {
         built.spawn()
     }
@@ -107,8 +135,18 @@ impl Launcher for RestrictionBuilder {
     }
 }
 
-/// Builds a launch, says on standard error what the build leaves unapplied,
-/// and starts it with `spawn`.
+/// Builds a launch, refusing one `fcage` does not start under the AppArmor
+/// profile it ships.
+pub(super) fn build<B: Launcher>(builder: B) -> Result<B::Built, Failure> {
+    let built = builder.build()?;
+    match B::refused_under_the_profile(&built) {
+        None => Ok(built),
+        Some(refusal) => Err(Failure::Fcage(Diagnostic(Fault::plain("fcage", refusal)))),
+    }
+}
+
+/// [Builds](build) a launch, says on standard error what the build leaves
+/// unapplied, and starts it with `spawn`.
 ///
 /// Every launch `fcage` makes passes through here, whichever builder it is and
 /// however it starts: plain, on a terminal, or held at the pending seam. What a
@@ -119,8 +157,8 @@ pub(super) fn start<B: Launcher, T>(
     builder: B,
     spawn: impl FnOnce(&B::Built) -> Result<T, Error>,
 ) -> Result<T, Failure> {
-    let built = builder.build()?;
-    say_unapplied_cgroup(&B::resolved_inputs(&built))
+    let built = build(builder)?;
+    say_unapplied_cgroup(B::resolved_cgroup(&built))
         .map_err(|output::ReaderGone| Failure::ReaderGone)?;
     Ok(spawn(&built)?)
 }
@@ -238,8 +276,8 @@ pub(super) fn run_plainly<B: Launcher>(
 /// The record a build resolves to reports the limits as unapplied; this is
 /// where a reader of `fcage`'s output learns it. [`start`] says it for every
 /// launch.
-fn say_unapplied_cgroup(inputs: &ResolvedInputs) -> Result<(), output::ReaderGone> {
-    match &inputs.cgroup {
+fn say_unapplied_cgroup(cgroup: Option<ResolvedCgroup>) -> Result<(), output::ReaderGone> {
+    match cgroup {
         Some(ResolvedCgroup::NotApplied { .. }) => output::say(format_args!(
             "fcage: the cgroup limits are not applied: they are not required, and no \
              --cgroup-parent names a parent to apply them beneath"

@@ -42,7 +42,7 @@ use crate::idmap::{IdMapper, Identity, IdentityMap, PresentedIdentity};
 use crate::limits::{Limit, Resource};
 use crate::mechanism::{LaunchPlan, StdioPlan};
 use crate::observer::{Observer, Output};
-use crate::resolved::ResolvedInputs;
+use crate::resolved::{ResolvedCgroup, ResolvedInputs};
 use crate::running::{Pending, Running};
 use crate::status::ExitStatus;
 use crate::terminal::{Pty, Terminal};
@@ -96,6 +96,16 @@ impl Cage {
     /// contents do and do not promise.
     pub fn resolved_inputs(&self) -> ResolvedInputs {
         ResolvedInputs::project(&self.plan)
+    }
+
+    /// The cgroup each launch of this cage is placed in, or the limits its
+    /// launches run without, or `None` where the configuration states neither.
+    ///
+    /// The [`cgroup`](ResolvedInputs::cgroup) of
+    /// [`resolved_inputs`](Self::resolved_inputs), without working out the rest
+    /// of the record: ask it before a launch to learn whether the limits hold.
+    pub fn resolved_cgroup(&self) -> Option<ResolvedCgroup> {
+        ResolvedCgroup::project(&self.plan)
     }
 
     /// The frozen plan, for the crate's unit tests outside this module.

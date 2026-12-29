@@ -25,6 +25,13 @@ consumer upgrading can skip it.
 
 ## [Unreleased]
 
+### Added
+
+- `Cage::resolved_cgroup` and `Restriction::resolved_cgroup` answer the cgroup a
+  launch is placed in, or the limits it runs without, without working out the
+  rest of `ResolvedInputs`. `fcage` asks it on every launch, and builds a
+  restriction once where it built it twice under its AppArmor profile.
+
 ### Changed
 
 - `fcage` relays a standard input that is a file 64 KiB at a time rather than

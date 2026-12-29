@@ -802,7 +802,9 @@ In a profile, that's `required = false`, and on the command line it's
 `--no-cgroup-required`. If there's no parent, the command then runs without the
 limits. The [resolved inputs](embedding.md#recording-what-a-build-ran-under)
 report them as `ResolvedCgroup::NotApplied`, and `fcage` says so on standard
-error. If you do name a parent, it still has to work.
+error. If that's all you want to know, call
+[`Cage::resolved_cgroup`](https://docs.rs/ferroday-cage/latest/ferroday_cage/struct.Cage.html#method.resolved_cgroup).
+If you do name a parent, it still has to work.
 
 You can add `[rlimit]` limits for the hosts without a cgroup:
 

@@ -975,6 +975,24 @@ impl ResolvedMount {
     }
 }
 
+impl ResolvedCgroup {
+    /// Projects the cgroup a frozen launch plan places each launch in, or the
+    /// limits its launches run without: what [`ResolvedInputs`] records of it,
+    /// alone.
+    pub(crate) fn project(plan: &LaunchPlan) -> Option<ResolvedCgroup> {
+        match &plan.cgroup {
+            Some(cgroup) => Some(ResolvedCgroup::Applied {
+                parent: cgroup.parent.clone(),
+                limits: cgroup.limits.clone(),
+            }),
+            None if !plan.cgroup_unapplied.is_empty() => Some(ResolvedCgroup::NotApplied {
+                limits: plan.cgroup_unapplied.clone(),
+            }),
+            None => None,
+        }
+    }
+}
+
 impl ResolvedInputs {
     /// Projects a frozen launch plan onto the public shape.
     ///
@@ -1011,24 +1029,9 @@ impl ResolvedInputs {
                 stderr: project_stdio(&plan.stderr),
             },
             rlimits: plan.rlimits.iter().map(project_rlimit).collect(),
-            cgroup: project_cgroup(plan),
+            cgroup: ResolvedCgroup::project(plan),
             hardening: project_hardening(plan),
         }
-    }
-}
-
-/// Projects the cgroup each launch is placed in, or the limits a launch runs
-/// without.
-fn project_cgroup(plan: &LaunchPlan) -> Option<ResolvedCgroup> {
-    match &plan.cgroup {
-        Some(cgroup) => Some(ResolvedCgroup::Applied {
-            parent: cgroup.parent.clone(),
-            limits: cgroup.limits.clone(),
-        }),
-        None if !plan.cgroup_unapplied.is_empty() => Some(ResolvedCgroup::NotApplied {
-            limits: plan.cgroup_unapplied.clone(),
-        }),
-        None => None,
     }
 }
 
@@ -1341,6 +1344,65 @@ fn optional(value: &CString) -> Option<OsString> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A cgroup limit, and what a build that does not require it and names no
+    /// parent resolves it to.
+    fn unapplied_limit() -> (CgroupLimit, Option<ResolvedCgroup>) {
+        let limit = CgroupLimit::PidsMax(8);
+        let limits = vec![limit];
+        (limit, Some(ResolvedCgroup::NotApplied { limits }))
+    }
+
+    /// The cgroup asked for alone is the record's: none, limits run without, or
+    /// one beneath a parent.
+    #[test]
+    fn a_sandboxs_cgroup_alone_is_the_one_its_record_holds() {
+        let (limit, unapplied) = unapplied_limit();
+        let plain = crate::Cage::builder().empty_rootfs().command("/bin/true");
+        let limited = plain.clone().cgroup_limit(limit).cgroup_required(false);
+        for (builder, expected) in [(plain, None), (limited, unapplied)] {
+            let cage = builder.build().expect("the sandbox builds");
+            assert_eq!(cage.resolved_cgroup(), expected);
+            assert_eq!(cage.resolved_inputs().cgroup, expected);
+        }
+
+        // A parent is frozen as it is named, where this host has one to name.
+        if let Some(parent) = crate::host::own_cgroup()
+            && let Ok(cage) = crate::Cage::builder()
+                .empty_rootfs()
+                .command("/bin/true")
+                .cgroup_parent(parent)
+                .cgroup_limit(limit)
+                .build()
+        {
+            let placed = cage.resolved_cgroup();
+            assert!(matches!(placed, Some(ResolvedCgroup::Applied { .. })));
+            assert_eq!(placed, cage.resolved_inputs().cgroup);
+        }
+    }
+
+    /// As for a sandbox, of a restriction.
+    #[cfg(feature = "hardening")]
+    #[test]
+    fn a_restrictions_cgroup_alone_is_the_one_its_record_holds() {
+        let (limit, unapplied) = unapplied_limit();
+        // Limits on a restriction need its writes governed, which takes Landlock,
+        // and `clone3` refused, which takes the filter.
+        if crate::host::landlock_abi().is_none() {
+            ferroday_cage_testkit::require::LANDLOCK.skip("this kernel offers no Landlock");
+            return;
+        }
+        let plain = crate::Restriction::builder()
+            .command("/bin/true")
+            .landlock_fs(crate::FsAccess::READ, "/usr")
+            .seccomp(crate::SeccompPolicy::Rules(crate::SeccompRules::curated()));
+        let limited = plain.clone().cgroup_limit(limit).cgroup_required(false);
+        for (builder, expected) in [(plain, None), (limited, unapplied)] {
+            let restriction = builder.build().expect("the restriction builds");
+            assert_eq!(restriction.resolved_cgroup(), expected);
+            assert_eq!(restriction.resolved_inputs().cgroup, expected);
+        }
+    }
 
     /// A `NAME=value` entry, as the builder freezes them.
     fn entry(text: &str) -> CString {

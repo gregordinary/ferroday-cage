@@ -286,6 +286,15 @@ impl Restriction {
         crate::ResolvedInputs::project(&self.plan)
     }
 
+    /// The cgroup each launch of this restriction is placed in, or the limits
+    /// its launches run without, or `None` where the configuration states
+    /// neither.
+    ///
+    /// The counterpart of [`Cage::resolved_cgroup`](crate::Cage::resolved_cgroup).
+    pub fn resolved_cgroup(&self) -> Option<crate::ResolvedCgroup> {
+        crate::ResolvedCgroup::project(&self.plan)
+    }
+
     /// Returns a builder for configuring a restriction.
     pub fn builder() -> RestrictionBuilder {
         RestrictionBuilder::default()
