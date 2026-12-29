@@ -1118,14 +1118,13 @@ impl<'a> Resolution<'a> {
         cpv: &str,
         suits: &dyn Fn(&mut Self, &Record) -> bool,
     ) -> Option<Lesson> {
-        let (category, package, _) = version::split_cpv(cpv)?;
-        let name = format!("{category}/{package}");
+        let (name, _) = version::split_cpv(cpv)?;
         let (_, chosen) = self
             .chosen
-            .under(&name)
+            .under(name)
             .find(|(_, held)| held.cpv() == cpv)?;
         let mut others = Vec::new();
-        for other in self.index.builds(&name) {
+        for other in self.index.builds(name) {
             if !self.compared.charge(cpv.len()) {
                 return None;
             }

@@ -220,9 +220,9 @@ fn root(entries: &[&str]) -> Installed {
         entries
             .iter()
             .map(|cpv| {
-                let (category, package, version) = version::split_cpv(cpv).expect("a fixture CPV");
+                let (name, version) = version::split_cpv(cpv).expect("a fixture CPV");
                 (
-                    format!("{category}/{package}"),
+                    name.to_string(),
                     version.to_string(),
                     "0".to_string(),
                     String::new(),

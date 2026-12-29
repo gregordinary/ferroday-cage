@@ -551,9 +551,8 @@ fn read_record(stanza: &Stanza<'_>) -> Option<Record> {
     if overlong(cpv.len(), &slot, &use_flags, &iuse, &path).is_some() {
         return None;
     }
-    let (category, package, version) = version::split_cpv(&cpv)?;
-    let name = format!("{category}/{package}");
-    if !atom::is_package(&name) {
+    let (name, version) = version::split_cpv(&cpv)?;
+    if !atom::is_package(name) {
         return None;
     }
     // The MD5 a plan document carries and a container is held to, as
@@ -595,7 +594,7 @@ fn read_record(stanza: &Stanza<'_>) -> Option<Record> {
     let size = number::digits(size?.as_bytes())?;
     Record::compose(
         [
-            &name, version, &slot, &use_flags, &iuse, &rdepend, &pdepend, &path, &md5,
+            name, version, &slot, &use_flags, &iuse, &rdepend, &pdepend, &path, &md5,
         ],
         build_id,
         build_time,

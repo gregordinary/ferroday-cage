@@ -490,21 +490,19 @@ pub(super) fn parse(text: &str) -> Result<Atom, String> {
         // An operator states a version, so the remainder is a whole `CPV` and
         // the version is what follows the package name.
         Some(_) => match version::split_cpv(rest) {
-            Some((category, package, version)) => {
-                (format!("{category}/{package}"), Some(version.to_string()))
-            }
+            Some((name, version)) => (name, Some(version.to_string())),
             None => return refuse("carries a version operator but names no version"),
         },
-        None => (rest.to_string(), None),
+        None => (rest, None),
     };
-    if !is_package(&name) {
+    if !is_package(name) {
         return refuse("does not name a package as `category/name`");
     }
     Ok(Atom {
         text: text.to_string(),
         blocker,
         operator,
-        name,
+        name: name.to_string(),
         version,
         slot,
         use_deps,

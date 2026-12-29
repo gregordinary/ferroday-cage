@@ -583,12 +583,11 @@ impl Listed {
         let category = std::str::from_utf8(category).ok()?;
         let pf = std::str::from_utf8(pf).ok()?;
         let cpv = format!("{category}/{pf}");
-        let (_, package, version) = version::split_cpv(&cpv)?;
-        let name = format!("{category}/{package}");
-        atom::is_package(&name).then(|| Listed {
+        let (name, version) = version::split_cpv(&cpv)?;
+        atom::is_package(name).then(|| Listed {
             category: category.to_string(),
             pf: pf.to_string(),
-            name,
+            name: name.to_string(),
             version: version.to_string(),
         })
     }

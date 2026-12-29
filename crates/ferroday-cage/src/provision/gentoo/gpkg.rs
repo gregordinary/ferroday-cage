@@ -1076,13 +1076,8 @@ pub(super) mod fixture {
 
     /// The metadata archive a container carries, naming `cpv` at `build_id`.
     fn metadata(cpv: &str, build_id: u64) -> Vec<u8> {
-        let (category, package, version) =
-            super::super::version::split_cpv(cpv).expect("a fixture CPV");
-        metadata_named(
-            category,
-            &format!("{package}-{version}"),
-            &build_id.to_string(),
-        )
+        let (category, pf) = cpv.split_once('/').expect("a fixture CPV");
+        metadata_named(category, pf, &build_id.to_string())
     }
 
     /// The same, with the three identity fields spelled out.
@@ -1121,9 +1116,8 @@ pub(super) mod fixture {
     /// What a test of the checks against the plan needs: one field of the
     /// signed metadata saying something other than the plan does.
     pub(in crate::provision::gentoo) fn metadata_with(changes: &[(&str, Option<&str>)]) -> Vec<u8> {
-        let (category, package, version) =
-            super::super::version::split_cpv(CPV).expect("a fixture CPV");
-        let mut files = files_named(category, &format!("{package}-{version}"), "1");
+        let (category, pf) = CPV.split_once('/').expect("a fixture CPV");
+        let mut files = files_named(category, pf, "1");
         for (name, value) in changes {
             files.retain(|(held, _)| held != name);
             if let Some(value) = value {
@@ -1158,12 +1152,8 @@ pub(super) mod fixture {
     /// The fixture package's metadata archive with `beside` added, each an
     /// archive path outside `metadata/` and its contents.
     pub(in crate::provision::gentoo) fn metadata_beside(beside: &[(&str, Vec<u8>)]) -> Vec<u8> {
-        let (category, package, version) =
-            super::super::version::split_cpv(CPV).expect("a fixture CPV");
-        metadata_archive_beside(
-            &files_named(category, &format!("{package}-{version}"), "1"),
-            beside,
-        )
+        let (category, pf) = CPV.split_once('/').expect("a fixture CPV");
+        metadata_archive_beside(&files_named(category, pf, "1"), beside)
     }
 
     /// The image archive a container carries: one directory, one file, one
@@ -1329,11 +1319,10 @@ pub(super) mod fixture {
     /// that is no container's: [`planned_for`] is the entry for one container
     /// in particular.
     pub(in crate::provision::gentoo) fn planned(cpv: &str, build_id: u64) -> PlannedPackage {
-        let (category, package, version) =
-            super::super::version::split_cpv(cpv).expect("a fixture CPV");
+        let (name, version) = super::super::version::split_cpv(cpv).expect("a fixture CPV");
         let mut plan = super::super::Plan::parse_document(&format!(
             "Format: ferroday-cage-gentoo-plan 2\nArchitecture: amd64\nBinhost: x86-64\n\n\
-             Package: {category}/{package}\nVersion: {version}\nBuild-Id: {build_id}\n\
+             Package: {name}\nVersion: {version}\nBuild-Id: {build_id}\n\
              Path: a/b/c.gpkg.tar\nSize: 1\nMD5: 3a61f698748c7323c87081584f383b3c\n\
              Slot: {SLOT}\nUse: {USE}\nRdepend: {RDEPEND}\nBuild-Time: {BUILD_TIME}\n",
         ))

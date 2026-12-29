@@ -396,16 +396,16 @@ pub(super) fn version_hyphen(text: &str) -> Option<usize> {
 /// directory names, which a filesystem holds to less than this.
 pub(super) const MAX_CPV_BYTES: usize = 512;
 
-/// Splits `cpv` into its category, package name and version.
+/// Splits `cpv` into its `category/name` and its version, the hyphen between
+/// them dropped.
 ///
-/// A `CPV` is `category/name-version`, and the separator between the name and
-/// the version is a hyphen the name may also contain. The split is nonetheless
+/// That hyphen is one the name may also contain. The split is nonetheless
 /// unambiguous, and [`version_hyphen`] says why and finds it.
 ///
 /// Returns `None` for a value that is not one — longer than
 /// [`MAX_CPV_BYTES`], no category separator, an empty part, or no hyphen with
 /// a version after it.
-pub(super) fn split_cpv(cpv: &str) -> Option<(&str, &str, &str)> {
+pub(super) fn split_cpv(cpv: &str) -> Option<(&str, &str)> {
     if cpv.len() > MAX_CPV_BYTES {
         return None;
     }
@@ -413,8 +413,8 @@ pub(super) fn split_cpv(cpv: &str) -> Option<(&str, &str, &str)> {
     if category.is_empty() || rest.is_empty() || category.contains('/') {
         return None;
     }
-    let hyphen = version_hyphen(rest)?;
-    Some((category, &rest[..hyphen], &rest[hyphen + 1..]))
+    let hyphen = category.len() + 1 + version_hyphen(rest)?;
+    Some((&cpv[..hyphen], &cpv[hyphen + 1..]))
 }
 
 #[cfg(test)]
@@ -637,24 +637,24 @@ mod tests {
     fn a_cpv_splits_at_the_first_hyphen_a_whole_version_follows() {
         assert_eq!(
             split_cpv("dev-vcs/git-2.54.0"),
-            Some(("dev-vcs", "git", "2.54.0")),
+            Some(("dev-vcs/git", "2.54.0")),
         );
         // A name that carries hyphens and digits: the split is the first
         // hyphen the *whole* remainder parses as a version after.
         assert_eq!(
             split_cpv("sys-apps/util-linux-2.41.2-r1"),
-            Some(("sys-apps", "util-linux", "2.41.2-r1")),
+            Some(("sys-apps/util-linux", "2.41.2-r1")),
         );
         assert_eq!(
             split_cpv("acct-group/_cron-failure-0-r1"),
-            Some(("acct-group", "_cron-failure", "0-r1")),
+            Some(("acct-group/_cron-failure", "0-r1")),
         );
         // A name whose own hyphen is followed by digits that are not a whole
         // version: `3-r1` would parse, so the scan must reach the later
         // hyphen only when the earlier remainder does not parse whole.
         assert_eq!(
             split_cpv("dev-libs/libressl-3.9.2"),
-            Some(("dev-libs", "libressl", "3.9.2")),
+            Some(("dev-libs/libressl", "3.9.2")),
         );
         for text in ["git-2.54.0", "dev-vcs/git", "dev-vcs/", "/git-1.0", ""] {
             assert!(split_cpv(text).is_none(), "{text:?} was accepted");
@@ -663,7 +663,7 @@ mod tests {
 
     /// The split as the format states it: the first hyphen, with a name before
     /// it, whose remainder is a whole version, found by asking every hyphen.
-    fn split_by_asking_every_hyphen(cpv: &str) -> Option<(&str, &str, &str)> {
+    fn split_by_asking_every_hyphen(cpv: &str) -> Option<(&str, &str)> {
         let (category, rest) = cpv.split_once('/')?;
         if category.is_empty() || rest.is_empty() || category.contains('/') {
             return None;
@@ -671,7 +671,8 @@ mod tests {
         rest.match_indices('-')
             .map(|(at, _)| at)
             .find(|&at| at > 0 && parse(&rest[at + 1..]).is_some())
-            .map(|at| (category, &rest[..at], &rest[at + 1..]))
+            .map(|at| category.len() + 1 + at)
+            .map(|at| (&cpv[..at], &cpv[at + 1..]))
     }
 
     #[test]

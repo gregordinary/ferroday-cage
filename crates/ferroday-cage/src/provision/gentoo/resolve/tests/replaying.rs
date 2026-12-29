@@ -5,16 +5,14 @@ use super::*;
 
 /// A package a plan names, as its metadata files describe it.
 fn arriving(cpv: &str, build_id: u64, files: &[(&str, &str)]) -> Arriving {
-    let (category, package, version) = version::split_cpv(cpv).expect("a fixture CPV");
+    let (name, version) = version::split_cpv(cpv).expect("a fixture CPV");
     let files: HashMap<&str, &[u8]> = files
         .iter()
         .map(|(name, text)| (*name, text.as_bytes()))
         .collect();
     let (package, requires) =
-        InstalledPackage::from_metadata(&format!("{category}/{package}"), version, |name| {
-            files.get(name).copied()
-        })
-        .expect("fixture metadata");
+        InstalledPackage::from_metadata(name, version, |name| files.get(name).copied())
+            .expect("fixture metadata");
     Arriving {
         package,
         build_id,
