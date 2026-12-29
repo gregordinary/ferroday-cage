@@ -161,6 +161,9 @@ consumer upgrading can skip it.
 - Under a range identity map, the Alpine layer no longer overrules an owner that
   an earlier install script gave a file of a later package. The file keeps the
   script's owner, as it does in the Debian layer.
+- The Debian, Alpine and Gentoo errors word a refused configuration, an unusable
+  plan document and a pin the resolution cannot be held to the same way, but for
+  the layer's name. The variants are the same.
 
 ### Fixed
 

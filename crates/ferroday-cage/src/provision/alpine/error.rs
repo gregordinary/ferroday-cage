@@ -240,7 +240,7 @@ impl fmt::Display for AlpineError {
                 write!(f, "the index {subject} is unusable: {reason}")
             }
             AlpineError::Pin { unheld } => {
-                write!(f, "the resolution could not be held to its pin: ")?;
+                write!(f, "the resolution cannot be held to the pin: ")?;
                 for (at, one) in unheld.iter().enumerate() {
                     if at > 0 {
                         write!(f, "; ")?;

@@ -202,6 +202,16 @@ layer_error! {
     /// call that might fail.
 }
 
+impl DebianError {
+    /// A release document this layer cannot act on, naming which and why.
+    pub(crate) fn release(subject: impl Into<String>, reason: impl Into<String>) -> DebianError {
+        DebianError::Release {
+            subject: subject.into(),
+            reason: reason.into(),
+        }
+    }
+}
+
 impl fmt::Display for DebianError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -281,7 +291,7 @@ impl fmt::Display for DebianError {
                 write!(f, "the resolution cannot be held to the pin: {held}")
             }
             DebianError::PlanDocument { reason } => {
-                write!(f, "the install plan document is not usable: {reason}")
+                write!(f, "the Debian plan document is unusable: {reason}")
             }
             DebianError::Io { op, path, .. } => write!(
                 f,

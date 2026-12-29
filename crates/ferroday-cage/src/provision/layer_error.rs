@@ -1,9 +1,12 @@
 //! The constructors and conversions every archive layer's error declares.
 //!
 //! Each layer's error is its own type, naming that layer's failures in its own
-//! terms, and its `Display` is written out by hand for the same reason. What
-//! surrounds the type is the same for every layer, and is declared once here by
-//! [`layer_error!`].
+//! terms, and its `Display` is written out by hand for the same reason: a
+//! variant added to one stops its `Display` compiling until it has words. A
+//! failure every layer has is worded the same in each, but for the layer's name:
+//! "the ... bootstrap is misconfigured", "the ... plan document is unusable",
+//! "the resolution cannot be held to the pin". What surrounds the type is the
+//! same for every layer, and is declared once here by [`layer_error!`].
 
 /// Declares a layer error's shared constructors and conversions.
 ///

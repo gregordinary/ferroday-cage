@@ -672,10 +672,7 @@ impl Newest {
     /// so, and [`hold_series`](Self::hold_series) where it does not.
     fn held(&self, release: &Release, subject: &str, dated: bool) -> Result<(), DebianError> {
         let date = release.date().and_then(parse_rfc5322);
-        let refuse = |reason: String| DebianError::Release {
-            subject: subject.to_string(),
-            reason,
-        };
+        let refuse = |reason: String| DebianError::release(subject, reason);
         let lock = self.cache.join(NEWEST_LOCK);
         if !self.cache.is_dir() {
             // No cache holds no record to be held to, and one is made only for

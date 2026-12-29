@@ -250,7 +250,7 @@ impl fmt::Display for GentooError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             GentooError::Config { reason } => {
-                write!(f, "the Gentoo provisioner is misconfigured: {reason}")
+                write!(f, "the Gentoo bootstrap is misconfigured: {reason}")
             }
             GentooError::Signature { subject, reason } => {
                 write!(f, "{subject} was not accepted: {reason}")
@@ -264,7 +264,7 @@ impl fmt::Display for GentooError {
                 write!(f, "the index at {subject} {reason}")
             }
             GentooError::PlanDocument { reason } => {
-                write!(f, "the plan document cannot be used: {reason}")
+                write!(f, "the Gentoo plan document is unusable: {reason}")
             }
             GentooError::Resolve { reason } => {
                 write!(f, "the binhost cannot satisfy what was asked for: {reason}")
