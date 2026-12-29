@@ -7,7 +7,7 @@ use std::os::fd::{AsRawFd, BorrowedFd};
 use rustix::io::Errno;
 use rustix::process::{self, WaitOptions};
 
-use super::child::{reset_signals, sweep_fds_keeping};
+use super::child::{replace_mask, reset_signals, sweep_fds_keeping};
 use super::sys::{self, Fork, SigSet};
 use super::{frame, frame::retry_on_intr};
 
@@ -86,7 +86,7 @@ fn run(invocation: &Invocation<'_>) {
         // The fork blocked every signal, and the program starts with none
         // blocked. Every disposition is the default, so unblocking runs
         // nothing.
-        .and_then(|()| reset_signals(&SigSet::empty()));
+        .and_then(|()| replace_mask(&SigSet::empty()));
     let errno = match wired {
         Err(errno) => errno,
         // SAFETY: the caller null-terminated both arrays over strings it holds

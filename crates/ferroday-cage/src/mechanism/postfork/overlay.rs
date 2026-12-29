@@ -6,12 +6,12 @@ use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 
 use rustix::fs::{self, Mode, OFlags};
 use rustix::io::Errno;
-use rustix::mount::{self, MountFlags, MountPropagationFlags, UnmountFlags};
+use rustix::mount::{self, MountFlags, UnmountFlags};
 use rustix::thread::UnshareFlags;
 
 use super::child::{
     HOST_PROCFS, MapDuty, StackBuf, attach_over_root, empty_tmpfs, enter_mapped_namespace, fd_path,
-    open_frozen,
+    open_frozen, privatize_mounts,
 };
 use crate::mechanism::probe::{EXIT_ALLOWED, EXIT_INCONCLUSIVE, EXIT_REFUSED};
 
@@ -43,12 +43,7 @@ pub(in crate::mechanism) fn probe_child(
 
     // Privatize the mount tree, as the real setup does, so the mount is
     // contained and cannot propagate.
-    if mount::mount_change(
-        c"/",
-        MountPropagationFlags::PRIVATE | MountPropagationFlags::REC,
-    )
-    .is_err()
-    {
+    if privatize_mounts().is_err() {
         return EXIT_INCONCLUSIVE;
     }
 
@@ -364,11 +359,7 @@ mod tests {
                     gid_line: &gid_line,
                 };
                 if enter_mapped_namespace(&[], UnshareFlags::NEWNS, duty, None).is_err()
-                    || mount::mount_change(
-                        c"/",
-                        MountPropagationFlags::PRIVATE | MountPropagationFlags::REC,
-                    )
-                    .is_err()
+                    || privatize_mounts().is_err()
                 {
                     return 10;
                 }

@@ -608,8 +608,8 @@ struct Ucred {
     gid: u32,
 }
 
-/// Reads the socket option `option` of `socket` into `value`, returning how
-/// many bytes the kernel wrote.
+/// Reads the socket option `option` of `socket` into `value`, of which the
+/// kernel may write only the first bytes.
 ///
 /// # Safety
 ///

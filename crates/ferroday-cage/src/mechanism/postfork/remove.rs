@@ -732,7 +732,7 @@ mod tests {
     #[test]
     fn a_mount_at_or_in_the_tree_is_never_crossed() {
         use crate::mechanism::postfork::child::{HOST_PROCFS, MapDuty};
-        use rustix::mount::{self, MountPropagationFlags};
+        use rustix::mount;
         use rustix::thread::UnshareFlags;
 
         if !ferroday_cage_testkit::require::userns() {
@@ -762,11 +762,7 @@ mod tests {
                 None,
             )
             .is_err()
-                || mount::mount_change(
-                    c"/",
-                    MountPropagationFlags::PRIVATE | MountPropagationFlags::REC,
-                )
-                .is_err()
+                || crate::mechanism::postfork::child::privatize_mounts().is_err()
                 || mount::mount_bind(outside.as_c_str(), tree.as_c_str()).is_err()
                 || mount::mount_bind(outside.as_c_str(), deep.as_c_str()).is_err()
             {

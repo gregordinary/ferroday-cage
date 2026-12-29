@@ -7,10 +7,11 @@
 //! the probe that asks whether the namespace it gives can be used.
 
 use rustix::io::Errno;
-use rustix::mount::{self, MountPropagationFlags};
 use rustix::thread::UnshareFlags;
 
-use super::child::{HOST_PROCFS, MapDuty, MapFailure, MapStep, enter_mapped_namespace};
+use super::child::{
+    HOST_PROCFS, MapDuty, MapFailure, MapStep, enter_mapped_namespace, privatize_mounts,
+};
 use crate::mechanism::probe::{EXIT_ALLOWED, EXIT_INCONCLUSIVE, EXIT_REFUSED};
 
 /// The probe child: unshares a user and a mount namespace, writes its
@@ -36,10 +37,7 @@ pub(in crate::mechanism) fn probe_child(uid_line: &[u8], gid_line: &[u8]) -> i32
         // namespace, and a probe awaits no map.
         Err(_) => return EXIT_INCONCLUSIVE,
     }
-    match mount::mount_change(
-        c"/",
-        MountPropagationFlags::PRIVATE | MountPropagationFlags::REC,
-    ) {
+    match privatize_mounts() {
         Ok(()) => EXIT_ALLOWED,
         Err(errno) if refused(errno) => EXIT_REFUSED,
         Err(_) => EXIT_INCONCLUSIVE,

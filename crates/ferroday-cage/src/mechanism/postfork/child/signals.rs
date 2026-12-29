@@ -149,7 +149,7 @@ pub(super) fn withhold_stage() -> Result<(), Errno> {
 /// Replaces the signal mask of this process, every disposition of which is the
 /// default or ignored: it was freshly forked from a process whose dispositions
 /// [`reset_signals`] put back to the default.
-pub(super) fn replace_mask(mask: &SigSet) -> Result<(), Errno> {
+pub(in crate::mechanism::postfork) fn replace_mask(mask: &SigSet) -> Result<(), Errno> {
     // SAFETY: no disposition here names a handler, so unblocking runs none;
     // the process is single-threaded.
     unsafe { sys::sigprocmask(How::SetMask, Some(mask)) }.map(|_| ())

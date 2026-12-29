@@ -5,10 +5,9 @@ use std::ffi::CStr;
 use std::os::fd::{AsFd, AsRawFd, OwnedFd};
 
 use rustix::fs::{self, Mode, OFlags};
-use rustix::mount::{self, MountPropagationFlags};
 use rustix::thread;
 
-use super::mount::Setattr;
+use super::mount::{Setattr, privatize_mounts};
 use super::profile::{MountSlot, Profile, execute_op};
 use super::userns::{HOST_PROCFS, MapDuty, enter_mapped_namespace};
 use crate::mechanism::{MountAction, MountOp, MountProfile, channel, sys};
@@ -61,11 +60,7 @@ pub(super) fn run_profile(
             };
             let keep = [child_end.as_raw_fd(), null.as_raw_fd()];
             if enter_mapped_namespace(&keep, thread::UnshareFlags::NEWNS, duty, None).is_err()
-                || mount::mount_change(
-                    c"/",
-                    MountPropagationFlags::PRIVATE | MountPropagationFlags::REC,
-                )
-                .is_err()
+                || privatize_mounts().is_err()
             {
                 sys::exit_group(100)
             }

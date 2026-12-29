@@ -10,13 +10,13 @@ use std::os::fd::{AsFd, OwnedFd};
 
 use rustix::fs::OFlags;
 use rustix::io::Errno;
-use rustix::mount::{self, MountPropagationFlags, UnmountFlags};
+use rustix::mount::{self, UnmountFlags};
 use rustix::net::{AddressFamily, SocketFlags, SocketType};
 use rustix::process;
 
 use super::mount::{
     attach, clone_tree, mount_empty_root, mount_host_root, nosuid_root, open_frozen,
-    read_only_beneath, read_only_mount,
+    privatize_mounts, read_only_beneath, read_only_mount,
 };
 use super::profile::{MountSlot, Profile, execute_op, hold_name};
 use super::userns::{ensure_procfs, nested_procfs_op};
@@ -54,11 +54,7 @@ pub(super) fn setup_sandbox(context: &Context<'_>) -> Result<Option<OwnedFd>, Fa
 
     // Make the inherited mount tree recursively private: nothing done below
     // propagates back to the host, and pivot_root refuses shared parents.
-    mount::mount_change(
-        c"/",
-        MountPropagationFlags::PRIVATE | MountPropagationFlags::REC,
-    )
-    .map_err(|errno| (SetupStep::PrivatizeMounts, errno, 0))?;
+    privatize_mounts().map_err(|errno| (SetupStep::PrivatizeMounts, errno, 0))?;
 
     // pivot_root requires the new root to be a mount point. A plain cage binds
     // the rootfs onto itself; an overlay-rooted cage mounts an overlay over the

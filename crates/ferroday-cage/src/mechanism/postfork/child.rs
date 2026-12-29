@@ -84,10 +84,13 @@ mod userns;
 
 pub(super) use descriptors::sweep_fds_keeping;
 pub(in crate::mechanism) use launch::stage_a;
+pub(super) use mount::privatize_mounts;
 pub(in crate::mechanism) use mount::{
     Setattr, attach, attach_over_root, empty_tmpfs, fresh_mount, open_frozen,
 };
 pub(in crate::mechanism) use profile::MountSlot;
+#[cfg(feature = "subid")]
+pub(super) use signals::replace_mask;
 pub(in crate::mechanism) use signals::reset_signals;
 pub(in crate::mechanism) use stack::{StackBuf, fd_path};
 pub(in crate::mechanism) use userns::{

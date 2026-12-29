@@ -993,6 +993,11 @@ mod tests {
         assert!(contained_path(b"usr/bin/tool").is_err());
     }
 
+    // The frames below are put together a field at a time rather than by the
+    // writer in `provision::copyin`, so what is tested is that the reader takes
+    // the format the frames are documented to have, and not that it agrees with
+    // that writer.
+
     /// One `COPY_DIR` frame for `name`, with the caller's own ownership so the
     /// `fchown` of a matching `COPY_LEAVE` is permitted outside a map.
     fn dir_frame(name: &[u8], mode: u32) -> Vec<u8> {

@@ -327,6 +327,25 @@ pub(super) struct NestedSeam {
     pub(super) command: OwnedFd,
 }
 
+impl NestedSeam {
+    /// The command's end of the gate, in the command's own process: the
+    /// delegate's side of the seam is not its to hold, and closes.
+    pub(super) fn into_command(self) -> OwnedFd {
+        self.command
+    }
+
+    /// Establishes the map of the nested user namespace `command` enters, in the
+    /// process that forked it. The seam closes with it, so neither the procfs
+    /// nor the gate outlives the step that needed them.
+    ///
+    /// The command's end closes first, so the command alone holds it, and one
+    /// that dies leaves the gate at its end.
+    pub(super) fn delegate(self, context: &Context<'_>, command: Pid) -> Result<(), Failure> {
+        drop(self.command);
+        delegate_nested_map(context, self.procfs.as_fd(), self.delegate.as_fd(), command)
+    }
+}
+
 /// Creates the nested identity-map seam, when this process is the delegate for
 /// one.
 ///

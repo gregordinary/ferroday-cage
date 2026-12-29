@@ -295,6 +295,9 @@ consumer upgrading can skip it.
 - The arm and RISC-V programs of the network, keyring, process and mount filters
   come from one function each. The programs are the same.
 - Removing a tree makes one system call less for each directory in it.
+- The launch's two forking stages share how they hand the command its half of
+  the nested identity map's gate, and every child that makes its mounts private
+  does it through one function.
 
 ## [0.8.0] - 2026-12-28
 

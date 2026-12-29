@@ -18,7 +18,7 @@ use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd};
 
 use rustix::fs::{self, Mode, OFlags, ResolveFlags, StatVfsMountFlags};
 use rustix::io::Errno;
-use rustix::mount::{self, MountFlags};
+use rustix::mount::{self, MountFlags, MountPropagationFlags};
 use syscalls::Sysno;
 
 use super::super::{resolve, sys};
@@ -28,6 +28,15 @@ use crate::mechanism::bounds::LINK_BUF;
 use crate::mechanism::overlay::{OverlayLayers, mount_overlay};
 use crate::mechanism::{FreshFs, FsParam, OverlayPlan, TmpfsLimits};
 use crate::provision::containment;
+
+/// Makes every mount of this process's mount namespace private, so that nothing
+/// done in it afterwards propagates to the mounts it was copied from.
+pub(in crate::mechanism::postfork) fn privatize_mounts() -> Result<(), Errno> {
+    mount::mount_change(
+        c"/",
+        MountPropagationFlags::PRIVATE | MountPropagationFlags::REC,
+    )
+}
 
 /// Mounts the filesystem instance `fs` describes onto the directory `target`
 /// names, reporting a failure of the mount as `step`, and returns the mount.

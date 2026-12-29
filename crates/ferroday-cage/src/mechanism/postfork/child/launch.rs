@@ -25,8 +25,7 @@ use super::session::take_process_group;
 use super::signals::{reset_signals, watch_children, withhold_stage};
 use super::supervisor::{Role, supervise, supervisor_hygiene};
 use super::userns::{
-    HOST_PROCFS, NestedSeam, delegate_nested_map, delegates_nested_map, establish_identity_map,
-    nested_seam, open_procfs,
+    HOST_PROCFS, NestedSeam, delegates_nested_map, establish_identity_map, nested_seam, open_procfs,
 };
 use super::{Context, Failure, Inherited, fail};
 use crate::error::SetupStep;
@@ -279,12 +278,7 @@ fn run_stage_a(context: &Context<'_>) -> Result<Infallible, Failure> {
                 }
                 // The command keeps its own end of the gate and drops the
                 // delegate's side of the seam, which is not its to hold.
-                let gate = seam.map(|seam| {
-                    drop(seam.procfs);
-                    drop(seam.delegate);
-                    seam.command
-                });
-                stage_command(context, gate)
+                stage_command(context, seam.map(NestedSeam::into_command))
             }
         }
         sys::Fork::ParentOf(child) => {
@@ -316,22 +310,12 @@ fn run_stage_a(context: &Context<'_>) -> Result<Infallible, Failure> {
                 }
             };
             // The nested map, established while the report pipe is still open
-            // and a failure is still reportable. The seam drops with it, so
-            // neither the procfs nor the gate outlives the step that needed
-            // them.
-            if let Some(seam) = seam {
-                let NestedSeam {
-                    procfs,
-                    delegate,
-                    command,
-                } = seam;
-                drop(command);
-                if let Err(failure) =
-                    delegate_nested_map(context, procfs.as_fd(), delegate.as_fd(), child)
-                {
-                    abandon_command(child);
-                    return Err(failure);
-                }
+            // and a failure is still reportable.
+            if let Some(seam) = seam
+                && let Err(failure) = seam.delegate(context, child)
+            {
+                abandon_command(child);
+                return Err(failure);
             }
             if !context.supervised_outside() {
                 // The init supervises itself from inside the namespace;
