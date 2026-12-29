@@ -266,7 +266,9 @@ pub(super) fn apply_dir_meta(
     lists: &ListIds<'_>,
 ) -> Result<(), ProvisionError> {
     let mut entries: Vec<(EntryId, Deferred)> = dir_meta.dirs.into_iter().collect();
-    entries.sort_by_key(|(_, deferred)| (std::cmp::Reverse(depth(&deferred.path)), deferred.order));
+    entries.sort_by_cached_key(|(_, deferred)| {
+        (std::cmp::Reverse(depth(&deferred.path)), deferred.order)
+    });
     let mut outcome = Ok(());
     for (id, deferred) in &entries {
         outcome = outcome.and(apply_deferred(root, *id, deferred, lists));

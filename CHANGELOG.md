@@ -250,6 +250,9 @@ consumer upgrading can skip it.
   into an increment's database without copying them on the way.
 - Two Gentoo versions are compared without allocating, and a build's dependency
   classes are parsed once however many answers a refused atom has.
+- Ranking a virtual package's providers, and ordering the directories an
+  extraction gives their modes, work each one's key out once rather than at every
+  comparison, which takes 25 KB off a release `fcage`.
 
 ## [0.8.0] - 2026-12-28
 

@@ -228,7 +228,7 @@ pub(super) fn available_providers<'a>(
         .filter_map(|provider| Some((provider, candidates.of(provider)?)))
         .filter(|(_, package)| provides_satisfies(package, atom))
         .collect();
-    ranked.sort_by_key(|(provider, package)| {
+    ranked.sort_by_cached_key(|(provider, package)| {
         (
             Reverse(package.essential),
             Reverse(package.important),
