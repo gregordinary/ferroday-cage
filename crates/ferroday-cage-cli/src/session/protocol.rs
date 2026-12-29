@@ -23,6 +23,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::events::{self, Bytes, Event, Fault};
+use crate::line::json_line;
 use crate::streams;
 
 /// The longest id a request may carry, in bytes of its string.
@@ -569,12 +570,10 @@ pub(super) fn exec_event(event: &Event, id: &Value) -> Vec<u8> {
     line(&OfAnExec { event, exec: id })
 }
 
-/// `value` as one line of a connection: its JSON and a newline.
+/// `value` as one line of a connection.
 fn line(value: &impl Serialize) -> Vec<u8> {
     // What the protocol writes has string keys alone, and so always writes.
-    let mut line = serde_json::to_vec(value).unwrap_or_default();
-    line.push(b'\n');
-    line
+    json_line(value).unwrap_or_default()
 }
 
 #[cfg(test)]

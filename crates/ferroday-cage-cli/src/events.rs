@@ -49,7 +49,7 @@ use serde::de::{self, Deserializer, MapAccess, Visitor};
 use serde::ser::{SerializeMap as _, Serializer};
 use serde::{Deserialize, Serialize};
 
-use crate::line::Line;
+use crate::line::{Line, json_line};
 
 /// The version of the vocabulary, which every stream's `hello` carries.
 pub const PROTOCOL: u32 = 1;
@@ -1004,9 +1004,7 @@ impl Event {
     pub fn line(&self) -> Vec<u8> {
         // Every member is a string, a number, a boolean, or an object of
         // those, under string keys, so writing one to memory cannot fail.
-        let mut line = serde_json::to_vec(self).expect("an event is always JSON");
-        line.push(b'\n');
-        line
+        json_line(self).expect("an event is always JSON")
     }
 }
 

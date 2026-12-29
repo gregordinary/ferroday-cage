@@ -64,7 +64,7 @@ use ferroday_cage::{ErrorChain, ExitStatus};
 use rustix::fs::{Mode, OFlags};
 
 use crate::events::Event;
-use crate::line::Line;
+use crate::line::{Line, json_line};
 
 /// The exit code of a writer whose reader went away: what a process `SIGPIPE`
 /// killed exits with, which is what a shell expects of a pipeline's early end.
@@ -126,9 +126,7 @@ pub fn say_received(event: &serde_json::Map<String, serde_json::Value>) -> Resul
     match EVENTS.get() {
         Some(stream) => {
             // A map of JSON values always writes.
-            let mut line = serde_json::to_vec(&KindFirst(event)).unwrap_or_default();
-            line.push(b'\n');
-            stream.write_line(&line)
+            stream.write_line(&json_line(&KindFirst(event)).unwrap_or_default())
         }
         None => match event.get("text").and_then(serde_json::Value::as_str) {
             Some(text) => say_to(&mut io::stderr().lock(), &Line::of(text)),
@@ -201,13 +199,13 @@ impl EventStream {
             && error.kind() != io::ErrorKind::BrokenPipe
             && !self.lost.swap(true, Ordering::Relaxed)
         {
-            let line = format!(
+            let line = Line::of(format_args!(
                 "fcage: cannot write the event stream, which is missing events from here on: {}",
                 ErrorChain::new(error)
-            );
+            ));
             // The event stream is where a reader of the run is, so a reader
             // gone from standard error is not one that ends the run.
-            let _ = say_to(said, &Line::of(&line));
+            let _ = say_to(said, &line);
         }
         gone_or_dropped(written)
     }
@@ -266,13 +264,14 @@ pub fn events() -> Option<Arc<EventStream>> {
 /// off the output processing that adds the return, and a bare line feed would
 /// start the next line where this one ended.
 pub fn say_to(out: &mut dyn Write, line: &Line) -> Result<(), ReaderGone> {
-    let end = if RAW_TERMINAL.load(Ordering::Relaxed) {
-        "\r\n"
+    let line = line.as_str();
+    let mut text = String::with_capacity(line.len() + 2);
+    if RAW_TERMINAL.load(Ordering::Relaxed) {
+        text.extend(line.split('\n').flat_map(|line| [line, "\r\n"]));
     } else {
-        "\n"
-    };
-    let mut text = line.as_str().replace('\n', end);
-    text.push_str(end);
+        text.push_str(line);
+        text.push('\n');
+    }
     gone_or_dropped(out.write_all(text.as_bytes()).and_then(|()| out.flush()))
 }
 
@@ -342,11 +341,8 @@ pub fn print_stdout(
 /// A document that cannot be written as JSON, which only a map with keys
 /// other than strings is, fails the invocation, naming `subject`.
 pub fn print_json(subject: &str, document: &impl serde::Serialize) -> ExitCode {
-    match serde_json::to_vec(document) {
-        Ok(mut line) => {
-            line.push(b'\n');
-            print_stdout(subject, |out| out.write_all(&line))
-        }
+    match json_line(document) {
+        Ok(line) => print_stdout(subject, |out| out.write_all(&line)),
         Err(error) => crate::exit::fail(crate::exit::Diagnostic(crate::events::Fault::doing(
             "fcage",
             format_args!("cannot render {subject} as JSON"),

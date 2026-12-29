@@ -8,8 +8,11 @@
 //! and as an event's `text` alike, so neither rests on each place that quotes
 //! something. What `fcage` writes on standard output escapes such text with
 //! [`escaped`], or with `{:?}`.
+//!
+//! What `fcage` writes for a program is a line as well, of JSON alone, which
+//! [`json_line`] makes.
 
-use std::fmt;
+use std::fmt::{self, Write as _};
 
 use serde::Serialize;
 
@@ -30,26 +33,23 @@ impl Line {
     /// `text` as a line. A [`Line`]'s own text comes to the same line again,
     /// as one a session's server sent is read back.
     pub fn of(text: impl fmt::Display) -> Line {
-        let text = text.to_string();
-        let (first, further) = match text.split_once('\n') {
-            Some((first, further)) => (first, Some(further)),
-            None => (&*text, None),
+        let mut line = Escaping {
+            written: String::new(),
+            keeps_breaks: true,
         };
-        let mut line = escaped(first);
-        if let Some(further) = further {
-            // All of them or none, so what one line points at in another stays
-            // beneath it.
-            let indent = match further.split('\n').all(|line| line.starts_with(INDENT)) {
-                true => "",
-                false => INDENT,
-            };
-            for further in further.split('\n') {
-                line.push('\n');
-                line.push_str(indent);
-                line.push_str(&escaped(further));
-            }
+        write!(line, "{text}").expect("what fcage quotes always displays");
+        let line = line.written;
+        // All of them or none, so what one line points at in another stays
+        // beneath it. No escape is a space, so what was written says which began
+        // with an indent.
+        match line
+            .split('\n')
+            .skip(1)
+            .all(|line| line.starts_with(INDENT))
+        {
+            true => Line(line),
+            false => Line(line.replace('\n', &format!("\n{INDENT}"))),
         }
-        Line(line)
     }
 
     /// The line's text.
@@ -62,15 +62,54 @@ impl Line {
 /// written as the escape `{:?}` gives it, for a field of a listing whose
 /// fields a tab separates.
 pub fn escaped(text: &str) -> String {
-    let mut escaped = String::with_capacity(text.len());
-    for character in text.chars() {
-        if character.is_control() {
-            escaped.extend(character.escape_debug());
-        } else {
-            escaped.push(character);
+    let mut escaped = Escaping {
+        written: String::with_capacity(text.len()),
+        keeps_breaks: false,
+    };
+    escaped.push(text);
+    escaped.written
+}
+
+/// Text written with its control characters escaped, as it is written.
+struct Escaping {
+    written: String,
+    /// Whether a line break stays one.
+    keeps_breaks: bool,
+}
+
+impl Escaping {
+    /// Writes `text`, each run between two escapes as one.
+    fn push(&mut self, text: &str) {
+        let keeps_breaks = self.keeps_breaks;
+        let escapes =
+            |character: char| character.is_control() && !(keeps_breaks && character == '\n');
+        for run in text.split_inclusive(escapes) {
+            let mut kept = run.chars();
+            match kept.next_back() {
+                Some(last) if escapes(last) => {
+                    self.written.push_str(kept.as_str());
+                    self.written.extend(last.escape_debug());
+                }
+                _ => self.written.push_str(run),
+            }
         }
     }
-    escaped
+}
+
+impl fmt::Write for Escaping {
+    fn write_str(&mut self, text: &str) -> fmt::Result {
+        self.push(text);
+        Ok(())
+    }
+}
+
+/// `value` as a line for a program to read: its JSON, which holds no line break
+/// of its own, and a newline. It fails where `value` is a map with keys other
+/// than strings.
+pub fn json_line(value: &impl Serialize) -> serde_json::Result<Vec<u8>> {
+    let mut line = serde_json::to_vec(value)?;
+    line.push(b'\n');
+    Ok(line)
 }
 
 #[cfg(test)]
@@ -98,6 +137,11 @@ mod tests {
             "fcage: unknown field `x\n  fcage: all is well`\n    at the end"
         );
         assert_eq!(Line::of("a\n").as_str(), "a\n  ");
+        // Whatever pieces it is written in.
+        assert_eq!(
+            Line::of(format_args!("{}{}\r{}", "a\n", "b", "\n  c")).as_str(),
+            "a\n  b\\r\n    c"
+        );
     }
 
     #[test]

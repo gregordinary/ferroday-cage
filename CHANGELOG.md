@@ -54,6 +54,8 @@ consumer upgrading can skip it.
   first, and an exec's params are read without a copy. A message's members come
   in the order that the event stream writes them, where they were sorted by
   name.
+- A line that `fcage` says is escaped as it is formatted, rather than copied
+  three times on its way out.
 
 ## [0.8.0] - 2026-12-28
 
