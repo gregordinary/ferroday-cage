@@ -302,18 +302,6 @@ const I386_SETSOCKOPT: u32 = 366;
 /// `socketcall` on 32-bit x86: one entry point for every socket call, its
 /// arguments passed by pointer.
 const I386_SOCKETCALL: u32 = 102;
-/// `socket` on 32-bit arm, under the EABI.
-const ARM_SOCKET: u32 = 281;
-/// `socketpair` on 32-bit arm, under the EABI.
-const ARM_SOCKETPAIR: u32 = 288;
-/// `setsockopt` on 32-bit arm, under the EABI.
-const ARM_SETSOCKOPT: u32 = 294;
-/// `socket` in the generic syscall table aarch64 and RISC-V share.
-const GENERIC_SOCKET: u32 = 198;
-/// `socketpair` in the generic syscall table.
-const GENERIC_SOCKETPAIR: u32 = 199;
-/// `setsockopt` in the generic syscall table.
-const GENERIC_SETSOCKOPT: u32 = 208;
 /// `ioctl` on x86_64, which the 64-bit ABI alone calls by this number.
 const X86_64_IOCTL: u32 = 16;
 /// `ioctl` through the x32 ABI, a number of x32's own, with
@@ -321,10 +309,33 @@ const X86_64_IOCTL: u32 = 16;
 const X32_IOCTL: u32 = X32_SYSCALL_BIT | 514;
 /// `ioctl` on 32-bit x86.
 const I386_IOCTL: u32 = 54;
-/// `ioctl` on 32-bit arm, under the EABI.
-const ARM_IOCTL: u32 = 54;
-/// `ioctl` in the generic syscall table.
-const GENERIC_IOCTL: u32 = 29;
+/// The calls the network filter tests, by the numbers one syscall table gives
+/// them, for the families whose every entry point reaches them by one table.
+struct SocketCalls {
+    /// `socket`.
+    socket: u32,
+    /// `socketpair`.
+    socketpair: u32,
+    /// `setsockopt`.
+    setsockopt: u32,
+    /// `ioctl`.
+    ioctl: u32,
+}
+
+/// The socket calls on 32-bit arm, under the EABI.
+const ARM_SOCKET_CALLS: SocketCalls = SocketCalls {
+    socket: 281,
+    socketpair: 288,
+    setsockopt: 294,
+    ioctl: 54,
+};
+/// The socket calls in the generic syscall table aarch64 and RISC-V share.
+const GENERIC_SOCKET_CALLS: SocketCalls = SocketCalls {
+    socket: 198,
+    socketpair: 199,
+    setsockopt: 208,
+    ioctl: 29,
+};
 /// `VHOST_VSOCK_SET_GUEST_CID`, the request that gives a vhost-vsock device
 /// the context id its guest is addressed by: `_IOW(0xAF, 0x60, __u64)`, in the
 /// request encoding x86, arm and RISC-V share.
@@ -400,10 +411,58 @@ const fn branch(at: usize, code: u16, k: u32, holds: usize, fails: usize) -> Soc
     jump(code, k, distance(at, holds), distance(at, fails))
 }
 
+/// A jump, standing at `at`, to the position `to` further on, whatever the
+/// accumulator holds.
+const fn onward(at: usize, to: usize) -> SockFilter {
+    assert!(to > at);
+    stmt(bpf::JMP_JA, (to - at - 1) as u32)
+}
+
 /// A test, standing at `at`, for the syscall `nr`: to `then` where it is the
 /// call, and on to the next instruction where it is not.
 const fn call(at: usize, nr: u32, then: usize) -> SockFilter {
     branch(at, bpf::JMP_JEQ_K, nr, then, at + 1)
+}
+
+/// A `compat_*_filter` program for a kernel whose two architectures share one
+/// syscall table, where both blocks of tests hold the same numbers: the program
+/// with the 64-bit architecture's block left out, and that architecture sent to
+/// the other's.
+///
+/// Every such program starts with the same four instructions, the dispatch on
+/// the architecture, and the 64-bit architecture's block follows them. `N - M`
+/// is its length. A length that is not the block's fails the build where a
+/// jump leads into what is left out.
+const fn on_one_table<const N: usize, const M: usize>(program: [SockFilter; N]) -> [SockFilter; M] {
+    /// Where the first block of tests starts.
+    const TABLES: usize = 4;
+    /// Where the instruction at `at` stands once the block of `length` is out.
+    const fn moved(at: usize, length: usize) -> usize {
+        if at <= TABLES {
+            return at;
+        }
+        assert!(at >= TABLES + length);
+        at - length
+    }
+    let length = N - M;
+    let mut shared = [stmt(bpf::RET_K, RET_KILL_PROCESS); M];
+    let mut at = 0;
+    while at < M {
+        let from = if at < TABLES { at } else { at + length };
+        let SockFilter { code, jt, jf, k } = program[from];
+        shared[at] = match code {
+            bpf::JMP_JEQ_K | bpf::JMP_JSET_K => branch(
+                at,
+                code,
+                k,
+                moved(from + 1 + jt as usize, length),
+                moved(from + 1 + jf as usize, length),
+            ),
+            _ => program[from],
+        };
+        at += 1;
+    }
+    shared
 }
 
 /// The network filter for an x86 kernel, x86_64, x32 and 32-bit x86, with
@@ -468,49 +527,49 @@ const fn call(at: usize, nr: u32, then: usize) -> SockFilter {
 /// ```
 const X86_NETWORK_FILTER: [SockFilter; 50] = [
     stmt(bpf::LD_W_ABS, bpf::OFF_ARCH),
-    jump(bpf::JMP_JEQ_K, AUDIT_ARCH_X86_64, 2, 0),
-    jump(bpf::JMP_JEQ_K, AUDIT_ARCH_I386, 11, 0),
+    branch(1, bpf::JMP_JEQ_K, AUDIT_ARCH_X86_64, 4, 2),
+    branch(2, bpf::JMP_JEQ_K, AUDIT_ARCH_I386, 14, 3),
     stmt(bpf::RET_K, RET_KILL_PROCESS),
     stmt(bpf::LD_W_ABS, bpf::OFF_NR),
-    jump(bpf::JMP_JEQ_K, X86_64_SETSOCKOPT, 30, 0),
-    jump(bpf::JMP_JEQ_K, X32_SETSOCKOPT, 29, 0),
-    jump(bpf::JMP_JEQ_K, X86_64_IOCTL, 33, 0),
-    jump(bpf::JMP_JEQ_K, X32_IOCTL, 32, 0),
+    call(5, X86_64_SETSOCKOPT, 36),
+    call(6, X32_SETSOCKOPT, 36),
+    call(7, X86_64_IOCTL, 41),
+    call(8, X32_IOCTL, 41),
     stmt(bpf::ALU_AND_K, !X32_SYSCALL_BIT),
-    jump(bpf::JMP_JEQ_K, X86_64_SOCKET, 15, 0),
-    jump(bpf::JMP_JEQ_K, X86_64_SOCKETPAIR, 14, 0),
-    jump(bpf::JMP_JEQ_K, IO_URING_SETUP, 35, 0),
+    call(10, X86_64_SOCKET, 26),
+    call(11, X86_64_SOCKETPAIR, 26),
+    call(12, IO_URING_SETUP, 48),
     stmt(bpf::RET_K, RET_ALLOW),
     stmt(bpf::LD_W_ABS, bpf::OFF_NR),
-    jump(bpf::JMP_JEQ_K, I386_SOCKET, 10, 0),
-    jump(bpf::JMP_JEQ_K, I386_SOCKETPAIR, 9, 0),
-    jump(bpf::JMP_JEQ_K, I386_SETSOCKOPT, 18, 0),
-    jump(bpf::JMP_JEQ_K, I386_IOCTL, 22, 0),
-    jump(bpf::JMP_JEQ_K, I386_SOCKETCALL, 2, 0),
-    jump(bpf::JMP_JEQ_K, IO_URING_SETUP, 27, 0),
+    call(15, I386_SOCKET, 26),
+    call(16, I386_SOCKETPAIR, 26),
+    call(17, I386_SETSOCKOPT, 36),
+    call(18, I386_IOCTL, 41),
+    call(19, I386_SOCKETCALL, 22),
+    call(20, IO_URING_SETUP, 48),
     stmt(bpf::RET_K, RET_ALLOW),
     stmt(bpf::LD_W_ABS, bpf::OFF_ARG0_LOW),
-    jump(bpf::JMP_JEQ_K, SYS_SOCKET, 21, 0),
-    jump(bpf::JMP_JEQ_K, SYS_SETSOCKOPT, 22, 0),
+    branch(23, bpf::JMP_JEQ_K, SYS_SOCKET, 45, 24),
+    branch(24, bpf::JMP_JEQ_K, SYS_SETSOCKOPT, 47, 25),
     stmt(bpf::RET_K, RET_ALLOW),
     stmt(bpf::LD_W_ABS, bpf::OFF_ARG0_LOW),
-    jump(bpf::JMP_JEQ_K, AF_VSOCK, 17, 0),
-    jump(bpf::JMP_JEQ_K, AF_SMC, 16, 0),
-    jump(bpf::JMP_JEQ_K, AF_INET, 2, 0),
-    jump(bpf::JMP_JEQ_K, AF_INET6, 1, 0),
+    branch(27, bpf::JMP_JEQ_K, AF_VSOCK, 45, 28),
+    branch(28, bpf::JMP_JEQ_K, AF_SMC, 45, 29),
+    branch(29, bpf::JMP_JEQ_K, AF_INET, 32, 30),
+    branch(30, bpf::JMP_JEQ_K, AF_INET6, 32, 31),
     stmt(bpf::RET_K, RET_ALLOW),
     stmt(bpf::LD_W_ABS, bpf::OFF_ARG2_LOW),
-    jump(bpf::JMP_JEQ_K, IPPROTO_MPTCP, 12, 0),
-    jump(bpf::JMP_JEQ_K, IPPROTO_SMC, 11, 0),
+    branch(33, bpf::JMP_JEQ_K, IPPROTO_MPTCP, 46, 34),
+    branch(34, bpf::JMP_JEQ_K, IPPROTO_SMC, 46, 35),
     stmt(bpf::RET_K, RET_ALLOW),
     stmt(bpf::LD_W_ABS, bpf::OFF_ARG1_LOW),
-    jump(bpf::JMP_JEQ_K, SOL_TCP, 0, 2),
+    branch(37, bpf::JMP_JEQ_K, SOL_TCP, 38, 40),
     stmt(bpf::LD_W_ABS, bpf::OFF_ARG2_LOW),
-    jump(bpf::JMP_JEQ_K, TCP_ULP, 7, 0),
+    branch(39, bpf::JMP_JEQ_K, TCP_ULP, 47, 40),
     stmt(bpf::RET_K, RET_ALLOW),
     stmt(bpf::LD_W_ABS, bpf::OFF_ARG1_LOW),
-    jump(bpf::JMP_JEQ_K, VHOST_VSOCK_SET_GUEST_CID, 6, 0),
-    jump(bpf::JMP_JEQ_K, VHOST_VSOCK_SET_RUNNING, 5, 0),
+    branch(42, bpf::JMP_JEQ_K, VHOST_VSOCK_SET_GUEST_CID, 49, 43),
+    branch(43, bpf::JMP_JEQ_K, VHOST_VSOCK_SET_RUNNING, 49, 44),
     stmt(bpf::RET_K, RET_ALLOW),
     stmt(bpf::RET_K, ret_errno(EAFNOSUPPORT)),
     stmt(bpf::RET_K, ret_errno(EPROTONOSUPPORT)),
@@ -519,19 +578,14 @@ const X86_NETWORK_FILTER: [SockFilter; 50] = [
     stmt(bpf::RET_K, ret_errno(ENOTTY)),
 ];
 
-/// The network filter for an arm kernel, aarch64 and 32-bit arm natively or
-/// through an arm64 kernel's compat layer, with every test any of its forms
-/// makes.
-///
-/// 32-bit arm's `socketcall` belongs to the OABI. An arm kernel built with
-/// OABI compatibility offers no seccomp filters at all, and an arm64 kernel's
-/// compat layer is EABI only, so no kernel this filter can be installed on
-/// reaches it.
+/// The network filter for a kernel of one 64-bit architecture and its 32-bit
+/// compat layer, `wide` and `narrow`, each with its own numbers for the calls,
+/// with every test any of its forms makes.
 ///
 /// ```text
 ///   [0]  A = arch
-///   [1]  aarch64: to [4]
-///   [2]  32-bit arm: to [11]
+///   [1]  the 64-bit architecture: to [4]
+///   [2]  the 32-bit one: to [11]
 ///   [3]  any other architecture: kill
 ///   [4]  A = nr
 ///   [5]  socket: to [18]
@@ -572,129 +626,76 @@ const X86_NETWORK_FILTER: [SockFilter; 50] = [
 ///   [40] return ENOSYS
 ///   [41] return ENOTTY
 /// ```
-const ARM_NETWORK_FILTER: [SockFilter; 42] = [
-    stmt(bpf::LD_W_ABS, bpf::OFF_ARCH),
-    jump(bpf::JMP_JEQ_K, AUDIT_ARCH_AARCH64, 2, 0),
-    jump(bpf::JMP_JEQ_K, AUDIT_ARCH_ARM, 8, 0),
-    stmt(bpf::RET_K, RET_KILL_PROCESS),
-    stmt(bpf::LD_W_ABS, bpf::OFF_NR),
-    jump(bpf::JMP_JEQ_K, GENERIC_SOCKET, 12, 0),
-    jump(bpf::JMP_JEQ_K, GENERIC_SOCKETPAIR, 11, 0),
-    jump(bpf::JMP_JEQ_K, GENERIC_SETSOCKOPT, 20, 0),
-    jump(bpf::JMP_JEQ_K, GENERIC_IOCTL, 24, 0),
-    jump(bpf::JMP_JEQ_K, IO_URING_SETUP, 30, 0),
-    stmt(bpf::RET_K, RET_ALLOW),
-    stmt(bpf::LD_W_ABS, bpf::OFF_NR),
-    jump(bpf::JMP_JEQ_K, ARM_SOCKET, 5, 0),
-    jump(bpf::JMP_JEQ_K, ARM_SOCKETPAIR, 4, 0),
-    jump(bpf::JMP_JEQ_K, ARM_SETSOCKOPT, 13, 0),
-    jump(bpf::JMP_JEQ_K, ARM_IOCTL, 17, 0),
-    jump(bpf::JMP_JEQ_K, IO_URING_SETUP, 23, 0),
-    stmt(bpf::RET_K, RET_ALLOW),
-    stmt(bpf::LD_W_ABS, bpf::OFF_ARG0_LOW),
-    jump(bpf::JMP_JEQ_K, AF_VSOCK, 17, 0),
-    jump(bpf::JMP_JEQ_K, AF_SMC, 16, 0),
-    jump(bpf::JMP_JEQ_K, AF_INET, 2, 0),
-    jump(bpf::JMP_JEQ_K, AF_INET6, 1, 0),
-    stmt(bpf::RET_K, RET_ALLOW),
-    stmt(bpf::LD_W_ABS, bpf::OFF_ARG2_LOW),
-    jump(bpf::JMP_JEQ_K, IPPROTO_MPTCP, 12, 0),
-    jump(bpf::JMP_JEQ_K, IPPROTO_SMC, 11, 0),
-    stmt(bpf::RET_K, RET_ALLOW),
-    stmt(bpf::LD_W_ABS, bpf::OFF_ARG1_LOW),
-    jump(bpf::JMP_JEQ_K, SOL_TCP, 0, 2),
-    stmt(bpf::LD_W_ABS, bpf::OFF_ARG2_LOW),
-    jump(bpf::JMP_JEQ_K, TCP_ULP, 7, 0),
-    stmt(bpf::RET_K, RET_ALLOW),
-    stmt(bpf::LD_W_ABS, bpf::OFF_ARG1_LOW),
-    jump(bpf::JMP_JEQ_K, VHOST_VSOCK_SET_GUEST_CID, 6, 0),
-    jump(bpf::JMP_JEQ_K, VHOST_VSOCK_SET_RUNNING, 5, 0),
-    stmt(bpf::RET_K, RET_ALLOW),
-    stmt(bpf::RET_K, ret_errno(EAFNOSUPPORT)),
-    stmt(bpf::RET_K, ret_errno(EPROTONOSUPPORT)),
-    stmt(bpf::RET_K, ret_errno(ENOPROTOOPT)),
-    stmt(bpf::RET_K, ret_errno(ENOSYS)),
-    stmt(bpf::RET_K, ret_errno(ENOTTY)),
-];
+const fn compat_network_filter(
+    wide: (u32, &SocketCalls),
+    narrow: (u32, &SocketCalls),
+) -> [SockFilter; 42] {
+    [
+        stmt(bpf::LD_W_ABS, bpf::OFF_ARCH),
+        branch(1, bpf::JMP_JEQ_K, wide.0, 4, 2),
+        branch(2, bpf::JMP_JEQ_K, narrow.0, 11, 3),
+        stmt(bpf::RET_K, RET_KILL_PROCESS),
+        stmt(bpf::LD_W_ABS, bpf::OFF_NR),
+        call(5, wide.1.socket, 18),
+        call(6, wide.1.socketpair, 18),
+        call(7, wide.1.setsockopt, 28),
+        call(8, wide.1.ioctl, 33),
+        call(9, IO_URING_SETUP, 40),
+        stmt(bpf::RET_K, RET_ALLOW),
+        stmt(bpf::LD_W_ABS, bpf::OFF_NR),
+        call(12, narrow.1.socket, 18),
+        call(13, narrow.1.socketpair, 18),
+        call(14, narrow.1.setsockopt, 28),
+        call(15, narrow.1.ioctl, 33),
+        call(16, IO_URING_SETUP, 40),
+        stmt(bpf::RET_K, RET_ALLOW),
+        stmt(bpf::LD_W_ABS, bpf::OFF_ARG0_LOW),
+        branch(19, bpf::JMP_JEQ_K, AF_VSOCK, 37, 20),
+        branch(20, bpf::JMP_JEQ_K, AF_SMC, 37, 21),
+        branch(21, bpf::JMP_JEQ_K, AF_INET, 24, 22),
+        branch(22, bpf::JMP_JEQ_K, AF_INET6, 24, 23),
+        stmt(bpf::RET_K, RET_ALLOW),
+        stmt(bpf::LD_W_ABS, bpf::OFF_ARG2_LOW),
+        branch(25, bpf::JMP_JEQ_K, IPPROTO_MPTCP, 38, 26),
+        branch(26, bpf::JMP_JEQ_K, IPPROTO_SMC, 38, 27),
+        stmt(bpf::RET_K, RET_ALLOW),
+        stmt(bpf::LD_W_ABS, bpf::OFF_ARG1_LOW),
+        branch(29, bpf::JMP_JEQ_K, SOL_TCP, 30, 32),
+        stmt(bpf::LD_W_ABS, bpf::OFF_ARG2_LOW),
+        branch(31, bpf::JMP_JEQ_K, TCP_ULP, 39, 32),
+        stmt(bpf::RET_K, RET_ALLOW),
+        stmt(bpf::LD_W_ABS, bpf::OFF_ARG1_LOW),
+        branch(34, bpf::JMP_JEQ_K, VHOST_VSOCK_SET_GUEST_CID, 41, 35),
+        branch(35, bpf::JMP_JEQ_K, VHOST_VSOCK_SET_RUNNING, 41, 36),
+        stmt(bpf::RET_K, RET_ALLOW),
+        stmt(bpf::RET_K, ret_errno(EAFNOSUPPORT)),
+        stmt(bpf::RET_K, ret_errno(EPROTONOSUPPORT)),
+        stmt(bpf::RET_K, ret_errno(ENOPROTOOPT)),
+        stmt(bpf::RET_K, ret_errno(ENOSYS)),
+        stmt(bpf::RET_K, ret_errno(ENOTTY)),
+    ]
+}
+
+/// The network filter for an arm kernel, aarch64 and 32-bit arm natively or
+/// through an arm64 kernel's compat layer, with every test any of its forms
+/// makes.
+///
+/// 32-bit arm's `socketcall` belongs to the OABI. An arm kernel built with
+/// OABI compatibility offers no seccomp filters at all, and an arm64 kernel's
+/// compat layer is EABI only, so no kernel this filter can be installed on
+/// reaches it.
+const ARM_NETWORK_FILTER: [SockFilter; 42] = compat_network_filter(
+    (AUDIT_ARCH_AARCH64, &GENERIC_SOCKET_CALLS),
+    (AUDIT_ARCH_ARM, &ARM_SOCKET_CALLS),
+);
 
 /// The network filter for a RISC-V kernel, 64-bit and 32-bit through its
 /// compat layer, both on the generic syscall table, with every test any of its
 /// forms makes.
-///
-/// ```text
-///   [0]  A = arch
-///   [1]  64-bit: to [4]
-///   [2]  32-bit: to [4]
-///   [3]  any other architecture: kill
-///   [4]  A = nr
-///   [5]  socket: to [11]
-///   [6]  socketpair: to [11]
-///   [7]  setsockopt: to [21]            the network rights'
-///   [8]  ioctl: to [26]                 vsock's
-///   [9]  io_uring_setup: to [33]
-///   [10] allow
-///   [11] A = the low half of args[0]    the address family
-///   [12] AF_VSOCK: to [30]              vsock's
-///   [13] AF_SMC: to [30]                the network rights'
-///   [14] AF_INET: to [17]               the network rights'
-///   [15] AF_INET6: to [17]              the network rights'
-///   [16] allow
-///   [17] A = the low half of args[2]    the protocol
-///   [18] IPPROTO_MPTCP: to [31]
-///   [19] IPPROTO_SMC: to [31]
-///   [20] allow
-///   [21] A = the low half of args[1]    setsockopt's level
-///   [22] SOL_TCP: to [23], else to [25]
-///   [23] A = the low half of args[2]    setsockopt's option
-///   [24] TCP_ULP: to [32]
-///   [25] allow
-///   [26] A = the low half of args[1]    ioctl's request
-///   [27] VHOST_VSOCK_SET_GUEST_CID: to [34]
-///   [28] VHOST_VSOCK_SET_RUNNING: to [34]
-///   [29] allow
-///   [30] return EAFNOSUPPORT
-///   [31] return EPROTONOSUPPORT
-///   [32] return ENOPROTOOPT
-///   [33] return ENOSYS
-///   [34] return ENOTTY
-/// ```
-const RISCV_NETWORK_FILTER: [SockFilter; 35] = [
-    stmt(bpf::LD_W_ABS, bpf::OFF_ARCH),
-    jump(bpf::JMP_JEQ_K, AUDIT_ARCH_RISCV64, 2, 0),
-    jump(bpf::JMP_JEQ_K, AUDIT_ARCH_RISCV32, 1, 0),
-    stmt(bpf::RET_K, RET_KILL_PROCESS),
-    stmt(bpf::LD_W_ABS, bpf::OFF_NR),
-    jump(bpf::JMP_JEQ_K, GENERIC_SOCKET, 5, 0),
-    jump(bpf::JMP_JEQ_K, GENERIC_SOCKETPAIR, 4, 0),
-    jump(bpf::JMP_JEQ_K, GENERIC_SETSOCKOPT, 13, 0),
-    jump(bpf::JMP_JEQ_K, GENERIC_IOCTL, 17, 0),
-    jump(bpf::JMP_JEQ_K, IO_URING_SETUP, 23, 0),
-    stmt(bpf::RET_K, RET_ALLOW),
-    stmt(bpf::LD_W_ABS, bpf::OFF_ARG0_LOW),
-    jump(bpf::JMP_JEQ_K, AF_VSOCK, 17, 0),
-    jump(bpf::JMP_JEQ_K, AF_SMC, 16, 0),
-    jump(bpf::JMP_JEQ_K, AF_INET, 2, 0),
-    jump(bpf::JMP_JEQ_K, AF_INET6, 1, 0),
-    stmt(bpf::RET_K, RET_ALLOW),
-    stmt(bpf::LD_W_ABS, bpf::OFF_ARG2_LOW),
-    jump(bpf::JMP_JEQ_K, IPPROTO_MPTCP, 12, 0),
-    jump(bpf::JMP_JEQ_K, IPPROTO_SMC, 11, 0),
-    stmt(bpf::RET_K, RET_ALLOW),
-    stmt(bpf::LD_W_ABS, bpf::OFF_ARG1_LOW),
-    jump(bpf::JMP_JEQ_K, SOL_TCP, 0, 2),
-    stmt(bpf::LD_W_ABS, bpf::OFF_ARG2_LOW),
-    jump(bpf::JMP_JEQ_K, TCP_ULP, 7, 0),
-    stmt(bpf::RET_K, RET_ALLOW),
-    stmt(bpf::LD_W_ABS, bpf::OFF_ARG1_LOW),
-    jump(bpf::JMP_JEQ_K, VHOST_VSOCK_SET_GUEST_CID, 6, 0),
-    jump(bpf::JMP_JEQ_K, VHOST_VSOCK_SET_RUNNING, 5, 0),
-    stmt(bpf::RET_K, RET_ALLOW),
-    stmt(bpf::RET_K, ret_errno(EAFNOSUPPORT)),
-    stmt(bpf::RET_K, ret_errno(EPROTONOSUPPORT)),
-    stmt(bpf::RET_K, ret_errno(ENOPROTOOPT)),
-    stmt(bpf::RET_K, ret_errno(ENOSYS)),
-    stmt(bpf::RET_K, ret_errno(ENOTTY)),
-];
+const RISCV_NETWORK_FILTER: [SockFilter; 35] = on_one_table(compat_network_filter(
+    (AUDIT_ARCH_RISCV64, &GENERIC_SOCKET_CALLS),
+    (AUDIT_ARCH_RISCV32, &GENERIC_SOCKET_CALLS),
+));
 
 /// A family's network filter in each form a launch installs it in.
 ///
@@ -1161,30 +1162,30 @@ fn network_refusals_for(family: Family, filter: NetworkFilter) -> &'static [Refu
 /// ```
 const X86_KEYRING_FILTER: [SockFilter; 16] = [
     stmt(bpf::LD_W_ABS, bpf::OFF_ARCH),
-    jump(bpf::JMP_JEQ_K, AUDIT_ARCH_X86_64, 2, 0),
-    jump(bpf::JMP_JEQ_K, AUDIT_ARCH_I386, 7, 0),
+    branch(1, bpf::JMP_JEQ_K, AUDIT_ARCH_X86_64, 4, 2),
+    branch(2, bpf::JMP_JEQ_K, AUDIT_ARCH_I386, 10, 3),
     stmt(bpf::RET_K, RET_KILL_PROCESS),
     stmt(bpf::LD_W_ABS, bpf::OFF_NR),
     stmt(bpf::ALU_AND_K, !X32_SYSCALL_BIT),
-    jump(bpf::JMP_JEQ_K, X86_64_KEY_CALLS.add_key, 8, 0),
-    jump(bpf::JMP_JEQ_K, X86_64_KEY_CALLS.request_key, 7, 0),
-    jump(bpf::JMP_JEQ_K, X86_64_KEY_CALLS.keyctl, 6, 0),
+    call(6, X86_64_KEY_CALLS.add_key, 15),
+    call(7, X86_64_KEY_CALLS.request_key, 15),
+    call(8, X86_64_KEY_CALLS.keyctl, 15),
     stmt(bpf::RET_K, RET_ALLOW),
     stmt(bpf::LD_W_ABS, bpf::OFF_NR),
-    jump(bpf::JMP_JEQ_K, I386_KEY_CALLS.add_key, 3, 0),
-    jump(bpf::JMP_JEQ_K, I386_KEY_CALLS.request_key, 2, 0),
-    jump(bpf::JMP_JEQ_K, I386_KEY_CALLS.keyctl, 1, 0),
+    call(11, I386_KEY_CALLS.add_key, 15),
+    call(12, I386_KEY_CALLS.request_key, 15),
+    call(13, I386_KEY_CALLS.keyctl, 15),
     stmt(bpf::RET_K, RET_ALLOW),
     stmt(bpf::RET_K, ret_errno(ENOSYS)),
 ];
 
-/// The keyring filter for an arm kernel: aarch64, and 32-bit arm natively or
-/// through an arm64 kernel's compat layer.
+/// The keyring filter for a kernel of one 64-bit architecture and its 32-bit
+/// compat layer, `wide` and `narrow`, each with its own numbers for the calls.
 ///
 /// ```text
 ///   [0]  A = arch
-///   [1]  aarch64: to [4]
-///   [2]  32-bit arm: to [9]
+///   [1]  the 64-bit architecture: to [4]
+///   [2]  the 32-bit one: to [9]
 ///   [3]  any other architecture: kill
 ///   [4]  A = nr
 ///   [5]  add_key: to [14]
@@ -1198,51 +1199,42 @@ const X86_KEYRING_FILTER: [SockFilter; 16] = [
 ///   [13] allow
 ///   [14] return ENOSYS
 /// ```
-const ARM_KEYRING_FILTER: [SockFilter; 15] = [
-    stmt(bpf::LD_W_ABS, bpf::OFF_ARCH),
-    jump(bpf::JMP_JEQ_K, AUDIT_ARCH_AARCH64, 2, 0),
-    jump(bpf::JMP_JEQ_K, AUDIT_ARCH_ARM, 6, 0),
-    stmt(bpf::RET_K, RET_KILL_PROCESS),
-    stmt(bpf::LD_W_ABS, bpf::OFF_NR),
-    jump(bpf::JMP_JEQ_K, GENERIC_KEY_CALLS.add_key, 8, 0),
-    jump(bpf::JMP_JEQ_K, GENERIC_KEY_CALLS.request_key, 7, 0),
-    jump(bpf::JMP_JEQ_K, GENERIC_KEY_CALLS.keyctl, 6, 0),
-    stmt(bpf::RET_K, RET_ALLOW),
-    stmt(bpf::LD_W_ABS, bpf::OFF_NR),
-    jump(bpf::JMP_JEQ_K, ARM_KEY_CALLS.add_key, 3, 0),
-    jump(bpf::JMP_JEQ_K, ARM_KEY_CALLS.request_key, 2, 0),
-    jump(bpf::JMP_JEQ_K, ARM_KEY_CALLS.keyctl, 1, 0),
-    stmt(bpf::RET_K, RET_ALLOW),
-    stmt(bpf::RET_K, ret_errno(ENOSYS)),
-];
+const fn compat_keyring_filter(
+    wide: (u32, &KeyCalls),
+    narrow: (u32, &KeyCalls),
+) -> [SockFilter; 15] {
+    [
+        stmt(bpf::LD_W_ABS, bpf::OFF_ARCH),
+        branch(1, bpf::JMP_JEQ_K, wide.0, 4, 2),
+        branch(2, bpf::JMP_JEQ_K, narrow.0, 9, 3),
+        stmt(bpf::RET_K, RET_KILL_PROCESS),
+        stmt(bpf::LD_W_ABS, bpf::OFF_NR),
+        call(5, wide.1.add_key, 14),
+        call(6, wide.1.request_key, 14),
+        call(7, wide.1.keyctl, 14),
+        stmt(bpf::RET_K, RET_ALLOW),
+        stmt(bpf::LD_W_ABS, bpf::OFF_NR),
+        call(10, narrow.1.add_key, 14),
+        call(11, narrow.1.request_key, 14),
+        call(12, narrow.1.keyctl, 14),
+        stmt(bpf::RET_K, RET_ALLOW),
+        stmt(bpf::RET_K, ret_errno(ENOSYS)),
+    ]
+}
+
+/// The keyring filter for an arm kernel: aarch64, and 32-bit arm natively or
+/// through an arm64 kernel's compat layer.
+const ARM_KEYRING_FILTER: [SockFilter; 15] = compat_keyring_filter(
+    (AUDIT_ARCH_AARCH64, &GENERIC_KEY_CALLS),
+    (AUDIT_ARCH_ARM, &ARM_KEY_CALLS),
+);
 
 /// The keyring filter for a RISC-V kernel: 64-bit, and 32-bit through its
 /// compat layer, both on the generic syscall table.
-///
-/// ```text
-///   [0]  A = arch
-///   [1]  64-bit: to [4]
-///   [2]  32-bit: to [4]
-///   [3]  any other architecture: kill
-///   [4]  A = nr
-///   [5]  add_key: to [9]
-///   [6]  request_key: to [9]
-///   [7]  keyctl: to [9]
-///   [8]  allow
-///   [9]  return ENOSYS
-/// ```
-const RISCV_KEYRING_FILTER: [SockFilter; 10] = [
-    stmt(bpf::LD_W_ABS, bpf::OFF_ARCH),
-    jump(bpf::JMP_JEQ_K, AUDIT_ARCH_RISCV64, 2, 0),
-    jump(bpf::JMP_JEQ_K, AUDIT_ARCH_RISCV32, 1, 0),
-    stmt(bpf::RET_K, RET_KILL_PROCESS),
-    stmt(bpf::LD_W_ABS, bpf::OFF_NR),
-    jump(bpf::JMP_JEQ_K, GENERIC_KEY_CALLS.add_key, 3, 0),
-    jump(bpf::JMP_JEQ_K, GENERIC_KEY_CALLS.request_key, 2, 0),
-    jump(bpf::JMP_JEQ_K, GENERIC_KEY_CALLS.keyctl, 1, 0),
-    stmt(bpf::RET_K, RET_ALLOW),
-    stmt(bpf::RET_K, ret_errno(ENOSYS)),
-];
+const RISCV_KEYRING_FILTER: [SockFilter; 10] = on_one_table(compat_keyring_filter(
+    (AUDIT_ARCH_RISCV64, &GENERIC_KEY_CALLS),
+    (AUDIT_ARCH_RISCV32, &GENERIC_KEY_CALLS),
+));
 
 /// The keyring filter for `family`.
 const fn keyring_program_for(family: Family) -> &'static [SockFilter] {
@@ -1414,57 +1406,47 @@ const IOPRIO_WHO_PROCESS: u32 = 1;
 /// ```
 const X86_PROCESS_FILTER: [SockFilter; 33] = [
     stmt(bpf::LD_W_ABS, bpf::OFF_ARCH),
-    jump(bpf::JMP_JEQ_K, AUDIT_ARCH_X86_64, 2, 0),
-    jump(bpf::JMP_JEQ_K, AUDIT_ARCH_I386, 11, 0),
+    branch(1, bpf::JMP_JEQ_K, AUDIT_ARCH_X86_64, 4, 2),
+    branch(2, bpf::JMP_JEQ_K, AUDIT_ARCH_I386, 14, 3),
     stmt(bpf::RET_K, RET_KILL_PROCESS),
     stmt(bpf::LD_W_ABS, bpf::OFF_NR),
     stmt(bpf::ALU_AND_K, !X32_SYSCALL_BIT),
-    jump(bpf::JMP_JEQ_K, X86_64_PROCESS_CALLS.prlimit64, 16, 0),
-    jump(
-        bpf::JMP_JEQ_K,
-        X86_64_PROCESS_CALLS.sched_setaffinity,
-        15,
-        0,
-    ),
-    jump(
-        bpf::JMP_JEQ_K,
-        X86_64_PROCESS_CALLS.sched_setscheduler,
-        14,
-        0,
-    ),
-    jump(bpf::JMP_JEQ_K, X86_64_PROCESS_CALLS.sched_setparam, 13, 0),
-    jump(bpf::JMP_JEQ_K, X86_64_PROCESS_CALLS.sched_setattr, 12, 0),
-    jump(bpf::JMP_JEQ_K, X86_64_PROCESS_CALLS.setpriority, 13, 0),
-    jump(bpf::JMP_JEQ_K, X86_64_PROCESS_CALLS.ioprio_set, 14, 0),
+    call(6, X86_64_PROCESS_CALLS.prlimit64, 23),
+    call(7, X86_64_PROCESS_CALLS.sched_setaffinity, 23),
+    call(8, X86_64_PROCESS_CALLS.sched_setscheduler, 23),
+    call(9, X86_64_PROCESS_CALLS.sched_setparam, 23),
+    call(10, X86_64_PROCESS_CALLS.sched_setattr, 23),
+    call(11, X86_64_PROCESS_CALLS.setpriority, 25),
+    call(12, X86_64_PROCESS_CALLS.ioprio_set, 27),
     stmt(bpf::RET_K, RET_ALLOW),
     stmt(bpf::LD_W_ABS, bpf::OFF_NR),
-    jump(bpf::JMP_JEQ_K, I386_PROCESS_CALLS.prlimit64, 7, 0),
-    jump(bpf::JMP_JEQ_K, I386_PROCESS_CALLS.sched_setaffinity, 6, 0),
-    jump(bpf::JMP_JEQ_K, I386_PROCESS_CALLS.sched_setscheduler, 5, 0),
-    jump(bpf::JMP_JEQ_K, I386_PROCESS_CALLS.sched_setparam, 4, 0),
-    jump(bpf::JMP_JEQ_K, I386_PROCESS_CALLS.sched_setattr, 3, 0),
-    jump(bpf::JMP_JEQ_K, I386_PROCESS_CALLS.setpriority, 4, 0),
-    jump(bpf::JMP_JEQ_K, I386_PROCESS_CALLS.ioprio_set, 5, 0),
+    call(15, I386_PROCESS_CALLS.prlimit64, 23),
+    call(16, I386_PROCESS_CALLS.sched_setaffinity, 23),
+    call(17, I386_PROCESS_CALLS.sched_setscheduler, 23),
+    call(18, I386_PROCESS_CALLS.sched_setparam, 23),
+    call(19, I386_PROCESS_CALLS.sched_setattr, 23),
+    call(20, I386_PROCESS_CALLS.setpriority, 25),
+    call(21, I386_PROCESS_CALLS.ioprio_set, 27),
     stmt(bpf::RET_K, RET_ALLOW),
     stmt(bpf::LD_W_ABS, bpf::OFF_ARG0_LOW),
-    jump(bpf::JMP_JEQ_K, 0, 6, 7),
+    branch(24, bpf::JMP_JEQ_K, 0, 31, 32),
     stmt(bpf::LD_W_ABS, bpf::OFF_ARG0_LOW),
-    jump(bpf::JMP_JEQ_K, PRIO_PROCESS, 2, 5),
+    branch(26, bpf::JMP_JEQ_K, PRIO_PROCESS, 29, 32),
     stmt(bpf::LD_W_ABS, bpf::OFF_ARG0_LOW),
-    jump(bpf::JMP_JEQ_K, IOPRIO_WHO_PROCESS, 0, 3),
+    branch(28, bpf::JMP_JEQ_K, IOPRIO_WHO_PROCESS, 29, 32),
     stmt(bpf::LD_W_ABS, bpf::OFF_ARG1_LOW),
-    jump(bpf::JMP_JEQ_K, 0, 0, 1),
+    branch(30, bpf::JMP_JEQ_K, 0, 31, 32),
     stmt(bpf::RET_K, RET_ALLOW),
     stmt(bpf::RET_K, ret_errno(EPERM)),
 ];
 
-/// The process filter for an arm kernel: aarch64, and 32-bit arm natively or
-/// through an arm64 kernel's compat layer.
+/// The process filter for a kernel of one 64-bit architecture and its 32-bit
+/// compat layer, `wide` and `narrow`, each with its own numbers for the calls.
 ///
 /// ```text
 ///   [0]  A = arch
-///   [1]  aarch64: to [4]
-///   [2]  32-bit arm: to [13]
+///   [1]  the 64-bit architecture: to [4]
+///   [2]  the 32-bit one: to [13]
 ///   [3]  any other architecture: kill
 ///   [4]  A = nr
 ///   [5]  prlimit64: to [22]
@@ -1495,114 +1477,59 @@ const X86_PROCESS_FILTER: [SockFilter; 33] = [
 ///   [30] allow
 ///   [31] return EPERM
 /// ```
-const ARM_PROCESS_FILTER: [SockFilter; 32] = [
-    stmt(bpf::LD_W_ABS, bpf::OFF_ARCH),
-    jump(bpf::JMP_JEQ_K, AUDIT_ARCH_AARCH64, 2, 0),
-    jump(bpf::JMP_JEQ_K, AUDIT_ARCH_ARM, 10, 0),
-    stmt(bpf::RET_K, RET_KILL_PROCESS),
-    stmt(bpf::LD_W_ABS, bpf::OFF_NR),
-    jump(bpf::JMP_JEQ_K, GENERIC_PROCESS_CALLS.prlimit64, 16, 0),
-    jump(
-        bpf::JMP_JEQ_K,
-        GENERIC_PROCESS_CALLS.sched_setaffinity,
-        15,
-        0,
-    ),
-    jump(
-        bpf::JMP_JEQ_K,
-        GENERIC_PROCESS_CALLS.sched_setscheduler,
-        14,
-        0,
-    ),
-    jump(bpf::JMP_JEQ_K, GENERIC_PROCESS_CALLS.sched_setparam, 13, 0),
-    jump(bpf::JMP_JEQ_K, GENERIC_PROCESS_CALLS.sched_setattr, 12, 0),
-    jump(bpf::JMP_JEQ_K, GENERIC_PROCESS_CALLS.setpriority, 13, 0),
-    jump(bpf::JMP_JEQ_K, GENERIC_PROCESS_CALLS.ioprio_set, 14, 0),
-    stmt(bpf::RET_K, RET_ALLOW),
-    stmt(bpf::LD_W_ABS, bpf::OFF_NR),
-    jump(bpf::JMP_JEQ_K, ARM_PROCESS_CALLS.prlimit64, 7, 0),
-    jump(bpf::JMP_JEQ_K, ARM_PROCESS_CALLS.sched_setaffinity, 6, 0),
-    jump(bpf::JMP_JEQ_K, ARM_PROCESS_CALLS.sched_setscheduler, 5, 0),
-    jump(bpf::JMP_JEQ_K, ARM_PROCESS_CALLS.sched_setparam, 4, 0),
-    jump(bpf::JMP_JEQ_K, ARM_PROCESS_CALLS.sched_setattr, 3, 0),
-    jump(bpf::JMP_JEQ_K, ARM_PROCESS_CALLS.setpriority, 4, 0),
-    jump(bpf::JMP_JEQ_K, ARM_PROCESS_CALLS.ioprio_set, 5, 0),
-    stmt(bpf::RET_K, RET_ALLOW),
-    stmt(bpf::LD_W_ABS, bpf::OFF_ARG0_LOW),
-    jump(bpf::JMP_JEQ_K, 0, 6, 7),
-    stmt(bpf::LD_W_ABS, bpf::OFF_ARG0_LOW),
-    jump(bpf::JMP_JEQ_K, PRIO_PROCESS, 2, 5),
-    stmt(bpf::LD_W_ABS, bpf::OFF_ARG0_LOW),
-    jump(bpf::JMP_JEQ_K, IOPRIO_WHO_PROCESS, 0, 3),
-    stmt(bpf::LD_W_ABS, bpf::OFF_ARG1_LOW),
-    jump(bpf::JMP_JEQ_K, 0, 0, 1),
-    stmt(bpf::RET_K, RET_ALLOW),
-    stmt(bpf::RET_K, ret_errno(EPERM)),
-];
+const fn compat_process_filter(
+    wide: (u32, &ProcessCalls),
+    narrow: (u32, &ProcessCalls),
+) -> [SockFilter; 32] {
+    [
+        stmt(bpf::LD_W_ABS, bpf::OFF_ARCH),
+        branch(1, bpf::JMP_JEQ_K, wide.0, 4, 2),
+        branch(2, bpf::JMP_JEQ_K, narrow.0, 13, 3),
+        stmt(bpf::RET_K, RET_KILL_PROCESS),
+        stmt(bpf::LD_W_ABS, bpf::OFF_NR),
+        call(5, wide.1.prlimit64, 22),
+        call(6, wide.1.sched_setaffinity, 22),
+        call(7, wide.1.sched_setscheduler, 22),
+        call(8, wide.1.sched_setparam, 22),
+        call(9, wide.1.sched_setattr, 22),
+        call(10, wide.1.setpriority, 24),
+        call(11, wide.1.ioprio_set, 26),
+        stmt(bpf::RET_K, RET_ALLOW),
+        stmt(bpf::LD_W_ABS, bpf::OFF_NR),
+        call(14, narrow.1.prlimit64, 22),
+        call(15, narrow.1.sched_setaffinity, 22),
+        call(16, narrow.1.sched_setscheduler, 22),
+        call(17, narrow.1.sched_setparam, 22),
+        call(18, narrow.1.sched_setattr, 22),
+        call(19, narrow.1.setpriority, 24),
+        call(20, narrow.1.ioprio_set, 26),
+        stmt(bpf::RET_K, RET_ALLOW),
+        stmt(bpf::LD_W_ABS, bpf::OFF_ARG0_LOW),
+        branch(23, bpf::JMP_JEQ_K, 0, 30, 31),
+        stmt(bpf::LD_W_ABS, bpf::OFF_ARG0_LOW),
+        branch(25, bpf::JMP_JEQ_K, PRIO_PROCESS, 28, 31),
+        stmt(bpf::LD_W_ABS, bpf::OFF_ARG0_LOW),
+        branch(27, bpf::JMP_JEQ_K, IOPRIO_WHO_PROCESS, 28, 31),
+        stmt(bpf::LD_W_ABS, bpf::OFF_ARG1_LOW),
+        branch(29, bpf::JMP_JEQ_K, 0, 30, 31),
+        stmt(bpf::RET_K, RET_ALLOW),
+        stmt(bpf::RET_K, ret_errno(EPERM)),
+    ]
+}
+
+/// The process filter for an arm kernel: aarch64, and 32-bit arm natively or
+/// through an arm64 kernel's compat layer.
+const ARM_PROCESS_FILTER: [SockFilter; 32] = compat_process_filter(
+    (AUDIT_ARCH_AARCH64, &GENERIC_PROCESS_CALLS),
+    (AUDIT_ARCH_ARM, &ARM_PROCESS_CALLS),
+);
 
 /// The process filter for a RISC-V kernel: 64-bit, and 32-bit through its
 /// compat layer, both on the generic syscall table.
-///
-/// ```text
-///   [0]  A = arch
-///   [1]  64-bit: to [4]
-///   [2]  32-bit: to [4]
-///   [3]  any other architecture: kill
-///   [4]  A = nr
-///   [5]  prlimit64: to [13]
-///   [6]  sched_setaffinity: to [13]
-///   [7]  sched_setscheduler: to [13]
-///   [8]  sched_setparam: to [13]
-///   [9]  sched_setattr: to [13]
-///   [10] setpriority: to [15]
-///   [11] ioprio_set: to [17]
-///   [12] allow
-///   [13] A = the low half of args[0]    the pid
-///   [14] 0: to [21], else to [22]
-///   [15] A = the low half of args[0]    setpriority's which
-///   [16] PRIO_PROCESS: to [19], else to [22]
-///   [17] A = the low half of args[0]    ioprio_set's which
-///   [18] IOPRIO_WHO_PROCESS: to [19], else to [22]
-///   [19] A = the low half of args[1]    who
-///   [20] 0: to [21], else to [22]
-///   [21] allow
-///   [22] return EPERM
-/// ```
-const RISCV_PROCESS_FILTER: [SockFilter; 23] = [
-    stmt(bpf::LD_W_ABS, bpf::OFF_ARCH),
-    jump(bpf::JMP_JEQ_K, AUDIT_ARCH_RISCV64, 2, 0),
-    jump(bpf::JMP_JEQ_K, AUDIT_ARCH_RISCV32, 1, 0),
-    stmt(bpf::RET_K, RET_KILL_PROCESS),
-    stmt(bpf::LD_W_ABS, bpf::OFF_NR),
-    jump(bpf::JMP_JEQ_K, GENERIC_PROCESS_CALLS.prlimit64, 7, 0),
-    jump(
-        bpf::JMP_JEQ_K,
-        GENERIC_PROCESS_CALLS.sched_setaffinity,
-        6,
-        0,
-    ),
-    jump(
-        bpf::JMP_JEQ_K,
-        GENERIC_PROCESS_CALLS.sched_setscheduler,
-        5,
-        0,
-    ),
-    jump(bpf::JMP_JEQ_K, GENERIC_PROCESS_CALLS.sched_setparam, 4, 0),
-    jump(bpf::JMP_JEQ_K, GENERIC_PROCESS_CALLS.sched_setattr, 3, 0),
-    jump(bpf::JMP_JEQ_K, GENERIC_PROCESS_CALLS.setpriority, 4, 0),
-    jump(bpf::JMP_JEQ_K, GENERIC_PROCESS_CALLS.ioprio_set, 5, 0),
-    stmt(bpf::RET_K, RET_ALLOW),
-    stmt(bpf::LD_W_ABS, bpf::OFF_ARG0_LOW),
-    jump(bpf::JMP_JEQ_K, 0, 6, 7),
-    stmt(bpf::LD_W_ABS, bpf::OFF_ARG0_LOW),
-    jump(bpf::JMP_JEQ_K, PRIO_PROCESS, 2, 5),
-    stmt(bpf::LD_W_ABS, bpf::OFF_ARG0_LOW),
-    jump(bpf::JMP_JEQ_K, IOPRIO_WHO_PROCESS, 0, 3),
-    stmt(bpf::LD_W_ABS, bpf::OFF_ARG1_LOW),
-    jump(bpf::JMP_JEQ_K, 0, 0, 1),
-    stmt(bpf::RET_K, RET_ALLOW),
-    stmt(bpf::RET_K, ret_errno(EPERM)),
-];
+const RISCV_PROCESS_FILTER: [SockFilter; 23] = on_one_table(compat_process_filter(
+    (AUDIT_ARCH_RISCV64, &GENERIC_PROCESS_CALLS),
+    (AUDIT_ARCH_RISCV32, &GENERIC_PROCESS_CALLS),
+));
 
 /// The process filter for `family`.
 const fn process_program_for(family: Family) -> &'static [SockFilter] {
@@ -2663,7 +2590,7 @@ mod tests {
             (Family::X86, AUDIT_ARCH_I386, 20),
             (Family::X86, AUDIT_ARCH_I386, X86_64_SOCKET),
             (Family::Arm, AUDIT_ARCH_AARCH64, 172),
-            (Family::Arm, AUDIT_ARCH_ARM, GENERIC_SOCKET),
+            (Family::Arm, AUDIT_ARCH_ARM, GENERIC_SOCKET_CALLS.socket),
             (Family::RiscV, AUDIT_ARCH_RISCV32, 172),
         ];
         for (family, arch, nr) in cases {
@@ -2766,13 +2693,19 @@ mod tests {
         }
         #[cfg(target_arch = "arm")]
         {
-            assert_eq!(Ok(ARM_SOCKET), u32::try_from(libc::SYS_socket));
-            assert_eq!(Ok(ARM_IOCTL), u32::try_from(libc::SYS_ioctl));
+            assert_eq!(Ok(ARM_SOCKET_CALLS.socket), u32::try_from(libc::SYS_socket));
+            assert_eq!(Ok(ARM_SOCKET_CALLS.ioctl), u32::try_from(libc::SYS_ioctl));
         }
         #[cfg(any(target_arch = "aarch64", target_arch = "riscv64"))]
         {
-            assert_eq!(Ok(GENERIC_SOCKET), u32::try_from(libc::SYS_socket));
-            assert_eq!(Ok(GENERIC_IOCTL), u32::try_from(libc::SYS_ioctl));
+            assert_eq!(
+                Ok(GENERIC_SOCKET_CALLS.socket),
+                u32::try_from(libc::SYS_socket)
+            );
+            assert_eq!(
+                Ok(GENERIC_SOCKET_CALLS.ioctl),
+                u32::try_from(libc::SYS_ioctl)
+            );
         }
     }
 

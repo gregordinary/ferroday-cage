@@ -3,7 +3,7 @@
 
 use std::collections::BTreeMap;
 
-use super::{AUDIT_ARCH_X86_64, ENOSYS, X32_SYSCALL_BIT, bpf, jump, ret_errno, stmt};
+use super::{AUDIT_ARCH_X86_64, ENOSYS, X32_SYSCALL_BIT, bpf, branch, ret_errno, stmt};
 use crate::mechanism::plan::SockFilter;
 
 /// A classic-BPF prologue answering each syscall in `errnos` with its own
@@ -33,12 +33,13 @@ pub(crate) fn errno_prologue(arch: u32, errnos: &BTreeMap<i64, u16>) -> Vec<Sock
     let mut program = Vec::with_capacity(4 + 2 * pairs);
     program.extend([
         stmt(bpf::LD_W_ABS, bpf::OFF_ARCH),
-        jump(bpf::JMP_JEQ_K, arch, 1, 0),
+        branch(1, bpf::JMP_JEQ_K, arch, 3, 2),
         stmt(bpf::JMP_JA, past),
         stmt(bpf::LD_W_ABS, bpf::OFF_NR),
     ]);
     for (&syscall, &errno) in errnos {
-        program.push(jump(bpf::JMP_JEQ_K, syscall as u32, 0, 1));
+        let at = program.len();
+        program.push(branch(at, bpf::JMP_JEQ_K, syscall as u32, at + 1, at + 2));
         program.push(stmt(bpf::RET_K, ret_errno(errno)));
     }
     program
@@ -77,9 +78,9 @@ pub(crate) fn errno_prologue(arch: u32, errnos: &BTreeMap<i64, u16>) -> Vec<Sock
 pub(crate) fn x32_deny_prologue() -> [SockFilter; 5] {
     [
         stmt(bpf::LD_W_ABS, bpf::OFF_ARCH),
-        jump(bpf::JMP_JEQ_K, AUDIT_ARCH_X86_64, 0, 3),
+        branch(1, bpf::JMP_JEQ_K, AUDIT_ARCH_X86_64, 2, 5),
         stmt(bpf::LD_W_ABS, bpf::OFF_NR),
-        jump(bpf::JMP_JSET_K, X32_SYSCALL_BIT, 0, 1),
+        branch(3, bpf::JMP_JSET_K, X32_SYSCALL_BIT, 4, 5),
         stmt(bpf::RET_K, ret_errno(ENOSYS)),
     ]
 }
@@ -91,9 +92,8 @@ mod tests {
 
     #[test]
     fn the_x32_guard_emits_the_expected_instructions() {
-        // Five hand-emitted instructions with hand-computed jump offsets: the
-        // one raw-BPF fragment in the crate, and the one place a wrong constant
-        // would silently disable a guard rather than fail. Assert them exactly.
+        // A wrong constant here would silently disable a guard rather than
+        // fail, so the five instructions are asserted exactly.
         //
         // Both false branches must land on instruction 5, the first of
         // seccompiler's own program: from [1] that is 1 + 1 + jf(3) = 5, and

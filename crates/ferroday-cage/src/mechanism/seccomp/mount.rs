@@ -4,7 +4,7 @@
 use super::{
     AUDIT_ARCH_AARCH64, AUDIT_ARCH_ARM, AUDIT_ARCH_I386, AUDIT_ARCH_RISCV32, AUDIT_ARCH_RISCV64,
     AUDIT_ARCH_X86_64, ENOSYS, EPERM, Family, HOST, RET_ALLOW, RET_KILL_PROCESS, X32_SYSCALL_BIT,
-    bpf, branch, call, ret_errno, stmt,
+    bpf, branch, call, on_one_table, onward, ret_errno, stmt,
 };
 use crate::mechanism::plan::{LaunchPlan, SockFilter};
 
@@ -157,7 +157,7 @@ const X86_MOUNT_FILTER: [SockFilter; 40] = [
     call(9, X86_64_MOUNT_CALLS.clone, 28),
     call(10, X86_64_MOUNT_CALLS.unshare, 30),
     call(11, X86_64_MOUNT_CALLS.setns, 34),
-    stmt(bpf::JMP_JA, 8),
+    onward(12, 21),
     stmt(bpf::LD_W_ABS, bpf::OFF_NR),
     call(14, I386_MOUNT_CALLS.mount, 38),
     call(15, I386_UMOUNT, 38),
@@ -187,13 +187,14 @@ const X86_MOUNT_FILTER: [SockFilter; 40] = [
     stmt(bpf::RET_K, ret_errno(ENOSYS)),
 ];
 
-/// The mount filter for an arm kernel: aarch64, and 32-bit arm natively or
-/// through an arm64 kernel's compat layer.
+/// The mount filter for a kernel of one 64-bit architecture and its 32-bit
+/// compat layer, `wide` and `narrow`, each with its own numbers for the older
+/// calls.
 ///
 /// ```text
 ///   [0]  A = arch
-///   [1]  aarch64: to [4]
-///   [2]  32-bit arm: to [12]
+///   [1]  the 64-bit architecture: to [4]
+///   [2]  the 32-bit one: to [12]
 ///   [3]  any other architecture: kill
 ///   [4]  A = nr
 ///   [5]  mount: to [36]
@@ -230,114 +231,65 @@ const X86_MOUNT_FILTER: [SockFilter; 40] = [
 ///   [36] return EPERM
 ///   [37] return ENOSYS
 /// ```
-const ARM_MOUNT_FILTER: [SockFilter; 38] = [
-    stmt(bpf::LD_W_ABS, bpf::OFF_ARCH),
-    branch(1, bpf::JMP_JEQ_K, AUDIT_ARCH_AARCH64, 4, 2),
-    branch(2, bpf::JMP_JEQ_K, AUDIT_ARCH_ARM, 12, 3),
-    stmt(bpf::RET_K, RET_KILL_PROCESS),
-    stmt(bpf::LD_W_ABS, bpf::OFF_NR),
-    call(5, GENERIC_MOUNT_CALLS.mount, 36),
-    call(6, GENERIC_MOUNT_CALLS.umount2, 36),
-    call(7, GENERIC_MOUNT_CALLS.pivot_root, 36),
-    call(8, GENERIC_MOUNT_CALLS.clone, 26),
-    call(9, GENERIC_MOUNT_CALLS.unshare, 28),
-    call(10, GENERIC_MOUNT_CALLS.setns, 32),
-    stmt(bpf::JMP_JA, 7),
-    stmt(bpf::LD_W_ABS, bpf::OFF_NR),
-    call(13, ARM_MOUNT_CALLS.mount, 36),
-    call(14, ARM_MOUNT_CALLS.umount2, 36),
-    call(15, ARM_MOUNT_CALLS.pivot_root, 36),
-    call(16, ARM_MOUNT_CALLS.clone, 26),
-    call(17, ARM_MOUNT_CALLS.unshare, 28),
-    call(18, ARM_MOUNT_CALLS.setns, 32),
-    call(19, OPEN_TREE, 36),
-    call(20, MOVE_MOUNT, 36),
-    call(21, FSMOUNT, 36),
-    call(22, MOUNT_SETATTR, 36),
-    call(23, OPEN_TREE_ATTR, 36),
-    call(24, CLONE3, 37),
-    stmt(bpf::RET_K, RET_ALLOW),
-    stmt(bpf::LD_W_ABS, bpf::OFF_ARG0_LOW),
-    branch(27, bpf::JMP_JSET_K, CLONE_NEWNS, 36, 35),
-    stmt(bpf::LD_W_ABS, bpf::OFF_ARG0_LOW),
-    branch(29, bpf::JMP_JSET_K, !UNSHARE_PERMITTED, 36, 30),
-    stmt(bpf::LD_W_ABS, bpf::OFF_ARG0_HIGH),
-    branch(31, bpf::JMP_JEQ_K, 0, 35, 36),
-    stmt(bpf::LD_W_ABS, bpf::OFF_ARG1_LOW),
-    branch(33, bpf::JMP_JEQ_K, 0, 36, 34),
-    branch(34, bpf::JMP_JSET_K, !OTHER_NAMESPACES, 36, 35),
-    stmt(bpf::RET_K, RET_ALLOW),
-    stmt(bpf::RET_K, ret_errno(EPERM)),
-    stmt(bpf::RET_K, ret_errno(ENOSYS)),
-];
+const fn compat_mount_filter(
+    wide: (u32, &MountCalls),
+    narrow: (u32, &MountCalls),
+) -> [SockFilter; 38] {
+    [
+        stmt(bpf::LD_W_ABS, bpf::OFF_ARCH),
+        branch(1, bpf::JMP_JEQ_K, wide.0, 4, 2),
+        branch(2, bpf::JMP_JEQ_K, narrow.0, 12, 3),
+        stmt(bpf::RET_K, RET_KILL_PROCESS),
+        stmt(bpf::LD_W_ABS, bpf::OFF_NR),
+        call(5, wide.1.mount, 36),
+        call(6, wide.1.umount2, 36),
+        call(7, wide.1.pivot_root, 36),
+        call(8, wide.1.clone, 26),
+        call(9, wide.1.unshare, 28),
+        call(10, wide.1.setns, 32),
+        onward(11, 19),
+        stmt(bpf::LD_W_ABS, bpf::OFF_NR),
+        call(13, narrow.1.mount, 36),
+        call(14, narrow.1.umount2, 36),
+        call(15, narrow.1.pivot_root, 36),
+        call(16, narrow.1.clone, 26),
+        call(17, narrow.1.unshare, 28),
+        call(18, narrow.1.setns, 32),
+        call(19, OPEN_TREE, 36),
+        call(20, MOVE_MOUNT, 36),
+        call(21, FSMOUNT, 36),
+        call(22, MOUNT_SETATTR, 36),
+        call(23, OPEN_TREE_ATTR, 36),
+        call(24, CLONE3, 37),
+        stmt(bpf::RET_K, RET_ALLOW),
+        stmt(bpf::LD_W_ABS, bpf::OFF_ARG0_LOW),
+        branch(27, bpf::JMP_JSET_K, CLONE_NEWNS, 36, 35),
+        stmt(bpf::LD_W_ABS, bpf::OFF_ARG0_LOW),
+        branch(29, bpf::JMP_JSET_K, !UNSHARE_PERMITTED, 36, 30),
+        stmt(bpf::LD_W_ABS, bpf::OFF_ARG0_HIGH),
+        branch(31, bpf::JMP_JEQ_K, 0, 35, 36),
+        stmt(bpf::LD_W_ABS, bpf::OFF_ARG1_LOW),
+        branch(33, bpf::JMP_JEQ_K, 0, 36, 34),
+        branch(34, bpf::JMP_JSET_K, !OTHER_NAMESPACES, 36, 35),
+        stmt(bpf::RET_K, RET_ALLOW),
+        stmt(bpf::RET_K, ret_errno(EPERM)),
+        stmt(bpf::RET_K, ret_errno(ENOSYS)),
+    ]
+}
+
+/// The mount filter for an arm kernel: aarch64, and 32-bit arm natively or
+/// through an arm64 kernel's compat layer.
+const ARM_MOUNT_FILTER: [SockFilter; 38] = compat_mount_filter(
+    (AUDIT_ARCH_AARCH64, &GENERIC_MOUNT_CALLS),
+    (AUDIT_ARCH_ARM, &ARM_MOUNT_CALLS),
+);
 
 /// The mount filter for a RISC-V kernel: 64-bit, and 32-bit through its compat
 /// layer, both on the generic syscall table.
-///
-/// ```text
-///   [0]  A = arch
-///   [1]  64-bit: to [4]
-///   [2]  32-bit: to [4]
-///   [3]  any other architecture: kill
-///   [4]  A = nr
-///   [5]  mount: to [28]
-///   [6]  umount2: to [28]
-///   [7]  pivot_root: to [28]
-///   [8]  clone: to [18]
-///   [9]  unshare: to [20]
-///   [10] setns: to [24]
-///   [11] open_tree: to [28]
-///   [12] move_mount: to [28]
-///   [13] fsmount: to [28]
-///   [14] mount_setattr: to [28]
-///   [15] open_tree_attr: to [28]
-///   [16] clone3: to [29]
-///   [17] allow
-///   [18] A = the low half of args[0]    clone's flags
-///   [19] CLONE_NEWNS among them: to [28], else to [27]
-///   [20] A = the low half of args[0]    unshare's flags
-///   [21] any but those permitted among them: to [28]
-///   [22] A = the high half of args[0]
-///   [23] 0: to [27], else to [28]
-///   [24] A = the low half of args[1]    setns's namespace types
-///   [25] 0, any type: to [28]
-///   [26] any but those permitted among them: to [28], else to [27]
-///   [27] allow
-///   [28] return EPERM
-///   [29] return ENOSYS
-/// ```
-const RISCV_MOUNT_FILTER: [SockFilter; 30] = [
-    stmt(bpf::LD_W_ABS, bpf::OFF_ARCH),
-    branch(1, bpf::JMP_JEQ_K, AUDIT_ARCH_RISCV64, 4, 2),
-    branch(2, bpf::JMP_JEQ_K, AUDIT_ARCH_RISCV32, 4, 3),
-    stmt(bpf::RET_K, RET_KILL_PROCESS),
-    stmt(bpf::LD_W_ABS, bpf::OFF_NR),
-    call(5, GENERIC_MOUNT_CALLS.mount, 28),
-    call(6, GENERIC_MOUNT_CALLS.umount2, 28),
-    call(7, GENERIC_MOUNT_CALLS.pivot_root, 28),
-    call(8, GENERIC_MOUNT_CALLS.clone, 18),
-    call(9, GENERIC_MOUNT_CALLS.unshare, 20),
-    call(10, GENERIC_MOUNT_CALLS.setns, 24),
-    call(11, OPEN_TREE, 28),
-    call(12, MOVE_MOUNT, 28),
-    call(13, FSMOUNT, 28),
-    call(14, MOUNT_SETATTR, 28),
-    call(15, OPEN_TREE_ATTR, 28),
-    call(16, CLONE3, 29),
-    stmt(bpf::RET_K, RET_ALLOW),
-    stmt(bpf::LD_W_ABS, bpf::OFF_ARG0_LOW),
-    branch(19, bpf::JMP_JSET_K, CLONE_NEWNS, 28, 27),
-    stmt(bpf::LD_W_ABS, bpf::OFF_ARG0_LOW),
-    branch(21, bpf::JMP_JSET_K, !UNSHARE_PERMITTED, 28, 22),
-    stmt(bpf::LD_W_ABS, bpf::OFF_ARG0_HIGH),
-    branch(23, bpf::JMP_JEQ_K, 0, 27, 28),
-    stmt(bpf::LD_W_ABS, bpf::OFF_ARG1_LOW),
-    branch(25, bpf::JMP_JEQ_K, 0, 28, 26),
-    branch(26, bpf::JMP_JSET_K, !OTHER_NAMESPACES, 28, 27),
-    stmt(bpf::RET_K, RET_ALLOW),
-    stmt(bpf::RET_K, ret_errno(EPERM)),
-    stmt(bpf::RET_K, ret_errno(ENOSYS)),
-];
+const RISCV_MOUNT_FILTER: [SockFilter; 30] = on_one_table(compat_mount_filter(
+    (AUDIT_ARCH_RISCV64, &GENERIC_MOUNT_CALLS),
+    (AUDIT_ARCH_RISCV32, &GENERIC_MOUNT_CALLS),
+));
 
 /// The mount filter for `family`.
 pub(super) const fn mount_program_for(family: Family) -> &'static [SockFilter] {

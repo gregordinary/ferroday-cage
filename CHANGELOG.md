@@ -289,6 +289,8 @@ consumer upgrading can skip it.
   forms.
 - The overlay, procfs and user namespace probes share one outcome, and the
   checks that compare namespaces one identity.
+- The arm and RISC-V programs of the network, keyring, process and mount filters
+  come from one function each. The programs are the same.
 
 ## [0.8.0] - 2026-12-28
 
