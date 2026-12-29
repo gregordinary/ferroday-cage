@@ -513,8 +513,8 @@ fn is_safe_pool_shape(path: &[u8]) -> bool {
             .all(|byte| byte.is_ascii_graphic() && !matches!(byte, b'?' | b'#' | b'\\'))
 }
 
-/// One repository's part of a merged index: its place in the configured list,
-/// the release it publishes, and one component's `Packages` text.
+/// One index a merge reads: its repository's place in the configured list, the
+/// release the repository publishes, and one component's `Packages` text.
 pub(crate) struct Source<'a> {
     /// The repository's index in the configured list, the primary at zero,
     /// which every package it supplies is tagged with.
@@ -574,8 +574,11 @@ impl Index {
     /// Parses and merges several repositories' `Packages` indexes into one set,
     /// tagging each retained package with the origin it came from.
     ///
-    /// The sources are yielded one per repository component. Within one
-    /// repository the highest version of a name is kept. Across repositories
+    /// Each index is a source of its own: one for each component of a repository,
+    /// and two where the repository keeps its `Architecture: all` packages in an
+    /// index apart. Each is read on its own, so an index that ends with the last
+    /// field of its last stanza leaves the next one's first stanza whole. Within
+    /// one repository the highest version of a name is kept. Across repositories
     /// each name's versions are ranked for its candidate: the higher
     /// [`ReleasePriority`] first, then the higher version, and an exact tie
     /// resolves to the repository that comes first in the configured list.

@@ -54,9 +54,9 @@ pub(super) fn merged_index(
     cache_dir: Option<&Path>,
     observer: &mut dyn DebianObserver,
 ) -> Result<(Index, Vec<ResolvedArchive>), DebianError> {
-    // Each repository contributes one text block per component, tagged with the
-    // repository's index so the merged index knows where each package came from,
-    // and with how its release ranks its versions.
+    // Each repository contributes one text for each index of each component,
+    // tagged with the repository's index so the merged index knows where each
+    // package came from, and with how its release ranks its versions.
     let mut index_inputs: Vec<(usize, ReleasePriority, String)> = Vec::new();
     // The archive state, in repository order, so a package's origin tag indexes
     // straight into it.
@@ -89,7 +89,7 @@ pub(super) fn merged_index(
                 newest.hold_series(&release, &served.url)?;
             }
         }
-        let text = fetch_index(
+        let texts = fetch_indexes(
             fetcher,
             repository,
             architecture,
@@ -117,7 +117,8 @@ pub(super) fn merged_index(
             // so there is nothing to carry.
             carried: Carried::new(),
         });
-        index_inputs.push((origin, release.priority(), text));
+        let priority = release.priority();
+        index_inputs.extend(texts.into_iter().map(|text| (origin, priority, text)));
     }
 
     let index = Index::merge(
@@ -254,7 +255,7 @@ struct Served {
 }
 
 /// Fetches, verifies, and decompresses a repository's package indexes for every
-/// component, returning the concatenated text ready to merge.
+/// component, returning the text of each, in the order of the components.
 ///
 /// A component has an index for each of the release's
 /// [`index_architectures`](Release::index_architectures): the root's own, and
@@ -262,33 +263,18 @@ struct Served {
 /// there. The release may list either without the other, as apt 2.8.4 accepts,
 /// and one listing neither for a component is refused.
 ///
-/// Components are joined with a blank line between them, because that is what
-/// separates one deb822 paragraph from the next. An index ends with the final
-/// field of its last stanza rather than with a blank line — the archive's own
-/// files and this crate's [`Pool`] alike — so joining them end to end would fold
-/// the first stanza of each component into the last stanza of the one before it,
-/// and every package that stanza named would be lost from the index without any
-/// digest check noticing: each component verified against the release
-/// individually, and only their concatenation was wrong.
-///
-/// A component whose index holds no stanzas contributes nothing and is skipped,
-/// so an empty component — a pool created before the build that fills it — does
-/// not introduce a stray paragraph break.
-///
 /// `served` is where `release` came from: its URL, which a release that lists
 /// no index for a component is reported against, and the mirror that served
 /// it, which every component's walk asks first.
-///
-/// [`Pool`]: crate::provision::debian::pool::Pool
-fn fetch_index(
+fn fetch_indexes(
     fetcher: &mut dyn Fetch,
     repository: &Repository,
     architecture: &str,
     release: &Release,
     served: &Served,
     observer: &mut dyn DebianObserver,
-) -> Result<String, DebianError> {
-    let mut merged = String::new();
+) -> Result<Vec<String>, DebianError> {
+    let mut texts = Vec::new();
     for component in &repository.components {
         let mut listed = false;
         for architecture in release.index_architectures(architecture) {
@@ -299,7 +285,7 @@ fn fetch_index(
                 continue;
             };
             listed = true;
-            append_component(&mut merged, &text);
+            texts.push(text);
         }
         if !listed {
             return Err(DebianError::Release {
@@ -308,25 +294,7 @@ fn fetch_index(
             });
         }
     }
-    Ok(merged)
-}
-
-/// Appends one component's index to the merged text, separated from what is
-/// already there by the blank line that ends a deb822 paragraph.
-///
-/// Each index is normalized to end with exactly one newline before the next is
-/// joined on, so the result is well-formed whether a component's file ends with
-/// its last field, with a blank line, or with several. An index holding no
-/// stanzas is skipped rather than contributing an empty paragraph.
-fn append_component(merged: &mut String, text: &str) {
-    if text.trim().is_empty() {
-        return;
-    }
-    if !merged.is_empty() {
-        merged.push('\n');
-    }
-    merged.push_str(text.trim_end_matches('\n'));
-    merged.push('\n');
+    Ok(texts)
 }
 
 /// Fetches one index of a component, the one in the directory `path` of the
@@ -358,7 +326,7 @@ fn append_component(merged: &mut String, text: &str) {
 /// only when the digest path failed to serve: bytes that arrived and are not the
 /// index end that mirror's part of the walk there.
 ///
-/// `served` is where `release` came from, as [`fetch_index`] takes it.
+/// `served` is where `release` came from, as [`fetch_indexes`] takes it.
 fn fetch_component_index(
     fetcher: &mut dyn Fetch,
     repository: &Repository,
@@ -1412,41 +1380,6 @@ mod tests {
         let err = serve(&[("live", path, &longer), ("second", path, &wanted)])
             .expect_err("the mirror contradicts its own release");
         assert!(too_long(&err, "live.example"), "{err:?}");
-    }
-
-    #[test]
-    fn components_join_with_a_paragraph_break_between_them() {
-        // An index ends with the last field of its last stanza, not with a
-        // blank line, so joining two components end to end would fold the
-        // second's first stanza into the first's last one. Nothing downstream
-        // would report it: each component verifies against the release on its
-        // own, and only the concatenation is wrong, so the packages that stanza
-        // named simply stop existing.
-        let mut merged = String::new();
-        append_component(&mut merged, "Package: a\nVersion: 1\n");
-        append_component(&mut merged, "Package: b\nVersion: 2\n");
-        assert_eq!(merged, "Package: a\nVersion: 1\n\nPackage: b\nVersion: 2\n");
-        let names: Vec<_> = crate::provision::document::parse(&merged)
-            .filter_map(|stanza| stanza.get("Package"))
-            .collect();
-        assert_eq!(names, ["a", "b"], "a component's stanza was absorbed");
-
-        // The join is the same however a component's own file terminates, so a
-        // producer that does end its index with a blank line -- or with several
-        // -- does not open a gap in the merged text.
-        let mut spaced = String::new();
-        append_component(&mut spaced, "Package: a\nVersion: 1\n\n\n");
-        append_component(&mut spaced, "Package: b\nVersion: 2");
-        assert_eq!(spaced, merged);
-
-        // An empty component contributes nothing, and does not leave a stray
-        // paragraph break behind: a pool declared before the build that fills
-        // it is published empty, and is a component like any other.
-        let mut with_empty = String::new();
-        append_component(&mut with_empty, "");
-        append_component(&mut with_empty, "Package: a\nVersion: 1\n");
-        append_component(&mut with_empty, "   \n");
-        assert_eq!(with_empty, "Package: a\nVersion: 1\n");
     }
 
     #[test]

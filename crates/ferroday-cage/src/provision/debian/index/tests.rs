@@ -697,6 +697,40 @@ SHA256: 6e65770000000000000000000000000000000000000000000000000000000000
     assert_eq!(pkg.origin, 1);
 }
 
+#[test]
+fn a_repository_s_indexes_are_read_apart_however_each_ends() {
+    // An index ends with the last field of its last stanza, not with a blank
+    // line. Read as one text, two would fold the second's first stanza into the
+    // first's last one, and the package it names would stop existing with every
+    // digest verified.
+    let stanza = |name: &str, version: &str| offer(name, version, "").trim_end().to_string();
+    let texts = [
+        // The last field without so much as a line ending, then with one, then
+        // with several blank lines.
+        stanza("aa", "1.0"),
+        format!("{}\n", stanza("bb", "1.0")),
+        // An empty component, as a pool declared before the build that fills it
+        // publishes one.
+        String::new(),
+        "   \n".to_string(),
+        format!("{}\n\n\n", stanza("cc", "1.0")),
+        // One repository, so the higher version is kept whichever of its indexes
+        // states it.
+        stanza("aa", "2.0"),
+    ];
+    let index = Index::merge(
+        sources(texts.iter().map(|text| (0, text.as_str()))),
+        "amd64",
+        &Pins::none(),
+    );
+    let version = |name: &str| index.get(name).map(|package| package.version.as_str());
+    assert_eq!(version("aa"), Some("2.0"));
+    assert_eq!(index.offers("aa").len(), 1);
+    assert_eq!(version("bb"), Some("1.0"));
+    assert_eq!(version("cc"), Some("1.0"));
+    assert_eq!((index.package_count(), index.skipped()), (3, 0));
+}
+
 /// A one-stanza index offering `name` at `version`, with `extra` fields,
 /// its digest distinct for each name and version.
 fn offer(name: &str, version: &str, extra: &str) -> String {
