@@ -827,6 +827,24 @@ mod tests {
     use crate::args::fixture::{parse_error, rules_of, run_options, sysno};
     use crate::exit::FAILED;
 
+    /// Writes `text` to a profile called `name` in `dir`, and answers its path as
+    /// `--profile` takes it.
+    fn written(dir: &Path, name: &str, text: &str) -> String {
+        let path = dir.join(name);
+        std::fs::write(&path, text).expect("the profile is written");
+        path.to_str().expect("a UTF-8 scratch path").to_string()
+    }
+
+    /// The launch `args` compose, or a panic naming what does not.
+    fn launch_of(args: &[&str]) -> Launch<CageBuilder> {
+        Launch::prepare(*run_options(args)).unwrap_or_else(|_| panic!("{args:?} composes"))
+    }
+
+    /// Whether `args` compose a launch rather than being refused.
+    fn composes(args: &[&str]) -> bool {
+        Launch::prepare(*run_options(args)).is_ok()
+    }
+
     #[test]
     fn the_sandbox_is_tied_to_fcage_unless_the_run_says_otherwise() {
         // fcage waits for the command and exits with it, so a sandbox that
@@ -863,18 +881,19 @@ mod tests {
         // The builder holds whether the profile stated the tie, which is what
         // tells "the profile said so" from "nothing said".
         let dir = ferroday_cage_testkit::scratch::scratch_dir("fcage-profile-tie");
-        let stated = dir.join("stated.toml");
-        std::fs::write(
-            &stated,
+        let stated = written(
+            &dir,
+            "stated.toml",
             "rootfs = \"/tmp\"\ncommand = \"/bin/true\"\nstop-with-caller = false\n",
-        )
-        .expect("the profile is written");
+        );
         let loaded = load_profiles(&[&stated], false).expect("the profile loads");
         assert_eq!(loaded.builder.get_stop_with_caller(), Some(false));
 
-        let silent = dir.join("silent.toml");
-        std::fs::write(&silent, "rootfs = \"/tmp\"\ncommand = \"/bin/true\"\n")
-            .expect("the profile is written");
+        let silent = written(
+            &dir,
+            "silent.toml",
+            "rootfs = \"/tmp\"\ncommand = \"/bin/true\"\n",
+        );
         let loaded = load_profiles(&[&silent], false).expect("the profile loads");
         assert_eq!(loaded.builder.get_stop_with_caller(), None);
     }
@@ -882,19 +901,12 @@ mod tests {
     #[test]
     fn a_flag_says_whether_the_root_is_read_only_over_a_profile() {
         let dir = ferroday_cage_testkit::scratch::scratch_dir("fcage-read-only-rootfs");
-        let profile = dir.join("read-only.toml");
-        std::fs::write(
-            &profile,
+        let profile = &written(
+            &dir,
+            "read-only.toml",
             "command = \"/bin/true\"\nrootfs = \"/tmp\"\nread-only-rootfs = true\n",
-        )
-        .expect("the profile is written");
-        let profile = profile.to_str().expect("a UTF-8 scratch path");
-        let read_only = |args: &[&str]| {
-            Launch::prepare(*run_options(args))
-                .unwrap_or_else(|_| panic!("{args:?} composes"))
-                .builder
-                .get_read_only_rootfs()
-        };
+        );
+        let read_only = |args: &[&str]| launch_of(args).builder.get_read_only_rootfs();
         assert!(read_only(&["--profile", profile]));
         assert!(!read_only(&["--profile", profile, "--no-read-only-rootfs"]));
         let given = ["--rootfs", "/tmp", "--read-only-rootfs", "/bin/true"];
@@ -905,21 +917,18 @@ mod tests {
     #[test]
     fn a_flags_root_takes_a_profiles_reveal_with_the_hosts_root() {
         let dir = ferroday_cage_testkit::scratch::scratch_dir("fcage-reveal-another-root");
-        let profile = dir.join("host.toml");
-        std::fs::write(
-            &profile,
+        let profile = &written(
+            &dir,
+            "host.toml",
             "command = \"/bin/true\"\nhost-rootfs = true\nreveal = [\"/run\"]\n",
-        )
-        .expect("the profile is written");
-        let profile = profile.to_str().expect("a UTF-8 scratch path");
+        );
         let [lower, upper, work] = ["lower", "upper", "work"].map(|name| {
             let made = dir.join(name);
             std::fs::create_dir(&made).expect("the directory is made");
             made.to_str().expect("a UTF-8 scratch path").to_string()
         });
         let built = |args: &[&str]| {
-            Launch::prepare(*run_options(&[&["--profile", profile], args].concat()))
-                .unwrap_or_else(|_| panic!("{args:?} composes"))
+            launch_of(&[&["--profile", profile], args].concat())
                 .builder
                 .build()
         };
@@ -940,9 +949,7 @@ mod tests {
         }
         // The host's root, named again, keeps it.
         for root in [&["--host-rootfs"] as &[&str], &[]] {
-            let kept = Launch::prepare(*run_options(&[&["--profile", profile], root].concat()))
-                .unwrap_or_else(|_| panic!("{root:?} composes"))
-                .builder;
+            let kept = launch_of(&[&["--profile", profile], root].concat()).builder;
             assert_eq!(kept.get_reveal(), [Path::new("/run")], "{root:?}");
         }
     }
@@ -950,19 +957,12 @@ mod tests {
     #[test]
     fn a_flag_says_whether_writable_mounts_run_nothing_over_a_profile() {
         let dir = ferroday_cage_testkit::scratch::scratch_dir("fcage-noexec-writable");
-        let profile = dir.join("noexec.toml");
-        std::fs::write(
-            &profile,
+        let profile = &written(
+            &dir,
+            "noexec.toml",
             "command = \"/bin/true\"\nempty-rootfs = true\nnoexec-writable = true\n",
-        )
-        .expect("the profile is written");
-        let profile = profile.to_str().expect("a UTF-8 scratch path");
-        let noexec = |args: &[&str]| {
-            Launch::prepare(*run_options(args))
-                .unwrap_or_else(|_| panic!("{args:?} composes"))
-                .builder
-                .get_noexec_writable()
-        };
+        );
+        let noexec = |args: &[&str]| launch_of(args).builder.get_noexec_writable();
         assert!(noexec(&["--profile", profile]));
         assert!(!noexec(&["--profile", profile, "--no-noexec-writable"]));
         assert!(noexec(&[
@@ -980,13 +980,11 @@ mod tests {
         // must bound the command, so the library's restricted policy refuses a
         // profile that states the tie, and the caller states it instead.
         let dir = ferroday_cage_testkit::scratch::scratch_dir("fcage-restricted-tie");
-        let untied = dir.join("untied.toml");
-        std::fs::write(
-            &untied,
+        let untied = &written(
+            &dir,
+            "untied.toml",
             "command = \"/bin/true\"\nstop-with-caller = false\n",
-        )
-        .expect("the profile is written");
-        let untied = untied.to_str().expect("a UTF-8 scratch path");
+        );
         let Err(Fault {
             message: refusal, ..
         }) = load_profiles(&[untied], true)
@@ -994,12 +992,9 @@ mod tests {
             panic!("a restricted profile stated the tie");
         };
         assert!(refusal.contains("stop-with-caller"), "{refusal}");
-        let silent = dir.join("silent.toml");
-        std::fs::write(&silent, "command = \"/bin/true\"\n").expect("the profile is written");
-        let silent = silent.to_str().expect("a UTF-8 scratch path");
+        let silent = &written(&dir, "silent.toml", "command = \"/bin/true\"\n");
         let tie = |args: &[&str]| {
-            Launch::prepare(*run_options(&[args, &["--rootfs", "/tmp"]].concat()))
-                .unwrap_or_else(|_| panic!("{args:?} composes"))
+            launch_of(&[args, &["--rootfs", "/tmp"]].concat())
                 .builder
                 .get_stop_with_caller()
         };
@@ -1018,22 +1013,19 @@ mod tests {
         // restricted policy refuses, or a network stack's, refuses the launch,
         // where the same profile under --profile composes.
         let dir = ferroday_cage_testkit::scratch::scratch_dir("fcage-restricted-launch");
-        let profile = dir.join("profile.toml");
-        let path = profile.to_str().expect("a UTF-8 scratch path");
-        let prepared = |args: &[&str]| Launch::prepare(*run_options(args)).is_ok();
         for table in [
             "[hardening]\nkeep-caps = [\"dac-override\"]\n",
             "[netstack]\nallow = [\"example.com:443\"]\n",
             "rootfs = \"/tmp\"\n",
         ] {
-            std::fs::write(&profile, format!("command = \"/bin/true\"\n{table}"))
-                .expect("the profile is written");
+            let text = format!("command = \"/bin/true\"\n{table}");
+            let path = &written(&dir, "profile.toml", &text);
             assert!(
-                !prepared(&["--restricted-profile", path, "--rootfs", "/tmp"]),
+                !composes(&["--restricted-profile", path, "--rootfs", "/tmp"]),
                 "{table}"
             );
             assert!(
-                prepared(&["--profile", path, "--rootfs", "/tmp"]),
+                composes(&["--profile", path, "--rootfs", "/tmp"]),
                 "{table}"
             );
         }
@@ -1044,60 +1036,54 @@ mod tests {
         // A restricted profile names no root of the host's, so a launch of one
         // is given its root by the caller, or by the profile's empty root.
         let dir = ferroday_cage_testkit::scratch::scratch_dir("fcage-restricted-root");
-        let profile = dir.join("profile.toml");
-        let path = profile.to_str().expect("a UTF-8 scratch path");
-        let prepared = |args: &[&str]| Launch::prepare(*run_options(args)).is_ok();
-        std::fs::write(&profile, "command = \"/bin/true\"\n").expect("the profile is written");
-        assert!(!prepared(&["--restricted-profile", path]));
-        assert!(prepared(&[
+        let path = &written(&dir, "unrooted.toml", "command = \"/bin/true\"\n");
+        assert!(!composes(&["--restricted-profile", path]));
+        assert!(composes(&[
             "--restricted-profile",
             path,
             "--rootfs",
             "/tmp"
         ]));
-        assert!(prepared(&["--restricted-profile", path, "--empty-rootfs"]));
-        std::fs::write(&profile, "command = \"/bin/true\"\nempty-rootfs = true\n")
-            .expect("the profile is written");
-        assert!(prepared(&["--restricted-profile", path]));
+        assert!(composes(&["--restricted-profile", path, "--empty-rootfs"]));
+        let path = &written(
+            &dir,
+            "empty.toml",
+            "command = \"/bin/true\"\nempty-rootfs = true\n",
+        );
+        assert!(composes(&["--restricted-profile", path]));
     }
 
     #[test]
     fn a_command_on_the_command_line_replaces_the_profiles_as_a_unit() {
         let dir = ferroday_cage_testkit::scratch::scratch_dir("fcage-profile-command");
-        let profile = dir.join("profile.toml");
-        std::fs::write(
-            &profile,
+        let profile = &written(
+            &dir,
+            "profile.toml",
             "rootfs = \"/tmp\"\ncommand = \"/bin/sh\"\nargs = [\"-c\", \"exit 3\"]\n",
-        )
-        .expect("the profile is written");
-        let profile = profile.to_str().expect("a UTF-8 scratch path");
-        let prepared = |args: &[&str]| {
-            Launch::prepare(*run_options(args)).unwrap_or_else(|_| panic!("{args:?} composes"))
-        };
+        );
         // The profile's own command keeps its arguments.
-        let launch = prepared(&["--profile", profile]);
+        let launch = launch_of(&["--profile", profile]);
         assert_eq!(launch.builder.get_command(), Some(Path::new("/bin/sh")));
         assert_eq!(launch.builder.get_args(), ["-c", "exit 3"]);
         // One on the command line takes none of them.
-        let launch = prepared(&["--profile", profile, "/bin/echo", "hello"]);
+        let launch = launch_of(&["--profile", profile, "/bin/echo", "hello"]);
         assert_eq!(launch.builder.get_command(), Some(Path::new("/bin/echo")));
         assert_eq!(launch.builder.get_args(), ["hello"]);
-        let launch = prepared(&["--profile", profile, "/bin/true"]);
+        let launch = launch_of(&["--profile", profile, "/bin/true"]);
         assert!(launch.builder.get_args().is_empty());
     }
 
     #[test]
     fn a_profile_s_netstack_table_configures_the_stack_netstack_attaches() {
         let dir = ferroday_cage_testkit::scratch::scratch_dir("fcage-profile-netstack");
-        let profile = dir.join("profile.toml");
-        std::fs::write(
-            &profile,
+        let profile = written(
+            &dir,
+            "profile.toml",
             "rootfs = \"/tmp\"\ncommand = \"/bin/true\"\n\n\
              [netstack]\nipv6 = false\nmtu = 1400\nhost-loopback = true\n\
              allow = [\"example.com:443\"]\n\n\
              [[netstack.publish]]\nhost = \"127.0.0.1:0\"\nguest-port = 80\n",
-        )
-        .expect("the profile is written");
+        );
         let loaded = load_profiles(&[&profile], false).expect("the profile loads");
         let table = loaded.stack.expect("the profile configures a stack");
         assert_eq!(table.get_allow(), ["example.com:443".parse().unwrap()]);
@@ -1147,11 +1133,7 @@ mod tests {
         // A launch attaches the stack the table configures, writes the
         // refusals its rules make, and knows its publications, to say which
         // port the kernel chose.
-        let profile = profile.to_str().expect("a UTF-8 scratch path");
-        let prepared = |args: &[&str]| {
-            Launch::prepare(*run_options(args)).unwrap_or_else(|_| panic!("{args:?} composes"))
-        };
-        let launch = prepared(&["--profile", profile, "--netstack"]);
+        let launch = launch_of(&["--profile", &profile, "--netstack"]);
         assert!(launch.beside.stack.is_some());
         assert_eq!(launch.beside.shown, netstack::Shown::Refusals);
         assert_eq!(
@@ -1159,7 +1141,7 @@ mod tests {
             [("127.0.0.1:0".parse::<SocketAddr>().unwrap(), 80)]
         );
         // Without --netstack the table configures nothing that is attached.
-        let launch = prepared(&["--profile", profile]);
+        let launch = launch_of(&["--profile", &profile]);
         assert!(launch.beside.stack.is_none());
         assert!(launch.beside.publications.is_empty());
     }
@@ -1169,7 +1151,13 @@ mod tests {
         // A key stated twice, a null, and an integer past i64 each have no
         // TOML spelling, and are refused rather than read one way or another.
         let dir = ferroday_cage_testkit::scratch::scratch_dir("fcage-json-profile-refusals");
-        let profile = dir.join("profile.json");
+        let json = |document: &str| written(&dir, "profile.json", document);
+        let refusal = |document: &str, restricted: bool| {
+            let Err(Fault { message, .. }) = load_profiles(&[json(document)], restricted) else {
+                panic!("{document} loaded");
+            };
+            message
+        };
         for (document, refused) in [
             (
                 r#"{"rootfs": "/tmp", "rootfs": "/srv"}"#,
@@ -1186,46 +1174,27 @@ mod tests {
             ),
             (r#"{"rootfs": "/tmp",}"#, "trailing comma"),
         ] {
-            std::fs::write(&profile, document).expect("the profile is written");
-            let Err(crate::events::Fault { message: error, .. }) =
-                load_profiles(&[&profile], false)
-            else {
-                panic!("{document} loaded");
-            };
+            let error = refusal(document, false);
             assert!(error.contains("as JSON"), "{error}");
             assert!(error.contains(refused), "{document}: {error}");
         }
 
         // The stack's settings are named as JSON names them.
-        std::fs::write(
-            &profile,
+        let error = refusal(
             r#"{"rootfs": "/tmp", "netstack": {"gateway": "10.0.2.1"}}"#,
-        )
-        .expect("the profile is written");
-        let Err(crate::events::Fault { message: error, .. }) = load_profiles(&[&profile], false)
-        else {
-            panic!("an unknown stack setting loaded");
-        };
+            false,
+        );
         assert!(error.contains("in its \"netstack\" member"), "{error}");
         assert!(error.contains("gateway"), "{error}");
-        std::fs::write(&profile, r#"{"rootfs": "/tmp", "netstack": {}}"#)
-            .expect("the profile is written");
-        let Err(crate::events::Fault { message: error, .. }) = load_profiles(&[&profile], true)
-        else {
-            panic!("--restricted-profile accepted a stack");
-        };
+        let error = refusal(r#"{"rootfs": "/tmp", "netstack": {}}"#, true);
         assert!(error.contains("\"netstack\" member is refused"), "{error}");
 
         // And a JSON profile reaches the launch as its TOML twin does.
-        std::fs::write(
-            &profile,
+        let profile = &json(
             r#"{"rootfs": "/tmp", "command": "/bin/sh", "args": ["-c", "exit 3"],
                 "netstack": {"allow": ["example.com:443"]}}"#,
-        )
-        .expect("the profile is written");
-        let profile = profile.to_str().expect("a UTF-8 scratch path");
-        let launch = Launch::prepare(*run_options(&["--profile", profile, "--netstack"]))
-            .unwrap_or_else(|_| panic!("the JSON profile composes"));
+        );
+        let launch = launch_of(&["--profile", profile, "--netstack"]);
         assert_eq!(launch.builder.get_command(), Some(Path::new("/bin/sh")));
         assert_eq!(launch.builder.get_args(), ["-c", "exit 3"]);
         assert!(launch.beside.stack.is_some());
@@ -1265,14 +1234,12 @@ mod tests {
                 .finish(),
         )
         .expect("the tarball is written");
-        let profile = dir.join("typo.toml");
-        std::fs::write(&profile, "rootfs = \"/tmp\"\nnot-a-key = 1\n")
-            .expect("the profile is written");
+        let profile = written(&dir, "typo.toml", "rootfs = \"/tmp\"\nnot-a-key = 1\n");
         let path = |path: &Path| path.to_str().expect("a UTF-8 scratch path").to_string();
         for (case, extra, command) in [
             (
                 "profile",
-                vec!["--profile".to_string(), path(&profile)],
+                vec!["--profile".to_string(), profile],
                 "/bin/true",
             ),
             (
@@ -1369,20 +1336,13 @@ mod tests {
     #[test]
     fn a_launch_beside_a_profile_keeps_its_seccomp_list_under_an_errno() {
         let dir = ferroday_cage_testkit::scratch::scratch_dir("fcage-profile-seccomp");
-        let profile = dir.join("strict.toml");
-        std::fs::write(
-            &profile,
+        let profile = written(
+            &dir,
+            "strict.toml",
             "rootfs = \"/tmp\"\ncommand = \"/bin/true\"\n\n\
              [hardening.seccomp]\nallow = [\"read\", \"write\", \"execve\"]\n",
-        )
-        .expect("the profile is written");
-        let options = run_options(&[
-            "--profile",
-            profile.to_str().expect("a UTF-8 scratch path"),
-            "--seccomp-errno",
-            "clone3=ENOSYS",
-        ]);
-        let launch = Launch::prepare(*options).unwrap_or_else(|_| panic!("the launch composes"));
+        );
+        let launch = launch_of(&["--profile", &profile, "--seccomp-errno", "clone3=ENOSYS"]);
         let joined = launch.builder.get_seccomp().cloned();
         assert_eq!(
             rules_of(joined),
@@ -1405,19 +1365,15 @@ mod tests {
         );
         // A profile denies it as surely as the flag does.
         let dir = ferroday_cage_testkit::scratch::scratch_dir("fcage-denied-network");
-        let profile = dir.join("none.toml");
-        std::fs::write(&profile, "rootfs = \"/tmp\"\nnetwork = \"none\"\n")
-            .expect("the profile is written");
-        let profile = profile.to_str().expect("a UTF-8 scratch path");
-        let prepared = |args: &[&str]| Launch::prepare(*run_options(args)).is_ok();
-        assert!(prepared(&["--profile", profile, "/bin/true"]));
-        assert!(!prepared(&[
+        let profile = &written(&dir, "none.toml", "rootfs = \"/tmp\"\nnetwork = \"none\"\n");
+        assert!(composes(&["--profile", profile, "/bin/true"]));
+        assert!(!composes(&[
             "--profile",
             profile,
             "--netstack",
             "/bin/true"
         ]));
-        assert!(!prepared(&[
+        assert!(!composes(&[
             "--profile",
             profile,
             "--forward-loopback",
@@ -1426,7 +1382,7 @@ mod tests {
             "/bin/true"
         ]));
         // The command line's network is the one the launch has.
-        assert!(prepared(&[
+        assert!(composes(&[
             "--profile",
             profile,
             "--isolate-net",
@@ -1442,45 +1398,43 @@ mod tests {
         // they go unused with a note; on the host's it reaches whatever the
         // host does.
         let dir = ferroday_cage_testkit::scratch::scratch_dir("fcage-rules-on-the-host-network");
-        let profile = |name: &str, text: &str| {
-            let path = dir.join(name);
-            std::fs::write(&path, text).expect("the profile is written");
-            path.to_str().expect("a UTF-8 scratch path").to_string()
-        };
-        let allowing = profile(
+        let allowing = written(
+            &dir,
             "allowing.toml",
             "rootfs = \"/tmp\"\n[netstack]\nallow = [\"example.com:443\"]\n",
         );
-        let denying = profile(
+        let denying = written(
+            &dir,
             "denying.toml",
             "rootfs = \"/tmp\"\n[netstack]\ndeny = [\"192.0.2.0/24\"]\n",
         );
-        let hosted = profile(
+        let hosted = written(
+            &dir,
             "hosted.toml",
             "rootfs = \"/tmp\"\nnetwork = \"host\"\n[netstack]\ndeny = [\"192.0.2.0/24\"]\n",
         );
-        let unruled = profile(
+        let unruled = written(
+            &dir,
             "unruled.toml",
             "rootfs = \"/tmp\"\n[netstack]\nmtu = 1400\n",
         );
-        let prepared = |args: &[&str]| Launch::prepare(*run_options(args)).is_ok();
         for ruled in [&allowing, &denying] {
-            assert!(prepared(&["--profile", ruled, "/bin/true"]), "{ruled}");
+            assert!(composes(&["--profile", ruled, "/bin/true"]), "{ruled}");
             assert!(
-                !prepared(&["--profile", ruled, "--share-net", "/bin/true"]),
+                !composes(&["--profile", ruled, "--share-net", "/bin/true"]),
                 "{ruled}"
             );
         }
-        assert!(!prepared(&["--profile", &hosted, "/bin/true"]));
+        assert!(!composes(&["--profile", &hosted, "/bin/true"]));
         // The command line's network is the one the launch has.
-        assert!(prepared(&[
+        assert!(composes(&[
             "--profile",
             &hosted,
             "--isolate-net",
             "/bin/true"
         ]));
         // A table that holds no rule bounds nothing on any network.
-        assert!(prepared(&[
+        assert!(composes(&[
             "--profile",
             &unruled,
             "--share-net",
