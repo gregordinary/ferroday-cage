@@ -9,7 +9,6 @@
 //! file, deduplicated to the highest version of each name.
 
 use crate::number;
-use std::borrow::Cow;
 use std::cmp::Ordering;
 use std::collections::HashMap;
 use std::fmt;
@@ -56,7 +55,7 @@ pub(crate) struct Package {
     /// Whether the stanza declares `Important: yes` or `Protected: yes`, which
     /// apt ranks a provider by after `Essential`.
     pub important: bool,
-    pub priority: Option<String>,
+    pub priority: StatedPriority,
     /// The archive's `Installed-Size:` in kibibytes, when the stanza carries
     /// one. Kept in the archive's own unit rather than normalized to bytes, so
     /// the value can be compared against a mirror's directly.
@@ -277,6 +276,51 @@ roster_text! {
     pub struct ParsePriorityError = "priority", listing as_str;
 }
 
+/// What a stanza's `Priority` field states.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum StatedPriority {
+    /// The stanza has no such field.
+    Unstated,
+    /// The band the field names.
+    Band(Priority),
+    /// The field names none of the bands.
+    Unknown,
+}
+
+impl StatedPriority {
+    /// Reads the field's value, where the stanza has the field.
+    fn of(value: Option<&str>) -> StatedPriority {
+        match value.map(str::parse) {
+            None => StatedPriority::Unstated,
+            Some(Ok(band)) => StatedPriority::Band(band),
+            Some(Err(_)) => StatedPriority::Unknown,
+        }
+    }
+
+    /// How apt 2.8.4 ranks the priority among providers of one name, the lower
+    /// first: `required` 1 through `extra` 5.
+    ///
+    /// A stanza stating no priority ranks 0, ahead of `required`, and one
+    /// stating a value apt does not know ranks with `extra`. Both were measured:
+    /// a provider with no `Priority` field is taken over a `required` one, and
+    /// one stating `Priority: weird` ties with an `extra` one.
+    pub(crate) fn rank(self) -> usize {
+        match self {
+            StatedPriority::Unstated => 0,
+            StatedPriority::Band(band) => Priority::ALL
+                .iter()
+                .position(|each| *each == band)
+                .map_or(Priority::ALL.len(), |at| at + 1),
+            StatedPriority::Unknown => Priority::ALL.len(),
+        }
+    }
+
+    /// Whether the field names a band at least as essential as `floor`.
+    fn reaches(self, floor: Priority) -> bool {
+        matches!(self, StatedPriority::Band(band) if band <= floor)
+    }
+}
+
 impl Package {
     /// Builds a package from a `Packages` stanza, or `None` when a required
     /// field is missing or malformed: among them a name [`is_package_name`]
@@ -384,39 +428,13 @@ impl Package {
                 .into_iter()
                 .flatten()
                 .any(|value| value.eq_ignore_ascii_case("yes")),
-            priority: priority.map(Cow::into_owned),
+            priority: StatedPriority::of(priority.as_deref()),
             installed_size,
             source,
             // Set by the caller as the stanza is folded into an index; the
             // repository this stanza came from is not known here.
             origin: 0,
         })
-    }
-
-    /// How apt 2.8.4 ranks the package's `Priority` among providers of one
-    /// name, the lower first: `required` 1 through `extra` 5.
-    ///
-    /// A stanza stating no priority ranks 0, ahead of `required`, and one
-    /// stating a value apt does not know ranks with `extra`. Both were measured:
-    /// a provider with no `Priority` field is taken over a `required` one, and
-    /// one stating `Priority: weird` ties with an `extra` one.
-    pub(crate) fn priority_rank(&self) -> usize {
-        let Some(priority) = self.priority.as_deref() else {
-            return 0;
-        };
-        let known = priority
-            .parse::<Priority>()
-            .ok()
-            .and_then(|band| Priority::ALL.iter().position(|each| *each == band));
-        known.map_or(Priority::ALL.len(), |at| at + 1)
-    }
-
-    /// The package's priority as a [`Priority`], or `None` when it carries no
-    /// priority or an unrecognized one.
-    fn priority_band(&self) -> Option<Priority> {
-        self.priority
-            .as_deref()
-            .and_then(|value| value.parse().ok())
     }
 }
 
@@ -913,8 +931,7 @@ impl Index {
                     .iter()
                     .find(|package| package.origin == 0)
                     .is_some_and(|package| {
-                        package.essential
-                            || package.priority_band().is_some_and(|band| band <= floor)
+                        package.essential || package.priority.reaches(floor)
                     })
             })
             .map(|(name, _)| name.clone())
@@ -1108,12 +1125,11 @@ pub(super) fn is_multi_arch_allowed(value: &str) -> bool {
 /// omitting the field entirely, so a stanza that states it anyway is read the
 /// same way, leaving one representation of that case rather than two.
 fn source_name(value: &str, package: &str) -> Option<String> {
-    let name: String = value
+    let name = value
         .trim()
-        .chars()
-        .take_while(|c| !c.is_whitespace() && *c != '(')
-        .collect();
-    (!name.is_empty() && name != package).then_some(name)
+        .split(|c: char| c.is_whitespace() || c == '(')
+        .next()?;
+    (!name.is_empty() && name != package).then(|| name.to_string())
 }
 
 /// Parses one dependency alternative into its package name, its architecture

@@ -217,12 +217,14 @@ pub(super) fn first_available_provider(
 /// That order, measured with `apt-get --simulate install` against crafted
 /// indexes, is an `Essential` provider first, then one `Important` or
 /// `Protected`, then the more essential `Priority`
-/// ([`Package::priority_rank`]), then the provider whose name the indexes
+/// ([`StatedPriority::rank`]), then the provider whose name the indexes
 /// mention for the first time last ([`Index::mentioned`]). A provider's
 /// `Section`, its architecture, and the version it provides the name at decide
 /// nothing. The last rule is what takes `sopv-gpgv` for `devscripts`'s
 /// `sopv | gpgv` in trixie: every other provider of `sopv` is first mentioned
 /// by `dpkg-dev`'s `Recommends`, long before `sopv-gpgv`'s own stanza.
+///
+/// [`StatedPriority::rank`]: crate::provision::debian::index::StatedPriority::rank
 pub(super) fn available_providers<'c>(
     candidates: &'c Candidates<'_>,
     atom: &'c DepAtom,
@@ -240,7 +242,7 @@ pub(super) fn available_providers<'c>(
         (
             Reverse(package.essential),
             Reverse(package.important),
-            package.priority_rank(),
+            package.priority.rank(),
             Reverse(index.mentioned(provider)),
         )
     });

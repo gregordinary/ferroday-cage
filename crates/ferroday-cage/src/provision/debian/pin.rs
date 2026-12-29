@@ -408,7 +408,7 @@ impl Pins {
 
 #[cfg(test)]
 mod tests {
-    use super::super::index::{Package, fixture, sources};
+    use super::super::index::{Package, StatedPriority, fixture, sources};
     use super::*;
     use crate::provision::PlanKind;
     use crate::provision::digest::Algorithm;
@@ -439,7 +439,7 @@ mod tests {
                 multi_arch_allowed: false,
                 essential: false,
                 important: false,
-                priority: None,
+                priority: StatedPriority::Unstated,
                 installed_size: None,
                 source: None,
                 origin: 0,
