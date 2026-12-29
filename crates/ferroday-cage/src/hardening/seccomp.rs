@@ -726,31 +726,50 @@ impl SeccompRules {
     /// own. An empty `denying([])` restricts nothing, and the curated roster
     /// always restricts, since it answers `clone3` with an errno of its own.
     fn restricts(&self) -> bool {
-        let (rules, errnos) = self.lowered();
         !self.default_action.is_permissive()
-            || (!rules.is_empty() && !self.listed_action.is_permissive())
-            || !errnos.is_empty()
+            || !self.errnos.is_empty()
+            || self.roster_errnos().next().is_some()
+            || (!self.listed_action.is_permissive()
+                && (!self.rules.is_empty() || self.roster_rules().next().is_some()))
+    }
+
+    /// The curated roster's rules the caller's own are laid over: none where
+    /// these do not start from the roster, and otherwise those of a syscall
+    /// the caller neither relaxes nor answers with an errno, so the caller's
+    /// answer is the one it gets.
+    fn roster_rules(&self) -> impl Iterator<Item = SyscallRule> + '_ {
+        self.curated
+            .then(curated_rules)
+            .into_iter()
+            .flatten()
+            .filter(|rule| {
+                !self.errnos.contains_key(&rule.syscall) && !self.relaxed.contains(&rule.syscall)
+            })
+    }
+
+    /// The curated roster's errnos the caller's own are laid over: none where
+    /// these do not start from the roster, and otherwise those of a syscall
+    /// the caller does not relax.
+    fn roster_errnos(&self) -> impl Iterator<Item = (i64, u16)> + '_ {
+        self.curated
+            .then(curated_errnos)
+            .into_iter()
+            .flatten()
+            .filter(|(syscall, _)| !self.relaxed.contains(syscall))
     }
 
     /// The listed rules and the errnos the program is compiled from: the
     /// caller's own, laid over the curated roster where the rules start from
     /// it.
     ///
-    /// A syscall the caller answers with an errno leaves the roster, so the
-    /// caller's answer is the one it gets. The caller's own listings stay as
-    /// given, and one the caller also answers with an errno is still refused
-    /// when the program is compiled, as every rule set's is.
+    /// The caller's own listings stay as given, and one the caller also
+    /// answers with an errno is still refused when the program is compiled, as
+    /// every rule set's is.
     fn lowered(&self) -> (Vec<SyscallRule>, BTreeMap<i64, u16>) {
-        if !self.curated {
-            return (self.rules.clone(), self.errnos.clone());
-        }
-        let mut errnos = curated_errnos();
-        errnos.retain(|syscall, _| !self.relaxed.contains(syscall));
+        let mut errnos: BTreeMap<i64, u16> = self.roster_errnos().collect();
         errnos.extend(&self.errnos);
-        let rules = curated_rules()
-            .filter(|rule| {
-                !self.errnos.contains_key(&rule.syscall) && !self.relaxed.contains(&rule.syscall)
-            })
+        let rules = self
+            .roster_rules()
             .chain(self.rules.iter().cloned())
             .collect();
         (rules, errnos)
@@ -770,10 +789,9 @@ impl SeccompRules {
                 ),
             });
         }
-        let errnos = curated_errnos();
         let held: BTreeSet<i64> = curated_rules()
             .map(|rule| rule.syscall)
-            .chain(errnos.keys().copied())
+            .chain(curated_errnos().map(|(syscall, _)| syscall))
             .collect();
         match self.relaxed.iter().find(|syscall| !held.contains(syscall)) {
             Some(unheld) => Err(ConfigError::SeccompInvalid {
@@ -793,17 +811,27 @@ impl SeccompRules {
     /// action, and a listing with conditions only takes either by the
     /// arguments, so both must refuse it.
     fn never_runs(&self, syscall: i64) -> bool {
-        let (rules, errnos) = self.lowered();
-        if errnos.contains_key(&syscall) {
+        if self.errnos.contains_key(&syscall)
+            || self
+                .roster_errnos()
+                .any(|(answered, _)| answered == syscall)
+        {
             return true;
         }
-        let listed: Vec<&SyscallRule> = rules
-            .iter()
+        // Whether each of its listings is without conditions.
+        let listed: Vec<bool> = self
+            .roster_rules()
             .filter(|rule| rule.syscall == syscall)
+            .map(|rule| rule.conditions.is_empty())
+            .chain(
+                self.rules
+                    .iter()
+                    .filter(|rule| rule.syscall == syscall)
+                    .map(|rule| rule.conditions.is_empty()),
+            )
             .collect();
-        let unconditional = listed.iter().any(|rule| rule.conditions.is_empty());
         (listed.is_empty() || !self.listed_action.is_permissive())
-            && (unconditional || !self.default_action.is_permissive())
+            && (listed.contains(&true) || !self.default_action.is_permissive())
     }
 
     /// Whether these are the curated roster with nothing added: what a profile
