@@ -7,11 +7,11 @@ use std::time::Duration;
 
 use rustix::io::Errno;
 
-use super::{Readiness, Running, check_capture_composes, check_terminal_composes, progress_to};
+use super::{Readiness, Running, check_supplied, progress_to, terminal_of};
 use crate::cgroup::Cgroup;
 use crate::error::{ConfigError, Error, SetupStep};
 use crate::exec::Exec;
-use crate::mechanism::{self, LaunchPlan, launch_channel_error};
+use crate::mechanism::{self, LaunchPlan};
 use crate::observer::Observer;
 use crate::placeholder::PlaceholderGuard;
 use crate::terminal::{Pty, Terminal};
@@ -232,8 +232,7 @@ impl<'obs> Running<'obs> {
         terminal: &Terminal,
     ) -> Result<(Running<'static>, Pty), Error> {
         let (running, primary) = Running::join(self.joinable()?, exec, None, Some(terminal))?;
-        let primary = primary.ok_or_else(|| launch_channel_error(Errno::PROTO))?;
-        Ok((running, Pty::new(primary)))
+        Ok((running, terminal_of(primary)?))
     }
 
     /// What a further command joins this handle's sandbox through.
@@ -287,12 +286,7 @@ impl<'obs> Running<'obs> {
         }
         let plan = exec.plan(&joinable.plan)?;
         let observe = observer.is_some();
-        if observe {
-            check_capture_composes(&plan)?;
-        }
-        if terminal.is_some() {
-            check_terminal_composes(&plan)?;
-        }
+        check_supplied(&plan, observe, terminal.is_some())?;
         let ready = Readiness::new()?;
         // Where the sandbox has a cgroup, the command gets one of its own
         // beneath it, which this handle kills and removes as a sandbox's own

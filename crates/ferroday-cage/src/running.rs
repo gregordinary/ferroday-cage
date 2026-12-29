@@ -311,15 +311,37 @@ enum Channel {
 
 /// Launching the command and waiting on it: pid, status, reports and usage.
 impl<'obs> Running<'obs> {
-    /// Launches the plan and wraps the caller-side channels.
+    /// Launches the plan and wraps the caller-side channels, capturing into
+    /// `observer` where there is one.
     pub(crate) fn launch(
         plan: &Arc<LaunchPlan>,
-        mut observer: Option<&'obs mut dyn Observer>,
+        observer: Option<&'obs mut dyn Observer>,
     ) -> Result<Running<'obs>, Error> {
+        Running::launch_on(plan, observer, None).map(|(running, _)| running)
+    }
+
+    /// Launches the plan on a pseudoterminal of its own, returning the handle
+    /// and the caller's end of the terminal.
+    ///
+    /// No observer, so no progress milestone is reported and nothing is
+    /// captured: the terminal is the command's output, and the caller reads it.
+    pub(crate) fn launch_terminal(
+        plan: &Arc<LaunchPlan>,
+        terminal: &Terminal,
+    ) -> Result<(Running<'static>, Pty), Error> {
+        let (running, primary) = Running::launch_on(plan, None, Some(terminal))?;
+        Ok((running, terminal_of(primary)?))
+    }
+
+    /// Launches the plan, on `terminal` where it is given one, and wraps its
+    /// channels, returning the terminal's primary beside them.
+    fn launch_on(
+        plan: &Arc<LaunchPlan>,
+        mut observer: Option<&'obs mut dyn Observer>,
+        terminal: Option<&Terminal>,
+    ) -> Result<(Running<'obs>, Option<OwnedFd>), Error> {
         let observe = observer.is_some();
-        if observe {
-            check_capture_composes(plan)?;
-        }
+        check_supplied(plan, observe, terminal.is_some())?;
         let ready = Readiness::new()?;
         // The progress sink borrows the observer only for the launch; the
         // borrow ends with the statement, leaving the observer to move into
@@ -330,7 +352,7 @@ impl<'obs> Running<'obs> {
                 mechanism::spawn(
                     plan,
                     observe,
-                    None,
+                    terminal,
                     procs,
                     None,
                     &mut progress_to(&mut observer),
@@ -339,18 +361,15 @@ impl<'obs> Running<'obs> {
             },
             |launched| launched.pidfd.as_fd(),
         )?;
-        debug_assert!(
-            started.primary.is_none(),
-            "a launch with no terminal returns none"
-        );
-        Running::from_launched(
+        let running = Running::from_launched(
             started.launched,
             observer,
             started.placeholders,
             ready,
             started.cgroup.map(Arc::new),
             Sandbox::of(plan),
-        )
+        )?;
+        Ok((running, started.primary))
     }
 
     /// Launches the plan capturing both streams whole, waits for it, and
@@ -365,48 +384,6 @@ impl<'obs> Running<'obs> {
             (status, running.usage())
         };
         Ok(collect.into_output(status, usage))
-    }
-
-    /// Launches the plan on a pseudoterminal of its own, returning the handle
-    /// and the caller's end of the terminal.
-    ///
-    /// No observer, so no progress milestone is reported and nothing is
-    /// captured: the terminal is the command's output, and the caller reads it.
-    pub(crate) fn launch_terminal(
-        plan: &Arc<LaunchPlan>,
-        terminal: &Terminal,
-    ) -> Result<(Running<'static>, Pty), Error> {
-        check_terminal_composes(plan)?;
-        let ready = Readiness::new()?;
-        let started = start(
-            plan,
-            |procs, created| {
-                mechanism::spawn(
-                    plan,
-                    false,
-                    Some(terminal),
-                    procs,
-                    None,
-                    &mut |_| {},
-                    created,
-                )
-            },
-            |launched| launched.pidfd.as_fd(),
-        )?;
-        let primary = started
-            .primary
-            .ok_or_else(|| launch_channel_error(Errno::PROTO))?;
-        Ok((
-            Running::from_launched(
-                started.launched,
-                None,
-                started.placeholders,
-                ready,
-                started.cgroup.map(Arc::new),
-                Sandbox::of(plan),
-            )?,
-            Pty::new(primary),
-        ))
     }
 
     /// Wraps the caller-side channels of an already-launched sandbox.
@@ -1178,6 +1155,28 @@ fn progress_to(observer: &mut Option<&mut dyn Observer>) -> impl FnMut(Progress)
             observer.progress(event);
         }
     }
+}
+
+/// Refuses a launch that supplies streams of its own, a capture's where it
+/// `captures` and a terminal's where it has a `terminal`, for a plan that
+/// directs one of them somewhere else.
+fn check_supplied(plan: &LaunchPlan, captures: bool, terminal: bool) -> Result<(), Error> {
+    if captures {
+        check_capture_composes(plan)?;
+    }
+    if terminal {
+        check_terminal_composes(plan)?;
+    }
+    Ok(())
+}
+
+/// The caller's end of the terminal a launch was given, from the `primary` that
+/// came back with it: a launch on a terminal that brought none back broke its
+/// protocol.
+fn terminal_of(primary: Option<OwnedFd>) -> Result<Pty, Error> {
+    primary
+        .map(Pty::new)
+        .ok_or_else(|| launch_channel_error(Errno::PROTO))
 }
 
 /// Refuses a capturing launch of a sandbox whose output pair is directed

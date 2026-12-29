@@ -3,19 +3,18 @@
 
 use std::fmt;
 use std::net::{SocketAddr, TcpListener};
+use std::os::fd::OwnedFd;
 use std::sync::Arc;
 
 use rustix::io::Errno;
 
 use super::join::Sandbox;
-use super::{
-    Readiness, Running, check_capture_composes, check_terminal_composes, progress_to, start,
-};
+use super::{Readiness, Running, check_supplied, progress_to, start, terminal_of};
 use crate::Network;
 use crate::cgroup::Cgroup;
 use crate::error::{Error, ListenRefusal};
 use crate::mechanism::netns::{self, ListenFailure, Namespaces};
-use crate::mechanism::{self, LaunchPlan, launch_channel_error};
+use crate::mechanism::{self, LaunchPlan};
 use crate::observer::Observer;
 use crate::placeholder::PlaceholderGuard;
 use crate::terminal::{Pty, Terminal};
@@ -72,22 +71,47 @@ pub struct Pending<'obs> {
 }
 
 impl<'obs> Pending<'obs> {
-    /// Launches the plan in the gated shape and wraps it.
+    /// Launches the plan in the gated shape and wraps it, capturing into
+    /// `observer` where there is one.
     pub(crate) fn launch(
         plan: &Arc<LaunchPlan>,
-        mut observer: Option<&'obs mut dyn Observer>,
+        observer: Option<&'obs mut dyn Observer>,
     ) -> Result<Pending<'obs>, Error> {
+        Pending::launch_on(plan, observer, None).map(|(pending, _)| pending)
+    }
+
+    /// Launches the plan gated and on a pseudoterminal of its own.
+    ///
+    /// The primary comes back beside the handle rather than out of
+    /// [`proceed`](Self::proceed). The pseudoterminal is allocated inside the
+    /// sandbox, from the `/dev/ptmx` its mount profile provides, before the
+    /// gate, and only its primary crosses back. Nothing writes to the terminal
+    /// while the launch is held, so the caller attaches its network stack and
+    /// proceeds with the primary already in hand.
+    pub(crate) fn launch_terminal(
+        plan: &Arc<LaunchPlan>,
+        terminal: &Terminal,
+    ) -> Result<(Pending<'static>, Pty), Error> {
+        let (pending, primary) = Pending::launch_on(plan, None, Some(terminal))?;
+        Ok((pending, terminal_of(primary)?))
+    }
+
+    /// Launches the plan gated, on `terminal` where it is given one, returning
+    /// the terminal's primary beside the handle.
+    fn launch_on(
+        plan: &Arc<LaunchPlan>,
+        mut observer: Option<&'obs mut dyn Observer>,
+        terminal: Option<&Terminal>,
+    ) -> Result<(Pending<'obs>, Option<OwnedFd>), Error> {
         let observe = observer.is_some();
-        if observe {
-            check_capture_composes(plan)?;
-        }
+        check_supplied(plan, observe, terminal.is_some())?;
         let started = start(
             plan,
             |procs, created| {
                 mechanism::spawn_pending(
                     plan,
                     observe,
-                    None,
+                    terminal,
                     procs,
                     &mut progress_to(&mut observer),
                     created,
@@ -95,51 +119,14 @@ impl<'obs> Pending<'obs> {
             },
             mechanism::PendingLaunch::supervisor,
         )?;
-        debug_assert!(
-            started.primary.is_none(),
-            "a launch with no terminal returns none"
-        );
-        Ok(Pending {
+        let pending = Pending {
             inner: Some(started.launched),
             observer,
             placeholders: started.placeholders,
             cgroup: started.cgroup,
             sandbox: Sandbox::of(plan),
-        })
-    }
-
-    /// Launches the plan gated and on a pseudoterminal of its own.
-    ///
-    /// The primary comes back beside the handle rather than out of
-    /// [`proceed`](Self::proceed): the pseudoterminal is allocated before the
-    /// fork, the gate sits after the controlling terminal is established, and
-    /// nothing writes to the terminal while the launch is held, so the caller
-    /// attaches its network stack and proceeds with the primary already in hand.
-    pub(crate) fn launch_terminal(
-        plan: &Arc<LaunchPlan>,
-        terminal: &Terminal,
-    ) -> Result<(Pending<'static>, Pty), Error> {
-        check_terminal_composes(plan)?;
-        let started = start(
-            plan,
-            |procs, created| {
-                mechanism::spawn_pending(plan, false, Some(terminal), procs, &mut |_| {}, created)
-            },
-            mechanism::PendingLaunch::supervisor,
-        )?;
-        let primary = started
-            .primary
-            .ok_or_else(|| launch_channel_error(Errno::PROTO))?;
-        Ok((
-            Pending {
-                inner: Some(started.launched),
-                observer: None,
-                placeholders: started.placeholders,
-                cgroup: started.cgroup,
-                sandbox: Sandbox::of(plan),
-            },
-            Pty::new(primary),
-        ))
+        };
+        Ok((pending, started.primary))
     }
 
     /// A host pid of a process in the sandbox's network namespace.

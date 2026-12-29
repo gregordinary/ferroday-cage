@@ -276,6 +276,8 @@ consumer upgrading can skip it.
   beneath it.
 - The kernel's release is read once in a process rather than at each launch, and
   the init sends its reports in fewer writes.
+- `Running::launch` and `Pending::launch` share one path with their terminal
+  forms.
 
 ## [0.8.0] - 2026-12-28
 
