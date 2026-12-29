@@ -330,6 +330,13 @@ impl<'a> ProvisionRequest<'a> {
         }
     }
 
+    /// Whether an observer is attached, for a provisioner that would otherwise
+    /// build what an event carries for no one.
+    #[cfg(feature = "tarball")]
+    pub(crate) fn is_observed(&self) -> bool {
+        self.observer.is_some()
+    }
+
     /// The same request with `observer` attached.
     pub(crate) fn observed(self, observer: &'a ObserverCell<'a>) -> ProvisionRequest<'a> {
         ProvisionRequest {

@@ -334,11 +334,13 @@ impl Provisioner for Tarball {
             request.staging(),
             self.list_disagreement,
             &mut |_, components| {
-                let mut path = PathBuf::new();
-                for component in components {
-                    path.push(OsStr::from_bytes(component));
+                if request.is_observed() {
+                    let mut path = PathBuf::new();
+                    for component in components {
+                        path.push(OsStr::from_bytes(component));
+                    }
+                    request.report(ProvisionEvent::Entry { path: &path });
                 }
-                request.report(ProvisionEvent::Entry { path: &path });
                 // A tarball provisioner unpacks what the archive holds and keeps no
                 // record to hold it to, so every entry is written.
                 Ok(Placement::Write)

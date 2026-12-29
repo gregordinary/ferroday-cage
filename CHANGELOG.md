@@ -215,6 +215,8 @@ consumer upgrading can skip it.
   a change set's apply reaches the directories it looks in with fewer lookups.
 - A lookup through a layered build's merged view answers with the entry's
   status, which its callers no longer read again.
+- An extraction no longer copies each entry's path for the errors it could be
+  named in, or for an event where no observer is attached.
 
 ## [0.8.0] - 2026-12-28
 

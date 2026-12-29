@@ -241,8 +241,8 @@ impl DirMeta {
         Ok(DirMeta {
             mode: entry.mode(),
             mtime: Some(stated_time(entry)),
-            acl_access: Rc::new(ListRecords::of(entry.pax_records().access_acl(), &path)?),
-            acl_default: Rc::new(ListRecords::of(entry.pax_records().default_acl(), &path)?),
+            acl_access: Rc::new(ListRecords::of(entry.pax_records().access_acl(), path)?),
+            acl_default: Rc::new(ListRecords::of(entry.pax_records().default_acl(), path)?),
         })
     }
 }
@@ -289,7 +289,7 @@ fn apply_deferred(
         .collect();
     let opened = open_dir_meta_fd(root, id, &components);
     match opened {
-        Ok(fd) => apply_meta_fd(fd.as_fd(), meta, lists, &bytes_to_path(path)),
+        Ok(fd) => apply_meta_fd(fd.as_fd(), meta, lists, bytes_to_path(path)),
         // The directory was removed by a later entry (NOENT), or it or one
         // above it was replaced by a non-directory (NOTDIR) or by a symlink
         // (LOOP, from an open that follows none). In every case the

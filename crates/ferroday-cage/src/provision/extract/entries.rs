@@ -96,7 +96,7 @@ pub(super) fn extract_file<R: Read>(
 ) -> Result<(), ProvisionError> {
     let access = ListRecords::of(
         entry.pax_records().access_acl(),
-        &bytes_to_path(entry.path()),
+        bytes_to_path(entry.path()),
     )?;
     let (leaf, chain) = split_leaf(components, entry.path())?;
     let fd = reaching(tree.root, &[chain], dir_meta, |dir_meta| {
@@ -134,7 +134,7 @@ pub(super) fn extract_file<R: Read>(
         None,
         Some(stated_time(entry)),
         tree.lists,
-        &bytes_to_path(entry.path()),
+        bytes_to_path(entry.path()),
     )
 }
 
@@ -280,7 +280,7 @@ pub(super) fn extract_fifo(
 ) -> Result<(), ProvisionError> {
     let access = ListRecords::of(
         entry.pax_records().access_acl(),
-        &bytes_to_path(entry.path()),
+        bytes_to_path(entry.path()),
     )?;
     let (leaf, chain) = split_leaf(components, entry.path())?;
     let parent = reaching(tree.root, &[chain], dir_meta, |dir_meta| {
@@ -312,6 +312,6 @@ pub(super) fn extract_fifo(
         None,
         Some(stated_time(entry)),
         tree.lists,
-        &bytes_to_path(entry.path()),
+        bytes_to_path(entry.path()),
     )
 }

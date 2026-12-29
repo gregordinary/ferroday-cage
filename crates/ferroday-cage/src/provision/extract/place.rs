@@ -6,7 +6,7 @@ use std::ffi::CString;
 use std::io;
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use rustix::fs::{AtFlags, FileType, Mode, OFlags};
 use rustix::io::Errno;
@@ -464,7 +464,7 @@ fn component_cstr(component: &[u8], entry_path: &[u8]) -> Result<CString, Provis
 /// outside the extraction root.
 pub(super) fn entry_unsafe(path: &[u8], reason: impl Into<String>) -> ProvisionError {
     ProvisionError::EntryUnsafe {
-        path: bytes_to_path(path),
+        path: bytes_to_path(path).to_path_buf(),
         reason: reason.into(),
     }
 }
@@ -477,6 +477,6 @@ pub(super) fn entry_refused(path: &[u8], reason: impl Into<String>) -> Provision
 }
 
 /// An archive path, as bytes, for error display.
-pub(super) fn bytes_to_path(bytes: &[u8]) -> PathBuf {
-    PathBuf::from(std::ffi::OsStr::from_bytes(bytes))
+pub(super) fn bytes_to_path(bytes: &[u8]) -> &Path {
+    Path::new(std::ffi::OsStr::from_bytes(bytes))
 }
