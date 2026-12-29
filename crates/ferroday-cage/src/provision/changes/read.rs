@@ -499,9 +499,9 @@ fn lookup(
 }
 
 /// The lowers' directories at `name`, from the lower at `from`, which holds
-/// the directory the lowers show there, examined as `first`, down through each lower below it that
-/// also holds a directory there, stopping at an opaque one, a whiteout, or an
-/// entry of another kind, as the kernel merges a directory.
+/// the directory the lowers show there, examined as `first`, down through each
+/// lower below it that also holds a directory there, stopping at an opaque one,
+/// a whiteout, or an entry of another kind, as the kernel merges a directory.
 fn descend<'a>(
     lowers: &[Lower<'a>],
     from: usize,

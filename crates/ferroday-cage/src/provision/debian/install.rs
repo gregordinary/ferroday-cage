@@ -348,10 +348,11 @@ struct LaidDown {
 /// is written over it. `over` is that base, and the base decides the layout:
 /// every entry is placed through it ([`Laying`]), so a package shipping a legacy
 /// top-level path lands in `usr` exactly where the base's merged-usr links send
-/// it, and no farm is laid into the upper. A farm there would shadow whatever the base holds at
-/// those names, a base that keeps `/bin` a directory included. The base comes
-/// with the identity map the upper is owned through, which a directory the
-/// extraction carries up from it is given the base's ownership through.
+/// it, and no farm is laid into the upper. A farm there would shadow whatever
+/// the base holds at those names, a base that keeps `/bin` a directory
+/// included. The base comes with the identity map the upper is owned through,
+/// which a directory the extraction carries up from it is given the base's
+/// ownership through.
 fn extract_packages(
     staging: &Path,
     over: Option<(&Path, Ownership)>,

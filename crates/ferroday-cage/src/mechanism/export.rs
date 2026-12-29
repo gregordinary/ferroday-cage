@@ -17,10 +17,11 @@
 //! states (no allocation, no locks, no panic, rustix syscalls only). Its memory
 //! is a stack frame per level of the tree, two arenas its caller allocates
 //! before the fork, which hold the names of the directories it is inside while
-//! it sorts them, and the buffer it gathers its frames in. It never assembles a path, tracks hardlinks, or formats a tar header:
-//! those want a heap. It emits a flat stream of [frames](#frame-protocol)
-//! instead, and the parent — in ordinary `std` context, with an allocator —
-//! reassembles paths, coalesces hardlinks, and encodes the archive (see
+//! it sorts them, and the buffer it gathers its frames in. It never assembles a
+//! path, tracks hardlinks, or formats a tar header: those want a heap. It emits
+//! a flat stream of [frames](#frame-protocol) instead, and the parent — in
+//! ordinary `std` context, with an allocator — reassembles paths, coalesces
+//! hardlinks, and encodes the archive (see
 //! [`provision::export`](crate::provision)).
 //!
 //! # Frame protocol
@@ -345,14 +346,14 @@ fn unreleased(failure: Unreleased) -> StartError {
 /// The failure an export child put on the stream before it reached the gate, or
 /// `None` where it put nothing there.
 ///
-/// Read without waiting, which this end of the stream never does, because neither a frame nor an end of input is
-/// guaranteed to arrive: a sibling process the caller forked concurrently holds
-/// its own copy of the child's write end — a fork copies the whole
-/// descriptor table — so even a dead child's end-of-file can be held off
-/// indefinitely. The child is already dead by the time this runs, so whatever it
-/// wrote is queued in full: an error frame is one write of at most the export
-/// child's `ERROR_FRAME_MAX` bytes, well under `PIPE_BUF`, and a pipe write
-/// that small is atomic.
+/// Read without waiting, which this end of the stream never does, because
+/// neither a frame nor an end of input is guaranteed to arrive: a sibling
+/// process the caller forked concurrently holds its own copy of the child's
+/// write end — a fork copies the whole descriptor table — so even a dead
+/// child's end-of-file can be held off indefinitely. The child is already dead
+/// by the time this runs, so whatever it wrote is queued in full: an error
+/// frame is one write of at most the export child's `ERROR_FRAME_MAX` bytes,
+/// well under `PIPE_BUF`, and a pipe write that small is atomic.
 ///
 /// Only an error frame is read back, and one naming no entry, since a child
 /// that has not reached the gate has not reached the tree either. A child past

@@ -92,12 +92,13 @@ pub(crate) fn merged_usr_dirs(architecture: &str) -> Vec<&'static str> {
 /// [`Architectures::runs_natively`]). A foreign one runs the target's `dpkg`
 /// and maintainer scripts through a `qemu-user` binfmt handler, which must be
 /// registered with the fix-binary (`F`) flag so the interpreter is preloaded
-/// and no binary is copied into the root filesystem. The `F` flag makes the kernel open and hold the interpreter
-/// at registration time, so it keeps working after the cage pivots into the
-/// target root, where the interpreter's own path no longer resolves; the launch
-/// path never touches the binfmt registration. The question and its message are
-/// [`Architectures::preflight`]'s, which the Alpine layer asks too; the architecture
-/// names are this layer's.
+/// and no binary is copied into the root filesystem. The `F` flag makes the
+/// kernel open and hold the interpreter at registration time, so it keeps
+/// working after the cage pivots into the target root, where the interpreter's
+/// own path no longer resolves; the launch path never touches the binfmt
+/// registration. The question and its message are
+/// [`Architectures::preflight`]'s, which the Alpine layer asks too; the
+/// architecture names are this layer's.
 pub(crate) fn preflight_foreign(host: &str, target: &str) -> Result<(), DebianError> {
     ARCHITECTURES
         .preflight(host, target)

@@ -57,8 +57,8 @@ macro_rules! guest_subnet {
             ///
             /// # Errors
             ///
-            /// [`NetStackError::PrefixInvalid`], saying why, where the pair is not a
-            /// subnet the address plan can take.
+            /// [`NetStackError::PrefixInvalid`], saying why, where the pair is
+            /// not a subnet the address plan can take.
             pub fn new(network: $address, prefix_len: u8) -> Result<$name, NetStackError> {
                 match $refusal(network, prefix_len) {
                     None => Ok($name {

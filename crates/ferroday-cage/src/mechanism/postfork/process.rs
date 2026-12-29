@@ -96,17 +96,18 @@ impl Forked {
 ///
 /// Every descriptor the launch creates passes through here: the channels between
 /// the caller and any child it forks, which `mechanism::channel` makes, the
-/// handle's readiness set, and the cgroup's descriptors. One created before the fork that cannot be moved fails the
-/// launch, as its creation failing would. One the caller comes to hold once the
-/// fork is behind it, the launch stage's pidfd, the supervisor's, a terminal's
-/// primary, and what a pending launch opens into the sandbox's network
-/// namespace, is moved where a number above the standard streams is free and
-/// kept where the kernel put it where none is. The sandbox's processes never
-/// hold such a descriptor, which is close-on-exec, so the second reason above
-/// is the whole of its cost, and failing a launch already under way would
-/// cost more than the number. A copy the standard library takes with `try_clone` or
-/// `try_clone_to_owned`, as of the caller's terminal or of the supervisor's
-/// pidfd, needs nothing more, since its search starts at 3.
+/// handle's readiness set, and the cgroup's descriptors. One created before the
+/// fork that cannot be moved fails the launch, as its creation failing would.
+/// One the caller comes to hold once the fork is behind it, the launch stage's
+/// pidfd, the supervisor's, a terminal's primary, and what a pending launch
+/// opens into the sandbox's network namespace, is moved where a number above
+/// the standard streams is free and kept where the kernel put it where none is.
+/// The sandbox's processes never hold such a descriptor, which is
+/// close-on-exec, so the second reason above is the whole of its cost, and
+/// failing a launch already under way would cost more than the number. A copy
+/// the standard library takes with `try_clone` or `try_clone_to_owned`, as of
+/// the caller's terminal or of the supervisor's pidfd, needs nothing more,
+/// since its search starts at 3.
 ///
 /// The sandbox's side of the rule is the launch stage's: before it creates a
 /// descriptor of its own, it holds every standard number the caller left closed

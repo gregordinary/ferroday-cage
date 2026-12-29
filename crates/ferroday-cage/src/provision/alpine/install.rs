@@ -66,9 +66,9 @@ pub(super) fn bootstrap_release(
 /// upper for a layered build — and `base` is the provisioned root beneath it
 /// where there is one. `ownership` is what [`preflight`] answered: what a
 /// directory the host side carries up from the base is re-owned through, and the
-/// map the install scripts run under. One body serves both so that a layered build differs from
-/// a bootstrap in what it resolves against and where its scripts are rooted, and
-/// in nothing else.
+/// map the install scripts run under. One body serves both so that a layered
+/// build differs from a bootstrap in what it resolves against and where its
+/// scripts are rooted, and in nothing else.
 pub(super) fn install(
     alpine: &mut Alpine,
     into: &Path,

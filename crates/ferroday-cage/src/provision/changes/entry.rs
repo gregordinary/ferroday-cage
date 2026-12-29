@@ -1,8 +1,8 @@
 //! What an apply and a fork both do with an entry of an upper: reach the
 //! directory its path names ([`split`], [`resolve`], [`open_dir`]), and say
-//! which of its attributes are carried ([`carries`]); and what every walk of the change sets does on
-//! its way back up a tree ([`climb`]), and a run of paths resolved in order
-//! does between one path and the next ([`Cursor`]).
+//! which of its attributes are carried ([`carries`]); and what every walk of
+//! the change sets does on its way back up a tree ([`climb`]), and a run of
+//! paths resolved in order does between one path and the next ([`Cursor`]).
 
 use std::ffi::CString;
 use std::io;

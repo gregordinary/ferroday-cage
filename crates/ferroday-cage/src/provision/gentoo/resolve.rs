@@ -1149,8 +1149,8 @@ impl<'a> Resolution<'a> {
     }
 
     /// Whether everything the build of `classes` requires of the package `name`
-    /// is something `met` accepts: each atom of its dependencies that names it, and of an
-    /// any-of group those of one alternative.
+    /// is something `met` accepts: each atom of its dependencies that names it,
+    /// and of an any-of group those of one alternative.
     fn requires_of(
         &mut self,
         classes: &Classes<'_>,
