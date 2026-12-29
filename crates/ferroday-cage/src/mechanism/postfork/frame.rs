@@ -1063,6 +1063,7 @@ mod tests {
     use ferroday_cage_testkit::scratch::Scratch;
 
     use super::*;
+    use crate::mechanism::channel;
 
     /// A sparse file `size` bytes long holding `data` at each offset given.
     fn sparse(path: &std::path::Path, size: u64, data: &[(u64, &[u8])]) -> std::fs::File {
@@ -1268,13 +1269,7 @@ mod tests {
     #[test]
     fn a_gathered_stream_goes_on_whole_and_in_order() {
         // A seqpacket pair, on which one write is one message.
-        let (ours, theirs) = rustix::net::socketpair(
-            rustix::net::AddressFamily::UNIX,
-            rustix::net::SocketType::SEQPACKET,
-            rustix::net::SocketFlags::CLOEXEC,
-            None,
-        )
-        .expect("the socket pair opens");
+        let (ours, theirs) = channel::seqpacket_pair().expect("the socket pair opens");
         let arrived = || {
             let mut message = [0u8; 32];
             match rustix::net::recv(&theirs, &mut message[..], RecvFlags::DONTWAIT) {
@@ -1430,13 +1425,7 @@ mod tests {
     fn a_header_goes_in_one_write_or_not_at_all() {
         // A seqpacket pair, on which one write is one message, so a header
         // sent in parts would arrive as its first part alone.
-        let (ours, theirs) = rustix::net::socketpair(
-            rustix::net::AddressFamily::UNIX,
-            rustix::net::SocketType::SEQPACKET,
-            rustix::net::SocketFlags::CLOEXEC,
-            None,
-        )
-        .expect("the socket pair opens");
+        let (ours, theirs) = channel::seqpacket_pair().expect("the socket pair opens");
         // 300 bytes, a length whose two bytes differ.
         let name = [b'n'; 300];
         let blocks: [&[u8]; 2] = [b"ab", b"cde"];

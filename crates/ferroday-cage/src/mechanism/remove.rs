@@ -34,16 +34,13 @@ pub(crate) use super::postfork::remove::delete_tree;
 use std::ffi::CStr;
 use std::os::fd::{AsFd, OwnedFd};
 
-use rustix::io::Errno;
-use rustix::net::{AddressFamily, SocketFlags, SocketType};
-
 use super::channel;
 use super::frame;
 use super::gate::ChildMap;
+use super::outcome::ChildFailure;
 use super::postfork::process::Forked;
 use super::postfork::remove::removal_child;
 use super::sys::{self, PidfdFork};
-use crate::idmap::IdMapError;
 use crate::wire::wire_enum;
 
 wire_enum! {
@@ -72,24 +69,8 @@ wire_enum! {
     }
 }
 
-/// A failed map-assisted removal: the step, and the errno when the failure
-/// carried one.
-#[derive(Debug)]
-pub(crate) enum RemoveFailure {
-    /// A step failed with an OS error.
-    Step {
-        /// What the removal was doing.
-        step: RemoveStep,
-        /// The raw OS error.
-        errno: i32,
-    },
-    /// The delegate failed to apply the map; its own error is the
-    /// diagnostic.
-    Map(IdMapError),
-    /// The child's result record named no step this build carries, so the
-    /// record is malformed.
-    Malformed,
-}
+/// Why a map-assisted removal failed. It names no entry.
+pub(crate) type RemoveFailure = ChildFailure<RemoveStep>;
 
 /// Removes `leaf` under the directory `parent`, as root of a freshly
 /// mapped user namespace.
@@ -104,27 +85,16 @@ pub(crate) fn remove_tree_mapped(
     leaf: &CStr,
     map: ChildMap<'_>,
 ) -> Result<(), RemoveFailure> {
-    let spawn_failure = |errno: Errno| RemoveFailure::Step {
-        step: RemoveStep::Spawn,
-        errno: errno.raw_os_error(),
-    };
-
     // One seqpacket pair carries the whole conversation: ready out, go
     // back, then the 8-byte result record.
-    let (caller, child_end) = rustix::net::socketpair(
-        AddressFamily::UNIX,
-        SocketType::SEQPACKET,
-        SocketFlags::CLOEXEC,
-        None,
-    )
-    .map_err(spawn_failure)?;
+    let (caller, child_end) = channel::seqpacket_pair().map_err(RemoveFailure::spawn)?;
 
     // SAFETY: the child branch runs `removal_child`, which performs raw
     // rustix syscalls over the frozen paths and descriptors — no
     // allocation, no locking, no panic — and never returns: every path
     // ends in `exit_group`.
     match unsafe { sys::fork_with_pidfd() } {
-        Err(errno) => Err(spawn_failure(errno)),
+        Err(errno) => Err(RemoveFailure::spawn(errno)),
         Ok(PidfdFork::Child) => sys::in_child(|| {
             // The fork duplicated the caller's end of the gate into this
             // process; close it, so this child pins nothing it does not use.
@@ -164,53 +134,21 @@ pub(crate) fn remove_tree_mapped(
 /// returns. The wait for it watches the child as well as the gate, through
 /// [`channel::receive`]: a child killed before it reports leaves a gate that
 /// another process may hold open, and its exit ends the wait all the same, as
-/// a deletion that failed with `EPROTO`.
+/// a child lost while it deleted.
 fn drive_removal(gate: OwnedFd, child: &Forked, map: &ChildMap<'_>) -> Result<(), RemoveFailure> {
-    let io_failure = |step: RemoveStep, errno: Errno| RemoveFailure::Step {
-        step,
-        errno: errno.raw_os_error(),
-    };
-
     if let ChildMap::Delegated { mapper, map } = map
         && let Err(failure) = super::gate::release(gate.as_fd(), child, *mapper, map)
     {
-        return Err(unreleased(failure));
+        return Err(RemoveFailure::unreleased(failure));
     }
 
     let record = channel::receive(gate.as_fd(), child, frame::read_record)
-        .map_err(|errno| io_failure(RemoveStep::Delete, errno))?
+        .map_err(|errno| RemoveFailure::at(RemoveStep::Delete, errno))?
         .flatten()
-        .ok_or_else(|| io_failure(RemoveStep::Delete, Errno::PROTO))?;
-    match frame::decode_record(record) {
-        (frame::RECORD_DONE, _) => Ok(()),
-        _ => Err(decode_record(record)),
-    }
-}
-
-/// The removal's failure where the map gate did not release its child.
-fn unreleased(failure: super::gate::Unreleased) -> RemoveFailure {
-    match failure {
-        // A record before ready names the step the child reached.
-        super::gate::Unreleased::EarlyRecord(record) => decode_record(record),
-        super::gate::Unreleased::ChildLost => RemoveFailure::Step {
-            step: RemoveStep::Spawn,
-            errno: Errno::PROTO.raw_os_error(),
-        },
-        super::gate::Unreleased::Io(errno) => RemoveFailure::Step {
-            step: RemoveStep::Spawn,
-            errno: errno.raw_os_error(),
-        },
-        super::gate::Unreleased::Map(err) => RemoveFailure::Map(err),
-    }
-}
-
-/// Names the failure the child's outcome record reports.
-fn decode_record(record: [u8; frame::RECORD_LEN]) -> RemoveFailure {
-    let (wire, errno) = frame::decode_record(record);
-    match RemoveStep::from_wire(wire) {
-        Some(step) => RemoveFailure::Step { step, errno },
-        None => RemoveFailure::Malformed,
-    }
+        .ok_or(RemoveFailure::Lost {
+            during: RemoveStep::Delete,
+        })?;
+    RemoveFailure::judge(record, Vec::new())
 }
 
 #[cfg(test)]
@@ -219,7 +157,7 @@ mod tests {
 
     use ferroday_cage_testkit::scratch::Scratch;
 
-    use crate::idmap::{IdMapper, IdRange, IdentityMap, ResolvedMap};
+    use crate::idmap::{IdMapError, IdMapper, IdRange, IdentityMap, ResolvedMap};
 
     use super::*;
 
@@ -246,55 +184,8 @@ mod tests {
         assert_eq!(RemoveStep::from_wire(0), None);
         assert_eq!(RemoveStep::from_wire(RemoveStep::past_the_last()), None);
         assert_eq!(RemoveStep::from_wire(u32::MAX), None);
-        assert!(matches!(
-            decode_record([0xFFu8; 8]),
-            RemoveFailure::Malformed
-        ));
-    }
-
-    /// A removal child the map gate did not release fails at the step a record
-    /// before ready names, at the spawn where the child or the gate is lost,
-    /// and with the delegate's own error where it refused the map.
-    #[test]
-    fn a_child_the_gate_did_not_release_fails_by_how_the_gate_ended() {
-        use super::super::gate::Unreleased;
-
-        let early = |wire: u32| {
-            unreleased(Unreleased::EarlyRecord(frame::encode_record(
-                wire,
-                Errno::PERM.raw_os_error(),
-            )))
-        };
-        assert!(matches!(
-            early(RemoveStep::Unshare.wire()),
-            RemoveFailure::Step { step: RemoveStep::Unshare, errno }
-                if errno == Errno::PERM.raw_os_error()
-        ));
-        // A child sends no success record before ready, and a step this build
-        // does not carry is no step.
-        assert!(matches!(
-            early(frame::RECORD_DONE),
-            RemoveFailure::Malformed
-        ));
-        assert!(matches!(
-            early(RemoveStep::past_the_last()),
-            RemoveFailure::Malformed
-        ));
-
-        assert!(matches!(
-            unreleased(Unreleased::ChildLost),
-            RemoveFailure::Step { step: RemoveStep::Spawn, errno }
-                if errno == Errno::PROTO.raw_os_error()
-        ));
-        assert!(matches!(
-            unreleased(Unreleased::Io(Errno::CONNRESET)),
-            RemoveFailure::Step { step: RemoveStep::Spawn, errno }
-                if errno == Errno::CONNRESET.raw_os_error()
-        ));
-        assert!(matches!(
-            unreleased(Unreleased::Map(IdMapError::unsatisfiable("refused"))),
-            RemoveFailure::Map(err) if err.to_string() == "refused"
-        ));
+        // The errno of a finished record is not looked at.
+        assert!(RemoveFailure::judge([0xFFu8; 8], Vec::new()).is_ok());
     }
 
     /// A delegate that resolves the map, forks a bystander process, and then
@@ -425,13 +316,7 @@ mod tests {
         use super::channel::testing::{ends, gone};
 
         let failed = |delegated: bool| {
-            let (caller, held) = rustix::net::socketpair(
-                AddressFamily::UNIX,
-                SocketType::SEQPACKET,
-                SocketFlags::CLOEXEC,
-                None,
-            )
-            .expect("the pair is made");
+            let (caller, held) = channel::seqpacket_pair().expect("the pair is made");
             let removed = ends(move || {
                 let child = gone();
                 let delegate = ForksThenRefuses::default();
@@ -456,13 +341,15 @@ mod tests {
         };
         assert!(matches!(
             failed(false),
-            Err(RemoveFailure::Step { step: RemoveStep::Delete, errno })
-                if errno == Errno::PROTO.raw_os_error()
+            Err(RemoveFailure::Lost {
+                during: RemoveStep::Delete
+            })
         ));
         assert!(matches!(
             failed(true),
-            Err(RemoveFailure::Step { step: RemoveStep::Spawn, errno })
-                if errno == Errno::PROTO.raw_os_error()
+            Err(RemoveFailure::Lost {
+                during: RemoveStep::AwaitMap
+            })
         ));
     }
 }

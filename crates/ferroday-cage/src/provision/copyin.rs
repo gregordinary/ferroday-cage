@@ -38,8 +38,8 @@ use crate::idmap::IdMapper;
 use crate::mechanism::bounds::{DATA_BUF, LINK_BUF, NAME_MAX, XATTR_NAME_MAX, XATTR_SIZE_MAX};
 use crate::mechanism::frame::{self, Gathered, Holes, META_LEN, Meta, Sink, StreamFailure};
 use crate::mechanism::{
-    COPY_DIR, COPY_END, COPY_FIFO, COPY_FILE, COPY_LEAVE, COPY_LINK, COPY_SYMLINK, CopyFailure,
-    start_copy_in,
+    COPY_DIR, COPY_END, COPY_FIFO, COPY_FILE, COPY_LEAVE, COPY_LINK, COPY_SYMLINK, CopyChild,
+    CopyFailure, start_copy_in,
 };
 use crate::{IdentityMap, file_capability, path};
 
@@ -431,12 +431,7 @@ fn copy_in_inner(
     });
     let report = match sent {
         Ok(report) => report,
-        Err(err) => {
-            return Err(match child.abandon() {
-                Some(reported) => failure(reported, rootfs),
-                None => err,
-            });
-        }
+        Err(err) => return Err(cut_short(child, err, rootfs)),
     };
     child.finish().map_err(|err| failure(err, rootfs))?;
     Ok(report)
@@ -470,25 +465,43 @@ pub(super) fn refuse_dest_inside(
     Ok(())
 }
 
+/// The caller's error where writing `child`'s frames failed with `err`: what
+/// the child had reported by then, where it reported anything, or that it was
+/// lost, where the write broke and it reported nothing.
+///
+/// Anything else that stopped the writer is the writer's own, and the whole
+/// story: the child was alive, with nothing to report.
+pub(super) fn cut_short(child: CopyChild, err: ProvisionError, rootfs: &Path) -> ProvisionError {
+    unfinished(child.abandon(), err, rootfs)
+}
+
+/// [`cut_short`], once the child has been asked what it `reported`.
+fn unfinished(reported: Option<CopyFailure>, err: ProvisionError, rootfs: &Path) -> ProvisionError {
+    let broke = matches!(
+        &err,
+        ProvisionError::Io { source, .. } if source.kind() == io::ErrorKind::BrokenPipe
+    );
+    match reported {
+        Some(reported) => failure(reported, rootfs),
+        None if broke => failure(CopyChild::lost(), rootfs),
+        None => err,
+    }
+}
+
 /// Turns a child-side failure into the caller's error.
 pub(super) fn failure(err: CopyFailure, rootfs: &Path) -> ProvisionError {
-    match err {
-        CopyFailure::Map(err) => ProvisionError::CopyUnprivileged {
+    match err.into_io("reading the copy process's outcome") {
+        Ok(failed) => ProvisionError::Io {
+            op: failed.op,
+            path: match failed.entry.is_empty() {
+                true => rootfs.to_path_buf(),
+                false => rootfs.join(OsStr::from_bytes(&failed.entry)),
+            },
+            source: failed.source,
+        },
+        Err(err) => ProvisionError::CopyUnprivileged {
             path: rootfs.to_path_buf(),
             reason: ErrorChain::new(&err).to_string(),
-        },
-        CopyFailure::Step { step, errno, entry } => ProvisionError::Io {
-            op: step.describe(),
-            path: match entry.is_empty() {
-                true => rootfs.to_path_buf(),
-                false => rootfs.join(std::ffi::OsStr::from_bytes(&entry)),
-            },
-            source: io::Error::from_raw_os_error(errno),
-        },
-        CopyFailure::Malformed => ProvisionError::Io {
-            op: "reading the copy process's outcome",
-            path: rootfs.to_path_buf(),
-            source: io::Error::from_raw_os_error(rustix::io::Errno::PROTO.raw_os_error()),
         },
     }
 }
@@ -1231,6 +1244,35 @@ mod tests {
             .expect("the walk returns");
         drained.join().expect("the frames are read");
         walked
+    }
+
+    /// A write that broke on a child that reported nothing is that child lost,
+    /// which its own report, or an error of the writer's own, is told before.
+    #[test]
+    fn a_child_lost_while_the_tree_is_sent_is_said_to_be_lost() {
+        let io =
+            |kind: io::ErrorKind| ProvisionError::io("copying", Path::new("/src/a"), kind.into());
+        let rootfs = Path::new("/srv/rootfs");
+        let of = |reported, kind| match unfinished(reported, io(kind), rootfs) {
+            ProvisionError::Io { op, path, source } => (op, path, source.to_string()),
+            other => panic!("an I/O failure, not {other:?}"),
+        };
+        assert_eq!(
+            of(None, io::ErrorKind::BrokenPipe),
+            (
+                "copying the tree",
+                rootfs.to_path_buf(),
+                "the process doing it ended without saying why".to_owned()
+            )
+        );
+        assert_eq!(of(None, io::ErrorKind::PermissionDenied).0, "copying");
+        let reported = CopyFailure::Step {
+            step: crate::mechanism::CopyStep::Create,
+            errno: rustix::io::Errno::ISDIR.raw_os_error(),
+            entry: b"a".to_vec(),
+        };
+        let (op, path, _) = of(Some(reported), io::ErrorKind::BrokenPipe);
+        assert_eq!((op, path), ("creating a file", rootfs.join("a")));
     }
 
     /// Set in the rerun of the test below, which takes `SIGPIPE` at its

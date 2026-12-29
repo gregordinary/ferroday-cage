@@ -126,6 +126,15 @@ consumer upgrading can skip it.
   has the terminal.
 - A capturing launch reads up to 64 KiB of the command's output at a time, where
   it read 8 KiB. An `Observer` gets the output in correspondingly larger pieces.
+- When the helper process of a `CopyIn`, an `Export` or a removal is killed
+  before it can report, the error names what the process was doing, such as
+  "copying the tree", and says that the process ended without saying why. It
+  read as a failure to fork, with a broken pipe or a protocol error.
+- An `Export` that cannot fork its helper process fails at "spawning the export
+  process" rather than at "exporting".
+- The channels a `CopyIn`, an `Export` and a removal share with their helper
+  process are kept off the numbers of the standard streams, as a launch's are,
+  where the caller has closed one of those.
 
 ### Fixed
 

@@ -55,8 +55,9 @@
 /// declares those seven steps in a `map` block, ahead of its own. The block
 /// gives each its wire value and its phrase — the phrase is the only thing
 /// that differs between the three helpers, since it names the helper — and the
-/// macro supplies the variants, their documentation, and
-/// `From<child::MapStep>`:
+/// macro supplies the variants, their documentation, `From<child::MapStep>`,
+/// and [`MappedStep`](crate::mechanism::outcome::MappedStep), for which the
+/// helper's own steps hold a `Spawn`:
 ///
 /// ```ignore
 /// wire_enum! {
@@ -120,6 +121,19 @@ macro_rules! wire_enum {
                     $(#[$variant_meta])*
                     $variant = $value => $describe,
                 )+
+            }
+        }
+
+        impl crate::mechanism::outcome::MappedStep for $name {
+            const SPAWN: $name = $name::Spawn;
+            const AWAIT_MAP: $name = $name::AwaitMap;
+
+            fn from_wire(value: u32) -> Option<$name> {
+                $name::from_wire(value)
+            }
+
+            fn describe(self) -> &'static str {
+                $name::describe(self)
             }
         }
 

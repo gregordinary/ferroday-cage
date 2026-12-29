@@ -94,8 +94,8 @@ impl Forked {
 ///   caller's to reuse, and a later launch that inherits the stream hands the
 ///   command nothing.
 ///
-/// Every descriptor the launch creates passes through here: the channels
-/// `fork_launch` creates, the handle's readiness set, and the cgroup's
+/// Every descriptor the launch creates passes through here: the channels between
+/// the caller and any child it forks, which `mechanism::channel` makes, the handle's readiness set, and the cgroup's
 /// descriptors. One created before the fork that cannot be moved fails the
 /// launch, as its creation failing would. One the caller comes to hold once the
 /// fork is behind it, the launch stage's pidfd, the supervisor's, a terminal's

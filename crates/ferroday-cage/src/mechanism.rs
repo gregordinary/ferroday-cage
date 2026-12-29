@@ -132,11 +132,11 @@ mod launch;
 #[cfg(feature = "hardening")]
 mod listener;
 pub(crate) mod netns;
+mod outcome;
 mod overlay;
 pub(crate) mod peer;
 mod plan;
 pub(crate) mod postfork;
-
 mod procfs;
 mod protocol;
 mod remove;
@@ -145,16 +145,18 @@ pub(crate) mod seccomp;
 mod tool;
 mod userns;
 pub(crate) use cgroup::{JoinProbe, probe_cgroup_join};
+#[cfg(test)]
+pub(crate) use copyin::CopyStep;
 pub(crate) use copyin::{
     COPY_DIR, COPY_END, COPY_FIFO, COPY_FILE, COPY_LEAVE, COPY_LINK, COPY_OWN, COPY_SYMLINK,
-    CopyFailure, start_copy_in,
+    CopyChild, CopyFailure, start_copy_in,
 };
 pub(crate) use diagnose::{launch_channel_error, wait_syscall_error};
 #[cfg(feature = "tarball")]
 pub(crate) use export::{
     DATA_FAILED, ExportStep, FRAME_DIR, FRAME_END, FRAME_ERROR, FRAME_FILE, FRAME_LEAVE,
-    FRAME_SYMLINK, REPLY_SEND, REPLY_SKIP, StartError, XATTR_FAILED, XATTR_GONE, asks_for_file,
-    kill_export, start_export,
+    FRAME_SYMLINK, REPLY_SEND, REPLY_SKIP, XATTR_FAILED, XATTR_GONE, asks_for_file, kill_export,
+    start_export,
 };
 pub(crate) use foreground::Foreground;
 pub(crate) use gate::ChildMap;
@@ -192,7 +194,7 @@ pub(crate) use protocol::{
 };
 #[cfg(test)]
 pub(crate) use protocol::{STATUS_EXITED, encode_status};
-pub(crate) use remove::{RemoveFailure, delete_tree, remove_tree_mapped};
+pub(crate) use remove::{delete_tree, remove_tree_mapped};
 #[cfg(feature = "subid")]
 pub(crate) use tool::{ToolOutput, run_tool};
 pub(crate) use userns::{UsernsProbe, probe_userns};

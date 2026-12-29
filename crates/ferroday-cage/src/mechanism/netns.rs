@@ -38,7 +38,6 @@ use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 
 use rustix::fs::{Mode, OFlags};
 use rustix::io::Errno;
-use rustix::net::{AddressFamily, SocketFlags, SocketType};
 
 use super::channel;
 use super::frame::{self, RECORD_DONE, RECORD_LEN};
@@ -145,16 +144,7 @@ pub(crate) unsafe fn in_network_namespace(
     steps: &JoinSteps,
     work: impl FnOnce() -> Result<OwnedFd, (u32, Errno)>,
 ) -> Result<OwnedFd, HelperFailure> {
-    let (mut caller, mut helper_end) = rustix::net::socketpair(
-        AddressFamily::UNIX,
-        SocketType::SEQPACKET,
-        SocketFlags::CLOEXEC,
-        None,
-    )
-    .map_err(HelperFailure::Spawn)?;
-    // Created by the caller once the launch is under way; see `above_stdio`.
-    let _ = super::above_stdio(&mut caller);
-    let _ = super::above_stdio(&mut helper_end);
+    let (caller, helper_end) = channel::seqpacket_pair().map_err(HelperFailure::Spawn)?;
 
     // SAFETY: the child branch runs `helper`, which makes raw syscalls over the
     // descriptors and step values marshaled above and calls `work`, whose
@@ -321,13 +311,7 @@ mod tests {
     fn a_helper_gone_without_a_word_is_lost_while_a_sibling_holds_the_socket() {
         use super::channel::testing::{ends, gone};
 
-        let (caller, held) = rustix::net::socketpair(
-            AddressFamily::UNIX,
-            SocketType::SEQPACKET,
-            SocketFlags::CLOEXEC,
-            None,
-        )
-        .expect("the pair is made");
+        let (caller, held) = channel::seqpacket_pair().expect("the pair is made");
         assert!(matches!(
             ends(move || receive(caller.as_fd(), &gone())),
             Err(HelperFailure::Lost)

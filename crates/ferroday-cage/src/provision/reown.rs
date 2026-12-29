@@ -10,7 +10,7 @@ use std::ffi::{CString, OsStr};
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 
-use super::copyin::{failure, put, put_header};
+use super::copyin::{cut_short, failure, put, put_header};
 use super::error::ProvisionError;
 use super::identity::{Ownership, Translation};
 use super::status::EntryId;
@@ -185,10 +185,7 @@ impl<'a> Reown<'a> {
             })
             .and_then(|()| put(stream, &[COPY_END], root));
         if let Err(err) = sent {
-            return Err(match child.abandon() {
-                Some(reported) => failure(reported, root),
-                None => err,
-            });
+            return Err(cut_short(child, err, root));
         }
         child.finish().map_err(|err| failure(err, root))
     }

@@ -6,13 +6,12 @@ use std::os::fd::{AsFd, AsRawFd, OwnedFd};
 
 use rustix::fs::{self, Mode, OFlags};
 use rustix::mount::{self, MountPropagationFlags};
-use rustix::net::{AddressFamily, SocketFlags, SocketType};
 use rustix::thread;
 
 use super::mount::Setattr;
 use super::profile::{MountSlot, Profile, execute_op};
 use super::userns::{HOST_PROCFS, MapDuty, enter_mapped_namespace};
-use crate::mechanism::{MountAction, MountOp, MountProfile, sys};
+use crate::mechanism::{MountAction, MountOp, MountProfile, channel, sys};
 
 /// Opens a directory the way the sandbox stage holds its new root.
 pub(super) fn open_root(path: &std::path::Path) -> OwnedFd {
@@ -50,13 +49,7 @@ pub(super) fn run_profile(
     let slots: Vec<MountSlot> = ops.iter().map(|_| MountSlot::default()).collect();
     let null = fs::open(c"/dev/null", OFlags::RDWR | OFlags::CLOEXEC, Mode::empty())
         .expect("/dev/null opens");
-    let (parent_end, child_end) = rustix::net::socketpair(
-        AddressFamily::UNIX,
-        SocketType::STREAM,
-        SocketFlags::CLOEXEC,
-        None,
-    )
-    .expect("the socket pair is created");
+    let (parent_end, child_end) = channel::stream_pair().expect("the socket pair is created");
     // SAFETY: the child makes raw syscalls only, over data allocated
     // before the fork, and ends in `exit_group`.
     match unsafe { sys::fork_with_pidfd() }.expect("the fork succeeds") {

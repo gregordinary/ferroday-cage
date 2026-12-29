@@ -541,18 +541,9 @@ fn delete_mapped(
         .map_err(|err| Escalation::Failed(ProvisionError::at("removing", dest)(err)))?;
 
     crate::mechanism::remove_tree_mapped(&parent_c, leaf, map_source.child_map()).map_err(
-        |failure| match failure {
-            crate::mechanism::RemoveFailure::Step { step, errno } => Escalation::Failed(
-                ProvisionError::io(step.describe(), dest, io::Error::from_raw_os_error(errno)),
-            ),
-            crate::mechanism::RemoveFailure::Map(err) => {
-                Escalation::Unmapped(crate::failure::ErrorChain::new(&err).to_string())
-            }
-            crate::mechanism::RemoveFailure::Malformed => Escalation::Failed(ProvisionError::io(
-                "reading the removal process's outcome",
-                dest,
-                io::Error::from_raw_os_error(Errno::PROTO.raw_os_error()),
-            )),
+        |failure| match failure.into_io("reading the removal process's outcome") {
+            Ok(failed) => Escalation::Failed(ProvisionError::io(failed.op, dest, failed.source)),
+            Err(err) => Escalation::Unmapped(crate::failure::ErrorChain::new(&err).to_string()),
         },
     )
 }

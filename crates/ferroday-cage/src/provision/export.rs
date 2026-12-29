@@ -40,7 +40,7 @@ use crate::failure::ErrorChain;
 use crate::mechanism::bounds::DATA_BUF;
 use crate::mechanism::{
     DATA_FAILED, ExportStep, FRAME_DIR, FRAME_END, FRAME_ERROR, FRAME_FILE, FRAME_LEAVE,
-    FRAME_SYMLINK, REPLY_SEND, REPLY_SKIP, StartError, asks_for_file, kill_export, start_export,
+    FRAME_SYMLINK, REPLY_SEND, REPLY_SKIP, asks_for_file, kill_export, start_export,
 };
 use crate::{IdMapper, IdentityMap};
 use encode::{EncodeError, Overflow, TarWriter};
@@ -502,19 +502,18 @@ fn export_inner(
     let overflow = Overflow::of(&Translation::of(&source.child_map()));
     let child = match start_export(&rootfs_c, source.child_map(), filter.is_some()) {
         Ok(child) => child,
-        Err(StartError::Spawn(errno)) => {
-            return Err(ProvisionError::io("exporting", rootfs, errno.into()));
-        }
-        // The child's own account of what stopped it, reported exactly as the
+        // The child's own account of what stopped it is reported exactly as the
         // same failure arriving mid-walk as a `FRAME_ERROR` would be.
-        Err(StartError::Reported { step, errno }) => {
-            return Err(ProvisionError::io(step.describe(), rootfs, errno.into()));
-        }
-        Err(StartError::Map(err)) => {
-            return Err(ProvisionError::ExportUnprivileged {
-                path: rootfs.to_path_buf(),
-                reason: ErrorChain::new(&err).to_string(),
-            });
+        Err(failure) => {
+            return Err(
+                match failure.into_io("reading the export process's outcome") {
+                    Ok(failed) => ProvisionError::io(failed.op, rootfs, failed.source),
+                    Err(err) => ProvisionError::ExportUnprivileged {
+                        path: rootfs.to_path_buf(),
+                        reason: ErrorChain::new(&err).to_string(),
+                    },
+                },
+            );
         }
     };
 

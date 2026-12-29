@@ -19,16 +19,56 @@
 //! The caller alone waits here. A child waiting on its caller is ended by the
 //! caller, as [`gate::release`](super::gate::release) explains.
 
-use std::os::fd::BorrowedFd;
+use std::os::fd::{BorrowedFd, OwnedFd};
 use std::time::Instant;
 
 use rustix::event::{PollFd, PollFlags};
 use rustix::io::Errno;
-use rustix::net::SendFlags;
+use rustix::net::{AddressFamily, SendFlags, SocketFlags, SocketType};
 
 use super::frame;
-use super::postfork::process::Forked;
+use super::postfork::process::{Forked, above_stdio};
 use crate::poll;
+
+/// A seqpacket socket pair, on which one message is one read: a gate, a
+/// record's way back, and what carries a descriptor across.
+///
+/// This and the other two makers here are where a channel between the caller
+/// and a child it forks is made. Both ends are close-on-exec, and neither is on
+/// a standard stream's number, whatever the caller left closed; see
+/// [`above_stdio`].
+pub(super) fn seqpacket_pair() -> Result<(OwnedFd, OwnedFd), Errno> {
+    socket_pair(SocketType::SEQPACKET)
+}
+
+/// A stream socket pair, for a stream the caller writes: a send on a socket can
+/// be told not to raise `SIGPIPE`, whose default action would end a caller
+/// writing to a child that had just died.
+pub(super) fn stream_pair() -> Result<(OwnedFd, OwnedFd), Errno> {
+    socket_pair(SocketType::STREAM)
+}
+
+/// A pipe, its read end first, for a stream a child writes.
+#[cfg(any(test, feature = "tarball", feature = "subid"))]
+pub(super) fn pipe() -> Result<(OwnedFd, OwnedFd), Errno> {
+    above(rustix::pipe::pipe_with(rustix::pipe::PipeFlags::CLOEXEC)?)
+}
+
+fn socket_pair(kind: SocketType) -> Result<(OwnedFd, OwnedFd), Errno> {
+    above(rustix::net::socketpair(
+        AddressFamily::UNIX,
+        kind,
+        SocketFlags::CLOEXEC,
+        None,
+    )?)
+}
+
+/// Both ends of a channel, kept off the standard streams' numbers.
+fn above((mut first, mut second): (OwnedFd, OwnedFd)) -> Result<(OwnedFd, OwnedFd), Errno> {
+    above_stdio(&mut first)?;
+    above_stdio(&mut second)?;
+    Ok((first, second))
+}
 
 /// What ended a [`wait`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -191,22 +231,47 @@ pub(super) mod testing {
 mod tests {
     use std::os::fd::AsFd;
 
-    use rustix::net::{AddressFamily, SocketFlags, SocketType};
-
     use super::testing::{ends, gone};
     use super::*;
+
+    /// No end of a channel is left on a standard stream's number in a process
+    /// that closed its own, asked in a child of this one that closes all three.
+    #[test]
+    fn a_channel_stays_off_the_standard_streams() {
+        use std::os::fd::AsRawFd;
+
+        use crate::mechanism::{STDERR_FILENO, sys};
+
+        type Maker = fn() -> Result<(OwnedFd, OwnedFd), Errno>;
+        let makers: [Maker; 3] = [seqpacket_pair, stream_pair, pipe];
+        for (index, make) in makers.into_iter().enumerate() {
+            // SAFETY: the child closes three descriptors, makes a pair and
+            // exits: raw syscalls alone.
+            let ended = unsafe {
+                sys::probe(|| {
+                    for number in 0..=STDERR_FILENO {
+                        // SAFETY: the process is this child's own, and nothing
+                        // in it uses the stream after this.
+                        rustix::io::close(number);
+                    }
+                    match make() {
+                        Ok((first, second)) => i32::from(
+                            first.as_raw_fd() <= STDERR_FILENO
+                                || second.as_raw_fd() <= STDERR_FILENO,
+                        ),
+                        Err(_) => 2,
+                    }
+                })
+            };
+            assert_eq!(ended, Ok(Some(0)), "maker {index}");
+        }
+    }
 
     /// Each test holds the child's end of the channel itself, as a process the
     /// caller forked at the wrong moment does.
     #[test]
     fn what_a_child_left_is_received_and_then_its_exit() {
-        let (ours, held) = rustix::net::socketpair(
-            AddressFamily::UNIX,
-            SocketType::SEQPACKET,
-            SocketFlags::CLOEXEC,
-            None,
-        )
-        .expect("the pair is made");
+        let (ours, held) = seqpacket_pair().expect("the pair is made");
         frame::write_full(held.as_fd(), b"word").expect("the message is sent");
         let received = ends(move || {
             let child = gone();
@@ -227,8 +292,7 @@ mod tests {
     fn a_stream_ends_once_the_child_that_wrote_it_is_gone() {
         use std::io::Read;
 
-        let (ours, held) =
-            rustix::pipe::pipe_with(rustix::pipe::PipeFlags::CLOEXEC).expect("a pipe is made");
+        let (ours, held) = pipe().expect("a pipe is made");
         rustix::fs::fcntl_setfl(&ours, rustix::fs::OFlags::NONBLOCK)
             .expect("the caller's end is set not to block");
         frame::write_full(held.as_fd(), b"frames").expect("the frames are written");
@@ -247,13 +311,7 @@ mod tests {
 
     #[test]
     fn a_write_breaks_once_the_child_that_read_it_is_gone() {
-        let (ours, held) = rustix::net::socketpair(
-            AddressFamily::UNIX,
-            SocketType::STREAM,
-            SocketFlags::CLOEXEC,
-            None,
-        )
-        .expect("the pair is made");
+        let (ours, held) = stream_pair().expect("the pair is made");
         let written = ends(move || {
             // More than the socket's buffer holds.
             let outgoing = Outgoing {

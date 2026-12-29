@@ -108,16 +108,16 @@ use std::ffi::CStr;
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 
 use rustix::io::Errno;
-use rustix::net::{AddressFamily, RecvFlags, SocketFlags, SocketType};
+use rustix::net::RecvFlags;
 
 use super::bounds::{DATA_BUF, LINK_BUF};
 use super::channel::{self, Outgoing};
 use super::frame;
 use super::gate::ChildMap;
+use super::outcome::ChildFailure;
 use super::postfork::copyin::copy_child;
 use super::postfork::process::Forked;
 use super::sys::{self, PidfdFork};
-use crate::idmap::IdMapError;
 use crate::wire::wire_enum;
 
 /// Frame tag: enter a directory.
@@ -201,28 +201,14 @@ wire_enum! {
         /// What holds a directory's name, and is neither a directory nor an
         /// alias of one, could not be removed to make way for it.
         Unlink = 24 => "removing an entry in the way of a directory",
+        /// The copy as a whole, which a child that ended without a word was
+        /// at. Reported by the caller alone.
+        Copy = 25 => "copying the tree",
     }
 }
 
-/// Why a copy failed.
-#[derive(Debug)]
-pub(crate) enum CopyFailure {
-    /// A step failed with an OS error.
-    Step {
-        /// What the copy was doing.
-        step: CopyStep,
-        /// The raw OS error.
-        errno: i32,
-        /// The path, from the destination root, of the entry the copy was
-        /// writing, or empty where it was writing none.
-        entry: Vec<u8>,
-    },
-    /// The identity map could not be applied by the delegate.
-    Map(IdMapError),
-    /// The child's outcome record named no step this build carries, so the
-    /// record is malformed.
-    Malformed,
-}
+/// Why a copy failed. An entry it names is the one the copy was writing.
+pub(crate) type CopyFailure = ChildFailure<CopyStep>;
 
 /// The started copy child: the frame stream to write, and the gate its outcome
 /// arrives on.
@@ -265,11 +251,7 @@ impl CopyChild {
             Ok(read) => read.flatten(),
             Err(errno) => {
                 let _ = child.reap();
-                return Err(CopyFailure::Step {
-                    step: CopyStep::Spawn,
-                    errno: errno.raw_os_error(),
-                    entry: Vec::new(),
-                });
+                return Err(CopyFailure::at(CopyStep::Copy, errno));
             }
         };
         let outcome = child.reap();
@@ -284,13 +266,18 @@ impl CopyChild {
             // step this child never reached, with errno 0. The gate's other two
             // readers hold the same line.
             let _ = outcome;
-            return Err(CopyFailure::Step {
-                step: CopyStep::Spawn,
-                errno: Errno::PIPE.raw_os_error(),
-                entry: Vec::new(),
-            });
+            return Err(CopyChild::lost());
         };
-        decode_record(record, entry)
+        CopyFailure::judge(record, entry)
+    }
+
+    /// The failure of a copy whose child ended without reporting: what
+    /// [`finish`](Self::finish) answers for one, and what a caller whose write
+    /// broke answers where [`abandon`](Self::abandon) finds no report.
+    pub(crate) fn lost() -> CopyFailure {
+        CopyFailure::Lost {
+            during: CopyStep::Copy,
+        }
     }
 
     /// Kills and reaps the child, for a parent abandoning the copy part-way,
@@ -336,7 +323,7 @@ impl CopyChild {
 fn reported_outcome(gate: BorrowedFd<'_>) -> Option<CopyFailure> {
     // `EAGAIN`: nothing is queued, so the child has reported nothing.
     let (record, entry) = receive_outcome(gate, RecvFlags::DONTWAIT).ok()??;
-    decode_record(record, entry).err()
+    CopyFailure::judge(record, entry).err()
 }
 
 /// The most bytes an outcome message takes: the record, and the path of the
@@ -363,52 +350,21 @@ fn receive_outcome(gate: BorrowedFd<'_>, flags: RecvFlags) -> Result<Option<Outc
     Ok(Some((*record, entry.to_vec())))
 }
 
-/// Reads the child's outcome record: the copy finished, or the step that
-/// failed and its errno, met on `entry` where that is not empty.
-fn decode_record(record: [u8; frame::RECORD_LEN], entry: Vec<u8>) -> Result<(), CopyFailure> {
-    let (wire, errno) = frame::decode_record(record);
-    if wire == frame::RECORD_DONE {
-        return Ok(());
-    }
-    let Some(step) = CopyStep::from_wire(wire) else {
-        return Err(CopyFailure::Malformed);
-    };
-    Err(CopyFailure::Step { step, errno, entry })
-}
-
 /// Forks the copy child into `map` and returns the handle to stream a tree to.
 ///
 /// `rootfs` is the destination, which must already exist. The child holds it
 /// open as a directory and creates every entry beneath it relative to that
 /// descriptor.
 pub(crate) fn start_copy_in(rootfs: &CStr, map: ChildMap<'_>) -> Result<CopyChild, CopyFailure> {
-    let spawn_failure = |errno: Errno| CopyFailure::Step {
-        step: CopyStep::Spawn,
-        errno: errno.raw_os_error(),
-        entry: Vec::new(),
-    };
-
     // A stream socket rather than a pipe: the caller writes it, and a write to
     // a pipe whose reader has died raises `SIGPIPE`, which a caller may take at
     // its default action. `frame::write_full` sends on a socket without it.
-    let (stream_read, stream_write) = rustix::net::socketpair(
-        AddressFamily::UNIX,
-        SocketType::STREAM,
-        SocketFlags::CLOEXEC,
-        None,
-    )
-    .map_err(spawn_failure)?;
+    let (stream_read, stream_write) = channel::stream_pair().map_err(CopyFailure::spawn)?;
     // One seqpacket pair carries the control conversation: ready out and go back
     // for a delegated map, then the outcome record either way. Unlike the
     // export's gate this is always created, since the outcome has nowhere else
     // to go — the stream runs the other way.
-    let (gate_caller, gate_child) = rustix::net::socketpair(
-        AddressFamily::UNIX,
-        SocketType::SEQPACKET,
-        SocketFlags::CLOEXEC,
-        None,
-    )
-    .map_err(spawn_failure)?;
+    let (gate_caller, gate_child) = channel::seqpacket_pair().map_err(CopyFailure::spawn)?;
 
     // What the child reads the stream through, allocated here because the child
     // cannot allocate, and zeroed, so this caller never touches its pages.
@@ -418,7 +374,7 @@ pub(crate) fn start_copy_in(rootfs: &CStr, map: ChildMap<'_>) -> Result<CopyChil
     // syscalls over the frozen paths and descriptors — no allocation, no
     // locking, no panic — and never returns: every path ends in `exit_group`.
     match unsafe { sys::fork_with_pidfd() } {
-        Err(errno) => Err(spawn_failure(errno)),
+        Err(errno) => Err(CopyFailure::spawn(errno)),
         Ok(PidfdFork::Child) => sys::in_child(|| {
             // The fork duplicated the caller's ends into this process. Closing
             // the write end of its own frame stream is what lets the child see
@@ -446,7 +402,7 @@ pub(crate) fn start_copy_in(rootfs: &CStr, map: ChildMap<'_>) -> Result<CopyChil
                 if let Err(failure) =
                     super::gate::release(gate_caller.as_fd(), &child, *mapper, map)
                 {
-                    return Err(unreleased(failure));
+                    return Err(CopyFailure::unreleased(failure));
                 }
             }
             Ok(CopyChild {
@@ -455,34 +411,6 @@ pub(crate) fn start_copy_in(rootfs: &CStr, map: ChildMap<'_>) -> Result<CopyChil
                 gate: gate_caller,
             })
         }
-    }
-}
-
-/// The copy-in's failure where the map gate did not release its child.
-fn unreleased(failure: super::gate::Unreleased) -> CopyFailure {
-    match failure {
-        // A record before ready is a failure the child hit on the way to the
-        // gate — its sweep, or its unshare — and it names the step it reached.
-        // Decoding it here is what keeps that diagnostic rather than reporting
-        // a child that vanished.
-        super::gate::Unreleased::EarlyRecord(record) => {
-            // A success record before ready is not something a child sends; it
-            // is a malformed conversation.
-            decode_record(record, Vec::new())
-                .err()
-                .unwrap_or(CopyFailure::Malformed)
-        }
-        super::gate::Unreleased::ChildLost => CopyFailure::Step {
-            step: CopyStep::Spawn,
-            errno: Errno::PROTO.raw_os_error(),
-            entry: Vec::new(),
-        },
-        super::gate::Unreleased::Io(errno) => CopyFailure::Step {
-            step: CopyStep::Spawn,
-            errno: errno.raw_os_error(),
-            entry: Vec::new(),
-        },
-        super::gate::Unreleased::Map(err) => CopyFailure::Map(err),
     }
 }
 
@@ -512,76 +440,13 @@ mod tests {
         assert_eq!(CopyStep::from_wire(frame::RECORD_DONE), None);
     }
 
-    /// A copy child the map gate did not release fails by how the gate ended:
-    /// at the step a record before ready names, at the wait for the map where
-    /// the child or the gate is lost, and with the delegate's own error where
-    /// it refused the map.
-    #[test]
-    fn a_child_the_gate_did_not_release_fails_by_how_the_gate_ended() {
-        use super::super::gate::Unreleased;
-
-        let early = |wire: u32, errno: i32| {
-            unreleased(Unreleased::EarlyRecord(frame::encode_record(wire, errno)))
-        };
-        assert!(matches!(
-            early(CopyStep::Unshare.wire(), Errno::PERM.raw_os_error()),
-            CopyFailure::Step { step: CopyStep::Unshare, errno, entry }
-                if errno == Errno::PERM.raw_os_error() && entry.is_empty()
-        ));
-        // A child sends no success record before ready, and a step this build
-        // does not carry is no step.
-        assert!(matches!(
-            early(frame::RECORD_DONE, 0),
-            CopyFailure::Malformed
-        ));
-        assert!(matches!(
-            early(CopyStep::past_the_last(), Errno::PERM.raw_os_error()),
-            CopyFailure::Malformed
-        ));
-
-        // Lost, the child is the spawn's, as the removal's is: the wait for
-        // the map is the child's own step, which it reports itself.
-        assert!(matches!(
-            unreleased(Unreleased::ChildLost),
-            CopyFailure::Step { step: CopyStep::Spawn, errno, entry }
-                if errno == Errno::PROTO.raw_os_error() && entry.is_empty()
-        ));
-        assert!(matches!(
-            unreleased(Unreleased::Io(Errno::CONNRESET)),
-            CopyFailure::Step { step: CopyStep::Spawn, errno, entry }
-                if errno == Errno::CONNRESET.raw_os_error() && entry.is_empty()
-        ));
-        assert!(matches!(
-            unreleased(Unreleased::Map(IdMapError::unsatisfiable("refused"))),
-            CopyFailure::Map(err) if err.to_string() == "refused"
-        ));
-    }
-
-    /// A record naming no step at all is not read as a step: the success
-    /// record decodes as success, and anything else as a malformed record.
-    #[test]
-    fn an_outcome_record_naming_no_step_is_malformed() {
-        let record = |wire: u32| frame::encode_record(wire, 0);
-        assert!(decode_record(record(frame::RECORD_DONE), Vec::new()).is_ok());
-        assert!(matches!(
-            decode_record(record(CopyStep::ALL.len() as u32), Vec::new()),
-            Err(CopyFailure::Malformed),
-        ));
-    }
-
     /// A copy child killed before it reports ends the wait for its outcome,
     /// while another process holds its end of the gate.
     #[test]
     fn a_child_gone_without_a_word_is_a_failed_copy_while_a_sibling_holds_the_gate() {
         use super::channel::testing::{ends, gone};
 
-        let (gate, held) = rustix::net::socketpair(
-            AddressFamily::UNIX,
-            SocketType::SEQPACKET,
-            SocketFlags::CLOEXEC,
-            None,
-        )
-        .expect("the pair is made");
+        let (gate, held) = channel::seqpacket_pair().expect("the pair is made");
         let stream = gate.try_clone().expect("the gate is cloned");
         let finished = ends(move || {
             let child = CopyChild {
@@ -593,8 +458,9 @@ mod tests {
         });
         assert!(matches!(
             finished,
-            Err(CopyFailure::Step { step: CopyStep::Spawn, errno, .. })
-                if errno == Errno::PIPE.raw_os_error()
+            Err(CopyFailure::Lost {
+                during: CopyStep::Copy
+            })
         ));
         drop(held);
     }

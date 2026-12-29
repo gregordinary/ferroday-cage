@@ -88,16 +88,15 @@ use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 
 use rustix::fs::{self, OFlags};
 use rustix::io::Errno;
-use rustix::net::{AddressFamily, SocketFlags, SocketType};
 
 use super::bounds::DATA_BUF;
-use super::channel::Incoming;
+use super::channel::{self, Incoming};
 use super::frame;
-use super::gate::ChildMap;
+use super::gate::{ChildMap, Unreleased};
+use super::outcome::ChildFailure;
 use super::postfork::export::{Arena, Ends, NAMES_ARENA, ORDER_ARENA, export_child};
 use super::postfork::process::Forked;
 use super::sys::{self, PidfdFork};
-use crate::idmap::IdMapError;
 use crate::wire::wire_enum;
 
 /// Frame tag: a directory is entered.
@@ -139,8 +138,9 @@ wire_enum! {
     /// [`FRAME_ERROR`] frame and by [`StartError`].
     ///
     /// The explicit discriminants are the frame's wire encoding, which both
-    /// ends of a single build write and read. They are not a stable protocol: a
-    /// step inserted in a later release may renumber the ones after it.
+    /// ends of a single build write and read. They are not a stable protocol and
+    /// they are not declaration order: a step added in a later release takes the
+    /// next free value rather than renumbering the ones it was declared among.
     pub(crate) enum ExportStep {
         map {
             ResetSignals = 1 => "resetting the export process's signal dispositions",
@@ -178,22 +178,11 @@ wire_enum! {
     }
 }
 
-/// A failure to start the export before the child began streaming.
-pub(crate) enum StartError {
-    /// A syscall of the spawn machinery failed.
-    Spawn(Errno),
-    /// The child failed before it reached the map gate and named the step on
-    /// the stream, where this caller read it back rather than reporting the
-    /// lost child it looked like from the gate's side.
-    Reported {
-        /// What the child was doing.
-        step: ExportStep,
-        /// What the kernel answered it with.
-        errno: Errno,
-    },
-    /// The delegate failed to apply the map; its own error is the diagnostic.
-    Map(IdMapError),
-}
+/// Why an export did not start: a call that failed before the child began
+/// streaming, the child's own account of what stopped it on its way to the map
+/// gate, a child lost there, or the delegate's refusal of the map. It names no
+/// entry.
+pub(crate) type StartError = ChildFailure<ExportStep>;
 
 /// A running export child: the parent reads [`stream`](Self::stream) to
 /// completion, then calls [`finish`](Self::finish) to reap it.
@@ -253,20 +242,13 @@ pub(crate) fn start_export(
     map: ChildMap<'_>,
     filtered: bool,
 ) -> Result<ExportChild, StartError> {
-    let (stream_read, stream_write) =
-        rustix::pipe::pipe_with(rustix::pipe::PipeFlags::CLOEXEC).map_err(StartError::Spawn)?;
+    let (stream_read, stream_write) = channel::pipe().map_err(StartError::spawn)?;
     // This caller's end alone: `Incoming` waits where it can watch the child,
     // and `early_report` does not wait at all. The child's writes block.
-    fs::fcntl_setfl(&stream_read, OFlags::NONBLOCK).map_err(StartError::Spawn)?;
+    fs::fcntl_setfl(&stream_read, OFlags::NONBLOCK).map_err(StartError::spawn)?;
     // A stream socket rather than a pipe, as the copy-in's frame stream is: the
     // caller writes it, and the child it writes to can die before it reads.
-    let (replies_read, replies_write) = rustix::net::socketpair(
-        AddressFamily::UNIX,
-        SocketType::STREAM,
-        SocketFlags::CLOEXEC,
-        None,
-    )
-    .map_err(StartError::Spawn)?;
+    let (replies_read, replies_write) = channel::stream_pair().map_err(StartError::spawn)?;
 
     // The arenas the child sorts each directory's names in, allocated here
     // because the child cannot allocate. Zeroed, so the pages are the kernel's
@@ -278,15 +260,7 @@ pub(crate) fn start_export(
     // The gate exists only for a delegated map; a self-mapped child needs no
     // handshake.
     let gate = match map {
-        ChildMap::Delegated { .. } => Some(
-            rustix::net::socketpair(
-                AddressFamily::UNIX,
-                SocketType::SEQPACKET,
-                SocketFlags::CLOEXEC,
-                None,
-            )
-            .map_err(StartError::Spawn)?,
-        ),
+        ChildMap::Delegated { .. } => Some(channel::seqpacket_pair().map_err(StartError::spawn)?),
         ChildMap::SelfMap { .. } => None,
     };
 
@@ -294,7 +268,7 @@ pub(crate) fn start_export(
     // syscalls over the frozen paths and descriptors — no allocation, no
     // locking, no panic — and never returns: every path ends in `exit_group`.
     match unsafe { sys::fork_with_pidfd() } {
-        Err(errno) => Err(StartError::Spawn(errno)),
+        Err(errno) => Err(StartError::spawn(errno)),
         Ok(PidfdFork::Child) => sys::in_child(|| {
             // The fork duplicated the caller's ends into this process; close
             // what this child does not use, so it pins nothing of the caller's.
@@ -358,17 +332,14 @@ pub(crate) fn start_export(
 
 /// The export's failure to start where the map gate did not release its
 /// child, before the child's own report is looked for.
-fn unreleased(failure: super::gate::Unreleased) -> StartError {
-    match failure {
+fn unreleased(failure: Unreleased) -> StartError {
+    StartError::unreleased(match failure {
         // The export child reports its failures on the stream, not on the
-        // gate, so a record here is a malfunction rather than a step it named.
-        // Both read as a lost child.
-        super::gate::Unreleased::EarlyRecord(_) | super::gate::Unreleased::ChildLost => {
-            StartError::Spawn(Errno::PROTO)
-        }
-        super::gate::Unreleased::Io(errno) => StartError::Spawn(errno),
-        super::gate::Unreleased::Map(err) => StartError::Map(err),
-    }
+        // gate, so a record here is a malfunction rather than a step it named,
+        // and reads as a lost child.
+        Unreleased::EarlyRecord(_) => Unreleased::ChildLost,
+        failure => failure,
+    })
 }
 
 /// The failure an export child put on the stream before it reached the gate, or
@@ -396,9 +367,10 @@ fn early_report(stream: BorrowedFd<'_>) -> Option<StartError> {
         return None;
     }
     let (wire, errno) = frame::decode_record(record.try_into().ok()?);
-    Some(StartError::Reported {
+    Some(StartError::Step {
         step: ExportStep::from_wire(wire)?,
-        errno: Errno::from_raw_os_error(errno),
+        errno,
+        entry: Vec::new(),
     })
 }
 
@@ -413,6 +385,8 @@ mod tests {
     use std::io::Read;
 
     use ferroday_cage_testkit::scratch::Scratch;
+
+    use crate::idmap::IdMapError;
 
     use super::*;
 
@@ -438,27 +412,31 @@ mod tests {
         assert_eq!(ExportStep::from_wire(u32::MAX), None);
     }
 
-    /// An export child the map gate did not release is a spawn that failed,
-    /// with the gate's own error where it had one, before its report on the
-    /// stream is looked for; the delegate's refusal is its own error.
+    /// An export child the map gate did not release was lost while it waited
+    /// for the map, or fails at the spawn with the gate's own error where it had
+    /// one, before its report on the stream is looked for; the delegate's
+    /// refusal is its own error.
     #[test]
     fn a_child_the_gate_did_not_release_fails_by_how_the_gate_ended() {
-        use super::super::gate::Unreleased;
-
         // The export child reports on the stream, so a record on the gate is
         // no step it named.
         let record = frame::encode_record(ExportStep::Unshare.wire(), Errno::PERM.raw_os_error());
         assert!(matches!(
             unreleased(Unreleased::EarlyRecord(record)),
-            StartError::Spawn(Errno::PROTO)
+            StartError::Lost {
+                during: ExportStep::AwaitMap
+            }
         ));
         assert!(matches!(
             unreleased(Unreleased::ChildLost),
-            StartError::Spawn(Errno::PROTO)
+            StartError::Lost {
+                during: ExportStep::AwaitMap
+            }
         ));
         assert!(matches!(
             unreleased(Unreleased::Io(Errno::CONNRESET)),
-            StartError::Spawn(Errno::CONNRESET)
+            StartError::Step { step: ExportStep::Spawn, errno, .. }
+                if errno == Errno::CONNRESET.raw_os_error()
         ));
         assert!(matches!(
             unreleased(Unreleased::Map(IdMapError::unsatisfiable("refused"))),

@@ -17,7 +17,6 @@ use std::path::Path;
 
 use rustix::event::{PollFd, PollFlags};
 use rustix::io::Errno;
-use rustix::pipe::PipeFlags;
 
 use super::channel;
 use super::postfork::process::Forked;
@@ -70,21 +69,15 @@ pub(crate) fn run_tool(
     let argv = pointers(&mut std::iter::once(&path).chain(&args));
     let envp = pointers(&mut env.iter());
 
-    let pipe = || {
-        let (mut read, mut write) = rustix::pipe::pipe_with(PipeFlags::CLOEXEC)?;
-        above_stdio(&mut read)?;
-        above_stdio(&mut write)?;
-        Ok::<_, Errno>((read, write))
-    };
     let mut null = rustix::fs::open(
         c"/dev/null",
         rustix::fs::OFlags::RDONLY | rustix::fs::OFlags::CLOEXEC,
         rustix::fs::Mode::empty(),
     )?;
     above_stdio(&mut null)?;
-    let (stdout, stdout_write) = pipe()?;
-    let (stderr, stderr_write) = pipe()?;
-    let (failure, failure_write) = pipe()?;
+    let (stdout, stdout_write) = channel::pipe()?;
+    let (stderr, stderr_write) = channel::pipe()?;
+    let (failure, failure_write) = channel::pipe()?;
     let invocation = Invocation {
         path: &path,
         argv: &argv,
@@ -281,7 +274,7 @@ mod tests {
     fn a_program_s_output_ends_with_it_while_a_sibling_holds_its_pipes() {
         use super::channel::testing::{ends, gone};
 
-        let pipe = || rustix::pipe::pipe_with(PipeFlags::CLOEXEC).expect("a pipe is made");
+        let pipe = || channel::pipe().expect("a pipe is made");
         let ((stdout, held_stdout), (stderr, held_stderr)) = (pipe(), pipe());
         frame::write_full(held_stdout.as_fd(), b"out").expect("the output is written");
         let read = ends(move || read_both(stdout, stderr, &gone()));

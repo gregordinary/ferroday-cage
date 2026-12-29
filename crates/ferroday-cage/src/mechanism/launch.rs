@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 
 use rustix::event::PollFlags;
 use rustix::io::Errno;
-use rustix::net::{AddressFamily, SendFlags, SocketFlags, SocketType};
+use rustix::net::SendFlags;
 use rustix::process;
 use rustix::process::Signal;
 
@@ -224,35 +224,18 @@ fn fork_launch(
         IdentityPlan::Ranged { .. } => (Vec::new(), Vec::new()),
     };
 
-    // Both ends of every channel are kept off the standard streams' numbers,
-    // the caller's as well as the sandbox's; see `above_stdio`.
-    let pair = |(mut first, mut second): (OwnedFd, OwnedFd)| {
-        above_stdio(&mut first)?;
-        above_stdio(&mut second)?;
-        Ok((first, second))
-    };
     // Seqpacket keeps each message whole: the pidfd delivery and each control
     // request on the control socket, ready and go on the map gate, go on the
     // proceed gate, and the primary on the terminal channel. Everything the
     // caller writes to a process of the launch goes over one of them, since a
     // send on a socket can be told not to raise `SIGPIPE`, whose default action
     // would end a caller writing to a sandbox that had just died.
-    let seqpacket = || {
-        rustix::net::socketpair(
-            AddressFamily::UNIX,
-            SocketType::SEQPACKET,
-            SocketFlags::CLOEXEC,
-            None,
-        )
-        .and_then(pair)
-    };
-
-    let (host_sock, cage_sock) = seqpacket().map_err(spawn_error)?;
+    let (host_sock, cage_sock) = channel::seqpacket_pair().map_err(spawn_error)?;
     // The map gate, created only when a delegate writes the map: one
     // seqpacket pair carries ready out and go back, the shape the control
     // socket already set. A joining launch establishes no map of its own.
     let map_gate = if plan.identity.is_ranged() && join.is_none() {
-        Some(seqpacket().map_err(spawn_error)?)
+        Some(channel::seqpacket_pair().map_err(spawn_error)?)
     } else {
         None
     };
@@ -268,7 +251,7 @@ fn fork_launch(
     above_stdio(&mut null).map_err(spawn_error)?;
     // The proceed gate exists only for a gated launch.
     let proceed = if gated {
-        Some(seqpacket().map_err(spawn_error)?)
+        Some(channel::seqpacket_pair().map_err(spawn_error)?)
     } else {
         None
     };
@@ -277,7 +260,7 @@ fn fork_launch(
     // `/dev/ptmx` the sandbox sees, so its replica is a node the command can
     // name; only the primary crosses back.
     let terminal_channel = if terminal.is_some() {
-        Some(seqpacket().map_err(spawn_error)?)
+        Some(channel::seqpacket_pair().map_err(spawn_error)?)
     } else {
         None
     };
@@ -286,7 +269,7 @@ fn fork_launch(
     // filter, and the listener crosses back before the command runs.
     #[cfg(feature = "hardening")]
     let listener_channel = if plan.hardening.reported.is_some() {
-        Some(seqpacket().map_err(spawn_error)?)
+        Some(channel::seqpacket_pair().map_err(spawn_error)?)
     } else {
         None
     };
@@ -1329,13 +1312,7 @@ mod tests {
     /// The control socket, as the launch makes it: the caller's end, and the
     /// sandbox's, which the test holds as an init would.
     fn a_control_socket() -> (OwnedFd, OwnedFd) {
-        rustix::net::socketpair(
-            AddressFamily::UNIX,
-            SocketType::SEQPACKET,
-            SocketFlags::CLOEXEC,
-            None,
-        )
-        .expect("the pair is made")
+        channel::seqpacket_pair().expect("the pair is made")
     }
 
     /// [`receive_supervisor`] on another thread, its answer back within a

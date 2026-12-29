@@ -818,6 +818,7 @@ subjects, so search all of them before concluding that a question is not asked.
 | Run a host program for its answer, whatever the caller does with `SIGCHLD` | `mechanism::run_tool`, rather than `std::process::Command`, whose wait a caller that ignores the signal or reaps its children takes the outcome from |
 | Run a forked child's path, ending the child should it unwind | `mechanism::sys::in_child`, around every child branch of a fork |
 | Keep a descriptor the launch creates off the standard streams' numbers | `mechanism::above_stdio` in the caller, and in the sandbox's processes the launch stage's `child::descriptors::hold_closed_streams`, which holds each number the caller left closed before any stage creates a descriptor |
+| Make a channel between the caller and a child it forks | `mechanism::channel::seqpacket_pair` where one message is one read, `channel::stream_pair` for a stream the caller writes, or `channel::pipe` for one the child writes, each off the standard streams' numbers |
 | Report a `syscalls` errno as the rustix one the crate speaks | `mechanism::sys::errno` |
 | Move framed bytes between a helper child and its caller | `mechanism::frame` |
 | Wait for what a helper child sends or reads, where the child can die without a word and a process another thread forks holds a copy of its end | `mechanism::channel::receive`, or `channel::wait` with a deadline, which watch the child's pidfd beside the channel, and for a stream `channel::Incoming` and `channel::Outgoing`. A tool's two pipes are read at once by `mechanism::tool::read_both`, on the same rule |
@@ -828,6 +829,7 @@ subjects, so search all of them before concluding that a question is not asked.
 | Fill this buffer from a descriptor, retrying `EINTR` | `mechanism::frame::read_full`, or `read_full_or_eof` where end of input is an ending, and `read_full_or_short` where how much arrived matters |
 | Retry one call a signal interrupted | `mechanism::frame::retry_on_intr!` |
 | Encode, decode, or read a helper child's outcome record | `mechanism::frame::encode_record`, `decode_record`, `read_record` |
+| Why did a child forked into an identity map not finish its work, and what is it reported as? | `mechanism::outcome::ChildFailure` over the child's own step, a child gone without a word included, and its `into_io` for the caller's error |
 | Encode or decode the supervisor's status record, the command's outcome and what it used | `mechanism::encode_status`, `mechanism::decode_status`, with the usage read by `mechanism::sys::children_usage` |
 | Hand a descriptor across a socket, on a message of its own protocol | `mechanism::frame::send_with_fd`, `recv_with_fd`. A session's connection in `fcage`, a crate apart, carries descriptors on the first byte of a line of JSON: the CLI's `session::wire::send_message` attaches them, and `session::wire::Reader` reads them, for `fcage --serve` and `fcage --exec` alike. A connection's writer, which does not wait on its client, sends what the socket takes at once through the session's `send_now`, which attaches them the same way |
 | What limits do both ends of that protocol agree on? | `mechanism::bounds` |
