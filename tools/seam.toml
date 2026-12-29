@@ -98,6 +98,10 @@ name = "refusal"
 what = "The library's own error, made and renamed by whoever read the archive."
 
 [[operation]]
+name = "layering"
+what = "A sandbox over a base and an upper the build has settled, which is not asked again what was settled of them."
+
+[[operation]]
 name = "identity"
 what = "The identity map a tree is owned through, and whether this host can establish it."
 
@@ -436,7 +440,7 @@ why = "The identity map and its delegate as one value, made from the public `Ide
 
 [[reach]]
 item = "provision::identity::Ownership::default"
-tests = 7
+tests = 8
 cost = "share"
 operation = "identity"
 why = "As above."
@@ -634,10 +638,10 @@ cost = "copy"
 why = "Declares an enum with its roster: Debian's `Priority` and Alpine's `ScriptKind`."
 
 [[reach]]
-item = "roster::write_names"
+item = "roster::roster_text"
 code = 1
 cost = "copy"
-why = "Lists the names a parse error accepts: Debian's `ParsePriorityError`."
+why = "Gives an enum with a roster its text and its parse error: Debian's `Priority`."
 
 [[reach]]
 item = "idmap::testing::Asked"
@@ -670,6 +674,11 @@ item = "provision::error::ProvisionError::named_by_caller"
 operation = "refusal"
 why = "A refusal of a package file, reported inside a layer's error that names the file already: the Debian pool's and a binary package's."
 
+[[method]]
+item = "spec::CageBuilder::overlay_probed"
+operation = "layering"
+why = "A maintainer script's sandbox over a layered build's upper, whose filesystem the build's preflight probed for an overlay before it staged anything."
+
 # Members of the shared types that only the rest of the crate uses.
 
 [[kept]]
@@ -687,6 +696,10 @@ why = "Whether a directory hides the layers beneath it, which `merged_lookup` as
 [[kept]]
 item = "provision::rooted::Rooted::names_where"
 why = "What a launch looks through for the names a pattern hides."
+
+[[kept]]
+item = "provision::rooted::Rooted::open_to_list"
+why = "What a walk for the names a pattern hides goes on from, directory by directory."
 
 [[kept]]
 item = "provision::rooted::Rooted::whiteout"
@@ -776,3 +789,11 @@ tests = 1
 [[gate]]
 path = "crates/ferroday-cage/src/provision.rs"
 code = 31
+
+[[gate]]
+path = "crates/ferroday-cage/src/spec/build/tests.rs"
+tests = 1
+
+[[gate]]
+path = "crates/ferroday-cage/src/spec/builder.rs"
+code = 1

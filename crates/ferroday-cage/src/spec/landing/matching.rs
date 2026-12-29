@@ -379,11 +379,11 @@ fn lies_beneath(path: &CStr, directory: &CStr) -> bool {
     path != directory && (directory.is_empty() || covers(directory, path))
 }
 
-/// The root-relative path of the directory `path` is in.
+/// The root-relative path of the directory `path` is in, empty where that is the
+/// root.
 fn above(path: &CStr) -> CString {
-    let bytes = path.to_bytes();
-    let end = bytes.iter().rposition(|&byte| byte == b'/').unwrap_or(0);
-    CString::new(&bytes[..end]).expect("a part of a C string holds no NUL")
+    let above = as_path(path).parent().unwrap_or(Path::new(""));
+    CString::new(above.as_os_str().as_bytes()).expect("a part of a C string holds no NUL")
 }
 
 /// A frozen path as the host's calls take one.
