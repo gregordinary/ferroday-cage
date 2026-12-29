@@ -10,7 +10,7 @@ use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Component, Path, PathBuf};
 
-use rustix::fs::{self, Mode, OFlags, ResolveFlags};
+use rustix::fs::{self, OFlags, ResolveFlags};
 use rustix::io::Errno;
 
 use crate::provision::error::ProvisionError;
@@ -151,12 +151,7 @@ pub(super) struct Cursor {
 impl Cursor {
     /// A cursor at `top`.
     pub(super) fn new(top: BorrowedFd<'_>) -> Result<Cursor, Errno> {
-        let top = fs::openat(
-            top,
-            c".",
-            OFlags::PATH | OFlags::DIRECTORY | OFlags::CLOEXEC,
-            Mode::empty(),
-        )?;
+        let top = containment::open_child_dir(top, c".", OFlags::PATH)?;
         let stat = fs::fstat(&top)?;
         Ok(Cursor {
             top,

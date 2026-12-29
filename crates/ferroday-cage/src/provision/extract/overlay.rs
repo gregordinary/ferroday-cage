@@ -22,8 +22,8 @@ use super::Tree;
 use super::deferred::{DeferredDirs, DirMeta, apply_dir_meta};
 use super::lists::{Held, ListDisagreement, ListIds};
 use super::place::{
-    LastParent, Placed, bytes_to_path, create_replacing, join, open_parent, open_root, own_path,
-    place_dir, prepare_dir, refuse_superseding_a_base_directory, split_leaf,
+    LastParent, Placed, create_replacing, join, open_parent, open_root, own_path, place_dir,
+    prepare_dir, refuse_superseding_a_base_directory, split_leaf,
 };
 use crate::mechanism::bounds::LINK_BUF;
 
@@ -320,8 +320,9 @@ fn overlay_mkdir(
     // so an overlay directory cannot orphan the linker any more than a package
     // entry can.
     if let Placed::Made = placed {
-        let made = rustix::fs::statat(&parent.dir, &leaf, AtFlags::SYMLINK_NOFOLLOW)
-            .map_err(ProvisionError::at("inspecting", bytes_to_path(&path)))?;
+        let made = rustix::fs::statat(&parent.dir, &leaf, AtFlags::SYMLINK_NOFOLLOW).map_err(
+            ProvisionError::at("inspecting", crate::path::from_bytes(&path)),
+        )?;
         let own = own_path(tree, components, &path)?;
         dir_meta.record(&made, own, DirMeta::of(mode, None))?;
     }
@@ -358,13 +359,13 @@ fn overlay_file(
         Errno::STALE => source_changed(entry, size),
         errno => ProvisionError::io(
             "copying the overlay file to",
-            bytes_to_path(&path),
+            crate::path::from_bytes(&path),
             errno.into(),
         ),
     })?;
     rustix::fs::fchmod(&fd, Mode::from_raw_mode(mode)).map_err(ProvisionError::at(
         "setting the mode of",
-        bytes_to_path(&path),
+        crate::path::from_bytes(&path),
     ))?;
     Ok(())
 }

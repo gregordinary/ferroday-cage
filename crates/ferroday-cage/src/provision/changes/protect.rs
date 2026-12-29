@@ -490,7 +490,7 @@ pub(super) fn through_target(
                 continue;
             }
             let from = rustix::io::fcntl_dupfd_cloexec(&dir, 0).map_err(failed)?;
-            let named = Path::new(OsStr::from_bytes(name.to_bytes()));
+            let named = crate::path::from_bytes(name.to_bytes());
             if let Some(led) = places
                 .place_from(Some(from), candidate.clone(), named)
                 .map_err(failed)?

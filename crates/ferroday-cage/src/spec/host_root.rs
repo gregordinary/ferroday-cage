@@ -4,7 +4,6 @@
 
 use std::ffi::{CStr, OsStr};
 use std::os::unix::ffi::OsStrExt;
-use std::path::PathBuf;
 
 use super::landing::{Found, Landings};
 use super::lowering::{DIR_MODE, dir_chain};
@@ -123,7 +122,7 @@ pub(super) fn settle_host_root_targets(ops: &mut [MountOp]) -> Result<(), Error>
                 if !standing {
                     return Err(ConfigError::SymlinkInHostRoot {
                         path: named,
-                        target: PathBuf::from(OsStr::from_bytes(content.as_bytes())),
+                        target: crate::path::from_bytes(content.as_bytes()).to_path_buf(),
                     }
                     .into());
                 }

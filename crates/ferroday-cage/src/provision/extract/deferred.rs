@@ -20,7 +20,7 @@ use super::super::reach::Restores;
 use super::super::status::EntryId;
 use super::CONTAINMENT;
 use super::lists::{ListIds, ListRecords, apply_lists};
-use super::place::{bytes_to_path, entry_refused, join};
+use super::place::{entry_refused, join};
 
 /// The metadata the deferred pass gives directories, keyed by what each
 /// directory is rather than by how a path spelled it.
@@ -237,7 +237,7 @@ impl DirMeta {
     /// [`ProvisionError::EntryRefused`] for an access control list the kernel
     /// would not store, as [`ListRecords::of`] refuses one.
     pub(super) fn of_entry(entry: &Entry) -> Result<DirMeta, ProvisionError> {
-        let path = bytes_to_path(entry.path());
+        let path = crate::path::from_bytes(entry.path());
         Ok(DirMeta {
             mode: entry.mode(),
             mtime: Some(stated_time(entry)),
@@ -291,7 +291,7 @@ fn apply_deferred(
         .collect();
     let opened = open_dir_meta_fd(root, id, &components);
     match opened {
-        Ok(fd) => apply_meta_fd(fd.as_fd(), meta, lists, bytes_to_path(path)),
+        Ok(fd) => apply_meta_fd(fd.as_fd(), meta, lists, crate::path::from_bytes(path)),
         // The directory was removed by a later entry (NOENT), or it or one
         // above it was replaced by a non-directory (NOTDIR) or by a symlink
         // (LOOP, from an open that follows none). In every case the
@@ -301,7 +301,7 @@ fn apply_deferred(
         Err(Errno::NOENT | Errno::NOTDIR | Errno::LOOP) => Ok(()),
         Err(errno) => Err(ProvisionError::io(
             "opening",
-            bytes_to_path(path),
+            crate::path::from_bytes(path),
             errno.into(),
         )),
     }

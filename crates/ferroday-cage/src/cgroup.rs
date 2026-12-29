@@ -1436,18 +1436,14 @@ pub(crate) struct CgroupUsage {
 /// and that it can hand them to a child, then enables them, and enables the
 /// accounting a limit does not need where it can.
 fn prepare_parent(plan: &CgroupPlan) -> Result<OwnedFd, Error> {
-    let parent = rustix::fs::open(
-        &plan.parent,
-        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
-        Mode::empty(),
-    )
-    .and_then(kept)
-    .map_err(step_failure(
-        &plan.parent,
-        Step::OpenParent,
-        "opening the cgroup parent",
-        &plan.parent,
-    ))?;
+    let parent = crate::provision::containment::open_top(&plan.parent, OFlags::RDONLY)
+        .and_then(kept)
+        .map_err(step_failure(
+            &plan.parent,
+            Step::OpenParent,
+            "opening the cgroup parent",
+            &plan.parent,
+        ))?;
     let magic = rustix::fs::fstatfs(&parent)
         .map_err(host_failure(
             "reading the cgroup parent's filesystem",

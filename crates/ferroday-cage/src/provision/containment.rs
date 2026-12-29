@@ -146,7 +146,7 @@ fn joined<C: AsRef<[u8]>>(components: &[C]) -> Result<CString, Errno> {
 /// that named the tree. `access` is what the descriptor is for, as in
 /// [`open_dir`], and `O_DIRECTORY` and `O_CLOEXEC` are unconditional as they are
 /// there.
-pub(super) fn open_top(path: impl AsRef<Path>, access: OFlags) -> Result<OwnedFd, Errno> {
+pub(crate) fn open_top(path: impl AsRef<Path>, access: OFlags) -> Result<OwnedFd, Errno> {
     rustix::fs::open(
         path.as_ref(),
         access | OFlags::DIRECTORY | OFlags::CLOEXEC,
@@ -157,7 +157,7 @@ pub(super) fn open_top(path: impl AsRef<Path>, access: OFlags) -> Result<OwnedFd
 /// Holds the directory at `path`, the top of a tree the caller named, as
 /// [`open_top`] opens it: by a descriptor that reads nothing, which is what
 /// comparing the directory and resolving names beneath it take.
-pub(super) fn hold_top(path: impl AsRef<Path>) -> io::Result<OwnedFd> {
+pub(crate) fn hold_top(path: impl AsRef<Path>) -> io::Result<OwnedFd> {
     Ok(open_top(path, OFlags::PATH)?)
 }
 
@@ -198,6 +198,14 @@ pub(crate) fn open_dir<C: AsRef<[u8]>>(
 /// resolution it stands in for would.
 pub(crate) const MAX_FOLLOWS: u32 = 40;
 
+/// The names of `path` a lookup steps through: its components, without the empty
+/// ones and the `.` ones, which name the directory they stand in. `..` is among
+/// them, since a link's target holds one as readily as a name.
+pub(crate) fn names(path: &[u8]) -> impl DoubleEndedIterator<Item = &[u8]> {
+    path.split(|byte| *byte == b'/')
+        .filter(|name| !name.is_empty() && *name != b".")
+}
+
 /// The names a walk that resolves links itself has still to go through.
 ///
 /// A walk made by hand is path resolution over again: an empty name and `.` say
@@ -205,15 +213,16 @@ pub(crate) const MAX_FOLLOWS: u32 = 40;
 /// and only so many links are followed. That much is here. Where the walk is,
 /// what holds each name, and what an absolute link or a `..` out of the tree
 /// means are each walk's own.
-pub(super) struct Follow {
-    /// The names still to go through, the next one first.
+pub(crate) struct Follow {
+    /// The names still to go through, the next one first, none of them one that
+    /// says nothing.
     pending: VecDeque<Vec<u8>>,
     /// How many links have been followed.
     follows: u32,
 }
 
 /// The next step of a walk that resolves links itself.
-pub(super) enum Step {
+pub(crate) enum Step {
     /// To the directory above.
     Up,
     /// To what holds this name.
@@ -225,14 +234,18 @@ impl Follow {
     #[cfg(feature = "tarball")]
     pub(super) fn through<C: AsRef<[u8]>>(components: &[C]) -> Follow {
         Follow {
-            pending: components.iter().map(|c| c.as_ref().to_vec()).collect(),
+            pending: components
+                .iter()
+                .flat_map(|name| names(name.as_ref()))
+                .map(<[u8]>::to_vec)
+                .collect(),
             follows: 0,
         }
     }
 
     /// A walk of the names `path` is made of. Whether it is absolute is the
     /// caller's to have dealt with.
-    pub(super) fn of(path: &[u8]) -> Follow {
+    pub(crate) fn of(path: &[u8]) -> Follow {
         let mut walk = Follow {
             pending: VecDeque::new(),
             follows: 0,
@@ -243,27 +256,24 @@ impl Follow {
 
     /// Puts the names of `path` before the names still to go through.
     fn before(&mut self, path: &[u8]) {
-        for name in path.split(|byte| *byte == b'/').rev() {
+        for name in names(path).rev() {
             self.pending.push_front(name.to_vec());
         }
     }
 
     /// The next step, or `None` where the walk has come to its end.
-    pub(super) fn next(&mut self) -> Option<Step> {
-        loop {
-            let name = self.pending.pop_front()?;
-            match name.as_slice() {
-                b"" | b"." => {}
-                b".." => return Some(Step::Up),
-                _ => return Some(Step::To(name)),
-            }
-        }
+    pub(crate) fn next(&mut self) -> Option<Step> {
+        let name = self.pending.pop_front()?;
+        Some(match name.as_slice() {
+            b".." => Step::Up,
+            _ => Step::To(name),
+        })
     }
 
     /// Goes on through `target`, where the link the walk has come to leads, or
     /// answers `false` where that is a link more than [`MAX_FOLLOWS`].
     #[must_use]
-    pub(super) fn follow(&mut self, target: &[u8]) -> bool {
+    pub(crate) fn follow(&mut self, target: &[u8]) -> bool {
         self.follows += 1;
         if self.follows > MAX_FOLLOWS {
             return false;
@@ -272,8 +282,18 @@ impl Follow {
         true
     }
 
+    /// Whether the walk has come to its end.
+    pub(crate) fn is_over(&self) -> bool {
+        self.pending.is_empty()
+    }
+
+    /// Whether a `..` is among the names still to go through.
+    pub(crate) fn climbs(&self) -> bool {
+        self.rest().any(|name| matches!(name, b".."))
+    }
+
     /// The names still to go through.
-    pub(super) fn rest(&self) -> impl Iterator<Item = &[u8]> {
+    pub(crate) fn rest(&self) -> impl Iterator<Item = &[u8]> {
         self.pending.iter().map(Vec::as_slice)
     }
 

@@ -833,14 +833,12 @@ pub fn own_cgroup() -> Option<PathBuf> {
 /// `membership` as it stands, so a name that is not UTF-8 is a name like any
 /// other.
 fn cgroup_directory(membership: &[u8], mountinfo: &[u8]) -> Option<PathBuf> {
-    use std::os::unix::ffi::OsStrExt;
-
     // The unified hierarchy's line has hierarchy id 0 and no controller list.
-    let own = Path::new(std::ffi::OsStr::from_bytes(
+    let own = crate::path::from_bytes(
         membership
             .split(|&byte| byte == b'\n')
             .find_map(|line| line.strip_prefix(b"0::"))?,
-    ));
+    );
     cgroup2_mounts(mountinfo).find_map(|entry| {
         let beneath = own.strip_prefix(&entry.root).ok()?;
         Some(match beneath.as_os_str().is_empty() {
@@ -1081,8 +1079,6 @@ impl MountEntry {
 /// backslash it wrote are octal digits, and spell one byte. They are read digit
 /// by digit, since `from_str_radix` also takes a leading `+`.
 fn unescape_mount_path(bytes: &[u8]) -> Option<PathBuf> {
-    use std::os::unix::ffi::OsStringExt;
-
     let mut path = Vec::with_capacity(bytes.len());
     let mut at = 0;
     while at < bytes.len() {
@@ -1099,7 +1095,7 @@ fn unescape_mount_path(bytes: &[u8]) -> Option<PathBuf> {
             at += 1;
         }
     }
-    Some(PathBuf::from(std::ffi::OsString::from_vec(path)))
+    Some(crate::path::from_bytes(&path).to_path_buf())
 }
 
 /// Reads a sysctl's file under `/proc/sys`, for the leading integer it holds.
@@ -1383,20 +1379,6 @@ pub(crate) fn overlay_support(scratch_dir: &Path) -> OverlaySupport {
     }
 }
 
-/// Opens `dir` as a directory descriptor for the work below to anchor against.
-///
-/// `dir` is the caller's to name, so reaching it through a symlink is the
-/// caller's business; what the descriptor buys is that every entry created,
-/// inspected, or removed within it resolves relative to one directory, with no
-/// path walk another user of a shared directory can step into.
-fn open_dir(dir: &Path) -> rustix::io::Result<OwnedFd> {
-    rustix::fs::open(
-        dir,
-        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
-        Mode::empty(),
-    )
-}
-
 /// A probe entry name: `prefix` followed by 16 hex digits of kernel entropy.
 ///
 /// Every probe entry is created exclusively — `O_EXCL` for the xattr probe's
@@ -1490,7 +1472,7 @@ fn fill_from(
 fn holds_user_xattr(dir: &Path) -> Option<bool> {
     // A directory that does not open, or that nothing can be written in, says
     // nothing of its filesystem.
-    let parent = open_dir(dir).ok()?;
+    let parent = crate::provision::containment::open_top(dir, OFlags::RDONLY).ok()?;
     let name = probe_name(".fcage-xattr-probe-");
     let probe = create_probe_file(&parent, &name).ok()?;
     // The attribute goes on the descriptor rather than the name, so the write
@@ -1529,7 +1511,7 @@ fn create_probe_file(parent: &OwnedFd, name: &str) -> rustix::io::Result<OwnedFd
 /// directories, or could not create a user namespace to test in — so only a
 /// genuine mount refusal reads as one.
 fn overlay_mounts(scratch_dir: &Path) -> Option<bool> {
-    let parent = open_dir(scratch_dir).ok()?;
+    let parent = crate::provision::containment::open_top(scratch_dir, OFlags::RDONLY).ok()?;
     let name = probe_name(".fcage-overlay-probe-");
     // `mkdirat` refuses a name that already exists — including one another user
     // planted as a symlink — so, like the xattr probe's `O_EXCL` create, the
@@ -1913,8 +1895,6 @@ mod tests {
 
     #[test]
     fn a_mount_at_a_path_that_is_not_utf8_leaves_the_rest_of_the_table_read() {
-        use std::os::unix::ffi::OsStrExt;
-
         let cgroup2: Vec<PathBuf> = cgroup2_mounts(UNREADABLE_AS_TEXT)
             .map(|entry| entry.mount_point)
             .collect();
@@ -1925,9 +1905,9 @@ mod tests {
         );
         assert_eq!(
             procfs_covers(UNREADABLE_AS_TEXT),
-            Some(vec![PathBuf::from(std::ffi::OsStr::from_bytes(
-                b"/proc/not-utf8-\xff"
-            ))]),
+            Some(vec![
+                crate::path::from_bytes(b"/proc/not-utf8-\xff").to_path_buf()
+            ]),
             "the mount is named with its path's bytes",
         );
         // A byte past ASCII and an escape side by side, and a FUSE subtype
@@ -1935,10 +1915,7 @@ mod tests {
         let fuse = mount_entries(UNREADABLE_AS_TEXT, |_| true)
             .find(|entry| entry.id == 91)
             .expect("the FUSE mount reads");
-        assert_eq!(
-            fuse.mount_point,
-            Path::new(std::ffi::OsStr::from_bytes(b"/mnt/\xfe x"))
-        );
+        assert_eq!(fuse.mount_point, crate::path::from_bytes(b"/mnt/\xfe x"));
         assert_eq!(fuse.fstype, b"fuse.\xfd");
     }
 
@@ -1960,14 +1937,13 @@ mod tests {
 
     #[test]
     fn a_cgroup_whose_name_is_not_utf8_lies_beneath_its_mount() {
-        use std::os::unix::ffi::OsStrExt;
-
         let table = b"31 24 0:27 / /sys/fs/cgroup rw,nosuid shared:9 - cgroup2 cgroup2 rw\n";
         assert_eq!(
             cgroup_directory(b"0::/user.slice/not-utf8-\xff/leaf\n", table),
-            Some(PathBuf::from(std::ffi::OsStr::from_bytes(
-                b"/sys/fs/cgroup/user.slice/not-utf8-\xff/leaf"
-            )))
+            Some(
+                crate::path::from_bytes(b"/sys/fs/cgroup/user.slice/not-utf8-\xff/leaf")
+                    .to_path_buf()
+            )
         );
         // A v1 hierarchy's line that is not UTF-8 is passed over like another.
         assert_eq!(
@@ -2423,7 +2399,7 @@ mod tests {
         std::os::unix::fs::symlink("victim", dir.join("link")).unwrap();
         std::fs::write(dir.join("regular"), b"mine").unwrap();
 
-        let parent = open_dir(&dir).unwrap();
+        let parent = crate::provision::containment::open_top(&dir, OFlags::RDONLY).unwrap();
         for name in ["link", "regular"] {
             assert_eq!(
                 create_probe_file(&parent, name).map(|_| ()),

@@ -23,9 +23,8 @@ pub(crate) use mount::{
     TmpfsLimits, raw_mount_flags,
 };
 
-use std::ffi::{CStr, CString, OsStr};
+use std::ffi::{CStr, CString};
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
-use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -228,7 +227,7 @@ impl OverlayPlan {
 /// `spec::sandbox_path` answers the absolute path inside the sandbox that such
 /// a target names.
 pub(crate) fn frozen_path(frozen: &CStr) -> &Path {
-    Path::new(OsStr::from_bytes(frozen.to_bytes()))
+    crate::path::from_bytes(frozen.to_bytes())
 }
 
 /// How the command stage wires one standard stream, frozen at build time.

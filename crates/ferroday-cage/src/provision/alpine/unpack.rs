@@ -234,7 +234,7 @@ impl Beneath<'_> {
         let Some(base) = self.base else {
             return Ok(None);
         };
-        let relative = Path::new(OsStr::from_bytes(path));
+        let relative = crate::path::from_bytes(path);
         let inspecting = ProvisionError::at("inspecting", base.path(relative));
         let layers = [self.upper, base];
         let held =
@@ -280,7 +280,7 @@ impl Beneath<'_> {
         let Some(base) = self.base.filter(|_| self.protected.protects(path)) else {
             return Ok(Placement::Write);
         };
-        let relative = Path::new(OsStr::from_bytes(path));
+        let relative = crate::path::from_bytes(path);
         let layers = [self.upper, base];
         let at = |layer: usize| layers[layer].path(relative);
         let Merged::Entry {
@@ -411,7 +411,7 @@ fn lay_package<R: std::io::Read>(
         cancelled,
     )?;
     for (path, owner) in through {
-        let relative = Path::new(OsStr::from_bytes(&path));
+        let relative = crate::path::from_bytes(&path);
         let stat = tree
             .stat(relative)
             .map_err(ProvisionError::at("inspecting", tree.path(relative)))?;

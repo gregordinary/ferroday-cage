@@ -161,8 +161,6 @@ impl Read for LocalReader {
 /// same name in a request line. The refusal above is what keeps an escape in
 /// such a name from reaching anything its written form does not.
 fn decode_file_path(url: &str, path: &str) -> Result<std::path::PathBuf, FetchError> {
-    use std::os::unix::ffi::OsStringExt as _;
-
     let refuse = |reason: &str| FetchError::url(url, reason);
     let mut decoded = Vec::with_capacity(path.len());
     for (index, component) in path.split('/').enumerate() {
@@ -179,9 +177,7 @@ fn decode_file_path(url: &str, path: &str) -> Result<std::path::PathBuf, FetchEr
         }
         decoded.extend_from_slice(&name);
     }
-    Ok(std::path::PathBuf::from(std::ffi::OsString::from_vec(
-        decoded,
-    )))
+    Ok(crate::path::from_bytes(&decoded).to_path_buf())
 }
 
 /// The local path a `file://` URL names, refusing one that names another
@@ -305,14 +301,13 @@ mod tests {
         let expected = std::env::current_dir().unwrap().join("pool");
         assert_eq!(read_back(&url).unwrap(), expected);
 
-        use std::os::unix::ffi::OsStrExt as _;
         for (path, spelled) in [
             (&b"/srv/\xff\xfe"[..], "file:///srv/%FF%FE"),
             (b"/srv/My Pool/100%", "file:///srv/My%20Pool/100%25"),
             (b"/srv/a\nb", "file:///srv/a%0Ab"),
             (b"/srv/plain-name_1.0~rc", "file:///srv/plain-name_1.0~rc"),
         ] {
-            let path = Path::new(std::ffi::OsStr::from_bytes(path));
+            let path = crate::path::from_bytes(path);
             let url = file_url(path).unwrap();
             assert_eq!(url, spelled);
             assert!(!url.contains(char::is_whitespace), "{url:?}");

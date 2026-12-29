@@ -4,8 +4,6 @@
 //! one body a bootstrap and a layered build share: it acquires the packages,
 //! extracts them into the tree, and configures them.
 
-use std::ffi::OsStr;
-use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 
 use super::super::error::ProvisionError;
@@ -475,7 +473,7 @@ fn extract_packages(
 /// `components` spell.
 fn holds_file(base: &Rooted, components: &[Vec<u8>]) -> Result<bool, ProvisionError> {
     let path = components.join(&b'/');
-    let path = Path::new(OsStr::from_bytes(&path));
+    let path = crate::path::from_bytes(&path);
     let held = base
         .stat(path)
         .map_err(ProvisionError::at("inspecting", base.path(path)))?;

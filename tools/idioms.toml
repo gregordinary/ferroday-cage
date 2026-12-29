@@ -174,16 +174,6 @@ A symbolic link's target, which `copy_up`, through an overlay's merged view, and
 has no business holding them and a link's target routinely does."""
 
 [[idiom.site]]
-path = "crates/ferroday-cage/src/spec/landing.rs"
-count = 1
-why = """\
-A mount target and each link's target on the way to it, which the build walks \
-through the trees of the profile the way the command resolves them: `..` climbs \
-out of a mount as out of a directory, a leading `/` restarts at the root, and an \
-empty name or a `.` is skipped. `path::tree_components` refuses `..` and reads \
-a leading `/` away, and a link's target holds either as readily as a name."""
-
-[[idiom.site]]
 path = "crates/ferroday-cage/src/mechanism/postfork/child/reach.rs"
 count = 3
 why = """\
@@ -988,6 +978,23 @@ why = """\
 A test's stand-in for the caller's delegate, resolving to the caller alone. It \
 builds the extent itself so that a test does not hold the library to its own \
 answer."""
+
+[[idiom]]
+name = "bytes read as the path they spell"
+pattern = '\bPath(?:Buf)?::(?:new|from)\(\s*(?:std::ffi::)?OsStr(?:ing)?::from_(?:bytes|vec)\('
+answer = """\
+`path::from_bytes`, and `mechanism::frozen_path` for a path the plan froze."""
+
+[[idiom.site]]
+path = "crates/ferroday-cage/src/path.rs"
+count = 1
+why = "The answer."
+
+[[idiom.site]]
+path = "crates/ferroday-cage/examples/agent-tools/git.rs"
+count = 4
+why = """\
+An example reaches the public API alone, and `path` is the library's own."""
 
 [[idiom]]
 name = "a lock taken whatever a panic left"

@@ -8,7 +8,6 @@ use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use rustix::fs::{Mode, OFlags};
 use rustix::thread::UnshareFlags;
 
 use super::host_root::{HOST_ROOT_HIDDEN, HOST_ROOT_REPLACED, settle_host_root_targets};
@@ -921,12 +920,7 @@ fn canonical_rootfs(rootfs: &Path) -> Result<(PathBuf, OwnedFd), Error> {
     if canonical.parent().is_none() {
         return Err(ConfigError::RootfsIsHostRoot.into());
     }
-    let held = rustix::fs::open(
-        &canonical,
-        OFlags::PATH | OFlags::DIRECTORY | OFlags::CLOEXEC,
-        Mode::empty(),
-    )
-    .map_err(|errno| unusable(errno.into()))?;
+    let held = crate::provision::containment::hold_top(&canonical).map_err(unusable)?;
     let stat = rustix::fs::fstat(&held).map_err(|errno| unusable(errno.into()))?;
     let root = rustix::fs::stat("/").map_err(|errno| unusable(errno.into()))?;
     if (stat.st_dev, stat.st_ino) == (root.st_dev, root.st_ino) {

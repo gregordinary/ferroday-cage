@@ -653,7 +653,7 @@ fn search_candidates(path: &OsStr, command: &Path) -> Result<Vec<CString>, Confi
     path.as_bytes()
         .split(|byte| *byte == b':')
         .filter_map(|entry| {
-            let dir = Path::new(OsStr::from_bytes(entry));
+            let dir = crate::path::from_bytes(entry);
             dir.is_absolute()
                 .then(|| cstring(dir.join(command).as_os_str()))
         })
@@ -675,7 +675,7 @@ fn exec_label(command: &Path, search: &[CString]) -> String {
     }
     let candidates: Vec<String> = search
         .iter()
-        .map(|candidate| format!("{:?}", Path::new(OsStr::from_bytes(candidate.as_bytes()))))
+        .map(|candidate| format!("{:?}", crate::path::from_bytes(candidate.as_bytes())))
         .collect();
     format!("{command:?}, searched {}", candidates.join(", "))
 }

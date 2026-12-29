@@ -23,7 +23,9 @@ use crate::Network;
 use crate::cgroup::CgroupLimit;
 use crate::idmap::{IdRange, Identity};
 use crate::limits::{Limit, Resource};
-use crate::mechanism::{Confinement, IdentityPlan, LaunchPlan, MountAction, RootPlan, seccomp};
+use crate::mechanism::{
+    Confinement, IdentityPlan, LaunchPlan, MountAction, RootPlan, frozen_path, seccomp,
+};
 use crate::spec::sandbox_path;
 
 /// The root, environment, mounts, and posture a built sandbox will apply.
@@ -1044,7 +1046,7 @@ fn project_root(plan: &LaunchPlan) -> ResolvedRoot {
     match &plan.root {
         RootPlan::Host => ResolvedRoot::Host,
         RootPlan::Bind { rootfs, read_only } => ResolvedRoot::Plain {
-            path: PathBuf::from(OsString::from_vec(rootfs.as_bytes().to_vec())),
+            path: frozen_path(rootfs).to_path_buf(),
             read_only: *read_only,
         },
         RootPlan::Overlay {
@@ -1218,7 +1220,7 @@ fn project_hardening(plan: &LaunchPlan) -> ResolvedHardening {
                 .landlock
                 .iter()
                 .map(|rule| ResolvedLandlockFs {
-                    path: PathBuf::from(OsString::from_vec(rule.path.as_bytes().to_vec())),
+                    path: frozen_path(&rule.path).to_path_buf(),
                     access: rule.access,
                 })
                 .collect(),
@@ -1272,7 +1274,7 @@ fn project_mount(action: &MountAction) -> ResolvedMount {
             read_only,
             noexec,
         } => ResolvedMount::Bind {
-            source: PathBuf::from(OsString::from_vec(source.as_bytes().to_vec())),
+            source: frozen_path(source).to_path_buf(),
             target: sandbox_path(target),
             read_only: *read_only,
             noexec: *noexec,
@@ -1304,7 +1306,7 @@ fn project_mount(action: &MountAction) -> ResolvedMount {
             path.push(OsString::from_vec(leaf.as_bytes().to_vec()));
             ResolvedMount::Symlink {
                 path,
-                target: PathBuf::from(OsString::from_vec(content.as_bytes().to_vec())),
+                target: crate::path::from_bytes(content.as_bytes()).to_path_buf(),
             }
         }
         MountAction::Hide { target, .. } => ResolvedMount::Hide {

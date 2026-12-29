@@ -16,9 +16,9 @@ use super::super::tar::TarReader;
 use super::deferred::{DeferredDirs, DirMeta, settle, stated_time};
 use super::lists::ListRecords;
 use super::place::{
-    Placed, bytes_to_path, create_replacing, creating_error, entry_refused, open_dir_at,
-    open_parent, own_path, place_dir, prepare_dir, refuse_superseding_a_base_directory,
-    resolve_error, split_leaf, validate_path, walk_merged,
+    Placed, create_replacing, creating_error, entry_refused, open_dir_at, open_parent, own_path,
+    place_dir, prepare_dir, refuse_superseding_a_base_directory, resolve_error, split_leaf,
+    validate_path, walk_merged,
 };
 use super::{Cancelled, Tree, paced};
 
@@ -52,7 +52,7 @@ fn write_sparse<R: Read>(
     buf: &mut [u8],
     cancelled: &mut Cancelled<'_>,
 ) -> Result<(), ProvisionError> {
-    let writing = |err| ProvisionError::io("writing", bytes_to_path(entry.path()), err);
+    let writing = |err| ProvisionError::io("writing", crate::path::from_bytes(entry.path()), err);
     let mut unasked = 0;
     for region in sparse.regions() {
         if region.length() == 0 {
@@ -96,7 +96,7 @@ pub(super) fn extract_file<R: Read>(
 ) -> Result<(), ProvisionError> {
     let access = ListRecords::of(
         entry.pax_records().access_acl(),
-        bytes_to_path(entry.path()),
+        crate::path::from_bytes(entry.path()),
     )?;
     let (leaf, chain) = split_leaf(components, entry.path())?;
     let fd = reaching(tree.root, &[chain], dir_meta, |dir_meta| {
@@ -121,8 +121,10 @@ pub(super) fn extract_file<R: Read>(
                 if got == 0 {
                     break;
                 }
-                file.write_all(&buf[..got])
-                    .map_err(ProvisionError::at("writing", bytes_to_path(entry.path())))?;
+                file.write_all(&buf[..got]).map_err(ProvisionError::at(
+                    "writing",
+                    crate::path::from_bytes(entry.path()),
+                ))?;
                 paced(&mut unasked, got, cancelled)?;
             }
         }
@@ -135,7 +137,7 @@ pub(super) fn extract_file<R: Read>(
         None,
         Some(stated_time(entry)),
         tree.lists,
-        bytes_to_path(entry.path()),
+        crate::path::from_bytes(entry.path()),
     )
 }
 
@@ -169,7 +171,7 @@ pub(super) fn extract_dir(
     }
 
     let made = rustix::fs::statat(&parent.dir, &leaf, AtFlags::SYMLINK_NOFOLLOW).map_err(
-        ProvisionError::at("inspecting", bytes_to_path(entry.path())),
+        ProvisionError::at("inspecting", crate::path::from_bytes(entry.path())),
     )?;
     let own = own_path(tree, components, entry.path())?;
     dir_meta.record(&made, own, meta)
@@ -212,7 +214,7 @@ pub(super) fn extract_symlink(
     )
     .map_err(ProvisionError::at(
         "setting the times of",
-        bytes_to_path(entry.path()),
+        crate::path::from_bytes(entry.path()),
     ))?;
     Ok(())
 }
@@ -285,7 +287,7 @@ pub(super) fn extract_fifo(
 ) -> Result<(), ProvisionError> {
     let access = ListRecords::of(
         entry.pax_records().access_acl(),
-        bytes_to_path(entry.path()),
+        crate::path::from_bytes(entry.path()),
     )?;
     let (leaf, chain) = split_leaf(components, entry.path())?;
     let parent = reaching(tree.root, &[chain], dir_meta, |dir_meta| {
@@ -309,8 +311,9 @@ pub(super) fn extract_fifo(
         Ok::<_, ProvisionError>(parent)
     })?;
 
-    let pipe = containment::open_created_fifo(parent.dir.as_fd(), &leaf)
-        .map_err(ProvisionError::at("opening", bytes_to_path(entry.path())))?;
+    let pipe = containment::open_created_fifo(parent.dir.as_fd(), &leaf).map_err(
+        ProvisionError::at("opening", crate::path::from_bytes(entry.path())),
+    )?;
     settle(
         pipe.as_fd(),
         entry.mode(),
@@ -318,6 +321,6 @@ pub(super) fn extract_fifo(
         None,
         Some(stated_time(entry)),
         tree.lists,
-        bytes_to_path(entry.path()),
+        crate::path::from_bytes(entry.path()),
     )
 }

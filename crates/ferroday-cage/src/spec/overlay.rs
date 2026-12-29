@@ -6,7 +6,7 @@ use std::collections::BTreeSet;
 use std::ffi::{OsStr, OsString};
 use std::path::{Component, Path, PathBuf};
 
-use rustix::fs::{Mode, OFlags};
+use rustix::fs::OFlags;
 use rustix::io::Errno;
 
 use super::mount::Overlay;
@@ -98,12 +98,8 @@ pub(super) fn resolve_overlay(
     for lower in named {
         let resolved = std::fs::canonicalize(lower)
             .map_err(|err| overlay_unusable(OverlayLayer::Lower, lower, err))?;
-        rustix::fs::open(
-            &resolved,
-            OFlags::PATH | OFlags::DIRECTORY | OFlags::CLOEXEC,
-            Mode::empty(),
-        )
-        .map_err(|errno| overlay_unusable(OverlayLayer::Lower, lower, errno))?;
+        crate::provision::containment::open_top(&resolved, OFlags::PATH)
+            .map_err(|errno| overlay_unusable(OverlayLayer::Lower, lower, errno))?;
         lowers.push(resolved);
     }
 
@@ -464,12 +460,8 @@ fn create_layer_dir(
     use crate::provision::{Occupant, TreeTop};
 
     let path = at.path();
-    let dirfd = rustix::fs::open(
-        &at.parent,
-        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
-        Mode::empty(),
-    )
-    .map_err(|errno| overlay_unusable(layer, &at.parent, errno))?;
+    let dirfd = crate::provision::containment::open_top(&at.parent, OFlags::RDONLY)
+        .map_err(|errno| overlay_unusable(layer, &at.parent, errno))?;
     let name = std::ffi::CString::new(at.name.as_bytes())
         .map_err(|_| overlay_unusable(layer, &path, Errno::INVAL))?;
 

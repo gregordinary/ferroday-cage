@@ -399,7 +399,7 @@ impl Reader<'_> {
     /// one from the target's top, its links not resolved, or `None` where it is
     /// absolute and lies outside the target.
     fn from(&self, base: &Path, value: &[u8]) -> Option<PathBuf> {
-        let named = Path::new(OsStr::from_bytes(value));
+        let named = crate::path::from_bytes(value);
         match named.is_absolute() {
             true => self.places.inside(named),
             false => Some(base.join(named)),

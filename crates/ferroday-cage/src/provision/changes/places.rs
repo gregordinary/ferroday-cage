@@ -131,7 +131,7 @@ impl Places {
                         Err(errno) => return Err(errno),
                     };
                     let followed = if target.first() == Some(&b'/') {
-                        let Some(inside) = self.inside(Path::new(OsStr::from_bytes(target))) else {
+                        let Some(inside) = self.inside(crate::path::from_bytes(target)) else {
                             return Ok(None);
                         };
                         at = PathBuf::new();
@@ -188,9 +188,7 @@ impl Places {
         // Nothing is above the host's own root, so a `..` there stays.
         let top = self.top.as_ref()?;
         let mut above = top.parent().unwrap_or(top).to_path_buf();
-        // An empty name, of a slash that ends a path or follows another, says
-        // nothing.
-        above.extend(rest.filter(|name| !name.is_empty()).map(OsStr::from_bytes));
+        above.extend(rest.map(OsStr::from_bytes));
         self.inside(&above)
     }
 

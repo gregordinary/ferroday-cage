@@ -595,12 +595,7 @@ impl Staged {
 
     /// [`sweep`](Self::sweep), of the directory `dir` holds.
     pub(crate) fn sweep_in(dir: std::os::fd::BorrowedFd<'_>) {
-        let Ok(handle) = rustix::fs::openat(
-            dir,
-            c".",
-            OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
-            Mode::empty(),
-        ) else {
+        let Ok(handle) = containment::open_child_dir(dir, c".", OFlags::RDONLY) else {
             return;
         };
         Staged::sweep_handle(&handle);

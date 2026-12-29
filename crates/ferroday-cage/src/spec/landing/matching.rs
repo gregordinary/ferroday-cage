@@ -251,7 +251,7 @@ impl Landings {
         let dir = match &alone.above {
             Some(Above { dir: Some(dir), .. }) => {
                 let name = names(directory.to_bytes()).next_back()?;
-                open_child_dir(&**dir, &*name, OFlags::RDONLY).ok()?
+                open_child_dir(&**dir, name, OFlags::RDONLY).ok()?
             }
             _ => {
                 let layer = tree.opened()?.layers.first()?;
@@ -326,7 +326,7 @@ impl Landings {
                     true => Some(made),
                     false => beneath(directory, made),
                 })
-                .filter_map(|made| names(made.to_bytes()).next()),
+                .filter_map(|made| Some(names(made.to_bytes()).next()?.to_vec())),
         );
         Ok(found)
     }

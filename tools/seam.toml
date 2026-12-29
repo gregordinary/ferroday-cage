@@ -120,6 +120,13 @@ cost = "copy"
 why = "Whether a cache entry's path, or a `.deb`'s control entry's, may start at the root, for `tree_components`."
 
 [[reach]]
+item = "path::from_bytes"
+code = 6
+tests = 1
+cost = "copy"
+why = "The bytes of an archive entry's name or a package database's path, read as the path they are."
+
+[[reach]]
 item = "path::is_ordinary_component"
 code = 6
 cost = "copy"

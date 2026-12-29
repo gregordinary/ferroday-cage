@@ -6,7 +6,6 @@ use std::cell::RefCell;
 use std::ffi::CString;
 use std::io;
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
-use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 use std::rc::Rc;
 
@@ -240,7 +239,7 @@ fn parent_error(errno: Errno, entry_path: &[u8]) -> ProvisionError {
         Errno::XDEV | Errno::LOOP | Errno::NOTDIR => resolve_error(errno, entry_path),
         errno => ProvisionError::io(
             "creating the parent directories of",
-            bytes_to_path(entry_path),
+            crate::path::from_bytes(entry_path),
             errno.into(),
         ),
     }
@@ -288,8 +287,13 @@ fn make_replacement_dir(
     leaf: &CString,
     entry_path: &[u8],
 ) -> Result<(), ProvisionError> {
-    let creating =
-        |errno: Errno| ProvisionError::io("creating", bytes_to_path(entry_path), errno.into());
+    let creating = |errno: Errno| {
+        ProvisionError::io(
+            "creating",
+            crate::path::from_bytes(entry_path),
+            errno.into(),
+        )
+    };
     rustix::fs::mkdirat(parent, leaf, Mode::from_raw_mode(0o700)).map_err(creating)?;
     if tree.lower.is_some() {
         let dir = crate::provision::containment::open_child_dir(parent, leaf, OFlags::RDONLY)
@@ -318,8 +322,13 @@ pub(super) fn refuse_superseding_a_base_directory(
     let Some(below) = &parent.lower else {
         return Ok(());
     };
-    let inspecting =
-        |errno: Errno| ProvisionError::io("inspecting", bytes_to_path(entry_path), errno.into());
+    let inspecting = |errno: Errno| {
+        ProvisionError::io(
+            "inspecting",
+            crate::path::from_bytes(entry_path),
+            errno.into(),
+        )
+    };
     match rustix::fs::statat(&parent.dir, leaf, AtFlags::SYMLINK_NOFOLLOW) {
         Ok(stat) if FileType::from_raw_mode(stat.st_mode) != FileType::Directory => return Ok(()),
         Ok(_) => {
@@ -396,13 +405,14 @@ pub(super) fn place_dir(
         Err(errno) => {
             return Err(ProvisionError::io(
                 "creating",
-                bytes_to_path(entry_path),
+                crate::path::from_bytes(entry_path),
                 errno.into(),
             ));
         }
     }
-    let stat = rustix::fs::statat(parent, leaf, AtFlags::SYMLINK_NOFOLLOW)
-        .map_err(ProvisionError::at("inspecting", bytes_to_path(entry_path)))?;
+    let stat = rustix::fs::statat(parent, leaf, AtFlags::SYMLINK_NOFOLLOW).map_err(
+        ProvisionError::at("inspecting", crate::path::from_bytes(entry_path)),
+    )?;
     let file_type = FileType::from_raw_mode(stat.st_mode);
     if file_type.is_dir() {
         return Ok(Placed::Existing);
@@ -444,7 +454,11 @@ pub(super) fn resolve_error(errno: Errno, entry_path: &[u8]) -> ProvisionError {
              the kernel follows",
         ),
         Errno::NOTDIR => entry_refused(entry_path, "a parent component is not a directory"),
-        errno => ProvisionError::io("resolving", bytes_to_path(entry_path), errno.into()),
+        errno => ProvisionError::io(
+            "resolving",
+            crate::path::from_bytes(entry_path),
+            errno.into(),
+        ),
     }
 }
 
@@ -483,22 +497,28 @@ pub(super) fn creating_error(errno: Errno, entry_path: &[u8]) -> ProvisionError 
     if errno == Errno::EXIST {
         ProvisionError::io(
             "creating",
-            bytes_to_path(entry_path),
+            crate::path::from_bytes(entry_path),
             io::Error::new(
                 io::ErrorKind::AlreadyExists,
                 "the name could not be replaced",
             ),
         )
     } else {
-        ProvisionError::io("creating", bytes_to_path(entry_path), errno.into())
+        ProvisionError::io(
+            "creating",
+            crate::path::from_bytes(entry_path),
+            errno.into(),
+        )
     }
 }
 
 /// [`containment::remove_at`], reported as this side's failure: naming the
 /// archive entry a caller can act on rather than the errno the kernel gave.
 fn remove_at(parent: &OwnedFd, leaf: &CString, entry_path: &[u8]) -> Result<(), ProvisionError> {
-    containment::remove_at(parent, leaf)
-        .map_err(ProvisionError::at("replacing", bytes_to_path(entry_path)))
+    containment::remove_at(parent, leaf).map_err(ProvisionError::at(
+        "replacing",
+        crate::path::from_bytes(entry_path),
+    ))
 }
 
 /// Joins path components with `/`.
@@ -527,7 +547,7 @@ fn component_cstr(component: &[u8], entry_path: &[u8]) -> Result<CString, Provis
 /// outside the extraction root.
 pub(super) fn entry_unsafe(path: &[u8], reason: impl Into<String>) -> ProvisionError {
     ProvisionError::EntryUnsafe {
-        path: bytes_to_path(path).to_path_buf(),
+        path: crate::path::from_bytes(path).to_path_buf(),
         reason: reason.into(),
     }
 }
@@ -536,10 +556,5 @@ pub(super) fn entry_unsafe(path: &[u8], reason: impl Into<String>) -> ProvisionE
 /// write for a reason that is not a containment failure — a malformed archive,
 /// rather than one reaching for the host.
 pub(super) fn entry_refused(path: &[u8], reason: impl Into<String>) -> ProvisionError {
-    ProvisionError::entry_refused(bytes_to_path(path), reason)
-}
-
-/// An archive path, as bytes, for error display.
-pub(super) fn bytes_to_path(bytes: &[u8]) -> &Path {
-    Path::new(std::ffi::OsStr::from_bytes(bytes))
+    ProvisionError::entry_refused(crate::path::from_bytes(path), reason)
 }

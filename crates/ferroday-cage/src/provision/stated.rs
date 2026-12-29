@@ -10,8 +10,6 @@
 //! are the format's.
 
 use std::collections::{BTreeMap, HashMap};
-use std::ffi::OsStr;
-use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 
 use ferrotape::Entry;
@@ -234,7 +232,7 @@ pub(super) fn give<'a, E: From<Failure>>(
 
 /// What holds `path`, slash-joined from the root of `tree`.
 fn inspect(tree: &Rooted, path: &[u8]) -> Result<Option<Status>, Failure> {
-    let relative = Path::new(OsStr::from_bytes(path));
+    let relative = crate::path::from_bytes(path);
     tree.stat(relative).map_err(|source| Failure {
         op: "inspecting an entry",
         path: tree.path(relative),

@@ -20,7 +20,9 @@
 //! Two questions about a path's shape rather than its contents are answered
 //! here too, since every module that places a file beside a path asks them:
 //! [`parent_of`], the directory a path's final component is named in, and
-//! [`hidden_sibling_name`], the name of a directory kept beside it.
+//! [`hidden_sibling_name`], the name of a directory kept beside it. And
+//! [`from_bytes`] reads the bytes a kernel or an archive gave as the path they
+//! are.
 //!
 //! # What is not here
 //!
@@ -47,6 +49,7 @@
 //! write.
 
 use std::ffi::{OsStr, OsString};
+use std::os::unix::ffi::OsStrExt as _;
 use std::path::{Component, Path};
 
 /// A path that is not an absolute path of ordinary components.
@@ -189,6 +192,12 @@ pub(crate) fn parent_of(path: &Path) -> &Path {
         Some(parent) if !parent.as_os_str().is_empty() => parent,
         _ => Path::new("."),
     }
+}
+
+/// `bytes` as the path they spell, which on Linux any bytes are. Nothing is
+/// checked: what the path may contain is for the functions above to say.
+pub(crate) fn from_bytes(bytes: &[u8]) -> &Path {
+    Path::new(OsStr::from_bytes(bytes))
 }
 
 /// The name of the directory the library keeps beside one named `name` for

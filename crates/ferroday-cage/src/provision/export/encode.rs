@@ -141,7 +141,7 @@ impl<'f, W: Write> TarWriter<'f, W> {
         };
         let path = self.child_tree_path(name);
         filter(&ExportEntry {
-            path: Path::new(OsStr::from_bytes(&path)),
+            path: crate::path::from_bytes(&path),
             kind,
             // The type bits are what `kind` already answers for, and leaving
             // them in would make a mode comparison at the call site wrong in a

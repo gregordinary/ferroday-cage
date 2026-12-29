@@ -24,7 +24,6 @@ mod alias;
 mod matching;
 
 use std::cell::OnceCell;
-use std::collections::VecDeque;
 use std::ffi::{CStr, CString, OsStr};
 use std::os::fd::OwnedFd;
 use std::os::unix::ffi::OsStrExt;
@@ -36,7 +35,7 @@ use super::target::{beneath, covers, join_target};
 use crate::mechanism::{
     Arrival, MountAction, MountOp, OverlayPlan, RootPlan, frozen_path, latest_cover,
 };
-use crate::provision::containment::MAX_FOLLOWS;
+use crate::provision::containment::{Follow, Step, names};
 use crate::provision::overlay::{AncestorLink, Merged, merged_lookup};
 use crate::provision::rooted::Rooted;
 
@@ -386,42 +385,37 @@ impl Landings {
             None => (c"", target),
         };
         // The names walked so far, with no link among them, and those to come.
-        let mut real: Vec<Vec<u8>> = names(over.to_bytes()).collect();
-        let mut pending: VecDeque<Vec<u8>> = names(rest.to_bytes()).collect();
-        let mut follows = 0u32;
+        let mut real: Vec<Vec<u8>> = names(over.to_bytes()).map(<[u8]>::to_vec).collect();
+        let mut walk = Follow::of(rest.to_bytes());
         // The path the last name walked made and what stands at it, kept for
         // the end of the walk, which is there unless the name was a `..` or a
         // link, or more was taken as written after it.
         let mut last = None;
-        while let Some(name) = pending.pop_front() {
+        while let Some(step) = walk.next() {
             last = None;
-            if climbs(&name) {
+            let Step::To(name) = step else {
                 real.pop();
                 continue;
-            }
+            };
             real.push(name);
             let path = joined(&real).ok_or(Lost::Unread)?;
             match self.entry(before, &path) {
-                Entry::Link(link) if leaf == Leaf::Followed || !pending.is_empty() => {
-                    follows += 1;
-                    if follows > MAX_FOLLOWS {
+                Entry::Link(link) if leaf == Leaf::Followed || !walk.is_over() => {
+                    if !walk.follow(&link) {
                         return Err(Lost::Loops);
                     }
                     real.pop();
                     if link.first() == Some(&b'/') {
                         real.clear();
                     }
-                    for name in names(&link).rev() {
-                        pending.push_front(name);
-                    }
                 }
                 stands @ (Entry::Directory | Entry::Link(_)) => last = Some((path, stands)),
                 stops @ (Entry::Missing { .. } | Entry::Unknown | Entry::Other) => {
-                    if pending.iter().any(|name| climbs(name)) {
+                    if walk.climbs() {
                         return Err(Lost::Unread);
                     }
-                    if !pending.is_empty() {
-                        real.extend(pending);
+                    if !walk.is_over() {
+                        real.extend(walk.rest().map(<[u8]>::to_vec));
                         break;
                     }
                     last = Some((path, stops));
@@ -733,20 +727,6 @@ fn shows_what_it_found(op: &MountOp) -> bool {
 /// The root-relative path of `names`, the root's top for none.
 fn joined(names: &[Vec<u8>]) -> Option<CString> {
     CString::new(names.join(&b'/')).ok()
-}
-
-/// Whether `name` names the directory above the one it is in.
-fn climbs(name: &[u8]) -> bool {
-    matches!(name, b"..")
-}
-
-/// The names of `path` a lookup steps through: its components, without the
-/// empty ones and the `.` ones, which name the directory they stand in. `..`
-/// is among them, since a link's target holds one as readily as a name.
-fn names(path: &[u8]) -> impl DoubleEndedIterator<Item = Vec<u8>> + '_ {
-    path.split(|&byte| byte == b'/')
-        .filter(|name| !name.is_empty() && *name != b".")
-        .map(<[u8]>::to_vec)
 }
 
 #[cfg(test)]

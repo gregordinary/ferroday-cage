@@ -850,7 +850,7 @@ impl Plan<'_> {
             && leads_out(change.path(), target)
         {
             return Ok(Judged::refused(ApplyRefusalReason::LinkLeadsOut(
-                PathBuf::from(OsStr::from_bytes(target)),
+                crate::path::from_bytes(target).to_path_buf(),
             )));
         }
         let (parent, leaf) = split(change.path()).map_err(ProvisionError::at(
