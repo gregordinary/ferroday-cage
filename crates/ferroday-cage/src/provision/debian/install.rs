@@ -110,7 +110,7 @@ pub(super) fn install(
         fetcher.as_mut(),
         repositories,
         &packages,
-        archives.path(),
+        &archives,
         observer,
     )?;
     let private = private_copy(into, cache_dir, &installables)?;
@@ -414,24 +414,28 @@ fn extract_packages(
         let path = archives_host.join(filename);
         let mut file = cache::open_own_entry(&path)
             .map_err(ProvisionError::at("reading the package", &path))?;
-        // Re-verify against the digest the package was acquired under, rather
-        // than trust the bytes on disk: the download and this read are separate
-        // steps. The file read here is the one every dpkg wave reads later,
-        // in a directory only this run writes (see `private_copy`), so this is
-        // also the check that covers dpkg's read.
+        // Verified against the digest the package was acquired under, unless it
+        // is the very file the download was verified as, in a directory only
+        // this run writes: a copy out of the caller's cache has not been
+        // verified itself (see `private_copy`). The file read here is the one
+        // every dpkg wave reads later, so this is also the check that covers
+        // dpkg's read.
         //
         // Streamed, and the extraction that follows streams too, so installing a
         // kernel package costs the memory of installing a shell script — the
         // property the download and `Pool::publish` both keep, held to here as
         // well. `extract_deb` rewinds before it seeks to the data member, so the
         // digest pass leaving the file at its end costs nothing.
-        verify_deb(
-            &mut file,
-            &path,
-            &path.display().to_string(),
-            &installable.digests,
-        )
-        .map_err(ProvisionError::from)?;
+        let checked = installable.checked.as_ref();
+        if !checked.is_some_and(|checked| checked.is(&file)) {
+            verify_deb(
+                &mut file,
+                &path,
+                &path.display().to_string(),
+                &installable.digests,
+            )
+            .map_err(ProvisionError::from)?;
+        }
         deb::extract_deb(
             &path,
             &mut file,
@@ -667,6 +671,33 @@ mod tests {
             ferroday_cage_testkit::scratch::entries(&closed),
             ["one", "two"],
         );
+    }
+
+    #[test]
+    fn a_package_is_verified_unless_it_is_the_file_the_run_verified() {
+        let dir = Scratch::new("deb-checked");
+        let archives = dir.join("archives");
+        let deb = deb_of(&data_tar(&[("./usr/bin/tool", 0o755, 0, 0)]));
+        let mut install = installables(&archives, &[("tool", deb.clone())]);
+        let path = archives.join(install[0].deb_path.rsplit('/').next().unwrap());
+        // A package that would not verify again.
+        install[0].digests =
+            crate::provision::debian::digests::Digests::new(Some("0".repeat(64)), None).unwrap();
+        let extracted = |install: &[Installable], root: &str| {
+            let staging = dir.join(root);
+            std::fs::create_dir_all(&staging).expect("the staging tree is creatable");
+            extract_packages(&staging, None, "amd64", install, &archives, &mut Silent)
+                .map(|_| staging.join("usr/bin/tool").is_file())
+        };
+
+        extracted(&install, "caller").expect_err("one with no record of its check is verified");
+
+        let open = || std::fs::File::open(&path).expect("the package opens");
+        install[0].checked = Some(cache::Checked::of(&open()));
+        assert!(extracted(&install, "own").expect("the file verified is extracted"));
+
+        cache::seed(&path, [&deb[..], b"\n"].concat());
+        extracted(&install, "written").expect_err("a file written since is verified");
     }
 
     #[test]

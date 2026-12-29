@@ -535,6 +535,20 @@ operation = "rooted"
 why = "Which entry a package laid down, which a bootstrap owes its owner to only while the name still holds it."
 
 [[reach]]
+item = "provision::status::FileVersion"
+code = 1
+cost = "share"
+operation = "rooted"
+why = "Which file a cached package was checked as, so an install reads the same file without checking it again. The account databases ask it of the files they read too."
+
+[[reach]]
+item = "provision::status::FileVersion::of_open"
+code = 1
+cost = "share"
+operation = "rooted"
+why = "As above, from the file open."
+
+[[reach]]
 item = "provision::status::Status"
 code = 4
 cost = "share"
@@ -610,7 +624,7 @@ why = "As above, over bytes already read."
 
 [[reach]]
 item = "provision::tar::TarReader::new"
-code = 7
+code = 8
 cost = "share"
 operation = "archive"
 why = "As above."
@@ -734,6 +748,10 @@ why = "What `Reown` tells its child of the entry."
 [[kept]]
 item = "provision::status::EntryId::inode"
 why = "As above."
+
+[[kept]]
+item = "provision::status::FileVersion::of"
+why = "Made from a status the account databases have in hand."
 
 [[kept]]
 item = "provision::status::Status::of"

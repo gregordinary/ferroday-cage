@@ -12,7 +12,7 @@ use ferrata::record::Record;
 use super::super::digest::{Algorithm, Digest};
 use super::super::document::on_one_line;
 use super::super::error::ProvisionError;
-use super::super::{Fetch, Fetched, cache, fetch_first, mirror_url};
+use super::super::{Fetch, Fetched, PackageCache, cache, fetch_first, mirror_url};
 use super::error::AlpineError;
 use super::event::{AlpineEvent, AlpineObserver};
 #[cfg(test)]
@@ -200,8 +200,9 @@ fn description_of(member: &[u8]) -> Option<String> {
 /// One package the cache holds as the plan names it, waiting to be laid down.
 ///
 /// What [`read_acquired`] found, without the descriptor it read: [`lay_down`]
-/// opens the entry again and checks it again before it extracts anything from
-/// it. A descriptor held per package from the cache pass to the extraction
+/// opens the entry again and, unless it is the file checked here in a cache of
+/// the run's own, checks it again before it extracts anything from it. A
+/// descriptor held per package from the cache pass to the extraction
 /// would hold a closure's worth at once, and a closure of a thousand packages,
 /// which a postmarketOS image reaches, is past the soft limit of 1024 open files
 /// a process commonly starts with.
@@ -226,6 +227,9 @@ pub(super) struct Acquired {
     /// and the package still answers the plan. Recording the index's, a root
     /// built twice from one plan records one size whichever mirror served it.
     pub(super) size: u64,
+    /// The file the cache pass checked, where the cache is the run's own, which
+    /// the extraction lays down without checking it again.
+    pub(super) checked: Option<cache::Checked>,
 }
 
 /// Fetches every package the plan names into the cache and verifies it there.
@@ -239,9 +243,7 @@ pub(super) struct Acquired {
 ///
 /// The cache pass, the batch and the walk are [`cache::acquire`]'s. A download
 /// is held to the same read ([`read_acquired`]) before it is published, so the
-/// cache never holds a package that was not checked, and the
-/// [`Acquired`] that check produced is the one the root is laid down from. Each
-/// package is read once, whichever produced it.
+/// cache never holds a package that was not checked.
 ///
 /// Each package is fetched over the mirrors of the repository that serves the
 /// index it came from, walked in configured order, so a package that has rotated
@@ -253,7 +255,7 @@ pub(super) fn acquire(
     plan: &Plan,
     repositories: &[Repository],
     architecture: &str,
-    cache: &Path,
+    cache: &PackageCache,
     observer: &mut dyn AlpineObserver,
 ) -> Result<Vec<Acquired>, ProvisionError> {
     // Positional, and `validate_plan` has already held the plan to it, so a slot
@@ -292,9 +294,11 @@ pub(super) fn acquire(
                 planned.name, planned.control_identity,
             )))
         })?;
-        sources.push((index, mirrors, cache.join(name)));
+        sources.push((index, mirrors, cache.path().join(name)));
     }
 
+    let checks: Vec<Option<cache::Checked>> =
+        plan.packages.iter().map(|_| cache.checked()).collect();
     // Each held to the index's `S:`, a length a verified source declared; an
     // index that states none leaves the download bounded by the fetcher's own
     // ceiling, which is weaker rather than wrong.
@@ -302,17 +306,19 @@ pub(super) fn acquire(
         .packages
         .iter()
         .zip(&sources)
-        .map(|(planned, (_, mirrors, path))| cache::Package {
+        .zip(&checks)
+        .map(|((planned, (_, mirrors, path)), checked)| cache::Package {
             name: &planned.name,
             entry: cache::Entry {
                 path,
                 dir: None,
                 size: planned.size,
+                checked: checked.as_ref(),
             },
             mirrors,
         })
         .collect();
-    cache::acquire(
+    let mut acquired = cache::acquire(
         fetcher,
         &wanted,
         observer,
@@ -334,7 +340,11 @@ pub(super) fn acquire(
                 .map(|(held, _)| held)
         },
     )
-    .map_err(|failure| failure.into_provision(ProvisionError::from))
+    .map_err(|failure| failure.into_provision(ProvisionError::from))?;
+    for (package, checked) in acquired.iter_mut().zip(checks) {
+        package.checked = checked;
+    }
+    Ok(acquired)
 }
 
 /// Reads a cached `.apk` and holds it to the plan entry it answers.
@@ -414,6 +424,7 @@ pub(super) fn read_acquired(
         package,
         path: path.to_path_buf(),
         size,
+        checked: None,
     };
     Ok((acquired, file))
 }

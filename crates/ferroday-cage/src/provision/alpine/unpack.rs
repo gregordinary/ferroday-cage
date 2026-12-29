@@ -125,10 +125,19 @@ pub(super) fn lay_down(
             return Err(ProvisionError::Cancelled);
         }
         let found = &acquired[*at];
-        let (held, mut file) = cache::open_own_entry(&found.path)
+        let file = cache::open_own_entry(&found.path)
             .map_err(AlpineError::at("reading a package", &found.path))
-            .and_then(|file| read_acquired(file, &found.path, &found.planned, architecture))
             .map_err(ProvisionError::from)?;
+        let again;
+        let (held, mut file) = match &found.checked {
+            Some(checked) if checked.is(&file) => (found, file),
+            _ => {
+                let (read, file) = read_acquired(file, &found.path, &found.planned, architecture)
+                    .map_err(ProvisionError::from)?;
+                again = read;
+                (&again, file)
+            }
+        };
         observer.progress(AlpineEvent::Extracting {
             package: &held.package.info.name,
         });
@@ -146,8 +155,8 @@ pub(super) fn lay_down(
         .with_scripts(held.package.scripts.clone());
         let at = database.add(record);
 
-        // Rewound rather than reopened: the check left this descriptor at the
-        // end of the file it authenticated.
+        // Through this descriptor rather than another open of the name: a check
+        // left it at the end of the file it authenticated.
         file.seek(std::io::SeekFrom::Start(held.package.data_at))
             .map_err(ProvisionError::at("reading the package", &held.path))?;
         let mut archive = TarReader::new(apk::data_reader(&mut file), &held.path);

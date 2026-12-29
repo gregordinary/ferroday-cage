@@ -37,6 +37,14 @@
 //! of the cache too. A cache is a tree that is not fully trusted, so
 //! its entries are opened as [`Rooted`] opens any such tree's files.
 //!
+//! An entry is checked by every step that reads it, since a descriptor held for
+//! each from the check to the last read would be one a package. In a cache the
+//! caller named, that is the whole check again. A cache the run made for itself
+//! holds only what the run put there: it is made afresh, and no other user can
+//! reach into it. There a step that opens an entry again asks whether the file
+//! is still the one the run checked ([`Checked`]), and checks it whole only
+//! where it is not.
+//!
 //! # Failing
 //!
 //! A download fails in one of four ways, which [`Failure`] keeps apart: the
@@ -46,6 +54,7 @@
 //! as is a cache directory that cannot be created ([`PackageCache::beside`]): neither is about
 //! a format, so neither is a layer's error.
 
+use std::cell::Cell;
 use std::convert::Infallible;
 use std::fs::{self, File};
 use std::io::{self, BufWriter, Seek, Write};
@@ -57,6 +66,7 @@ use super::fetch::Watch;
 use super::removal::Remove;
 use super::rooted::Rooted;
 use super::staging::{DERIVED_CACHES, Staged};
+use super::status::FileVersion;
 use super::{Failover, Fetch, FetchError, FetchJob, FetchRequest, LimitedWriter, walk_mirrors};
 
 /// The directory a run downloads its packages into, and whether the run owns it.
@@ -186,6 +196,54 @@ impl PackageCache {
     pub(crate) fn path(&self) -> &Path {
         &self.path
     }
+
+    /// Where the check of one entry of the cache is recorded, for an entry the
+    /// run goes on to read again; `None` for a cache the caller named, whose
+    /// entries are checked whole each time.
+    pub(crate) fn checked(&self) -> Option<Checked> {
+        self.owned.then(Checked::default)
+    }
+}
+
+/// The file a run checked and published as an entry of a cache it made for
+/// itself, by its version: its device, inode, size and change time.
+///
+/// It stands in for the check in such a cache alone ([`PackageCache::checked`]).
+/// The run made the directory, in place of whatever held its name, and at a mode
+/// that lets no other user into it, so nothing but this user's own processes can
+/// write or replace what is there; and a write to the file, or another file at
+/// its name, is another version, which is checked whole. In a directory others
+/// can write, a version would say nothing of who wrote the file it describes.
+#[derive(Debug, Default)]
+pub(crate) struct Checked(Cell<Option<FileVersion>>);
+
+impl Checked {
+    /// Records `file` as the one checked. One the kernel cannot describe is
+    /// recorded as none, and is checked again when it is read again.
+    fn note(&self, file: &File) {
+        self.0.set(version(file));
+    }
+
+    /// The record of `file` as checked, for a test of what reads one again.
+    #[cfg(test)]
+    pub(crate) fn of(file: &File) -> Checked {
+        let checked = Checked::default();
+        checked.note(file);
+        checked
+    }
+
+    /// Whether `file`, the entry opened again, is the one that was checked,
+    /// unwritten since.
+    pub(crate) fn is(&self, file: &File) -> bool {
+        self.0
+            .get()
+            .is_some_and(|checked| version(file) == Some(checked))
+    }
+}
+
+/// The version of the open `file`, or `None` where the kernel cannot say.
+fn version(file: &File) -> Option<FileVersion> {
+    FileVersion::of_open(file).ok()
 }
 
 impl Drop for PackageCache {
@@ -371,6 +429,12 @@ fn own_only(file: File, path: &Path) -> io::Result<File> {
 }
 
 impl Entry<'_> {
+    /// Whether `file`, opened as the entry, is the one the run checked and
+    /// published there ([`Checked`]), and so needs no other check.
+    pub(crate) fn is_checked(&self, file: &File) -> bool {
+        self.checked.is_some_and(|checked| checked.is(file))
+    }
+
     /// Opens the entry as [`open_own_entry`] does, in the directory it holds
     /// where it holds one.
     pub(crate) fn open_own(&self) -> io::Result<File> {
@@ -433,6 +497,9 @@ pub(crate) struct Entry<'a> {
     /// a transport of the caller's is free to ignore the request and the sink is
     /// the one place the bound cannot be ignored.
     pub(crate) size: Option<u64>,
+    /// Where the file a download publishes is recorded as checked, for an entry
+    /// that is read again ([`PackageCache::checked`]).
+    pub(crate) checked: Option<&'a Checked>,
 }
 
 /// Why a download did not publish its entry.
@@ -787,11 +854,19 @@ impl<'a> Arriving<'a> {
             "reading back a download at",
             self.staged.path(),
         ))?;
+        let checked = self
+            .entry
+            .checked
+            .and_then(|checked| Some((checked, self.file.try_clone().ok()?)));
         let verified = verify(self.file).map_err(Failure::Refused)?;
         self.staged.publish().map_err(ProvisionError::at(
             "publishing a download at",
             self.entry.path,
         ))?;
+        // After the rename, which moves the file's change time.
+        if let Some((checked, file)) = checked {
+            checked.note(&file);
+        }
         Ok(verified)
     }
 }
@@ -996,7 +1071,8 @@ pub(crate) struct Package<'a> {
 /// so it holds no descriptor: a closure of a thousand packages, which a desktop
 /// or a phone image reaches, is past the soft limit of 1024 open files a process
 /// commonly starts with. A layer that goes on to read a package opens its entry
-/// again and checks it again then, through the descriptor it reads.
+/// again, and checks it again then, through the descriptor it reads, unless it
+/// is the file checked here in a cache of the run's own ([`Checked`]).
 ///
 /// # Errors
 ///
@@ -1140,6 +1216,7 @@ mod tests {
             path: &path,
             dir: None,
             size: None,
+            checked: None,
         };
 
         let mut fetcher = serving(b"not what the archive recorded");
@@ -1210,6 +1287,7 @@ mod tests {
                 path: &path,
                 dir: None,
                 size: Some(16),
+                checked: None,
             },
             &mut Watching::patient(),
             holding(&body),
@@ -1239,6 +1317,7 @@ mod tests {
                 path: &path,
                 dir: None,
                 size: Some(body.len() as u64),
+                checked: None,
             },
             &mut Watching::patient(),
             holding(&body),
@@ -1266,6 +1345,7 @@ mod tests {
                 path: &path,
                 dir: None,
                 size: None,
+                checked: None,
             },
             &mut watch,
             holding(b""),
@@ -1359,6 +1439,7 @@ mod tests {
                 path: &path,
                 dir: None,
                 size: None,
+                checked: None,
             },
             &mut Watching::patient(),
             holding(&body),
@@ -1391,6 +1472,7 @@ mod tests {
                     path,
                     dir: None,
                     size: None,
+                    checked: None,
                 },
             })
             .collect();
@@ -1434,6 +1516,7 @@ mod tests {
             path: &path,
             dir: None,
             size: Some(16),
+            checked: None,
         };
         let jobs = [Job {
             url: "http://mirror.example/package".to_string(),
@@ -1487,6 +1570,7 @@ mod tests {
                     path,
                     dir: None,
                     size: None,
+                    checked: None,
                 },
             })
             .collect();
@@ -1558,6 +1642,7 @@ mod tests {
                     path,
                     dir: None,
                     size: None,
+                    checked: None,
                 },
             })
             .collect();
@@ -1591,6 +1676,7 @@ mod tests {
                 path: &path,
                 dir: None,
                 size: None,
+                checked: None,
             },
         }];
         let mut fetcher = serving(b"a body");
@@ -1625,6 +1711,7 @@ mod tests {
                 path,
                 dir: Some(held.as_fd()),
                 size: None,
+                checked: None,
             },
             mirrors: &mirrors,
         });
@@ -1653,6 +1740,73 @@ mod tests {
         );
         assert_eq!(fs::read(moved.join("absent")).unwrap(), b"a body");
         assert!(!named.join("absent").exists(), "published by its path");
+    }
+
+    #[test]
+    fn an_entry_is_known_again_by_the_file_checked_in_a_cache_of_the_runs_own() {
+        let dir = Scratch::new("cache-checked");
+        let own = PackageCache::beside(&dir.join("tree"), None, ".fcage-debs").unwrap();
+        let named = PackageCache::beside(&dir.join("tree"), Some(&dir), ".fcage-debs").unwrap();
+        assert!(
+            named.checked().is_none(),
+            "a caller's cache keeps no record"
+        );
+
+        let checked = own.checked().expect("the run's own cache keeps one");
+        let path = own.path().join("entry");
+        let entry = Entry {
+            path: &path,
+            dir: None,
+            size: None,
+            checked: Some(&checked),
+        };
+        let fetched = |entry| {
+            download(
+                &mut serving(b"a body"),
+                &mirrors(),
+                String::clone,
+                entry,
+                &mut Watching::patient(),
+                holding(b"a body"),
+                unserved,
+            )
+            .expect("the download is published")
+        };
+        fetched(entry);
+        assert!(entry.is_checked(&entry.open_own().unwrap()));
+
+        // Written in place, and of the same length, once the file system's
+        // clock has moved on.
+        let written = version(&entry.open_own().unwrap());
+        while version(&entry.open_own().unwrap()) == written {
+            fs::write(&path, b"a b0dy").unwrap();
+        }
+        assert!(!entry.is_checked(&entry.open_own().unwrap()), "written");
+
+        // Another file at the name, with the same contents.
+        fetched(entry);
+        assert!(entry.is_checked(&entry.open_own().unwrap()));
+        seed(&dir.join("other"), b"a body");
+        fs::rename(dir.join("other"), &path).unwrap();
+        assert!(!entry.is_checked(&entry.open_own().unwrap()), "replaced");
+
+        // A body the check refused is recorded as nothing.
+        let refused = own.checked().unwrap();
+        let entry = Entry {
+            checked: Some(&refused),
+            ..entry
+        };
+        download(
+            &mut serving(b"another"),
+            &mirrors(),
+            String::clone,
+            entry,
+            &mut Watching::patient(),
+            holding(b"a body"),
+            unserved,
+        )
+        .expect_err("the check refuses the body");
+        assert!(!entry.is_checked(&entry.open_own().unwrap()), "refused");
     }
 
     #[test]
@@ -1882,6 +2036,7 @@ mod tests {
             path: &path,
             dir: Some(held.as_fd()),
             size: None,
+            checked: None,
         };
         let published = download(
             &mut serving(b"the recorded bytes"),

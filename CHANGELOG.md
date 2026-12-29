@@ -94,6 +94,11 @@ consumer upgrading can skip it.
 - A pre-configure overlay nested more than 128 directories deep is refused as
   `ProvisionError::EntryRefused`, naming the directory, as `CopyIn` refuses such
   a source. It ran out of descriptors where it was deeper than their limit.
+- A provision given no package cache checks each package file once, as it
+  arrives, where it read and digested the whole file again to extract it. The
+  file is known again by its device, inode, size and change time, and one that
+  differs in any is checked whole. A cache the caller names
+  (`cache_dir`) is checked at every reading, as before.
 
 ### Fixed
 

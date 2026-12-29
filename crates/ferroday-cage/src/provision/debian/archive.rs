@@ -542,22 +542,25 @@ pub(super) fn acquire_debs(
     fetcher: &mut dyn Fetch,
     repositories: &[Repository],
     packages: &[Wanted],
-    archives_host: &Path,
+    archives: &PackageCache,
     observer: &mut dyn DebianObserver,
 ) -> Result<Vec<Installable>, ProvisionError> {
     let entries: Vec<PathBuf> = packages
         .iter()
-        .map(|package| archives_host.join(cache_name(&package.digests)))
+        .map(|package| archives.path().join(cache_name(&package.digests)))
         .collect();
+    let checks: Vec<Option<cache::Checked>> = packages.iter().map(|_| archives.checked()).collect();
     let wanted: Vec<cache::Package<'_>> = packages
         .iter()
         .zip(&entries)
-        .map(|(package, path)| cache::Package {
+        .zip(&checks)
+        .map(|((package, path), checked)| cache::Package {
             name: &package.name,
             entry: cache::Entry {
                 path,
                 dir: None,
                 size: package.size,
+                checked: checked.as_ref(),
             },
             mirrors: &repositories[package.origin].mirrors,
         })
@@ -580,10 +583,12 @@ pub(super) fn acquire_debs(
 
     Ok(packages
         .iter()
-        .map(|package| Installable {
+        .zip(checks)
+        .map(|(package, checked)| Installable {
             name: package.name.clone(),
             deb_path: format!("{}/{}", bootstrap::ARCHIVES, cache_name(&package.digests)),
             digests: package.digests.clone(),
+            checked,
         })
         .collect())
 }
@@ -599,7 +604,8 @@ fn cache_name(digests: &Digests) -> String {
 /// its start.
 ///
 /// The one check a package is held to, whichever produced the file: a cache
-/// hit, a download before it is published, and the copy a run installs from.
+/// hit, a download before it is published, and the copy a run installs from
+/// where it took one from a caller's cache.
 /// It streams the digests, so validating a cached kernel package costs the
 /// memory of validating a shell script.
 /// `entry` is where the package is or is about to be, for a read that fails;
@@ -840,6 +846,7 @@ pub(super) mod fixture {
                     name: (*name).to_string(),
                     deb_path: format!("{}/{sha256}.deb", bootstrap::ARCHIVES),
                     digests: Digests::new(Some(sha256), None).unwrap(),
+                    checked: None,
                 }
             })
             .collect()
@@ -886,7 +893,14 @@ mod tests {
         ];
         let asked = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
         let mut fetcher = Canned::recording(bodies.iter().cloned().collect(), &asked);
-        let outcome = acquire_debs(&mut fetcher, &repositories, packages, archives, &mut Silent);
+        let archives = PackageCache::beside(archives, Some(archives), DEB_CACHE).unwrap();
+        let outcome = acquire_debs(
+            &mut fetcher,
+            &repositories,
+            packages,
+            &archives,
+            &mut Silent,
+        );
         let urls = asked.lock().expect("the record is not poisoned").clone();
         (outcome, urls)
     }
@@ -1055,7 +1069,7 @@ mod tests {
             &mut fetcher,
             &repositories,
             std::slice::from_ref(&package),
-            scratch.as_ref(),
+            &PackageCache::beside(&scratch, Some(&scratch), DEB_CACHE).unwrap(),
             &mut Silent,
         )
         .expect("the backstop serves the package");
@@ -1119,7 +1133,7 @@ mod tests {
             &mut fetcher,
             &repositories,
             &packages,
-            scratch.as_ref(),
+            &PackageCache::beside(&scratch, Some(&scratch), DEB_CACHE).unwrap(),
             &mut sink,
         )
         .expect("both packages are acquired");

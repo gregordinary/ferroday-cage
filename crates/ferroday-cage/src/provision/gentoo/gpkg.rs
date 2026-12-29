@@ -82,6 +82,11 @@
 //! a location others can write to is extending the trust boundary to them, and
 //! is entitled to know that is the decision they are making.
 //!
+//! In a cache the run made for itself, a container it checked as it arrived is
+//! known again by its version ([`Checked`](crate::provision::cache::Checked)),
+//! and [`Package::read_again`] reads its metadata without digesting the
+//! container a second time.
+//!
 //! # What is deliberately not read
 //!
 //! The two `.sig` members. The cleartext-signed Manifest binds the same bytes,
@@ -277,14 +282,12 @@ impl Package {
         let scan = scan(path, &mut container)?;
         let manifest = Manifest::verify(path, &scan, keyring)?;
         manifest.hold(path, &scan)?;
-        let metadata = read_metadata(path, &scan)?;
-        check_identity(path, planned, &metadata)?;
-        let chost = check_target(path, &metadata, targets)?;
-        check_record(path, planned, &metadata)?;
+        let package = Package::of(container, path, planned, targets, md5, &scan.metadata)?;
         // Last, because every refusal above says more about what arrived than
         // this one does: a container that is a different package, or no
         // package at all, also has a different MD5.
-        if md5 != planned.md5 {
+        if package.md5 != planned.md5 {
+            let md5 = &package.md5;
             return Err(GentooError::container(
                 path,
                 format!(
@@ -294,6 +297,59 @@ impl Package {
                 ),
             ));
         }
+        Ok(package)
+    }
+
+    /// Reads again the container `container`, which [`read`](Self::read) has
+    /// held to everything it asks for `planned`, and which nothing has written
+    /// since ([`cache::Checked`](crate::provision::cache::Checked)).
+    ///
+    /// Its metadata archive is read, which comes ahead of the image in the
+    /// containers Gentoo publishes, and no member is digested and no signature
+    /// verified. The metadata is held to `targets`, which the packages merged
+    /// since may have settled, and to the plan.
+    ///
+    /// # Errors
+    ///
+    /// As [`read`](Self::read) for what the metadata disagrees with, and
+    /// [`GentooError::Container`] for a container that holds none.
+    pub(super) fn read_again(
+        container: std::fs::File,
+        path: &Path,
+        planned: &PlannedPackage,
+        targets: &BTreeSet<String>,
+    ) -> Result<Package, GentooError> {
+        let compressed = {
+            let mut archive = TarReader::new(io::BufReader::new(&container), path);
+            if seek_member(&mut archive, path, Role::Metadata)?.is_none() {
+                return Err(GentooError::container(
+                    path,
+                    "the metadata archive is no longer in the container it was verified in",
+                ));
+            }
+            archive
+                .read_entry(MAX_METADATA_BYTES)
+                .map_err(|err| unreadable(path, err))?
+        };
+        let md5 = planned.md5.clone();
+        Package::of(container, path, planned, targets, md5, &compressed)
+    }
+
+    /// The package of a container with the MD5 `md5` whose metadata archive,
+    /// `compressed`, is one its Manifest vouches for, held to the plan's record
+    /// of it and to `targets`.
+    fn of(
+        container: std::fs::File,
+        path: &Path,
+        planned: &PlannedPackage,
+        targets: &BTreeSet<String>,
+        md5: String,
+        compressed: &[u8],
+    ) -> Result<Package, GentooError> {
+        let metadata = read_metadata(path, compressed)?;
+        check_identity(path, planned, &metadata)?;
+        let chost = check_target(path, &metadata, targets)?;
+        check_record(path, planned, &metadata)?;
         Ok(Package {
             metadata,
             container,
@@ -335,28 +391,38 @@ impl Package {
         let mut file = &self.container;
         io::Seek::rewind(&mut file).map_err(GentooError::at("rewinding the container", path))?;
         let mut archive = TarReader::new(io::BufReader::new(file), path);
-        while let Some(entry) = archive.next_entry().map_err(|err| unreadable(path, err))? {
-            let is_image = entry.kind() != EntryKind::Directory
-                && split_member(entry.path())
-                    .and_then(|(_, name)| std::str::from_utf8(name).ok())
-                    .is_some_and(|name| Role::of(name) == Role::Image);
-            if !is_image {
-                continue;
-            }
-            let member = Member {
-                archive,
-                left: entry.size(),
-            };
-            // As in the first pass, a failure under the member is the tar
-            // reader's, and says the container is cut short or unreadable.
-            let (_, inner) = tar::decoded(member, path).map_err(|err| unreadable(path, err))?;
-            return Ok(TarReader::new(inner, path));
-        }
-        Err(GentooError::container(
-            path,
-            "the image archive is no longer in the container it was verified in",
-        ))
+        let Some(left) = seek_member(&mut archive, path, Role::Image)? else {
+            return Err(GentooError::container(
+                path,
+                "the image archive is no longer in the container it was verified in",
+            ));
+        };
+        let member = Member { archive, left };
+        // As in the first pass, a failure under the member is the tar reader's,
+        // and says the container is cut short or unreadable.
+        let (_, inner) = tar::decoded(member, path).map_err(|err| unreadable(path, err))?;
+        Ok(TarReader::new(inner, path))
     }
+}
+
+/// Reads `archive`, a container that has been verified, up to the data of the
+/// member that is its `role`, answering how long that is, or `None` where no
+/// member is.
+fn seek_member<R: Read>(
+    archive: &mut TarReader<R>,
+    path: &Path,
+    role: Role,
+) -> Result<Option<u64>, GentooError> {
+    while let Some(entry) = archive.next_entry().map_err(|err| unreadable(path, err))? {
+        let found = entry.kind() != EntryKind::Directory
+            && split_member(entry.path())
+                .and_then(|(_, name)| std::str::from_utf8(name).ok())
+                .is_some_and(|name| Role::of(name) == role);
+        if found {
+            return Ok(Some(entry.size()));
+        }
+    }
+    Ok(None)
 }
 
 /// A container's members as one pass over it saw them.
@@ -734,15 +800,15 @@ impl Manifest {
     }
 }
 
-/// Reads the metadata archive the scan buffered, once its digest has held.
+/// Reads the metadata archive `compressed`, as the container holds it, once its
+/// digest has held.
 ///
 /// The bytes were kept compressed through the first pass precisely so that this
 /// -- the decompression -- happens after the Manifest has vouched for them, and
 /// not before.
-fn read_metadata(path: &Path, scan: &Scan) -> Result<BTreeMap<String, Vec<u8>>, GentooError> {
+fn read_metadata(path: &Path, compressed: &[u8]) -> Result<BTreeMap<String, Vec<u8>>, GentooError> {
     let mut files = BTreeMap::new();
-    let (_, inner) =
-        tar::decoded(scan.metadata.as_slice(), path).map_err(|err| unreadable(path, err))?;
+    let (_, inner) = tar::decoded(compressed, path).map_err(|err| unreadable(path, err))?;
     let mut inner = TarReader::new(inner, path);
     // What the entries may hold between them, which is what each is read
     // under: the metadata is one budget, however the archive divides it. An
@@ -1304,7 +1370,7 @@ pub(super) fn exercise(bytes: &[u8]) {
     }
     let path = Path::new("fuzzed.gpkg.tar");
     if let Ok(scan) = scan(path, &mut file) {
-        let _ = read_metadata(path, &scan);
+        let _ = read_metadata(path, &scan.metadata);
     }
 }
 
@@ -1385,6 +1451,41 @@ mod tests {
             targets,
             &fixture::keyring(&key),
         )
+    }
+
+    #[test]
+    fn a_container_read_again_gives_what_the_first_read_gave_and_digests_nothing() {
+        let dir = Scratch::for_test("gentoo-gpkg", "again");
+        let key = fixture::signing_key("releng <releng@test.invalid>");
+        let path = dir.join("package.gpkg.tar");
+        Built::ordinary().write(&path, &key);
+        let mut wanted = planned(CPV, 1);
+        wanted.md5 = md5::hex_of(&std::fs::read(&path).expect("the container reads"));
+        let opened = || std::fs::File::open(&path).expect("the container opens");
+        let targets = root_targets();
+        let first = Package::read(opened(), &path, &wanted, &targets, &fixture::keyring(&key))
+            .expect("the container opens");
+
+        // Padding after the archive's end, which the MD5 covers and no member
+        // holds: another container to a read that digests it.
+        let mut longer = std::fs::read(&path).unwrap();
+        longer.extend([0; 512]);
+        std::fs::write(&path, longer).unwrap();
+        Package::read(opened(), &path, &wanted, &targets, &fixture::keyring(&key))
+            .expect_err("the container has another MD5");
+        let again = Package::read_again(opened(), &path, &wanted, &targets)
+            .expect("the container is read again");
+        assert_eq!(again.md5(), first.md5());
+        assert_eq!(again.chost(), first.chost());
+        assert!(again.metadata_files().eq(first.metadata_files()));
+        assert!(again.image(&path).unwrap().next_entry().unwrap().is_some());
+
+        // What the packages merged since may have settled is asked again.
+        let other = BTreeSet::from(["riscv64-unknown-linux-gnu".to_string()]);
+        assert!(
+            Package::read_again(opened(), &path, &wanted, &other).is_err(),
+            "the root runs another target",
+        );
     }
 
     #[test]

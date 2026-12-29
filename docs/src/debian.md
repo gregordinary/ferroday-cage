@@ -146,8 +146,8 @@ bootstrap that needs the same version uses the file from there and doesn't
 download it again. The cache directory is yours: the library creates it if it
 doesn't exist, and never removes it.
 
-Entries are stored by digest, and a file is verified against its digest every
-time it's used. A truncated or altered entry is downloaded again, from any of
+Entries are stored by digest, and a file in your cache is verified against its
+digest every time it's used. A truncated or altered entry is downloaded again, from any of
 the mirrors that the package's repository lists. The same happens to an entry
 that another user could write to, because they own it or because its mode allows
 it. A new download is writable only by its owner.
@@ -158,7 +158,8 @@ run fails, so a failed bootstrap leaves nothing beside the tree it didn't
 publish. The run creates the directory itself, readable only by you, and first
 removes anything that already has that name. The name is predictable, so if
 other users can write to the parent directory, one of them could have created
-it.
+it. A package in that directory is verified once, as it arrives. It's only
+verified again if the file has changed by the time it's extracted.
 
 With a cache directory, the packages for a run are first copied from the cache
 into that same private directory. Extraction verifies the copy, and dpkg only

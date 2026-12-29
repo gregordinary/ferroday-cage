@@ -283,8 +283,8 @@ for package in &plan.packages {
 ## The package cache
 
 With `cache_dir`, downloaded packages are kept, and later bootstraps can use
-them again. A cached package gets the same full check as a new download, every
-time it's read. The library compares its control segment with the plan, and its
+them again. A package in your cache gets the same full check as a new download,
+every time it's read. The library compares its control segment with the plan, and its
 files with `datahash`. If the package doesn't match, it's downloaded again. As
 with a new download, the package's own signature isn't checked. [Trust](#trust)
 explains why.
@@ -312,6 +312,10 @@ To install a package, the library opens it, checks all of it again, and unpacks
 it through the same open file. You therefore get exactly what was checked, even
 if another run uses the same cache. The number of open files doesn't grow with
 the number of packages.
+
+Without `cache_dir`, packages go to a new directory that only you can use, and
+the run removes it when it ends. A package is checked once there, as it arrives.
+It's only checked again if the file has changed by the time it's unpacked.
 
 ## Resolving, replaying, and pinning
 

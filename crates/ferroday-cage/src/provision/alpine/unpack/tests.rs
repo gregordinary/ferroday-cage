@@ -206,6 +206,44 @@ fn a_cache_entry_replaced_after_the_cache_pass_is_not_laid_down() {
 }
 
 #[test]
+fn a_package_is_checked_again_unless_it_is_the_file_the_run_checked() {
+    // A package that would not pass the check again, since the plan entry it
+    // is held to names another's control identity.
+    let scratch = Scratch::new("alpine-checked-entry");
+    let planned = planned_from(fixtures::MUSL, "x86_64");
+    let path = scratch.join(planned.file_name());
+    cache::seed(&path, fixtures::MUSL);
+    let mut acquired = [acquired_at(&path, &planned)];
+    acquired[0].planned.control_identity =
+        planned_from(fixtures::ALPINE_BASELAYOUT, "x86_64").control_identity;
+    let laid = |acquired: &[Acquired], root: &str| {
+        let staging = scratch.join(root);
+        std::fs::create_dir_all(&staging).expect("the staging tree is creatable");
+        lay_down(
+            &staging,
+            None,
+            Carried::default(),
+            acquired,
+            "x86_64",
+            &[0],
+            &mut Silent,
+        )
+        .map(|_| staging.join("lib/ld-musl-x86_64.so.1").is_file())
+    };
+
+    laid(&acquired, "caller").expect_err("an entry with no record of its check is checked");
+
+    let open = || std::fs::File::open(&path).expect("the entry opens");
+    acquired[0].checked = Some(cache::Checked::of(&open()));
+    assert!(laid(&acquired, "own").expect("the file checked is laid down"));
+
+    let mut longer = fixtures::MUSL.to_vec();
+    longer.push(0);
+    std::fs::write(&path, longer).expect("the entry is writable");
+    laid(&acquired, "written").expect_err("a file written since is checked");
+}
+
+#[test]
 fn an_increment_with_nothing_in_it_is_staged_as_any_other_is() {
     // Whether the packages asked for were already in the base is no reason for
     // the root to differ: the pre-configure overlay is the caller's

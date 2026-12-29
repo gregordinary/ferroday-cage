@@ -5,6 +5,9 @@
 //! [`Rooted::remove_if`]: crate::provision::rooted::Rooted::remove_if
 //! [`Rooted::truncate_if`]: crate::provision::rooted::Rooted::truncate_if
 
+use std::fs::File;
+use std::io;
+
 use rustix::fs::{FileType, Stat, Statx};
 
 use super::overlay;
@@ -84,6 +87,40 @@ impl Status {
     /// the definition.
     pub(crate) fn is_whiteout(&self) -> bool {
         overlay::is_whiteout(&self.0)
+    }
+}
+
+/// Which contents a file holds, without reading them: the entry it is, its size
+/// and its change time.
+///
+/// Any write to a file moves its change time, which nothing but the kernel's
+/// clock sets, and another file in its place is another entry. Two files of one
+/// size written within one tick of the file system's clock, the second at the
+/// inode the first freed, read as one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct FileVersion {
+    /// The file.
+    id: EntryId,
+    /// How many bytes it holds.
+    size: i64,
+    /// Its change time in seconds and nanoseconds, each widened to one type,
+    /// since their own types differ by architecture.
+    changed: (i128, i128),
+}
+
+impl FileVersion {
+    /// The version of the open `file`.
+    pub(super) fn of_open(file: &File) -> io::Result<FileVersion> {
+        Ok(FileVersion::of(&rustix::fs::fstat(file)?))
+    }
+
+    /// The version of the file `stat` describes.
+    pub(super) fn of(stat: &Stat) -> FileVersion {
+        FileVersion {
+            id: EntryId::of(stat),
+            size: stat.st_size,
+            changed: (i128::from(stat.st_ctime), i128::from(stat.st_ctime_nsec)),
+        }
     }
 }
 

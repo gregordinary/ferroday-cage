@@ -517,6 +517,8 @@ impl Gentoo {
                 path: &tarball,
                 dir: None,
                 size: Some(stage3.size),
+                // Read once, through the descriptor it is verified through.
+                checked: None,
             },
             observer,
             |file, observer| {

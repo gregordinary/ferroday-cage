@@ -692,6 +692,7 @@ fn a_package_given_as_an_archive_is_named_rather_than_its_path() {
         deb_path: path.to_string(),
         digests: crate::provision::debian::digests::Digests::new(Some("0".repeat(64)), None)
             .expect("a digest"),
+        checked: None,
     });
     let stderr = "Errors were encountered while processing:\n /fcage-debs/2c3d.deb\n tool\n";
     assert_eq!(

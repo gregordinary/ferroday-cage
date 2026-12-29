@@ -838,6 +838,10 @@ The library checks a file and then unpacks it through the same open file.
 Another run can replace the cached file in the meantime, and that doesn't affect
 yours.
 
+Without `cache_dir`, binary packages go to a new directory that only you can
+use. A package is checked once there, as it arrives. It's only checked in full
+again if the file has changed by the time it's merged.
+
 **Only you should be able to write to the cache.** Somebody who can change a
 file in place could do it between the check and the unpacking. The library helps
 in two ways. It downloads a file again if another user can write to it, or owns

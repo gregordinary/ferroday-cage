@@ -129,7 +129,7 @@ pub(super) fn install(
         &plan,
         &alpine.repositories,
         &alpine.architecture,
-        cache.path(),
+        &cache,
         observer,
     )?;
 

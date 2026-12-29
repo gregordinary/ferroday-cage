@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 
 use super::overlay::{AncestorLink, Merged, merged_lookup};
 use super::rooted::Rooted;
+use super::status::FileVersion;
 
 /// The file a root names its users in, and the one it names its groups in.
 pub(super) const ACCOUNTS: [&str; 2] = ["etc/passwd", "etc/group"];
@@ -78,13 +79,10 @@ pub(super) fn read_accounts(
 
 /// What tells one version of the accounts file at `path`, as the root sees it
 /// ([`read_accounts`]), from another: the layer that holds it, and the file's
-/// device, inode, size and change time; `None` where the root holds none.
+/// own version ([`FileVersion`]); `None` where the root holds none.
 ///
 /// For a caller that keeps what it read of the file and asks again later
-/// whether that still stands. A write to the file changes its change time, and
-/// a file put in its place, or a layer that now holds or hides one, changes
-/// the rest. Two files of one size written within one tick of the file
-/// system's clock, the second at the inode the first freed, read as one.
+/// whether that still stands.
 pub(super) fn version(
     tree: &Rooted,
     beneath: Option<&Rooted>,
@@ -96,16 +94,9 @@ pub(super) fn version(
     let Merged::Entry { layer, status } = merged else {
         return Ok(None);
     };
-    let stat = status.stat();
     Ok(Some(Version {
         layer,
-        identity: [
-            i128::from(stat.st_dev),
-            i128::from(stat.st_ino),
-            i128::from(stat.st_size),
-            i128::from(stat.st_ctime),
-            i128::from(stat.st_ctime_nsec),
-        ],
+        file: FileVersion::of(status.stat()),
     }))
 }
 
@@ -114,9 +105,8 @@ pub(super) fn version(
 pub(super) struct Version {
     /// The layer that holds the file.
     layer: usize,
-    /// Its device, inode, size, and change time in seconds and nanoseconds,
-    /// each widened to one type, since their own types differ by architecture.
-    identity: [i128; 5],
+    /// Which contents it holds there.
+    file: FileVersion,
 }
 
 /// The id each name in the accounts file at `path` is given, as the root sees

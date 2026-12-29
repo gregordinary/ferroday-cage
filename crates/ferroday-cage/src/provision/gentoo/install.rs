@@ -319,9 +319,10 @@ impl Gentoo {
 
         for ((planned, cached), ordinal) in plan.packages.iter().zip(&cached).zip(ordinals) {
             stop_if_cancelled(observer)?;
-            let dir = entry_dir(&cache, cached)?;
+            let dir = entry_dir(&cache, &cached.path)?;
             let entry = package_entry(cached, dir.as_fd(), planned);
             let package = self.package(&directory, planned, entry, &targets, observer)?;
+            let cached = cached.path.as_path();
             observer.progress(GentooEvent::Merging {
                 package: &planned.name,
                 version: &planned.version,
@@ -372,7 +373,7 @@ impl Gentoo {
         plan: &Plan,
         targets: &BTreeSet<String>,
         observer: &mut dyn GentooObserver,
-    ) -> Result<Vec<PathBuf>, ProvisionError> {
+    ) -> Result<Vec<Cached>, ProvisionError> {
         // The cache pass, before anything is fetched: the paths a merge will
         // read, and which of them are not there yet.
         //
@@ -389,19 +390,22 @@ impl Gentoo {
         // of 1024 open files a process commonly starts with. So the chain is
         // resolved again for the next use, and a link put on it meanwhile is
         // refused there.
-        let cached: Vec<PathBuf> = plan
+        let cached: Vec<Cached> = plan
             .packages
             .iter()
-            .map(|planned| cache_entry(cache.path(), directory, planned))
+            .map(|planned| Cached {
+                path: cache_entry(cache.path(), directory, planned),
+                checked: cache.checked(),
+            })
             .collect();
-        let mut missing: Vec<(&PlannedPackage, &Path)> = Vec::new();
-        for (planned, path) in plan.packages.iter().zip(&cached) {
-            let dir = entry_dir(cache, path)?;
-            let held = path.file_name().is_some_and(|name| {
+        let mut missing: Vec<(&PlannedPackage, &Cached)> = Vec::new();
+        for (planned, cached) in plan.packages.iter().zip(&cached) {
+            let dir = entry_dir(cache, &cached.path)?;
+            let held = cached.path.file_name().is_some_and(|name| {
                 rustix::fs::statat(&dir, name, rustix::fs::AtFlags::SYMLINK_NOFOLLOW).is_ok()
             });
             if !held {
-                missing.push((planned, path));
+                missing.push((planned, cached));
             }
         }
         // Each package the cache does not hold, by its position among them, as
@@ -419,27 +423,28 @@ impl Gentoo {
         // the one the walk would ask first too; what does not arrive the merge
         // fetches, and a container the check refuses ends the run, as the
         // walk would once it fetched it again. A container the batch publishes has passed
-        // the check a merge holds it to, and the merge reads it again through a
-        // descriptor of its own, which is what keeps the batch's descriptors to
+        // the check a merge holds it to, and the merge reads it again, checking
+        // it whole unless the cache is the run's own, through a descriptor of
+        // its own, which is what keeps the batch's descriptors to
         // one batch's worth, its entries' directories among them.
         if let Some(mirror) = self.mirrors.first() {
             let keyring = &self.keyring;
             for batch in missing.chunks(cache::BATCH) {
                 let dirs = batch
                     .iter()
-                    .map(|(_, path)| entry_dir(cache, path))
+                    .map(|(_, cached)| entry_dir(cache, &cached.path))
                     .collect::<Result<Vec<OwnedFd>, ProvisionError>>()?;
                 let jobs: Vec<cache::Job<'_>> = batch
                     .iter()
                     .zip(&dirs)
-                    .map(|((planned, path), dir)| cache::Job {
+                    .map(|((planned, cached), dir)| cache::Job {
                         url: mirror_url(mirror, &format!("{directory}/{}", planned.path)),
-                        entry: package_entry(path, dir.as_fd(), planned),
+                        entry: package_entry(cached, dir.as_fd(), planned),
                     })
                     .collect();
                 cache::prefetch(self.fetcher.as_mut(), &jobs, observer, |job, file| {
-                    let (planned, path) = batch[job];
-                    gpkg::Package::read(file, path, planned, targets, keyring).map(drop)
+                    let (planned, cached) = batch[job];
+                    gpkg::Package::read(file, &cached.path, planned, targets, keyring).map(drop)
                 })
                 .map_err(|failure| failure.into_provision(ProvisionError::from))?;
             }
@@ -456,14 +461,14 @@ impl Gentoo {
         cache: &PackageCache,
         directory: &str,
         plan: &Plan,
-        cached: &[PathBuf],
+        cached: &[Cached],
         targets: &mut BTreeSet<String>,
         observer: &mut dyn GentooObserver,
     ) -> Result<Vec<resolve::Arriving>, ProvisionError> {
         let mut arriving = Vec::with_capacity(plan.packages.len());
         for (planned, cached) in plan.packages.iter().zip(cached) {
             stop_if_cancelled(observer)?;
-            let dir = entry_dir(cache, cached)?;
+            let dir = entry_dir(cache, &cached.path)?;
             let entry = package_entry(cached, dir.as_fd(), planned);
             let package = self.package(directory, planned, entry, targets, observer)?;
             if targets.is_empty() {
@@ -475,7 +480,7 @@ impl Gentoo {
                     files.get(name).copied()
                 })
                 .map_err(|reason| GentooError::Container {
-                    subject: cached.display().to_string(),
+                    subject: cached.path.display().to_string(),
                     reason,
                 })?;
             arriving.push(resolve::Arriving {
@@ -490,7 +495,8 @@ impl Gentoo {
     /// The verified container `planned` names: the one the cache holds at
     /// `entry`, or the one the mirrors publish under `directory`, downloaded
     /// into the cache there. It is held to `targets`, the `CHOST`s the root's
-    /// own packages were built for.
+    /// own packages were built for. One the run checked as it arrived in a cache
+    /// of its own is read again without being digested again.
     fn package(
         &mut self,
         directory: &str,
@@ -507,7 +513,10 @@ impl Gentoo {
             &format!("{directory}/{}", planned.path),
             entry,
             observer,
-            |file, _| gpkg::Package::read(file, cached, planned, targets, keyring),
+            |file, _| match entry.is_checked(&file) {
+                true => gpkg::Package::read_again(file, cached, planned, targets),
+                false => gpkg::Package::read(file, cached, planned, targets, keyring),
+            },
         )
     }
 }
@@ -555,6 +564,14 @@ fn wave_ordinals(
     Ok(counter + 1..=last)
 }
 
+/// Where the cache holds one package of a wave, and what the run checked there.
+struct Cached {
+    /// The container's path.
+    path: PathBuf,
+    /// The container checked as it arrived, where the cache is the run's own.
+    checked: Option<cache::Checked>,
+}
+
 /// The cache entry a binary package fills, bounded by the length the index
 /// published for it *and* by [`MAX_PACKAGE_BYTES`].
 ///
@@ -567,14 +584,15 @@ fn wave_ordinals(
 /// Nothing signs the index, so this layer keeps a ceiling of its own and the
 /// smaller of the two wins.
 fn package_entry<'a>(
-    path: &'a Path,
+    cached: &'a Cached,
     dir: std::os::fd::BorrowedFd<'a>,
     planned: &PlannedPackage,
 ) -> cache::Entry<'a> {
     cache::Entry {
-        path,
+        path: &cached.path,
         dir: Some(dir),
         size: Some(planned.size.min(MAX_PACKAGE_BYTES)),
+        checked: cached.checked.as_ref(),
     }
 }
 
@@ -613,7 +631,9 @@ fn cache_entry(cache: &Path, directory: &str, planned: &PlannedPackage) -> PathB
 ///
 /// The one rule both of this layer's caches keep. A cache entry is bytes on a
 /// disk this crate does not own, so it is verified on the read rather than
-/// trusted for having been verified once. One that does not verify is not the
+/// trusted for having been verified once, except in a cache the run made for
+/// itself, where `verify` may ask whether it is still the file the run checked
+/// ([`cache::Checked`]). One that does not verify is not the
 /// archive's file, or not the one asked for: a body a crash cut short,
 /// something put there by hand, or a build another record names. It is a
 /// download waiting to happen rather than a refusal, so the mirror walk fetches

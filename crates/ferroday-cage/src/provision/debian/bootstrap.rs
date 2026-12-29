@@ -179,12 +179,15 @@ const DBUS_MACHINE_ID: &str = "var/lib/dbus/machine-id";
 pub(crate) const ARCHIVES: &str = "/fcage-debs";
 
 /// A package to install: its name, the path to its `.deb` inside the cage, and
-/// the digests the `.deb` was acquired under, which the extraction verifies the
-/// file `dpkg` goes on to read against.
+/// the digests the `.deb` was acquired under, which the file `dpkg` goes on to
+/// read is held to.
 pub(crate) struct Installable {
     pub name: String,
     pub deb_path: String,
     pub digests: super::digests::Digests,
+    /// The file the acquisition checked, where it is in a directory of the run's
+    /// own, which the extraction does not verify again.
+    pub checked: Option<crate::provision::cache::Checked>,
 }
 
 /// The dpkg statoverride a bootstrap derives: one `<user> <group> <mode>
