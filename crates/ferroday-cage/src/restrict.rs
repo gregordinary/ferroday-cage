@@ -214,9 +214,9 @@ use std::sync::Arc;
 use rustix::thread::UnshareFlags;
 
 use crate::cgroup::{CgroupLimit, CgroupReach, CgroupSettings};
-use crate::command::{self, CommandRequest, Variables};
+use crate::command::{self, CommandRequest, Variables, setting};
 use crate::error::{ConfigError, Error};
-use crate::hardening::{FsAccess, LandlockScope, NetAccess, Request, SeccompPolicy};
+use crate::hardening::{LandlockScope, Request, SeccompPolicy};
 use crate::limits::{Limit, Resource};
 use crate::mechanism::{
     Confinement, HardeningPlan, IdentityPlan, LaunchPlan, ManagedPlaceholders, RootPlan, StdioPlan,
@@ -452,181 +452,162 @@ impl Default for RestrictionBuilder {
 }
 
 impl RestrictionBuilder {
-    /// Sets the command to execute under the restriction.
-    ///
-    /// The path is a host path and must be absolute. It is not resolved
-    /// against `PATH`. Executing it requires a Landlock grant with
-    /// [`FsAccess::EXECUTE`] covering the file when any grant is configured.
-    pub fn command(mut self, program: impl AsRef<Path>) -> Self {
-        self.command = Some(program.as_ref().to_path_buf());
-        self
+    setting! {
+        /// Sets the command to execute under the restriction.
+        ///
+        /// The path is a host path and must be absolute. It is not resolved
+        /// against `PATH`. Executing it requires a Landlock grant with
+        /// [`FsAccess::EXECUTE`] covering the file when any grant is configured.
+        ///
+        /// [`FsAccess::EXECUTE`]: crate::FsAccess::EXECUTE
+        command
     }
 
-    /// Sets a resource limit on the command.
-    ///
-    /// The restriction's counterpart of
-    /// [`CageBuilder::rlimit`](crate::CageBuilder::rlimit), with the same
-    /// semantics: the limit is applied to the command process before the
-    /// hardening layer and inherited by every process it starts. It matters
-    /// more here than in a cage, because a restriction has no namespaces at
-    /// all — the only thing bounding what the command consumes is what the
-    /// caller sets, this and a cgroup's limits. Each process is held to it
-    /// alone, so a command that starts more processes uses more in all;
-    /// [`cgroup_limit`](Self::cgroup_limit) bounds the tree together. The
-    /// exception is [`Resource::Processes`], which the kernel counts per user:
-    /// with no user namespace, the count is every process of the calling
-    /// user's on the host, and a root caller's command is exempt from it, so
-    /// [`build`](Self::build) refuses one for a root caller.
-    pub fn rlimit(
-        mut self,
-        resource: Resource,
-        soft: impl Into<Limit>,
-        hard: impl Into<Limit>,
-    ) -> Self {
-        self.rlimits.insert(resource, (soft.into(), hard.into()));
-        self
+    setting! {
+        /// Sets a resource limit on the command.
+        ///
+        /// The restriction's counterpart of
+        /// [`CageBuilder::rlimit`](crate::CageBuilder::rlimit), with the same
+        /// semantics: the limit is applied to the command process before the
+        /// hardening layer and inherited by every process it starts. It matters
+        /// more here than in a cage, because a restriction has no namespaces at
+        /// all — the only thing bounding what the command consumes is what the
+        /// caller sets, this and a cgroup's limits. Each process is held to it
+        /// alone, so a command that starts more processes uses more in all;
+        /// [`cgroup_limit`](Self::cgroup_limit) bounds the tree together. The
+        /// exception is [`Resource::Processes`], which the kernel counts per user:
+        /// with no user namespace, the count is every process of the calling
+        /// user's on the host, and a root caller's command is exempt from it, so
+        /// [`build`](Self::build) refuses one for a root caller.
+        rlimit
     }
 
-    /// Places each launch in a cgroup of its own beneath `parent`.
-    ///
-    /// The restriction's counterpart of
-    /// [`CageBuilder::cgroup_parent`](crate::CageBuilder::cgroup_parent), with
-    /// the same semantics: the launch stage joins the cgroup's leaf before it
-    /// runs anything, so the command and every process it starts are charged
-    /// to the cgroup and held to its limits, and
-    /// [`Running::kill`](crate::Running::kill) ends every process of the tree
-    /// through it.
-    ///
-    /// # What the build requires
-    ///
-    /// The command runs as the caller's user in the host's cgroup namespace,
-    /// and the kernel gives a cgroup's files to the user that created it. Left
-    /// to itself, the command could lift its limits by writing the files that
-    /// hold them, or leave the tree by writing its process id to the parent's
-    /// `cgroup.procs`. It could also start a process in another cgroup with
-    /// `clone3` and `CLONE_INTO_CGROUP`, which names the cgroup by a
-    /// descriptor that may be opened with `O_PATH`, and Landlock checks no such
-    /// open, or ask the user's service manager to start one over its socket or
-    /// the session bus, as `systemd-run --user --scope` does. A restriction
-    /// with a cgroup parent or a [`cgroup_limit`](Self::cgroup_limit) therefore
-    /// builds only where each of these reaches is closed:
-    ///
-    /// - its Landlock domain governs file writes, which a grant of reading,
-    ///   writing or executing gives it, and no grant carrying
-    ///   [`FsAccess::WRITE`] reaches the cgroup v2 hierarchy's files. A grant
-    ///   reaches them where the directory it opens is one of the hierarchy's,
-    ///   a mount of it in this process's mount table, a directory above one,
-    ///   or the directory one covers, by device and inode, since Landlock
-    ///   binds a rule to an inode: a bind of `/` without its submounts reaches
-    ///   them as `/` does. The grant is judged through links as the launch
-    ///   resolves it;
-    /// - its Landlock domain confines connections to unix sockets, so no
-    ///   service manager is in reach: the
-    ///   [unix-socket restriction](Self::landlock_resolve_unix) is in force,
-    ///   which takes Landlock ABI 9, no grant carries
-    ///   [`FsAccess::RESOLVE_UNIX`], and the
-    ///   [abstract-socket scope](Self::landlock_scope) is in force;
-    /// - its [`seccomp`](Self::seccomp) policy lets no call of `clone3` run,
-    ///   answering it with an errno, as the
-    ///   [curated roster](crate::SeccompRules::curated) does with `ENOSYS`, or
-    ///   killing the thread or the process that makes it. A precompiled
-    ///   [`SeccompPolicy::Program`] is not read, so it does not count.
-    ///
-    /// Only `ENOSYS` leaves `clone3` usable as a kernel without it, from which
-    /// the C library falls back to `clone`. glibc 2.34 and later starts a
-    /// thread and a `posix_spawn` through `clone3`, so under any other errno a
-    /// program that does either fails to, and under a kill it ends.
-    ///
-    /// Otherwise [`build`](Self::build) fails with
-    /// [`ConfigError::RestrictionCgroupReachable`], whose [`CgroupReach`] names
-    /// the reach left open. Limits that are not
-    /// [required](Self::cgroup_required) are refused the same way: what is
-    /// refused is a cgroup the command could escape, not a missing parent.
-    ///
-    /// ```no_run
-    /// use ferroday_cage::{CgroupLimit, FsAccess, Restriction, SeccompPolicy, SeccompRules};
-    ///
-    /// # fn main() -> ferroday_cage::Result<()> {
-    /// let restriction = Restriction::builder()
-    ///     .command("/usr/bin/sort")
-    ///     .args(["/work/input"])
-    ///     .landlock_fs(FsAccess::READ | FsAccess::EXECUTE, "/usr")
-    ///     .landlock_fs(FsAccess::READ | FsAccess::WRITE, "/work")
-    ///     .seccomp(SeccompPolicy::Rules(SeccompRules::curated()))
-    ///     .cgroup_parent("/sys/fs/cgroup/user.slice/user-1000.slice/user@1000.service/app.slice/sandboxes.scope")
-    ///     .cgroup_limit(CgroupLimit::PidsMax(64))
-    ///     .build()?;
-    /// # let _ = restriction;
-    /// # Ok(())
-    /// # }
-    /// ```
-    pub fn cgroup_parent(mut self, parent: impl AsRef<Path>) -> Self {
-        self.cgroup.parent = Some(parent.as_ref().to_path_buf());
-        self
+    setting! {
+        /// Places each launch in a cgroup of its own beneath `parent`.
+        ///
+        /// The restriction's counterpart of
+        /// [`CageBuilder::cgroup_parent`](crate::CageBuilder::cgroup_parent), with
+        /// the same semantics: the launch stage joins the cgroup's leaf before it
+        /// runs anything, so the command and every process it starts are charged
+        /// to the cgroup and held to its limits, and
+        /// [`Running::kill`](crate::Running::kill) ends every process of the tree
+        /// through it.
+        ///
+        /// # What the build requires
+        ///
+        /// The command runs as the caller's user in the host's cgroup namespace,
+        /// and the kernel gives a cgroup's files to the user that created it. Left
+        /// to itself, the command could lift its limits by writing the files that
+        /// hold them, or leave the tree by writing its process id to the parent's
+        /// `cgroup.procs`. It could also start a process in another cgroup with
+        /// `clone3` and `CLONE_INTO_CGROUP`, which names the cgroup by a
+        /// descriptor that may be opened with `O_PATH`, and Landlock checks no such
+        /// open, or ask the user's service manager to start one over its socket or
+        /// the session bus, as `systemd-run --user --scope` does. A restriction
+        /// with a cgroup parent or a [`cgroup_limit`](Self::cgroup_limit) therefore
+        /// builds only where each of these reaches is closed:
+        ///
+        /// - its Landlock domain governs file writes, which a grant of reading,
+        ///   writing or executing gives it, and no grant carrying
+        ///   [`FsAccess::WRITE`] reaches the cgroup v2 hierarchy's files. A grant
+        ///   reaches them where the directory it opens is one of the hierarchy's,
+        ///   a mount of it in this process's mount table, a directory above one,
+        ///   or the directory one covers, by device and inode, since Landlock
+        ///   binds a rule to an inode: a bind of `/` without its submounts reaches
+        ///   them as `/` does. The grant is judged through links as the launch
+        ///   resolves it;
+        /// - its Landlock domain confines connections to unix sockets, so no
+        ///   service manager is in reach: the
+        ///   [unix-socket restriction](Self::landlock_resolve_unix) is in force,
+        ///   which takes Landlock ABI 9, no grant carries
+        ///   [`FsAccess::RESOLVE_UNIX`], and the
+        ///   [abstract-socket scope](Self::landlock_scope) is in force;
+        /// - its [`seccomp`](Self::seccomp) policy lets no call of `clone3` run,
+        ///   answering it with an errno, as the
+        ///   [curated roster](crate::SeccompRules::curated) does with `ENOSYS`, or
+        ///   killing the thread or the process that makes it. A precompiled
+        ///   [`SeccompPolicy::Program`] is not read, so it does not count.
+        ///
+        /// Only `ENOSYS` leaves `clone3` usable as a kernel without it, from which
+        /// the C library falls back to `clone`. glibc 2.34 and later starts a
+        /// thread and a `posix_spawn` through `clone3`, so under any other errno a
+        /// program that does either fails to, and under a kill it ends.
+        ///
+        /// Otherwise [`build`](Self::build) fails with
+        /// [`ConfigError::RestrictionCgroupReachable`], whose [`CgroupReach`] names
+        /// the reach left open. Limits that are not
+        /// [required](Self::cgroup_required) are refused the same way: what is
+        /// refused is a cgroup the command could escape, not a missing parent.
+        ///
+        /// ```no_run
+        /// use ferroday_cage::{CgroupLimit, FsAccess, Restriction, SeccompPolicy, SeccompRules};
+        ///
+        /// # fn main() -> ferroday_cage::Result<()> {
+        /// let restriction = Restriction::builder()
+        ///     .command("/usr/bin/sort")
+        ///     .args(["/work/input"])
+        ///     .landlock_fs(FsAccess::READ | FsAccess::EXECUTE, "/usr")
+        ///     .landlock_fs(FsAccess::READ | FsAccess::WRITE, "/work")
+        ///     .seccomp(SeccompPolicy::Rules(SeccompRules::curated()))
+        ///     .cgroup_parent("/sys/fs/cgroup/user.slice/user-1000.slice/user@1000.service/app.slice/sandboxes.scope")
+        ///     .cgroup_limit(CgroupLimit::PidsMax(64))
+        ///     .build()?;
+        /// # let _ = restriction;
+        /// # Ok(())
+        /// # }
+        /// ```
+        ///
+        /// [`FsAccess::WRITE`]: crate::FsAccess::WRITE
+        /// [`FsAccess::RESOLVE_UNIX`]: crate::FsAccess::RESOLVE_UNIX
+        cgroup_parent
     }
 
-    /// Holds the command's whole process tree to `limit`, through its cgroup.
-    ///
-    /// The restriction's counterpart of
-    /// [`CageBuilder::cgroup_limit`](crate::CageBuilder::cgroup_limit). The
-    /// build requires the confinement
-    /// [`cgroup_parent`](Self::cgroup_parent) states, which keeps the command
-    /// from lifting the limit or leaving the cgroup, whether or not the limits
-    /// are [required](Self::cgroup_required).
-    pub fn cgroup_limit(mut self, limit: CgroupLimit) -> Self {
-        self.cgroup.set(limit);
-        self
+    setting! {
+        /// Holds the command's whole process tree to `limit`, through its cgroup.
+        ///
+        /// The restriction's counterpart of
+        /// [`CageBuilder::cgroup_limit`](crate::CageBuilder::cgroup_limit). The
+        /// build requires the confinement
+        /// [`cgroup_parent`](Self::cgroup_parent) states, which keeps the command
+        /// from lifting the limit or leaving the cgroup, whether or not the limits
+        /// are [required](Self::cgroup_required).
+        cgroup_limit
     }
 
-    /// Whether the cgroup limits need a cgroup parent (default `true`).
-    ///
-    /// The restriction's counterpart of
-    /// [`CageBuilder::cgroup_required`](crate::CageBuilder::cgroup_required),
-    /// with the same semantics. It does not waive the confinement
-    /// [`cgroup_parent`](Self::cgroup_parent) states.
-    pub fn cgroup_required(mut self, required: bool) -> Self {
-        self.cgroup.required = Some(required);
-        self
+    setting! {
+        /// Whether the cgroup limits need a cgroup parent (default `true`).
+        ///
+        /// The restriction's counterpart of
+        /// [`CageBuilder::cgroup_required`](crate::CageBuilder::cgroup_required),
+        /// with the same semantics. It does not waive the confinement
+        /// [`cgroup_parent`](Self::cgroup_parent) states.
+        cgroup_required
     }
 
-    /// Appends one argument to the command's argument list.
-    pub fn arg(mut self, arg: impl AsRef<OsStr>) -> Self {
-        self.args.push(arg.as_ref().to_os_string());
-        self
+    setting! {
+        /// Appends one argument to the command's argument list.
+        arg
     }
 
-    /// Appends arguments to the command's argument list.
-    pub fn args<I, S>(mut self, args: I) -> Self
-    where
-        I: IntoIterator<Item = S>,
-        S: AsRef<OsStr>,
-    {
-        self.args
-            .extend(args.into_iter().map(|arg| arg.as_ref().to_os_string()));
-        self
+    setting! {
+        /// Appends arguments to the command's argument list.
+        args
     }
 
-    /// Sets an environment variable for the command.
-    ///
-    /// The command's environment is built from scratch: the deterministic
-    /// base (`PATH` alone) plus the variables set here, which override the
-    /// base on collision. Nothing is inherited from the host.
-    pub fn env(mut self, name: impl AsRef<OsStr>, value: impl AsRef<OsStr>) -> Self {
-        self.env.push(name, value);
-        self
+    setting! {
+        /// Sets an environment variable for the command.
+        ///
+        /// The command's environment is built from scratch: the deterministic
+        /// base (`PATH` alone) plus the variables set here, which override the
+        /// base on collision. Nothing is inherited from the host.
+        env
     }
 
-    /// Sets environment variables for the command.
-    ///
-    /// Equivalent to calling [`env`](Self::env) for each pair.
-    pub fn envs<I, K, V>(mut self, vars: I) -> Self
-    where
-        I: IntoIterator<Item = (K, V)>,
-        K: AsRef<OsStr>,
-        V: AsRef<OsStr>,
-    {
-        self.env.extend(vars);
-        self
+    setting! {
+        /// Sets environment variables for the command.
+        ///
+        /// Equivalent to calling [`env`](Self::env) for each pair.
+        envs
     }
 
     /// Controls whether the deterministic base environment is composed under
@@ -644,45 +625,41 @@ impl RestrictionBuilder {
         self
     }
 
-    /// Sets the command's working directory, a host path.
-    ///
-    /// The path must be absolute, with no `..` component, and must exist at
-    /// launch; a missing directory is a setup error, not a fallback. The
-    /// default is `/`.
-    pub fn current_dir(mut self, path: impl AsRef<Path>) -> Self {
-        self.workdir = Some(path.as_ref().to_path_buf());
-        self
+    setting! {
+        /// Sets the command's working directory, a host path.
+        ///
+        /// The path must be absolute, with no `..` component, and must exist at
+        /// launch; a missing directory is a setup error, not a fallback. The
+        /// default is `/`.
+        current_dir
     }
 
-    /// Selects the disposition of the command's standard input.
-    ///
-    /// The default is [`Stdio::Inherit`], which also keeps the command in the
-    /// caller's session; see [`Stdio`] for the whole rule. It applies here
-    /// unchanged: a restriction has no namespace to close the caller's terminal
-    /// with, so the standard streams are the only thing that can.
-    pub fn stdin(mut self, stdin: Stdio) -> Self {
-        self.stdin = stdin;
-        self
+    setting! {
+        /// Selects the disposition of the command's standard input.
+        ///
+        /// The default is [`Stdio::Inherit`], which also keeps the command in the
+        /// caller's session; see [`Stdio`] for the whole rule. It applies here
+        /// unchanged: a restriction has no namespace to close the caller's terminal
+        /// with, so the standard streams are the only thing that can.
+        stdin
     }
 
-    /// Selects the disposition of the command's standard output.
-    ///
-    /// The counterpart of [`CageBuilder::stdout`](crate::CageBuilder::stdout),
-    /// with the same default and the same interaction with a capturing launch.
-    /// It matters at least as much here: a restriction's command inherits the
-    /// caller's file descriptors exactly as a cage's does, and closing the
-    /// caller's terminal to it takes the output pair as well as standard input.
-    pub fn stdout(mut self, stdout: Stdio) -> Self {
-        self.stdout = stdout;
-        self
+    setting! {
+        /// Selects the disposition of the command's standard output.
+        ///
+        /// The counterpart of [`CageBuilder::stdout`](crate::CageBuilder::stdout),
+        /// with the same default and the same interaction with a capturing launch.
+        /// It matters at least as much here: a restriction's command inherits the
+        /// caller's file descriptors exactly as a cage's does, and closing the
+        /// caller's terminal to it takes the output pair as well as standard input.
+        stdout
     }
 
-    /// Selects the disposition of the command's standard error.
-    ///
-    /// The counterpart of [`stdout`](Self::stdout).
-    pub fn stderr(mut self, stderr: Stdio) -> Self {
-        self.stderr = stderr;
-        self
+    setting! {
+        /// Selects the disposition of the command's standard error.
+        ///
+        /// The counterpart of [`stdout`](Self::stdout).
+        stderr
     }
 
     /// Ties the command's lifetime to the caller's (default `false`).
@@ -723,96 +700,94 @@ impl RestrictionBuilder {
         self
     }
 
-    /// Grants `access` beneath the host path `path` under a Landlock
-    /// ruleset.
-    ///
-    /// Configuring a grant of reading, writing or executing enrolls the
-    /// command's filesystem in Landlock: it may then read, write, and execute
-    /// files, and list, create, remove, and rename entries, only where a
-    /// filesystem grant allows it. Each kind of grant restricts its own kind,
-    /// so TCP binds and connects stay as open as before unless a
-    /// [`landlock_net`](Self::landlock_net) grant governs them. A runnable
-    /// command therefore needs grants covering its own binary and libraries —
-    /// commonly `FsAccess::READ | FsAccess::EXECUTE` on `/usr`, `/bin`, and
-    /// `/lib` — alongside the data paths it works on. A grant may name a single
-    /// file or device node as well as a directory; there it allows only the
-    /// rights that act on a file, since there are no entries to list, create,
-    /// or remove.
-    ///
-    /// The path is resolved at [`build`](Self::build) as the host resolves it,
-    /// through symbolic links, so a grant on a merged-`/usr` host's `/lib`
-    /// covers `/usr/lib`, and the canonical path it resolves to is what every
-    /// launch grants. A launch opens that path without following a link, so a
-    /// link put on it since, by an earlier run that could write a directory on
-    /// the way, fails the launch at the grant rather than carrying the grant
-    /// to whatever it names. A path that does not resolve at build is refused
-    /// with [`ConfigError::LandlockGrantUnresolved`].
-    ///
-    /// Nor may a path resolve into the building process's own entry of `/proc`,
-    /// as `/proc/self` and `/proc/net` do. The command's entry is another, so
-    /// the grant would cover the caller's files there and not the command's
-    /// own, and it is refused with [`ConfigError::LandlockGrantOwnProcess`]. A
-    /// link that only starts there, such as `/proc/self/fd/3`, grants the file
-    /// it leads to.
-    ///
-    /// Landlock does not govern a file's metadata, as
-    /// [`CageBuilder::landlock_fs`](crate::CageBuilder::landlock_fs) states:
-    /// `chmod`, `chown`, extended attributes, timestamps, `stat`, and `chdir`
-    /// reach any host path the command can name.
-    ///
-    /// The ruleset is enforced on a kernel that offers Landlock, best-effort
-    /// down to the kernel's supported ABI. A filesystem grant keeps its ABI-1
-    /// base rights on every Landlock kernel, so it always enforces there; a
-    /// kernel without the Landlock LSM cannot enforce the grant, so the
-    /// restriction is refused at build rather than run unconfined.
-    ///
-    /// An empty `access` is refused at build with
-    /// [`ConfigError::LandlockGrantEmpty`]: it reads as "grant nothing here"
-    /// and would behave as "deny the whole filesystem", the command's own
-    /// binary included.
-    pub fn landlock_fs(mut self, access: FsAccess, path: impl AsRef<Path>) -> Self {
-        self.hardening.grant_fs(access, path.as_ref());
-        self
+    setting! {
+        /// Grants `access` beneath the host path `path` under a Landlock
+        /// ruleset.
+        ///
+        /// Configuring a grant of reading, writing or executing enrolls the
+        /// command's filesystem in Landlock: it may then read, write, and execute
+        /// files, and list, create, remove, and rename entries, only where a
+        /// filesystem grant allows it. Each kind of grant restricts its own kind,
+        /// so TCP binds and connects stay as open as before unless a
+        /// [`landlock_net`](Self::landlock_net) grant governs them. A runnable
+        /// command therefore needs grants covering its own binary and libraries —
+        /// commonly `FsAccess::READ | FsAccess::EXECUTE` on `/usr`, `/bin`, and
+        /// `/lib` — alongside the data paths it works on. A grant may name a single
+        /// file or device node as well as a directory; there it allows only the
+        /// rights that act on a file, since there are no entries to list, create,
+        /// or remove.
+        ///
+        /// The path is resolved at [`build`](Self::build) as the host resolves it,
+        /// through symbolic links, so a grant on a merged-`/usr` host's `/lib`
+        /// covers `/usr/lib`, and the canonical path it resolves to is what every
+        /// launch grants. A launch opens that path without following a link, so a
+        /// link put on it since, by an earlier run that could write a directory on
+        /// the way, fails the launch at the grant rather than carrying the grant
+        /// to whatever it names. A path that does not resolve at build is refused
+        /// with [`ConfigError::LandlockGrantUnresolved`].
+        ///
+        /// Nor may a path resolve into the building process's own entry of `/proc`,
+        /// as `/proc/self` and `/proc/net` do. The command's entry is another, so
+        /// the grant would cover the caller's files there and not the command's
+        /// own, and it is refused with [`ConfigError::LandlockGrantOwnProcess`]. A
+        /// link that only starts there, such as `/proc/self/fd/3`, grants the file
+        /// it leads to.
+        ///
+        /// Landlock does not govern a file's metadata, as
+        /// [`CageBuilder::landlock_fs`](crate::CageBuilder::landlock_fs) states:
+        /// `chmod`, `chown`, extended attributes, timestamps, `stat`, and `chdir`
+        /// reach any host path the command can name.
+        ///
+        /// The ruleset is enforced on a kernel that offers Landlock, best-effort
+        /// down to the kernel's supported ABI. A filesystem grant keeps its ABI-1
+        /// base rights on every Landlock kernel, so it always enforces there; a
+        /// kernel without the Landlock LSM cannot enforce the grant, so the
+        /// restriction is refused at build rather than run unconfined.
+        ///
+        /// An empty `access` is refused at build with
+        /// [`ConfigError::LandlockGrantEmpty`]: it reads as "grant nothing here"
+        /// and would behave as "deny the whole filesystem", the command's own
+        /// binary included.
+        landlock_fs
     }
 
-    /// Grants network `access` on the TCP `port` under a Landlock ruleset.
-    ///
-    /// Configuring a network grant enrolls the command's TCP sockets in
-    /// Landlock, and leaves the filesystem as open as before unless a
-    /// [`landlock_fs`](Self::landlock_fs) grant governs it. A network grant
-    /// governs TCP bind and connect only: the command
-    /// may bind a TCP socket only to ports granted [`NetAccess::BIND`] and
-    /// connect one only to ports granted [`NetAccess::CONNECT`], and every
-    /// other TCP bind and connect is denied. Because a restriction runs on the
-    /// host, these grants govern the command's TCP access to the host network.
-    ///
-    /// These grants confine TCP sockets alone. A Multipath TCP or
-    /// an SMC socket falls back to TCP and so reaches every TCP service, and
-    /// no right governs it, so a restriction with a network grant runs its
-    /// command under the network filter, which refuses creating either, and
-    /// refuses `io_uring_setup` and x86's `socketcall`, which create sockets
-    /// out of a filter's sight. The filter needs seccomp, and a host that
-    /// cannot install it fails the launch at
-    /// [`SetupStep::InstallNetworkFilter`](crate::SetupStep::InstallNetworkFilter).
-    /// UDP, raw sockets, and other socket families are not restricted by a
-    /// network grant, and a restriction that must deny them needs a seccomp
-    /// filter on the socket syscalls. An abstract `AF_UNIX` socket, such as the
-    /// session bus's or the X server's, is the exception: the default
-    /// [`landlock_scope`](Self::landlock_scope) confines connections to one.
-    ///
-    /// Network rights require Landlock ABI 4. A sandbox on an older kernel
-    /// narrows them away best-effort, but a restriction has no network
-    /// namespace behind the grant, so a restriction with any network grant is
-    /// refused at build on such a kernel, whatever filesystem grants it also
-    /// makes. The refusal is [`ConfigError::RestrictionLandlockUnenforceable`].
-    /// An empty `access` is refused at build for the same reason an empty
-    /// filesystem grant is: it would deny all TCP rather than nothing.
-    ///
-    /// [`NetAccess::BIND`]: crate::NetAccess::BIND
-    /// [`NetAccess::CONNECT`]: crate::NetAccess::CONNECT
-    pub fn landlock_net(mut self, access: NetAccess, port: u16) -> Self {
-        self.hardening.grant_net(access, port);
-        self
+    setting! {
+        /// Grants network `access` on the TCP `port` under a Landlock ruleset.
+        ///
+        /// Configuring a network grant enrolls the command's TCP sockets in
+        /// Landlock, and leaves the filesystem as open as before unless a
+        /// [`landlock_fs`](Self::landlock_fs) grant governs it. A network grant
+        /// governs TCP bind and connect only: the command
+        /// may bind a TCP socket only to ports granted [`NetAccess::BIND`] and
+        /// connect one only to ports granted [`NetAccess::CONNECT`], and every
+        /// other TCP bind and connect is denied. Because a restriction runs on the
+        /// host, these grants govern the command's TCP access to the host network.
+        ///
+        /// These grants confine TCP sockets alone. A Multipath TCP or
+        /// an SMC socket falls back to TCP and so reaches every TCP service, and
+        /// no right governs it, so a restriction with a network grant runs its
+        /// command under the network filter, which refuses creating either, and
+        /// refuses `io_uring_setup` and x86's `socketcall`, which create sockets
+        /// out of a filter's sight. The filter needs seccomp, and a host that
+        /// cannot install it fails the launch at
+        /// [`SetupStep::InstallNetworkFilter`](crate::SetupStep::InstallNetworkFilter).
+        /// UDP, raw sockets, and other socket families are not restricted by a
+        /// network grant, and a restriction that must deny them needs a seccomp
+        /// filter on the socket syscalls. An abstract `AF_UNIX` socket, such as the
+        /// session bus's or the X server's, is the exception: the default
+        /// [`landlock_scope`](Self::landlock_scope) confines connections to one.
+        ///
+        /// Network rights require Landlock ABI 4. A sandbox on an older kernel
+        /// narrows them away best-effort, but a restriction has no network
+        /// namespace behind the grant, so a restriction with any network grant is
+        /// refused at build on such a kernel, whatever filesystem grants it also
+        /// makes. The refusal is [`ConfigError::RestrictionLandlockUnenforceable`].
+        /// An empty `access` is refused at build for the same reason an empty
+        /// filesystem grant is: it would deny all TCP rather than nothing.
+        ///
+        /// [`NetAccess::BIND`]: crate::NetAccess::BIND
+        /// [`NetAccess::CONNECT`]: crate::NetAccess::CONNECT
+        landlock_net
     }
 
     /// Replaces the Landlock scopes the command is confined by (default:
@@ -854,83 +829,80 @@ impl RestrictionBuilder {
         self
     }
 
-    /// Refuses the command a connection to a pathname unix socket created
-    /// outside its Landlock domain, except beneath a path granted
-    /// [`FsAccess::RESOLVE_UNIX`] (default: on, where the kernel enforces it).
-    ///
-    /// A restriction runs on the host, so every socket the calling user can
-    /// name is otherwise reachable: the session bus's, the user's service
-    /// manager's, an agent's, a container runtime's. The first two start any
-    /// command they are asked to, outside the restriction, as [the restriction
-    /// fallback](https://gregordinary.github.io/ferroday-cage/restriction-fallback.html)
-    /// sets out. See
-    /// [`CageBuilder::landlock_resolve_unix`](crate::CageBuilder::landlock_resolve_unix)
-    /// for what the right governs.
-    ///
-    /// It needs Landlock ABI 9. Left at its default, it is dropped on an older
-    /// kernel, or one without the Landlock LSM, as the default scopes are, and
-    /// those sockets stay reachable there. Turned on here, it is refused at
-    /// build on such a kernel instead, as
-    /// [`ConfigError::LandlockResolveUnixUnenforceable`].
-    /// [`host::landlock_enforces_fs`](crate::host::landlock_enforces_fs)
-    /// reports whether the running kernel enforces it. Turned off, every
-    /// socket stays reachable on every kernel. Like a scope, it does not count
-    /// as confinement on its own.
-    ///
-    /// It is a filesystem right, and under a Landlock domain that governs one,
-    /// as under a filesystem grant, the kernel refuses the command `mount`,
-    /// `pivot_root` and every other change to its mount tree. A command that
-    /// builds a sandbox of its own, `fcage` among them, therefore runs in a
-    /// restriction with it turned off and no filesystem grant. Renames and
-    /// links between directories are not among what it refuses: with no file
-    /// grant, the domain allows them everywhere but into a grant of
-    /// `RESOLVE_UNIX` from outside it.
-    pub fn landlock_resolve_unix(mut self, restrict: bool) -> Self {
-        self.hardening.set_resolve_unix(restrict);
-        self
+    setting! {
+        /// Refuses the command a connection to a pathname unix socket created
+        /// outside its Landlock domain, except beneath a path granted
+        /// [`FsAccess::RESOLVE_UNIX`] (default: on, where the kernel enforces it).
+        ///
+        /// A restriction runs on the host, so every socket the calling user can
+        /// name is otherwise reachable: the session bus's, the user's service
+        /// manager's, an agent's, a container runtime's. The first two start any
+        /// command they are asked to, outside the restriction, as [the restriction
+        /// fallback](https://gregordinary.github.io/ferroday-cage/restriction-fallback.html)
+        /// sets out. See
+        /// [`CageBuilder::landlock_resolve_unix`](crate::CageBuilder::landlock_resolve_unix)
+        /// for what the right governs.
+        ///
+        /// It needs Landlock ABI 9. Left at its default, it is dropped on an older
+        /// kernel, or one without the Landlock LSM, as the default scopes are, and
+        /// those sockets stay reachable there. Turned on here, it is refused at
+        /// build on such a kernel instead, as
+        /// [`ConfigError::LandlockResolveUnixUnenforceable`].
+        /// [`host::landlock_enforces_fs`](crate::host::landlock_enforces_fs)
+        /// reports whether the running kernel enforces it. Turned off, every
+        /// socket stays reachable on every kernel. Like a scope, it does not count
+        /// as confinement on its own.
+        ///
+        /// It is a filesystem right, and under a Landlock domain that governs one,
+        /// as under a filesystem grant, the kernel refuses the command `mount`,
+        /// `pivot_root` and every other change to its mount tree. A command that
+        /// builds a sandbox of its own, `fcage` among them, therefore runs in a
+        /// restriction with it turned off and no filesystem grant. Renames and
+        /// links between directories are not among what it refuses: with no file
+        /// grant, the domain allows them everywhere but into a grant of
+        /// `RESOLVE_UNIX` from outside it.
+        ///
+        /// [`FsAccess::RESOLVE_UNIX`]: crate::FsAccess::RESOLVE_UNIX
+        landlock_resolve_unix
     }
 
-    /// Applies a seccomp syscall filter to the command.
-    ///
-    /// See [`SeccompPolicy`] for rule sets, the
-    /// [curated roster](crate::SeccompRules::curated) among them, and the
-    /// pre-compiled escape hatch. The filter binds the command and its
-    /// descendants.
-    pub fn seccomp(mut self, policy: SeccompPolicy) -> Self {
-        self.hardening.set_seccomp(policy);
-        self
+    setting! {
+        /// Applies a seccomp syscall filter to the command.
+        ///
+        /// See [`SeccompPolicy`] for rule sets, the
+        /// [curated roster](crate::SeccompRules::curated) among them, and the
+        /// pre-compiled escape hatch. The filter binds the command and its
+        /// descendants.
+        seccomp
     }
 
-    /// Reports each call the [seccomp](Self::seccomp) filter refuses the
-    /// command, as [`CageBuilder::seccomp_reports`](crate::CageBuilder::seccomp_reports)
-    /// describes for a sandbox. Off by default.
-    ///
-    /// The command runs in the host's PID namespace, so a process it leaves
-    /// behind keeps the reports going after it exits.
-    pub fn seccomp_reports(mut self, report: bool) -> Self {
-        self.hardening.set_seccomp_reports(report);
-        self
+    setting! {
+        /// Reports each call the [seccomp](Self::seccomp) filter refuses the
+        /// command, as [`CageBuilder::seccomp_reports`](crate::CageBuilder::seccomp_reports)
+        /// describes for a sandbox. Off by default.
+        ///
+        /// The command runs in the host's PID namespace, so a process it leaves
+        /// behind keeps the reports going after it exits.
+        seccomp_reports
     }
 
-    /// The configured command path.
-    pub fn get_command(&self) -> Option<&Path> {
-        self.command.as_deref()
+    setting! {
+        /// The configured command path.
+        get_command
     }
 
-    /// The command's arguments, excluding the conventional `argv[0]`.
-    pub fn get_args(&self) -> &[OsString] {
-        &self.args
+    setting! {
+        /// The command's arguments, excluding the conventional `argv[0]`.
+        get_args
     }
 
-    /// The caller-set environment variables, in the order they were set.
-    ///
-    /// These are the caller's additions; the command's full environment is
-    /// these composed over the restriction's `PATH`-only base, unless
-    /// [`base_env`](Self::base_env) is off.
-    pub fn get_envs(&self) -> impl Iterator<Item = (&OsStr, &OsStr)> {
-        self.env
-            .iter()
-            .map(|(name, value)| (name.as_os_str(), value.as_os_str()))
+    setting! {
+        /// The caller-set environment variables, in the order they were set.
+        ///
+        /// These are the caller's additions; the command's full environment is
+        /// these composed over the restriction's `PATH`-only base, unless
+        /// [`base_env`](Self::base_env) is off.
+        get_envs
     }
 
     /// Whether the deterministic base environment is composed under the
@@ -939,24 +911,24 @@ impl RestrictionBuilder {
         self.base_env
     }
 
-    /// The command's working directory, a host path, when one is set.
-    pub fn get_current_dir(&self) -> Option<&Path> {
-        self.workdir.as_deref()
+    setting! {
+        /// The command's working directory, a host path, when one is set.
+        get_current_dir
     }
 
-    /// The command's standard-input disposition.
-    pub fn get_stdin(&self) -> &Stdio {
-        &self.stdin
+    setting! {
+        /// The command's standard-input disposition.
+        get_stdin
     }
 
-    /// The command's standard-output disposition.
-    pub fn get_stdout(&self) -> &Stdio {
-        &self.stdout
+    setting! {
+        /// The command's standard-output disposition.
+        get_stdout
     }
 
-    /// The command's standard-error disposition.
-    pub fn get_stderr(&self) -> &Stdio {
-        &self.stderr
+    setting! {
+        /// The command's standard-error disposition.
+        get_stderr
     }
 
     /// Whether the command's lifetime is tied to the caller's.
@@ -969,27 +941,66 @@ impl RestrictionBuilder {
         self.allow_vsock
     }
 
-    /// The configured resource limits, ordered by resource.
-    pub fn get_rlimits(&self) -> impl Iterator<Item = (Resource, Limit, Limit)> {
-        self.rlimits
-            .iter()
-            .map(|(resource, (soft, hard))| (*resource, *soft, *hard))
+    setting! {
+        /// The configured resource limits, ordered by resource.
+        get_rlimits
     }
 
-    /// The directory each launch's cgroup is created beneath, if one is set.
-    pub fn get_cgroup_parent(&self) -> Option<&Path> {
-        self.cgroup.parent.as_deref()
+    setting! {
+        /// The directory each launch's cgroup is created beneath, if one is set.
+        get_cgroup_parent
     }
 
-    /// The configured cgroup limits, one of each kind, in a fixed order.
-    pub fn get_cgroup_limits(&self) -> Vec<CgroupLimit> {
-        self.cgroup.limits()
+    setting! {
+        /// The configured cgroup limits, one of each kind, in a fixed order.
+        get_cgroup_limits
     }
 
-    /// Whether the cgroup limits need a cgroup parent; see
-    /// [`cgroup_required`](Self::cgroup_required).
-    pub fn get_cgroup_required(&self) -> bool {
-        self.cgroup.required()
+    setting! {
+        /// Whether the cgroup limits need a cgroup parent; see
+        /// [`cgroup_required`](Self::cgroup_required).
+        get_cgroup_required
+    }
+
+    setting! {
+        /// The Landlock filesystem grants, in the order they were configured:
+        /// each access set with the host path it is granted beneath.
+        get_landlock_fs
+    }
+
+    setting! {
+        /// The Landlock network grants, in the order they were configured: each
+        /// access set with the TCP port it governs.
+        get_landlock_net
+    }
+
+    setting! {
+        /// The Landlock scopes requested, in the order
+        /// [`LandlockScope::ALL`](crate::LandlockScope::ALL) lists them; every
+        /// scope by default. A kernel too old for the default drops it, as
+        /// [`landlock_scope`](Self::landlock_scope) says.
+        get_landlock_scope
+    }
+
+    /// Whether the command is held to the unix-socket restriction: the
+    /// [`landlock_resolve_unix`](Self::landlock_resolve_unix) setting, or on
+    /// where it is unset. What a kernel too old for the default does with it is
+    /// [`resolved_inputs`](Restriction::resolved_inputs)'s to report.
+    pub fn get_landlock_resolve_unix(&self) -> bool {
+        self.hardening
+            .resolve_unix()
+            .unwrap_or(RESOLVE_UNIX_BY_DEFAULT)
+    }
+
+    setting! {
+        /// The seccomp policy applied to the command, or `None` for no filter.
+        get_seccomp
+    }
+
+    setting! {
+        /// Whether the seccomp policy's refusals are reported to the caller; see
+        /// [`seccomp_reports`](Self::seccomp_reports). Off by default.
+        get_seccomp_reports
     }
 
     /// Validates the configuration and freezes it into a [`Restriction`].
@@ -1289,21 +1300,23 @@ fn ensure_cgroup_held(
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeSet;
+
     use ferroday_cage_testkit::scratch::Scratch;
 
     use super::*;
-    use crate::{SeccompAction, SeccompArg, SeccompRules};
+    use crate::{FsAccess, NetAccess, SeccompAction, SeccompArg, SeccompRules};
 
     /// Every field of a restriction's builder is classified against the cage
     /// builder's, and stays classified because this stops compiling otherwise.
     ///
     /// The two types are deliberate twins: a restriction is the degraded mode a
     /// cage's caller falls back to, and the point is that the same
-    /// configuration reads the same way. What holds them together is prose --
-    /// each setter says what its knob means *under a restriction* -- so the
-    /// pair cannot be generated from one source without losing the thing that
-    /// makes two worth having. What can be held mechanically is that neither
-    /// grows a field the other has not considered.
+    /// configuration reads the same way. A method the two answer alike is
+    /// written once, by `command::setting!`, under each type's own account of
+    /// what it means there. What is held here is that neither grows a field the
+    /// other has not considered, and the test after this one holds the same of
+    /// their methods.
     ///
     /// The destructure below is exhaustive, with no `..`, the technique
     /// `CageBuilder::check_restricted` uses: a field added to
@@ -1343,6 +1356,134 @@ mod tests {
         } = RestrictionBuilder::default();
     }
 
+    /// The names of the public methods a builder's inherent `impl` in `source`
+    /// has, whether written out or by [`setting!`].
+    fn methods<'a>(source: &'a str, header: &str) -> BTreeSet<&'a str> {
+        let (_, body) = source.split_once(header).expect("the builder's impl");
+        let (body, _) = body.split_once("\n}\n").expect("the impl's end");
+        let written_out = body
+            .split("\n    pub fn ")
+            .skip(1)
+            .filter_map(|method| method.split(['(', '<']).next());
+        let by_the_macro = body
+            .split("\n    setting! {\n")
+            .skip(1)
+            .filter_map(|method| method.split("\n    }").next()?.lines().last())
+            .map(str::trim);
+        written_out.chain(by_the_macro).collect()
+    }
+
+    /// A method one builder has and the other lacks is one this names, so a
+    /// setting or a getter added to either is considered for both.
+    #[test]
+    fn every_method_the_two_builders_do_not_share_is_named() {
+        /// A sandbox's alone. A restriction creates no namespace and mounts
+        /// nothing, so it has no root, no mount profile, no identity to map and
+        /// no network of its own; it never searches the host's `PATH`, and it
+        /// always drops every capability. `clear_args` is for a profile's
+        /// arguments, and a restriction reads no profile.
+        const OF_A_SANDBOX: &[&str] = &[
+            // The root.
+            "rootfs",
+            "empty_rootfs",
+            "host_rootfs",
+            "reveal",
+            "overlay_rootfs",
+            "overlay",
+            "read_only_rootfs",
+            "noexec_writable",
+            "get_rootfs",
+            "get_empty_rootfs",
+            "get_host_rootfs",
+            "get_reveal",
+            "get_overlay",
+            "get_read_only_rootfs",
+            "get_noexec_writable",
+            // The mount profile.
+            "bind",
+            "bind_ro",
+            "raw_mount",
+            "symlink",
+            "hide",
+            "hide_matching",
+            "read_only",
+            "overlay_at",
+            "mount",
+            "mounts",
+            "mount_proc",
+            "mount_dev",
+            "mount_tmp",
+            "tmp_size",
+            "shm_size",
+            "managed_mounts",
+            "mount_filter",
+            "get_mounts",
+            "get_binds",
+            "get_raw_mounts",
+            "get_mount_proc",
+            "get_mount_dev",
+            "get_mount_tmp",
+            "get_tmp_size",
+            "get_shm_size",
+            "get_managed_mounts",
+            "get_mount_filter",
+            // The namespaces and what is in them.
+            "network",
+            "hostname",
+            "pid_namespace",
+            "resolv_conf",
+            "nameservers",
+            "resolver_wait",
+            "get_network",
+            "get_hostname",
+            "get_pid_namespace",
+            "get_resolv_conf",
+            "get_nameservers",
+            "get_resolver_wait",
+            // The identity.
+            "identity_map",
+            "id_mapper",
+            "run_as",
+            "present_as",
+            "drop_all_capabilities",
+            "keep_capabilities",
+            "get_identity_map",
+            "get_run_as",
+            "get_present_as",
+            "get_keep_capabilities",
+            // The command.
+            "path_lookup",
+            "clear_args",
+            "get_path_lookup",
+        ];
+
+        let mut cage = methods(include_str!("spec/builder.rs"), "\nimpl CageBuilder {");
+        cage.extend(methods(
+            include_str!("spec/hardening.rs"),
+            "\nimpl CageBuilder {",
+        ));
+        cage.extend(methods(
+            include_str!("spec/build.rs"),
+            "\nimpl CageBuilder {",
+        ));
+        let restriction = methods(include_str!("restrict.rs"), "\nimpl RestrictionBuilder {");
+        assert_eq!(
+            cage.difference(&restriction).copied().collect::<Vec<_>>(),
+            OF_A_SANDBOX
+                .iter()
+                .copied()
+                .collect::<BTreeSet<_>>()
+                .into_iter()
+                .collect::<Vec<_>>(),
+            "the methods of a sandbox's builder alone",
+        );
+        assert!(
+            restriction.is_subset(&cage),
+            "the methods of a restriction's builder alone: {:?}",
+            restriction.difference(&cage).collect::<Vec<_>>(),
+        );
+    }
+
     /// Every setting the two builders share reads back through a getter of the
     /// cage builder's name, so a caller judging a launch asks the builder
     /// rather than tracking what it set. Each has the cage builder's shape
@@ -1361,7 +1502,21 @@ mod tests {
             assert!(matches!(stream, Stdio::Inherit), "{stream:?}");
         }
         assert!(!unset.get_stop_with_caller());
+        assert!(!unset.get_allow_vsock());
         assert_eq!(unset.get_rlimits().count(), 0);
+        assert_eq!(unset.get_cgroup_parent(), None);
+        assert!(unset.get_cgroup_limits().is_empty());
+        assert!(unset.get_cgroup_required());
+        assert_eq!(unset.get_landlock_fs().count(), 0);
+        assert_eq!(unset.get_landlock_net().count(), 0);
+        // The two a restriction starts with and a sandbox does not.
+        assert_eq!(
+            unset.get_landlock_scope().collect::<Vec<_>>(),
+            LandlockScope::ALL,
+        );
+        assert!(unset.get_landlock_resolve_unix());
+        assert!(unset.get_seccomp().is_none());
+        assert!(!unset.get_seccomp_reports());
 
         let set = Restriction::builder()
             .command("/bin/sh")
@@ -1374,7 +1529,17 @@ mod tests {
                 std::fs::File::open("/dev/null").unwrap().into(),
             )))
             .stop_with_caller(true)
-            .rlimit(Resource::OpenFiles, 64, 128);
+            .allow_vsock(true)
+            .rlimit(Resource::OpenFiles, 64, 128)
+            .cgroup_parent("/sys/fs/cgroup/box")
+            .cgroup_limit(CgroupLimit::PidsMax(64))
+            .cgroup_required(false)
+            .landlock_fs(FsAccess::READ, "/usr")
+            .landlock_net(NetAccess::CONNECT, 443)
+            .landlock_scope([LandlockScope::Signal])
+            .landlock_resolve_unix(false)
+            .seccomp(SeccompPolicy::Rules(SeccompRules::curated()))
+            .seccomp_reports(true);
         assert_eq!(set.get_command(), Some(Path::new("/bin/sh")));
         assert_eq!(
             set.get_args(),
@@ -1395,6 +1560,28 @@ mod tests {
             set.get_rlimits().collect::<Vec<_>>(),
             [(Resource::OpenFiles, Limit::of(64), Limit::of(128))],
         );
+        assert!(set.get_allow_vsock());
+        assert_eq!(
+            set.get_cgroup_parent(),
+            Some(Path::new("/sys/fs/cgroup/box")),
+        );
+        assert_eq!(set.get_cgroup_limits(), [CgroupLimit::PidsMax(64)]);
+        assert!(!set.get_cgroup_required());
+        assert_eq!(
+            set.get_landlock_fs().collect::<Vec<_>>(),
+            [(FsAccess::READ, Path::new("/usr"))],
+        );
+        assert_eq!(
+            set.get_landlock_net().collect::<Vec<_>>(),
+            [(NetAccess::CONNECT, 443)],
+        );
+        assert_eq!(
+            set.get_landlock_scope().collect::<Vec<_>>(),
+            [LandlockScope::Signal],
+        );
+        assert!(!set.get_landlock_resolve_unix());
+        assert!(matches!(set.get_seccomp(), Some(SeccompPolicy::Rules(_))));
+        assert!(set.get_seccomp_reports());
     }
 
     fn restricted_true() -> RestrictionBuilder {

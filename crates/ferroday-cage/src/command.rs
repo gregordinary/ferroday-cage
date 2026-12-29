@@ -54,6 +54,287 @@ pub(crate) const BASE_ENV: [(&str, &str); 2] = [("PATH", BASE_PATH), ("HOME", "/
 /// the caller's to set for every identity.
 pub(crate) const BASE_ENV_UNPRIVILEGED: [(&str, &str); 1] = [("PATH", BASE_PATH)];
 
+/// One method of a builder that configures a command: its documentation, and
+/// the name that chooses its signature and its body.
+///
+/// [`CageBuilder`](crate::CageBuilder),
+/// [`RestrictionBuilder`](crate::RestrictionBuilder) and [`Exec`](crate::Exec)
+/// set a command up through methods of the same names, and what one means is
+/// each type's own to document. So the documentation stays with the type, and
+/// the method is written here:
+///
+/// ```ignore
+/// setting! {
+///     /// Appends one argument.
+///     arg
+/// }
+/// ```
+///
+/// An arm reads the fields of the type it is used in, which hold a setting
+/// under one name in all three. A method whose type or body differs from one
+/// builder to another is written out where it is.
+macro_rules! setting {
+    ($(#[$doc:meta])* command) => {
+        $(#[$doc])*
+        pub fn command(mut self, program: impl AsRef<Path>) -> Self {
+            self.command = Some(program.as_ref().to_path_buf());
+            self
+        }
+    };
+    ($(#[$doc:meta])* path_lookup) => {
+        $(#[$doc])*
+        pub fn path_lookup(mut self, enabled: bool) -> Self {
+            self.path_lookup = enabled;
+            self
+        }
+    };
+    ($(#[$doc:meta])* arg) => {
+        $(#[$doc])*
+        pub fn arg(mut self, arg: impl AsRef<OsStr>) -> Self {
+            self.args.push(arg.as_ref().to_os_string());
+            self
+        }
+    };
+    ($(#[$doc:meta])* args) => {
+        $(#[$doc])*
+        pub fn args<I, S>(mut self, args: I) -> Self
+        where
+            I: IntoIterator<Item = S>,
+            S: AsRef<OsStr>,
+        {
+            self.args
+                .extend(args.into_iter().map(|arg| arg.as_ref().to_os_string()));
+            self
+        }
+    };
+    ($(#[$doc:meta])* env) => {
+        $(#[$doc])*
+        pub fn env(mut self, name: impl AsRef<OsStr>, value: impl AsRef<OsStr>) -> Self {
+            self.env.push(name, value);
+            self
+        }
+    };
+    ($(#[$doc:meta])* envs) => {
+        $(#[$doc])*
+        pub fn envs<I, K, V>(mut self, vars: I) -> Self
+        where
+            I: IntoIterator<Item = (K, V)>,
+            K: AsRef<OsStr>,
+            V: AsRef<OsStr>,
+        {
+            self.env.extend(vars);
+            self
+        }
+    };
+    ($(#[$doc:meta])* current_dir) => {
+        $(#[$doc])*
+        pub fn current_dir(mut self, path: impl AsRef<Path>) -> Self {
+            self.workdir = Some(path.as_ref().to_path_buf());
+            self
+        }
+    };
+    ($(#[$doc:meta])* stdin) => {
+        $(#[$doc])*
+        pub fn stdin(mut self, stdin: Stdio) -> Self {
+            self.stdin = stdin;
+            self
+        }
+    };
+    ($(#[$doc:meta])* stdout) => {
+        $(#[$doc])*
+        pub fn stdout(mut self, stdout: Stdio) -> Self {
+            self.stdout = stdout;
+            self
+        }
+    };
+    ($(#[$doc:meta])* stderr) => {
+        $(#[$doc])*
+        pub fn stderr(mut self, stderr: Stdio) -> Self {
+            self.stderr = stderr;
+            self
+        }
+    };
+    ($(#[$doc:meta])* rlimit) => {
+        $(#[$doc])*
+        pub fn rlimit(
+            mut self,
+            resource: Resource,
+            soft: impl Into<Limit>,
+            hard: impl Into<Limit>,
+        ) -> Self {
+            self.rlimits.insert(resource, (soft.into(), hard.into()));
+            self
+        }
+    };
+    ($(#[$doc:meta])* cgroup_parent) => {
+        $(#[$doc])*
+        pub fn cgroup_parent(mut self, parent: impl AsRef<Path>) -> Self {
+            self.cgroup.parent = Some(parent.as_ref().to_path_buf());
+            self
+        }
+    };
+    ($(#[$doc:meta])* cgroup_limit) => {
+        $(#[$doc])*
+        pub fn cgroup_limit(mut self, limit: CgroupLimit) -> Self {
+            self.cgroup.set(limit);
+            self
+        }
+    };
+    ($(#[$doc:meta])* cgroup_required) => {
+        $(#[$doc])*
+        pub fn cgroup_required(mut self, required: bool) -> Self {
+            self.cgroup.required = Some(required);
+            self
+        }
+    };
+    ($(#[$doc:meta])* get_command) => {
+        $(#[$doc])*
+        pub fn get_command(&self) -> Option<&Path> {
+            self.command.as_deref()
+        }
+    };
+    ($(#[$doc:meta])* get_args) => {
+        $(#[$doc])*
+        pub fn get_args(&self) -> &[OsString] {
+            &self.args
+        }
+    };
+    ($(#[$doc:meta])* get_path_lookup) => {
+        $(#[$doc])*
+        pub fn get_path_lookup(&self) -> bool {
+            self.path_lookup
+        }
+    };
+    ($(#[$doc:meta])* get_envs) => {
+        $(#[$doc])*
+        pub fn get_envs(&self) -> impl Iterator<Item = (&OsStr, &OsStr)> {
+            self.env
+                .iter()
+                .map(|(name, value)| (name.as_os_str(), value.as_os_str()))
+        }
+    };
+    ($(#[$doc:meta])* get_current_dir) => {
+        $(#[$doc])*
+        pub fn get_current_dir(&self) -> Option<&Path> {
+            self.workdir.as_deref()
+        }
+    };
+    ($(#[$doc:meta])* get_stdin) => {
+        $(#[$doc])*
+        pub fn get_stdin(&self) -> &Stdio {
+            &self.stdin
+        }
+    };
+    ($(#[$doc:meta])* get_stdout) => {
+        $(#[$doc])*
+        pub fn get_stdout(&self) -> &Stdio {
+            &self.stdout
+        }
+    };
+    ($(#[$doc:meta])* get_stderr) => {
+        $(#[$doc])*
+        pub fn get_stderr(&self) -> &Stdio {
+            &self.stderr
+        }
+    };
+    ($(#[$doc:meta])* get_rlimits) => {
+        $(#[$doc])*
+        pub fn get_rlimits(&self) -> impl Iterator<Item = (Resource, Limit, Limit)> {
+            self.rlimits
+                .iter()
+                .map(|(resource, (soft, hard))| (*resource, *soft, *hard))
+        }
+    };
+    ($(#[$doc:meta])* get_cgroup_parent) => {
+        $(#[$doc])*
+        pub fn get_cgroup_parent(&self) -> Option<&Path> {
+            self.cgroup.parent.as_deref()
+        }
+    };
+    ($(#[$doc:meta])* get_cgroup_limits) => {
+        $(#[$doc])*
+        pub fn get_cgroup_limits(&self) -> Vec<CgroupLimit> {
+            self.cgroup.limits()
+        }
+    };
+    ($(#[$doc:meta])* get_cgroup_required) => {
+        $(#[$doc])*
+        pub fn get_cgroup_required(&self) -> bool {
+            self.cgroup.required()
+        }
+    };
+    ($(#[$doc:meta])* landlock_fs) => {
+        $(#[$doc])*
+        pub fn landlock_fs(
+            mut self,
+            access: $crate::hardening::FsAccess,
+            path: impl AsRef<Path>,
+        ) -> Self {
+            self.hardening.grant_fs(access, path.as_ref());
+            self
+        }
+    };
+    ($(#[$doc:meta])* landlock_net) => {
+        $(#[$doc])*
+        pub fn landlock_net(mut self, access: $crate::hardening::NetAccess, port: u16) -> Self {
+            self.hardening.grant_net(access, port);
+            self
+        }
+    };
+    ($(#[$doc:meta])* landlock_resolve_unix) => {
+        $(#[$doc])*
+        pub fn landlock_resolve_unix(mut self, restrict: bool) -> Self {
+            self.hardening.set_resolve_unix(restrict);
+            self
+        }
+    };
+    ($(#[$doc:meta])* seccomp) => {
+        $(#[$doc])*
+        pub fn seccomp(mut self, policy: $crate::hardening::SeccompPolicy) -> Self {
+            self.hardening.set_seccomp(policy);
+            self
+        }
+    };
+    ($(#[$doc:meta])* seccomp_reports) => {
+        $(#[$doc])*
+        pub fn seccomp_reports(mut self, report: bool) -> Self {
+            self.hardening.set_seccomp_reports(report);
+            self
+        }
+    };
+    ($(#[$doc:meta])* get_landlock_fs) => {
+        $(#[$doc])*
+        pub fn get_landlock_fs(&self) -> impl Iterator<Item = ($crate::hardening::FsAccess, &Path)> {
+            self.hardening.fs_grants()
+        }
+    };
+    ($(#[$doc:meta])* get_landlock_net) => {
+        $(#[$doc])*
+        pub fn get_landlock_net(&self) -> impl Iterator<Item = ($crate::hardening::NetAccess, u16)> {
+            self.hardening.net_grants()
+        }
+    };
+    ($(#[$doc:meta])* get_landlock_scope) => {
+        $(#[$doc])*
+        pub fn get_landlock_scope(&self) -> impl Iterator<Item = $crate::hardening::LandlockScope> {
+            self.hardening.scopes()
+        }
+    };
+    ($(#[$doc:meta])* get_seccomp) => {
+        $(#[$doc])*
+        pub fn get_seccomp(&self) -> Option<&$crate::hardening::SeccompPolicy> {
+            self.hardening.seccomp()
+        }
+    };
+    ($(#[$doc:meta])* get_seccomp_reports) => {
+        $(#[$doc])*
+        pub fn get_seccomp_reports(&self) -> bool {
+            self.hardening.seccomp_reports()
+        }
+    };
+}
+pub(crate) use setting;
+
 /// What a builder states of a command, borrowed for its lowering: the fields
 /// the sandbox's builder, the restriction's and an [`Exec`](crate::Exec) each
 /// hold of their own.

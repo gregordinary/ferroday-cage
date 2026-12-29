@@ -15,6 +15,7 @@ use super::mount::{
 use super::network::Network;
 use super::stdio::Stdio;
 use crate::cgroup::CgroupLimit;
+use crate::command::setting;
 use crate::idmap::{IdMapper, Identity, IdentityMap, PresentedIdentity};
 use crate::limits::{Limit, Resource};
 
@@ -364,66 +365,57 @@ impl CageBuilder {
         self.host_rootfs = false;
     }
 
-    /// Sets the command to execute inside the sandbox.
-    ///
-    /// The path is interpreted inside the sandbox's root filesystem and must
-    /// be absolute, unless [`path_lookup`](Self::path_lookup) is enabled and
-    /// the command is a bare name, in which case it is resolved against the
-    /// sandbox's `PATH`.
-    ///
-    /// A cage built without one is a sandbox to
-    /// [`start`](crate::spec::Cage::start) and run further commands in; the
-    /// launches that run the cage's own command refuse it with
-    /// [`ConfigError::CommandMissing`].
-    ///
-    /// [`ConfigError::CommandMissing`]: crate::error::ConfigError::CommandMissing
-    pub fn command(mut self, program: impl AsRef<Path>) -> Self {
-        self.command = Some(program.as_ref().to_path_buf());
-        self
+    setting! {
+        /// Sets the command to execute inside the sandbox.
+        ///
+        /// The path is interpreted inside the sandbox's root filesystem and must
+        /// be absolute, unless [`path_lookup`](Self::path_lookup) is enabled and
+        /// the command is a bare name, in which case it is resolved against the
+        /// sandbox's `PATH`.
+        ///
+        /// A cage built without one is a sandbox to
+        /// [`start`](crate::spec::Cage::start) and run further commands in; the
+        /// launches that run the cage's own command refuse it with
+        /// [`ConfigError::CommandMissing`].
+        ///
+        /// [`ConfigError::CommandMissing`]: crate::error::ConfigError::CommandMissing
+        command
     }
 
-    /// Resolves a command with no slash against the sandbox's `PATH`, like a
-    /// shell.
-    ///
-    /// Off by default: a command must be an absolute path, executed directly.
-    /// With path lookup on, a command that contains no slash — a bare name such
-    /// as `dpkg-buildpackage` — is searched for in each directory of the
-    /// command's effective `PATH` (the deterministic base `PATH`, or a `PATH`
-    /// the caller set through [`env`](Self::env)), running the first match. The
-    /// search happens inside the sandbox against its own filesystem, after the
-    /// root swap, so it finds the sandbox's executables rather than the host's.
-    /// A command that contains a slash is still required to be absolute; path
-    /// lookup never resolves a relative path. Nor does it take `.` or `..` for a
-    /// name: each is a relative path, and is refused as one.
-    ///
-    /// Only absolute `PATH` entries are searched — an empty or relative entry is
-    /// skipped rather than resolved against the working directory. A `PATH` with
-    /// no absolute entry therefore leaves nothing to search, and
-    /// [`build`](Self::build) refuses it with
-    /// [`ConfigError::SearchPathUnusable`] rather than fall back to a relative
-    /// execution.
-    ///
-    /// [`ConfigError::SearchPathUnusable`]: crate::error::ConfigError::SearchPathUnusable
-    pub fn path_lookup(mut self, enabled: bool) -> Self {
-        self.path_lookup = enabled;
-        self
+    setting! {
+        /// Resolves a command with no slash against the sandbox's `PATH`, like a
+        /// shell.
+        ///
+        /// Off by default: a command must be an absolute path, executed directly.
+        /// With path lookup on, a command that contains no slash — a bare name such
+        /// as `dpkg-buildpackage` — is searched for in each directory of the
+        /// command's effective `PATH` (the deterministic base `PATH`, or a `PATH`
+        /// the caller set through [`env`](Self::env)), running the first match. The
+        /// search happens inside the sandbox against its own filesystem, after the
+        /// root swap, so it finds the sandbox's executables rather than the host's.
+        /// A command that contains a slash is still required to be absolute; path
+        /// lookup never resolves a relative path. Nor does it take `.` or `..` for a
+        /// name: each is a relative path, and is refused as one.
+        ///
+        /// Only absolute `PATH` entries are searched — an empty or relative entry is
+        /// skipped rather than resolved against the working directory. A `PATH` with
+        /// no absolute entry therefore leaves nothing to search, and
+        /// [`build`](Self::build) refuses it with
+        /// [`ConfigError::SearchPathUnusable`] rather than fall back to a relative
+        /// execution.
+        ///
+        /// [`ConfigError::SearchPathUnusable`]: crate::error::ConfigError::SearchPathUnusable
+        path_lookup
     }
 
-    /// Appends one argument to the command's argument list.
-    pub fn arg(mut self, arg: impl AsRef<OsStr>) -> Self {
-        self.args.push(arg.as_ref().to_os_string());
-        self
+    setting! {
+        /// Appends one argument to the command's argument list.
+        arg
     }
 
-    /// Appends arguments to the command's argument list.
-    pub fn args<I, S>(mut self, args: I) -> Self
-    where
-        I: IntoIterator<Item = S>,
-        S: AsRef<OsStr>,
-    {
-        self.args
-            .extend(args.into_iter().map(|arg| arg.as_ref().to_os_string()));
-        self
+    setting! {
+        /// Appends arguments to the command's argument list.
+        args
     }
 
     /// Clears the command's argument list.
@@ -492,31 +484,24 @@ impl CageBuilder {
         self.mount(Mount::Bind(Bind::new(source, target).read_only(true)))
     }
 
-    /// Sets an environment variable for the command.
-    ///
-    /// The command's environment is built from scratch: the deterministic
-    /// base plus the variables set here, which override the base on
-    /// collision. Nothing is inherited from the host. The base is `PATH`, and
-    /// `HOME=/root` where the command runs as uid 0 of its namespace; a
-    /// [presented](Self::present_as) or non-root [run-as](Self::run_as)
-    /// identity gets no `HOME` from the library, and a caller that knows where
-    /// that identity's home is sets it here.
-    pub fn env(mut self, name: impl AsRef<OsStr>, value: impl AsRef<OsStr>) -> Self {
-        self.env.push(name, value);
-        self
+    setting! {
+        /// Sets an environment variable for the command.
+        ///
+        /// The command's environment is built from scratch: the deterministic
+        /// base plus the variables set here, which override the base on
+        /// collision. Nothing is inherited from the host. The base is `PATH`, and
+        /// `HOME=/root` where the command runs as uid 0 of its namespace; a
+        /// [presented](Self::present_as) or non-root [run-as](Self::run_as)
+        /// identity gets no `HOME` from the library, and a caller that knows where
+        /// that identity's home is sets it here.
+        env
     }
 
-    /// Sets environment variables for the command.
-    ///
-    /// Equivalent to calling [`env`](Self::env) for each pair.
-    pub fn envs<I, K, V>(mut self, vars: I) -> Self
-    where
-        I: IntoIterator<Item = (K, V)>,
-        K: AsRef<OsStr>,
-        V: AsRef<OsStr>,
-    {
-        self.env.extend(vars);
-        self
+    setting! {
+        /// Sets environment variables for the command.
+        ///
+        /// Equivalent to calling [`env`](Self::env) for each pair.
+        envs
     }
 
     /// Selects the sandbox's network posture.
@@ -539,53 +524,49 @@ impl CageBuilder {
         self
     }
 
-    /// Sets the command's working directory inside the sandbox.
-    ///
-    /// The path must be absolute, with no `..` component, and must exist
-    /// inside the sandbox at launch; a missing directory is a setup error, not
-    /// a fallback. The default is `/`.
-    pub fn current_dir(mut self, path: impl AsRef<Path>) -> Self {
-        self.workdir = Some(path.as_ref().to_path_buf());
-        self
+    setting! {
+        /// Sets the command's working directory inside the sandbox.
+        ///
+        /// The path must be absolute, with no `..` component, and must exist
+        /// inside the sandbox at launch; a missing directory is a setup error, not
+        /// a fallback. The default is `/`.
+        current_dir
     }
 
-    /// Selects the disposition of the command's standard input.
-    ///
-    /// The default is [`Stdio::Inherit`], which also keeps the command in the
-    /// caller's session; see [`Stdio`] for the whole rule.
-    pub fn stdin(mut self, stdin: Stdio) -> Self {
-        self.stdin = stdin;
-        self
+    setting! {
+        /// Selects the disposition of the command's standard input.
+        ///
+        /// The default is [`Stdio::Inherit`], which also keeps the command in the
+        /// caller's session; see [`Stdio`] for the whole rule.
+        stdin
     }
 
-    /// Selects the disposition of the command's standard output.
-    ///
-    /// The default is [`Stdio::Inherit`], under which the command writes
-    /// wherever the caller's own standard output goes — which at a shell
-    /// prompt is the caller's terminal, readable and writable both.
-    /// [`Stdio::Null`] discards the output, and [`Stdio::from_fd`] sends it to
-    /// a descriptor the caller supplies.
-    ///
-    /// A launch that captures — [`Cage::run_with`], [`Cage::output`],
-    /// [`Cage::spawn_with`] — supplies its own pipe for this stream, so it
-    /// composes with [`Stdio::Inherit`] alone and is refused against a
-    /// disposition that names a different destination.
-    ///
-    /// [`Cage::output`]: crate::spec::Cage::output
-    /// [`Cage::run_with`]: crate::spec::Cage::run_with
-    /// [`Cage::spawn_with`]: crate::spec::Cage::spawn_with
-    pub fn stdout(mut self, stdout: Stdio) -> Self {
-        self.stdout = stdout;
-        self
+    setting! {
+        /// Selects the disposition of the command's standard output.
+        ///
+        /// The default is [`Stdio::Inherit`], under which the command writes
+        /// wherever the caller's own standard output goes — which at a shell
+        /// prompt is the caller's terminal, readable and writable both.
+        /// [`Stdio::Null`] discards the output, and [`Stdio::from_fd`] sends it to
+        /// a descriptor the caller supplies.
+        ///
+        /// A launch that captures — [`Cage::run_with`], [`Cage::output`],
+        /// [`Cage::spawn_with`] — supplies its own pipe for this stream, so it
+        /// composes with [`Stdio::Inherit`] alone and is refused against a
+        /// disposition that names a different destination.
+        ///
+        /// [`Cage::output`]: crate::spec::Cage::output
+        /// [`Cage::run_with`]: crate::spec::Cage::run_with
+        /// [`Cage::spawn_with`]: crate::spec::Cage::spawn_with
+        stdout
     }
 
-    /// Selects the disposition of the command's standard error.
-    ///
-    /// The counterpart of [`stdout`](Self::stdout), with the same default and
-    /// the same interaction with a capturing launch.
-    pub fn stderr(mut self, stderr: Stdio) -> Self {
-        self.stderr = stderr;
-        self
+    setting! {
+        /// Selects the disposition of the command's standard error.
+        ///
+        /// The counterpart of [`stdout`](Self::stdout), with the same default and
+        /// the same interaction with a capturing launch.
+        stderr
     }
 
     /// Controls whether the sandbox gets its own PID namespace (default
@@ -955,201 +936,192 @@ impl CageBuilder {
         self
     }
 
-    /// Sets a resource limit on the command.
-    ///
-    /// The namespaces bound what the command can reach; a limit bounds what it
-    /// can consume. Without one the command inherits the caller's limits,
-    /// which on a typical host are generous enough to permit a fork bomb,
-    /// unbounded memory growth, and filling the filesystem — none of which the
-    /// isolation or the hardening layer addresses. See [`limits`](crate::limits)
-    /// for what each [`Resource`] governs and the two whose kernel semantics
-    /// need care inside a sandbox.
-    ///
-    /// The limit is applied to the command process before a seccomp policy is
-    /// installed, so the command and every process it starts inherit it. The one
-    /// on open files is applied last, once the launch has opened its own. Where
-    /// a policy's refusals are reported, the launch opens one more descriptor
-    /// after it, and `build` refuses a limit with no room for that one, with
-    /// [`ConfigError::SeccompReportsDescriptorLimit`](crate::ConfigError::SeccompReportsDescriptorLimit).
-    /// Repeating a resource replaces the earlier setting; the limits are then
-    /// applied in a fixed order that does not depend on the order they were
-    /// configured. `soft` must not exceed `hard`, which [`build`](Self::build)
-    /// checks.
-    ///
-    /// The command can raise its own soft limit as far as `hard`, and lower
-    /// `hard` but never raise it, so `hard` is what holds a command that does
-    /// not cooperate, and a limit meant to hold sets the two alike. A lower
-    /// `soft` serves a command that watches for it: a CPU-time limit sends
-    /// `SIGXCPU` at `soft`, which a command can catch or ignore, and `SIGKILL`
-    /// at `hard`.
-    ///
-    /// ```no_run
-    /// use ferroday_cage::{Cage, Resource};
-    ///
-    /// # fn main() -> ferroday_cage::Result<()> {
-    /// let cage = Cage::builder()
-    ///     .rootfs("/srv/rootfs/alpine")
-    ///     .command("/usr/bin/analyze")
-    ///     // 64 processes, 512 MiB of address space, 64 MiB of file, and ten
-    ///     // seconds of CPU.
-    ///     .rlimit(Resource::Processes, 64, 64)
-    ///     .rlimit(Resource::AddressSpace, 512 << 20, 512 << 20)
-    ///     .rlimit(Resource::FileSize, 64 << 20, 64 << 20)
-    ///     .rlimit(Resource::CpuTime, 10, 10)
-    ///     .build()?;
-    /// # let _ = cage;
-    /// # Ok(())
-    /// # }
-    /// ```
-    ///
-    /// With the `serde` feature the limits are part of the profile format, as
-    /// an `[rlimit]` table keyed by the resource's kebab-case name. One value
-    /// sets the soft and hard limits alike; a `{ soft, hard }` table sets them
-    /// apart. Either position takes an amount or `"unlimited"`.
-    ///
-    /// ```toml
-    /// [rlimit]
-    /// processes = 64
-    /// address-space = 536870912
-    /// cpu-time = { soft = 10, hard = 11 }
-    /// ```
-    pub fn rlimit(
-        mut self,
-        resource: Resource,
-        soft: impl Into<Limit>,
-        hard: impl Into<Limit>,
-    ) -> Self {
-        self.rlimits.insert(resource, (soft.into(), hard.into()));
-        self
+    setting! {
+        /// Sets a resource limit on the command.
+        ///
+        /// The namespaces bound what the command can reach; a limit bounds what it
+        /// can consume. Without one the command inherits the caller's limits,
+        /// which on a typical host are generous enough to permit a fork bomb,
+        /// unbounded memory growth, and filling the filesystem — none of which the
+        /// isolation or the hardening layer addresses. See [`limits`](crate::limits)
+        /// for what each [`Resource`] governs and the two whose kernel semantics
+        /// need care inside a sandbox.
+        ///
+        /// The limit is applied to the command process before a seccomp policy is
+        /// installed, so the command and every process it starts inherit it. The one
+        /// on open files is applied last, once the launch has opened its own. Where
+        /// a policy's refusals are reported, the launch opens one more descriptor
+        /// after it, and `build` refuses a limit with no room for that one, with
+        /// [`ConfigError::SeccompReportsDescriptorLimit`](crate::ConfigError::SeccompReportsDescriptorLimit).
+        /// Repeating a resource replaces the earlier setting; the limits are then
+        /// applied in a fixed order that does not depend on the order they were
+        /// configured. `soft` must not exceed `hard`, which [`build`](Self::build)
+        /// checks.
+        ///
+        /// The command can raise its own soft limit as far as `hard`, and lower
+        /// `hard` but never raise it, so `hard` is what holds a command that does
+        /// not cooperate, and a limit meant to hold sets the two alike. A lower
+        /// `soft` serves a command that watches for it: a CPU-time limit sends
+        /// `SIGXCPU` at `soft`, which a command can catch or ignore, and `SIGKILL`
+        /// at `hard`.
+        ///
+        /// ```no_run
+        /// use ferroday_cage::{Cage, Resource};
+        ///
+        /// # fn main() -> ferroday_cage::Result<()> {
+        /// let cage = Cage::builder()
+        ///     .rootfs("/srv/rootfs/alpine")
+        ///     .command("/usr/bin/analyze")
+        ///     // 64 processes, 512 MiB of address space, 64 MiB of file, and ten
+        ///     // seconds of CPU.
+        ///     .rlimit(Resource::Processes, 64, 64)
+        ///     .rlimit(Resource::AddressSpace, 512 << 20, 512 << 20)
+        ///     .rlimit(Resource::FileSize, 64 << 20, 64 << 20)
+        ///     .rlimit(Resource::CpuTime, 10, 10)
+        ///     .build()?;
+        /// # let _ = cage;
+        /// # Ok(())
+        /// # }
+        /// ```
+        ///
+        /// With the `serde` feature the limits are part of the profile format, as
+        /// an `[rlimit]` table keyed by the resource's kebab-case name. One value
+        /// sets the soft and hard limits alike; a `{ soft, hard }` table sets them
+        /// apart. Either position takes an amount or `"unlimited"`.
+        ///
+        /// ```toml
+        /// [rlimit]
+        /// processes = 64
+        /// address-space = 536870912
+        /// cpu-time = { soft = 10, hard = 11 }
+        /// ```
+        rlimit
     }
 
-    /// Places each launch in a cgroup of its own beneath `parent` (default:
-    /// none).
-    ///
-    /// `parent` is a directory of a cgroup v2 hierarchy in which the caller may
-    /// create cgroups: a delegated subtree, such as systemd's `Delegate=yes`
-    /// gives a service or a scope, or a container's own cgroup where its
-    /// runtime delegates it. The library creates no hierarchy, configures no
-    /// service manager, and needs no privilege. Each launch creates
-    /// `<parent>/fcage-<unique>`, enables the controllers its
-    /// [`cgroup_limit`](Self::cgroup_limit)s need in the parent's
-    /// `cgroup.subtree_control`, and writes them, and creates the leaf
-    /// `<parent>/fcage-<unique>/sandbox` beneath it. The launch stage then
-    /// moves itself into the leaf before it creates any namespace, so
-    /// everything the sandbox runs is charged to the cgroup and held to its
-    /// limits, and the sandbox's cgroup namespace is rooted at the leaf, below
-    /// them. A command that mounts the cgroup filesystem in its own namespace
-    /// finds neither the limits nor the parent there, whatever the host's mount
-    /// options, unless the cgroup filesystem is bound into the sandbox
-    /// writable. It can create cgroups beneath the leaf, which
-    /// `fcage-<unique>` holds to 512 beneath it and 16 levels deep, through
-    /// `cgroup.max.descendants` and `cgroup.max.depth`.
-    ///
-    /// The cgroup is what [`Running::kill`](crate::Running::kill) ends the
-    /// whole tree through, descendants that left the command's process tree
-    /// included, where the kernel has `cgroup.kill` (Linux 5.14).
-    /// [`ResourceUsage`](crate::ResourceUsage) reports what the whole tree
-    /// used, read from it. The handle removes the cgroup once the outcome is
-    /// known and no process is left in it. A sandbox without a PID namespace
-    /// can leave processes running past the outcome, and the handle then keeps
-    /// the cgroup: a kill ends them, and the handle's drop removes it once
-    /// they have exited. Without a kill, a cgroup still holding them when the
-    /// handle drops stays beneath the parent; [`Running`](crate::Running)
-    /// states the detail.
-    ///
-    /// A cgroup with processes of its own cannot enable controllers for its
-    /// children, so a caller that runs inside `parent` moves itself into a
-    /// leaf cgroup beside the sandboxes' first;
-    /// [`host::own_cgroup`](crate::host::own_cgroup) names the cgroup it runs
-    /// in. The launch fails with
-    /// [`Error::CgroupRefused`](crate::Error::CgroupRefused), and a
-    /// [`CgroupRefusal`](crate::CgroupRefusal) saying why, where the parent
-    /// cannot hold the sandbox's cgroup: one that is missing, outside a cgroup
-    /// v2 hierarchy, read-only, not delegated to the caller, lacking a
-    /// controller a limit needs, or holding processes, a kernel without a
-    /// limit's file, and a caller that runs where the launch cannot move into
-    /// the parent's subtree from. A launch does not run without the limits it
-    /// was given. [`host::cgroup_blocker`](crate::host::cgroup_blocker) gives
-    /// the same answer before a launch.
-    ///
-    /// [`build`](Self::build) refuses a sandbox with a cgroup that shows its
-    /// command the host's cgroup v2 hierarchy, through the
-    /// [host's own root](Self::host_rootfs) or a bind at, above or beneath a
-    /// mount of it, where the host does not mount the hierarchy `nsdelegate`
-    /// and the seccomp policy lets `clone3` run, with
-    /// [`ConfigError::CgroupHierarchyInView`](crate::ConfigError::CgroupHierarchyInView),
-    /// which says why.
-    ///
-    /// ```no_run
-    /// use ferroday_cage::{Cage, CgroupLimit};
-    ///
-    /// # fn main() -> ferroday_cage::Result<()> {
-    /// let cage = Cage::builder()
-    ///     .rootfs("/srv/rootfs/alpine")
-    ///     .command("/usr/bin/analyze")
-    ///     .cgroup_parent("/sys/fs/cgroup/user.slice/user-1000.slice/user@1000.service/app.slice/sandboxes.scope")
-    ///     .cgroup_limit(CgroupLimit::MemoryMax(512 << 20))
-    ///     .cgroup_limit(CgroupLimit::PidsMax(64))
-    ///     .cgroup_limit(CgroupLimit::cpu_max(50_000, 100_000))
-    ///     .build()?;
-    /// # let _ = cage;
-    /// # Ok(())
-    /// # }
-    /// ```
-    ///
-    /// With the `serde` feature the settings are part of the profile format, as
-    /// a `[cgroup]` table:
-    ///
-    /// ```toml
-    /// [cgroup]
-    /// parent = "/sys/fs/cgroup/user.slice/user-1000.slice/user@1000.service/app.slice/sandboxes.scope"
-    /// memory-max = 536870912
-    /// pids-max = 64
-    /// cpu-max = { quota = 50000, period = 100000 }
-    /// ```
-    pub fn cgroup_parent(mut self, parent: impl AsRef<Path>) -> Self {
-        self.cgroup.parent = Some(parent.as_ref().to_path_buf());
-        self
+    setting! {
+        /// Places each launch in a cgroup of its own beneath `parent` (default:
+        /// none).
+        ///
+        /// `parent` is a directory of a cgroup v2 hierarchy in which the caller may
+        /// create cgroups: a delegated subtree, such as systemd's `Delegate=yes`
+        /// gives a service or a scope, or a container's own cgroup where its
+        /// runtime delegates it. The library creates no hierarchy, configures no
+        /// service manager, and needs no privilege. Each launch creates
+        /// `<parent>/fcage-<unique>`, enables the controllers its
+        /// [`cgroup_limit`](Self::cgroup_limit)s need in the parent's
+        /// `cgroup.subtree_control`, and writes them, and creates the leaf
+        /// `<parent>/fcage-<unique>/sandbox` beneath it. The launch stage then
+        /// moves itself into the leaf before it creates any namespace, so
+        /// everything the sandbox runs is charged to the cgroup and held to its
+        /// limits, and the sandbox's cgroup namespace is rooted at the leaf, below
+        /// them. A command that mounts the cgroup filesystem in its own namespace
+        /// finds neither the limits nor the parent there, whatever the host's mount
+        /// options, unless the cgroup filesystem is bound into the sandbox
+        /// writable. It can create cgroups beneath the leaf, which
+        /// `fcage-<unique>` holds to 512 beneath it and 16 levels deep, through
+        /// `cgroup.max.descendants` and `cgroup.max.depth`.
+        ///
+        /// The cgroup is what [`Running::kill`](crate::Running::kill) ends the
+        /// whole tree through, descendants that left the command's process tree
+        /// included, where the kernel has `cgroup.kill` (Linux 5.14).
+        /// [`ResourceUsage`](crate::ResourceUsage) reports what the whole tree
+        /// used, read from it. The handle removes the cgroup once the outcome is
+        /// known and no process is left in it. A sandbox without a PID namespace
+        /// can leave processes running past the outcome, and the handle then keeps
+        /// the cgroup: a kill ends them, and the handle's drop removes it once
+        /// they have exited. Without a kill, a cgroup still holding them when the
+        /// handle drops stays beneath the parent; [`Running`](crate::Running)
+        /// states the detail.
+        ///
+        /// A cgroup with processes of its own cannot enable controllers for its
+        /// children, so a caller that runs inside `parent` moves itself into a
+        /// leaf cgroup beside the sandboxes' first;
+        /// [`host::own_cgroup`](crate::host::own_cgroup) names the cgroup it runs
+        /// in. The launch fails with
+        /// [`Error::CgroupRefused`](crate::Error::CgroupRefused), and a
+        /// [`CgroupRefusal`](crate::CgroupRefusal) saying why, where the parent
+        /// cannot hold the sandbox's cgroup: one that is missing, outside a cgroup
+        /// v2 hierarchy, read-only, not delegated to the caller, lacking a
+        /// controller a limit needs, or holding processes, a kernel without a
+        /// limit's file, and a caller that runs where the launch cannot move into
+        /// the parent's subtree from. A launch does not run without the limits it
+        /// was given. [`host::cgroup_blocker`](crate::host::cgroup_blocker) gives
+        /// the same answer before a launch.
+        ///
+        /// [`build`](Self::build) refuses a sandbox with a cgroup that shows its
+        /// command the host's cgroup v2 hierarchy, through the
+        /// [host's own root](Self::host_rootfs) or a bind at, above or beneath a
+        /// mount of it, where the host does not mount the hierarchy `nsdelegate`
+        /// and the seccomp policy lets `clone3` run, with
+        /// [`ConfigError::CgroupHierarchyInView`](crate::ConfigError::CgroupHierarchyInView),
+        /// which says why.
+        ///
+        /// ```no_run
+        /// use ferroday_cage::{Cage, CgroupLimit};
+        ///
+        /// # fn main() -> ferroday_cage::Result<()> {
+        /// let cage = Cage::builder()
+        ///     .rootfs("/srv/rootfs/alpine")
+        ///     .command("/usr/bin/analyze")
+        ///     .cgroup_parent("/sys/fs/cgroup/user.slice/user-1000.slice/user@1000.service/app.slice/sandboxes.scope")
+        ///     .cgroup_limit(CgroupLimit::MemoryMax(512 << 20))
+        ///     .cgroup_limit(CgroupLimit::PidsMax(64))
+        ///     .cgroup_limit(CgroupLimit::cpu_max(50_000, 100_000))
+        ///     .build()?;
+        /// # let _ = cage;
+        /// # Ok(())
+        /// # }
+        /// ```
+        ///
+        /// With the `serde` feature the settings are part of the profile format, as
+        /// a `[cgroup]` table:
+        ///
+        /// ```toml
+        /// [cgroup]
+        /// parent = "/sys/fs/cgroup/user.slice/user-1000.slice/user@1000.service/app.slice/sandboxes.scope"
+        /// memory-max = 536870912
+        /// pids-max = 64
+        /// cpu-max = { quota = 50000, period = 100000 }
+        /// ```
+        cgroup_parent
     }
 
-    /// Holds the sandbox's whole process tree to `limit`, through its cgroup.
-    ///
-    /// Needs [`cgroup_parent`](Self::cgroup_parent), which
-    /// [`build`](Self::build) checks unless the limits are not
-    /// [required](Self::cgroup_required), and holds the limit's value to what
-    /// the kernel takes either way. Repeating a kind of limit replaces the
-    /// earlier one. Where
-    /// [`rlimit`](Self::rlimit) bounds each process alone, this bounds the tree
-    /// together: its memory, its count of processes, and its processor time.
-    pub fn cgroup_limit(mut self, limit: CgroupLimit) -> Self {
-        self.cgroup.set(limit);
-        self
+    setting! {
+        /// Holds the sandbox's whole process tree to `limit`, through its cgroup.
+        ///
+        /// Needs [`cgroup_parent`](Self::cgroup_parent), which
+        /// [`build`](Self::build) checks unless the limits are not
+        /// [required](Self::cgroup_required), and holds the limit's value to what
+        /// the kernel takes either way. Repeating a kind of limit replaces the
+        /// earlier one. Where
+        /// [`rlimit`](Self::rlimit) bounds each process alone, this bounds the tree
+        /// together: its memory, its count of processes, and its processor time.
+        cgroup_limit
     }
 
-    /// Whether the [`cgroup_limit`](Self::cgroup_limit)s need a
-    /// [`cgroup_parent`](Self::cgroup_parent) (default `true`).
-    ///
-    /// Required, a limit without a parent is refused at [`build`](Self::build),
-    /// since it would hold nothing. Not required, a sandbox without a parent
-    /// runs without its cgroup limits, and
-    /// [`resolved_inputs`](crate::spec::Cage::resolved_inputs) reports them as
-    /// [`ResolvedCgroup::NotApplied`](crate::ResolvedCgroup::NotApplied), so
-    /// nothing drops silently. That suits a profile that holds a command to
-    /// limits where its caller can delegate a cgroup and runs it elsewhere,
-    /// with [`rlimit`](Self::rlimit)s as the floor that applies everywhere.
-    ///
-    /// It decides only what a missing parent means. A parent that is named and
-    /// cannot hold the sandbox's cgroup is refused at launch either way.
-    ///
-    /// ```toml
-    /// [cgroup]
-    /// required = false
-    /// memory-max = 4294967296
-    /// pids-max = 1024
-    /// ```
-    pub fn cgroup_required(mut self, required: bool) -> Self {
-        self.cgroup.required = Some(required);
-        self
+    setting! {
+        /// Whether the [`cgroup_limit`](Self::cgroup_limit)s need a
+        /// [`cgroup_parent`](Self::cgroup_parent) (default `true`).
+        ///
+        /// Required, a limit without a parent is refused at [`build`](Self::build),
+        /// since it would hold nothing. Not required, a sandbox without a parent
+        /// runs without its cgroup limits, and
+        /// [`resolved_inputs`](crate::spec::Cage::resolved_inputs) reports them as
+        /// [`ResolvedCgroup::NotApplied`](crate::ResolvedCgroup::NotApplied), so
+        /// nothing drops silently. That suits a profile that holds a command to
+        /// limits where its caller can delegate a cgroup and runs it elsewhere,
+        /// with [`rlimit`](Self::rlimit)s as the floor that applies everywhere.
+        ///
+        /// It decides only what a missing parent means. A parent that is named and
+        /// cannot hold the sandbox's cgroup is refused at launch either way.
+        ///
+        /// ```toml
+        /// [cgroup]
+        /// required = false
+        /// memory-max = 4294967296
+        /// pids-max = 1024
+        /// ```
+        cgroup_required
     }
 
     /// Controls whether `/proc` is mounted (default `true`).
@@ -1524,29 +1496,27 @@ impl CageBuilder {
         &self.reveal
     }
 
-    /// The configured command path.
-    pub fn get_command(&self) -> Option<&Path> {
-        self.command.as_deref()
+    setting! {
+        /// The configured command path.
+        get_command
     }
 
-    /// The command's arguments, excluding the conventional `argv[0]`.
-    pub fn get_args(&self) -> &[OsString] {
-        &self.args
+    setting! {
+        /// The command's arguments, excluding the conventional `argv[0]`.
+        get_args
     }
 
-    /// Whether a bare command name is resolved against the sandbox's `PATH`.
-    pub fn get_path_lookup(&self) -> bool {
-        self.path_lookup
+    setting! {
+        /// Whether a bare command name is resolved against the sandbox's `PATH`.
+        get_path_lookup
     }
 
-    /// The caller-set environment variables, in the order they were set.
-    ///
-    /// These are the caller's additions; the command's full environment is
-    /// these composed over the library's deterministic base.
-    pub fn get_envs(&self) -> impl Iterator<Item = (&OsStr, &OsStr)> {
-        self.env
-            .iter()
-            .map(|(name, value)| (name.as_os_str(), value.as_os_str()))
+    setting! {
+        /// The caller-set environment variables, in the order they were set.
+        ///
+        /// These are the caller's additions; the command's full environment is
+        /// these composed over the library's deterministic base.
+        get_envs
     }
 
     /// Every mount the caller added, in the order they were added and the
@@ -1704,24 +1674,24 @@ impl CageBuilder {
         self.hostname.as_deref()
     }
 
-    /// The command's working directory inside the sandbox, when one is set.
-    pub fn get_current_dir(&self) -> Option<&Path> {
-        self.workdir.as_deref()
+    setting! {
+        /// The command's working directory inside the sandbox, when one is set.
+        get_current_dir
     }
 
-    /// The command's standard-input disposition.
-    pub fn get_stdin(&self) -> &Stdio {
-        &self.stdin
+    setting! {
+        /// The command's standard-input disposition.
+        get_stdin
     }
 
-    /// The command's standard-output disposition.
-    pub fn get_stdout(&self) -> &Stdio {
-        &self.stdout
+    setting! {
+        /// The command's standard-output disposition.
+        get_stdout
     }
 
-    /// The command's standard-error disposition.
-    pub fn get_stderr(&self) -> &Stdio {
-        &self.stderr
+    setting! {
+        /// The command's standard-error disposition.
+        get_stderr
     }
 
     /// The tie to the caller's lifetime as stated: `Some` where
@@ -1753,27 +1723,25 @@ impl CageBuilder {
         self.present_as
     }
 
-    /// The configured resource limits, ordered by resource.
-    pub fn get_rlimits(&self) -> impl Iterator<Item = (Resource, Limit, Limit)> {
-        self.rlimits
-            .iter()
-            .map(|(resource, (soft, hard))| (*resource, *soft, *hard))
+    setting! {
+        /// The configured resource limits, ordered by resource.
+        get_rlimits
     }
 
-    /// The directory each launch's cgroup is created beneath, if one is set.
-    pub fn get_cgroup_parent(&self) -> Option<&Path> {
-        self.cgroup.parent.as_deref()
+    setting! {
+        /// The directory each launch's cgroup is created beneath, if one is set.
+        get_cgroup_parent
     }
 
-    /// The configured cgroup limits, one of each kind, in a fixed order.
-    pub fn get_cgroup_limits(&self) -> Vec<CgroupLimit> {
-        self.cgroup.limits()
+    setting! {
+        /// The configured cgroup limits, one of each kind, in a fixed order.
+        get_cgroup_limits
     }
 
-    /// Whether the cgroup limits need a cgroup parent; see
-    /// [`cgroup_required`](Self::cgroup_required).
-    pub fn get_cgroup_required(&self) -> bool {
-        self.cgroup.required()
+    setting! {
+        /// Whether the cgroup limits need a cgroup parent; see
+        /// [`cgroup_required`](Self::cgroup_required).
+        get_cgroup_required
     }
 }
 

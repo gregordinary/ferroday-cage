@@ -31,6 +31,9 @@ consumer upgrading can skip it.
   launch is placed in, or the limits it runs without, without working out the
   rest of `ResolvedInputs`. `fcage` asks it on every launch, and builds a
   restriction once where it built it twice under its AppArmor profile.
+- `RestrictionBuilder` reads back every setting it shares with `CageBuilder`:
+  `get_landlock_fs`, `get_landlock_net`, `get_landlock_scope`,
+  `get_landlock_resolve_unix`, `get_seccomp` and `get_seccomp_reports`.
 
 ### Changed
 
@@ -120,6 +123,9 @@ consumer upgrading can skip it.
   flags state, `args::refused_beside` says why one flag does not go with
   another, and `Options::provisions` and `Options::launches_nothing` answer what
   a run does.
+- `command::setting!` writes the methods `CageBuilder`, `RestrictionBuilder` and
+  `Exec` share, one arm for each. A test names every method the two builders do
+  not share, so one added to either alone is a choice.
 
 ## [0.8.0] - 2026-12-28
 

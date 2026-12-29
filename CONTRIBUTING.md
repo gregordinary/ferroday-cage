@@ -885,6 +885,7 @@ subjects, so search all of them before concluding that a question is not asked.
 
 | The question | The answer |
 | --- | --- |
+| Write a builder's method that a sandbox, a restriction or an `Exec` answers alike | `command::setting!`, which takes the method's documentation and its name, and holds its signature and body. One whose type or body differs is written out in each |
 | Lower the command a sandbox, a restriction or an `Exec` runs: check it, compose its environment over a base, find the paths a bare name is executed through, and marshal its arguments | `command::CommandRequest::lower`, and `lower_optional` for a sandbox built without a command |
 | Read a composed environment back as variables | `command::env_pairs`, which an `Exec` composes over its launch's environment with |
 | Enter a running sandbox, for a further command run in it | `mechanism::postfork::child::join::join_sandbox`, in the launch stage of a launch whose context names the process holding the sandbox's namespaces, which `Running::exec` makes |

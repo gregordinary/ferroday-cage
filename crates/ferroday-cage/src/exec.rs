@@ -10,7 +10,7 @@
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 
-use crate::command::{self, CommandRequest, Variables};
+use crate::command::{self, CommandRequest, Variables, setting};
 use crate::error::Error;
 use crate::mechanism::{LaunchPlan, ManagedPlaceholders, StdioPlan};
 use crate::spec::Stdio;
@@ -110,85 +110,66 @@ impl Exec {
         }
     }
 
-    /// Resolves a command with no slash against the `PATH` the command's
-    /// environment carries, as
-    /// [`CageBuilder::path_lookup`](crate::CageBuilder::path_lookup) does for
-    /// the first command.
-    ///
-    /// Off by default: a command must be an absolute path. The `PATH` searched
-    /// is the exec's own, where it sets one through [`env`](Self::env), or else
-    /// the launch's.
-    pub fn path_lookup(mut self, enabled: bool) -> Self {
-        self.path_lookup = enabled;
-        self
+    setting! {
+        /// Resolves a command with no slash against the `PATH` the command's
+        /// environment carries, as
+        /// [`CageBuilder::path_lookup`](crate::CageBuilder::path_lookup) does for
+        /// the first command.
+        ///
+        /// Off by default: a command must be an absolute path. The `PATH` searched
+        /// is the exec's own, where it sets one through [`env`](Self::env), or else
+        /// the launch's.
+        path_lookup
     }
 
-    /// Appends one argument.
-    pub fn arg(mut self, arg: impl AsRef<OsStr>) -> Self {
-        self.args.push(arg.as_ref().to_os_string());
-        self
+    setting! {
+        /// Appends one argument.
+        arg
     }
 
-    /// Appends several arguments, in order.
-    pub fn args<I, S>(mut self, args: I) -> Self
-    where
-        I: IntoIterator<Item = S>,
-        S: AsRef<OsStr>,
-    {
-        self.args
-            .extend(args.into_iter().map(|arg| arg.as_ref().to_os_string()));
-        self
+    setting! {
+        /// Appends several arguments, in order.
+        args
     }
 
-    /// Sets one variable in the command's environment, over the launch's.
-    ///
-    /// The environment starts as the launch's, and each variable set here is
-    /// composed over it in order, a later value replacing an earlier one, as
-    /// [`CageBuilder::env`](crate::CageBuilder::env) composes over the base.
-    pub fn env(mut self, name: impl AsRef<OsStr>, value: impl AsRef<OsStr>) -> Self {
-        self.env.push(name, value);
-        self
+    setting! {
+        /// Sets one variable in the command's environment, over the launch's.
+        ///
+        /// The environment starts as the launch's, and each variable set here is
+        /// composed over it in order, a later value replacing an earlier one, as
+        /// [`CageBuilder::env`](crate::CageBuilder::env) composes over the base.
+        env
     }
 
-    /// Sets several variables, in order; see [`env`](Self::env).
-    pub fn envs<I, K, V>(mut self, vars: I) -> Self
-    where
-        I: IntoIterator<Item = (K, V)>,
-        K: AsRef<OsStr>,
-        V: AsRef<OsStr>,
-    {
-        self.env.extend(vars);
-        self
+    setting! {
+        /// Sets several variables, in order; see [`env`](Self::env).
+        envs
     }
 
-    /// Sets the working directory, an absolute path inside the sandbox.
-    ///
-    /// Unset, the command starts in the launch's working directory.
-    pub fn current_dir(mut self, path: impl AsRef<Path>) -> Self {
-        self.workdir = Some(path.as_ref().to_path_buf());
-        self
+    setting! {
+        /// Sets the working directory, an absolute path inside the sandbox.
+        ///
+        /// Unset, the command starts in the launch's working directory.
+        current_dir
     }
 
-    /// Selects the disposition of the command's standard input, as
-    /// [`CageBuilder::stdin`](crate::CageBuilder::stdin) does for the first
-    /// command. The default is [`Stdio::Inherit`].
-    pub fn stdin(mut self, stdin: Stdio) -> Self {
-        self.stdin = stdin;
-        self
+    setting! {
+        /// Selects the disposition of the command's standard input, as
+        /// [`CageBuilder::stdin`](crate::CageBuilder::stdin) does for the first
+        /// command. The default is [`Stdio::Inherit`].
+        stdin
     }
 
-    /// Selects the disposition of the command's standard output. The default
-    /// is [`Stdio::Inherit`].
-    pub fn stdout(mut self, stdout: Stdio) -> Self {
-        self.stdout = stdout;
-        self
+    setting! {
+        /// Selects the disposition of the command's standard output. The default
+        /// is [`Stdio::Inherit`].
+        stdout
     }
 
-    /// Selects the disposition of the command's standard error. The default
-    /// is [`Stdio::Inherit`].
-    pub fn stderr(mut self, stderr: Stdio) -> Self {
-        self.stderr = stderr;
-        self
+    setting! {
+        /// Selects the disposition of the command's standard error. The default
+        /// is [`Stdio::Inherit`].
+        stderr
     }
 
     /// Ends the command once the caller lets go of it: when the last of its
@@ -206,43 +187,41 @@ impl Exec {
         &self.command
     }
 
-    /// Whether a bare command name is looked up; see
-    /// [`path_lookup`](Self::path_lookup).
-    pub fn get_path_lookup(&self) -> bool {
-        self.path_lookup
+    setting! {
+        /// Whether a bare command name is looked up; see
+        /// [`path_lookup`](Self::path_lookup).
+        get_path_lookup
     }
 
-    /// The arguments, in order.
-    pub fn get_args(&self) -> &[OsString] {
-        &self.args
+    setting! {
+        /// The arguments, in order.
+        get_args
     }
 
-    /// The variables set over the launch's environment, in the order they
-    /// were set.
-    pub fn get_envs(&self) -> impl Iterator<Item = (&OsStr, &OsStr)> {
-        self.env
-            .iter()
-            .map(|(name, value)| (name.as_os_str(), value.as_os_str()))
+    setting! {
+        /// The variables set over the launch's environment, in the order they
+        /// were set.
+        get_envs
     }
 
-    /// The working directory, where the exec names one of its own.
-    pub fn get_current_dir(&self) -> Option<&Path> {
-        self.workdir.as_deref()
+    setting! {
+        /// The working directory, where the exec names one of its own.
+        get_current_dir
     }
 
-    /// The standard input's disposition.
-    pub fn get_stdin(&self) -> &Stdio {
-        &self.stdin
+    setting! {
+        /// The standard input's disposition.
+        get_stdin
     }
 
-    /// The standard output's disposition.
-    pub fn get_stdout(&self) -> &Stdio {
-        &self.stdout
+    setting! {
+        /// The standard output's disposition.
+        get_stdout
     }
 
-    /// The standard error's disposition.
-    pub fn get_stderr(&self) -> &Stdio {
-        &self.stderr
+    setting! {
+        /// The standard error's disposition.
+        get_stderr
     }
 
     /// Whether the command ends with the caller; see
