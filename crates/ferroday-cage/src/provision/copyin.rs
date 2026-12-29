@@ -746,10 +746,10 @@ impl Walk<'_> {
         meta: &fs::Stat,
         path: &Path,
     ) -> Result<Attributes, ProvisionError> {
-        let read = xattr::read_all(holder).map_err(ProvisionError::at(
-            "reading the extended attributes of",
-            path,
-        ))?;
+        let read =
+            xattr::read_all(holder, &|name| !containment::host_assigned_xattr(name)).map_err(
+                ProvisionError::at("reading the extended attributes of", path),
+            )?;
         let (attributes, skipped) = judge(read, kind, meta.st_mode & 0o7777, self.ids);
         self.report
             .attributes

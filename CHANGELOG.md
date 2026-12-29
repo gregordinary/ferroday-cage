@@ -82,6 +82,11 @@ consumer upgrading can skip it.
   socket while the host is slower than the command.
 - The guide says what `--netstack-mtu 9000` gains a large transfer, and what it
   means for UDP. The default stays 1500.
+- A copy-in, a change set's reading, forking and applying, and a layered
+  build's carry read an entry's extended attributes in one call where they
+  took two, and read no value they do not keep: on a host that labels every
+  file, the label is no longer read. The change set's reader opens a file it
+  compares, and a lower's directory it descends into, once.
 
 ### Fixed
 

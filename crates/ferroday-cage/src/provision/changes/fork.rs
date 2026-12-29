@@ -12,10 +12,12 @@ use rustix::io::Errno;
 
 use super::super::ProvisionError;
 use super::super::containment;
-use super::super::overlay::{self, misread_record};
+use super::super::overlay;
 use super::super::walk::{by_path, read_names};
 use super::super::xattr::{self, Holder};
-use super::entry::{carries, climb, copy_data, drop_inherited_lists, open_dir, resolve, split};
+use super::entry::{
+    carries, climb, copy_data, drop_inherited_lists, open_dir, refuse_records, resolve, split,
+};
 use super::{ChangeSet, UpperEntry, reference};
 use crate::Overlay;
 use crate::mechanism::bounds::LINK_BUF;
@@ -222,7 +224,8 @@ impl Fork<'_> {
             let path = path.as_path();
             let dir = open_dir(self.dest.as_fd(), path, OFlags::RDONLY)
                 .map_err(|errno| self.io(path, errno))?;
-            self.set_attributes(Holder::Fd(dir.as_fd()), lists, path)?;
+            xattr::set_all(Holder::Fd(dir.as_fd()), &lists)
+                .map_err(|errno| self.io(path, errno))?;
             fs::fchmod(&dir, Mode::from_raw_mode(stat.st_mode & 0o7777))
                 .map_err(|errno| self.io(path, errno))?;
             fs::futimens(&dir, &times(&stat)).map_err(|errno| self.io(path, errno))?;
@@ -365,7 +368,7 @@ impl Fork<'_> {
         .map_err(io)?;
         self.content(from.as_fd(), to.as_fd(), stat, path)?;
         let named = self.attributes(Holder::Fd(from.as_fd()), path)?;
-        self.set_attributes(Holder::Fd(to.as_fd()), named, path)?;
+        xattr::set_all(Holder::Fd(to.as_fd()), &named).map_err(|errno| self.io(path, errno))?;
         fs::fchmod(&to, mode).map_err(io)?;
         fs::futimens(&to, &times(stat)).map_err(io)?;
         if stat.st_nlink > 1 {
@@ -394,11 +397,11 @@ impl Fork<'_> {
         let named = self.attributes(Holder::Path(&from), path)?;
         if kind == FileType::Fifo {
             let to = containment::open_created_fifo(dest, name).map_err(io)?;
-            self.set_attributes(Holder::Fd(to.as_fd()), named, path)?;
+            xattr::set_all(Holder::Fd(to.as_fd()), &named).map_err(io)?;
             fs::fchmod(&to, mode).map_err(io)?;
         } else {
             let to = by_path(dest, name);
-            self.set_attributes(Holder::Path(&to), named, path)?;
+            xattr::set_all(Holder::Path(&to), &named).map_err(|errno| self.io(path, errno))?;
             containment::chmod_created_socket(dest, name, mode).map_err(io)?;
         }
         Ok(())
@@ -447,7 +450,7 @@ impl Fork<'_> {
             .attributes(Holder::Fd(from), path)?
             .into_iter()
             .partition(|(name, _)| xattr::is_list(name));
-        self.set_attributes(Holder::Fd(to), others, path)?;
+        xattr::set_all(Holder::Fd(to), &others).map_err(|errno| self.io(path, errno))?;
         Ok(lists)
     }
 
@@ -456,43 +459,14 @@ impl Fork<'_> {
     /// the overlay keeps escaped. Refuses a record the reader would read
     /// otherwise than the kernel.
     fn attributes(&self, from: Holder<'_>, path: &Path) -> Result<xattr::Named, ProvisionError> {
-        let mut named = xattr::read_all(from).map_err(|errno| self.io(path, errno))?;
-        for (name, value) in &named {
-            if let Some(record) = misread_record(name, value) {
-                return Err(ProvisionError::entry_refused(
-                    self.from.join(path),
-                    format!(
-                        "it carries the overlay record {record}, which no overlay this library \
-                         mounts writes, and which the reader would read otherwise than the kernel"
-                    ),
-                ));
-            }
-        }
-        named.retain(|(name, _)| {
-            carries(name)
-                || name == b"user.overlay.opaque"
-                || name.starts_with(b"user.overlay.overlay.")
-        });
+        // Of the records, the opaque marker alone is not refused, and it is
+        // kept.
+        let keep = |name: &[u8]| {
+            carries(name) || overlay::is_record(name) || name.starts_with(b"user.overlay.overlay.")
+        };
+        let named = xattr::read_all(from, &keep).map_err(|errno| self.io(path, errno))?;
+        refuse_records(&named, || self.from.join(path))?;
         Ok(named)
-    }
-
-    /// Gives the copy `to` the attributes `named`.
-    fn set_attributes(
-        &self,
-        to: Holder<'_>,
-        named: xattr::Named,
-        path: &Path,
-    ) -> Result<(), ProvisionError> {
-        let io = |errno: Errno| self.io(path, errno);
-        for (name, value) in named {
-            let name = CString::new(name).map_err(|_| io(Errno::INVAL))?;
-            match &to {
-                Holder::Fd(fd) => fs::fsetxattr(fd, &name, &value, fs::XattrFlags::empty()),
-                Holder::Path(path) => fs::lsetxattr(*path, &name, &value, fs::XattrFlags::empty()),
-            }
-            .map_err(io)?;
-        }
-        Ok(())
     }
 
     /// The failure of reading or making `path`.

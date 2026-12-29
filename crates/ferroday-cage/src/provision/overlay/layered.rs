@@ -472,26 +472,16 @@ fn carry_xattrs(below: BorrowedFd<'_>, leaf: &CStr, upper: BorrowedFd<'_>) -> Re
         Err(Errno::ACCESS) => return carry_lists(below, leaf, upper),
         Err(errno) => return Err(errno),
     };
-    let mut carried = [false; ACLS.len()];
-    for (name, value) in xattr::read_all(Holder::Fd(lower.as_fd()))? {
-        if host_assigned_xattr(&name) || name == file_capability::NAME.to_bytes() {
-            continue;
-        }
-        let Ok(name) = CString::new(name) else {
-            continue;
-        };
-        let acl = ACLS.iter().position(|acl| *acl == name.as_c_str());
-        match rustix::fs::fsetxattr(upper, &name, &value, XattrFlags::empty()) {
-            Ok(()) => {}
-            Err(Errno::NOTSUP) if acl.is_none() => continue,
-            Err(errno) => return Err(errno),
-        }
-        if let Some(at) = acl {
-            carried[at] = true;
+    let keep = |name: &[u8]| !host_assigned_xattr(name) && name != file_capability::NAME.to_bytes();
+    let carried = xattr::read_all(Holder::Fd(lower.as_fd()), &keep)?;
+    for (name, value) in &carried {
+        match xattr::set(Holder::Fd(upper), name, value) {
+            Err(Errno::NOTSUP) if !xattr::is_list(name) => {}
+            set => set?,
         }
     }
-    for (acl, carried) in ACLS.iter().zip(carried) {
-        if !carried {
+    for acl in ACLS {
+        if !carried.iter().any(|(name, _)| name == acl.to_bytes()) {
             xattr::remove_list(upper, acl)?;
         }
     }

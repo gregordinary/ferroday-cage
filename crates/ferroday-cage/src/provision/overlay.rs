@@ -39,6 +39,7 @@ use rustix::io::Errno;
 
 use super::containment;
 use super::rooted::{Rooted, components};
+use super::xattr::Named;
 
 #[cfg(feature = "tarball")]
 pub(super) use layered::{Reached, child_is_opaque, copy_up, mark_opaque, modified};
@@ -265,6 +266,22 @@ pub(super) fn misread_record(name: &[u8], value: &[u8]) -> Option<&'static str> 
         b"user.overlay.opaque" if value != b"y" => Some("user.overlay.opaque other than \"y\""),
         _ => None,
     }
+}
+
+/// Whether the attribute `name` is one [`misread_record`] judges by its value,
+/// the opaque marker among them, so a reader of the records reads that value.
+/// No record holds an empty value the reader reads as the kernel does.
+pub(super) fn is_record(name: &[u8]) -> bool {
+    misread_record(name, b"").is_some()
+}
+
+/// Whether `named`, the attributes read off a directory, its records among
+/// them ([`is_record`]), hold the opaque marker: [`is_opaque`] of attributes
+/// already read.
+pub(super) fn holds_opaque(named: &Named) -> bool {
+    named
+        .iter()
+        .any(|(name, value)| name.as_slice() == OPAQUE.to_bytes() && value == b"y")
 }
 
 #[cfg(test)]

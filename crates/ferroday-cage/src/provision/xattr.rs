@@ -27,10 +27,11 @@
 //! [`narrowed`] is the answer there: the mode cut back to the list's
 //! narrowing, which gives the owning group what it was allowed and no more.
 
-use std::ffi::CStr;
+use std::ffi::{CStr, CString};
 use std::os::fd::BorrowedFd;
 
 use file_acl::Acl;
+use rustix::fs::XattrFlags;
 use rustix::io::Errno;
 
 use crate::file_capability::FileCapability;
@@ -40,6 +41,11 @@ pub(super) const ACCESS_ACL: &CStr = c"system.posix_acl_access";
 
 /// The attribute holding the list a directory's new entries inherit.
 pub(super) const DEFAULT_ACL: &CStr = c"system.posix_acl_default";
+
+/// The size of the buffer a listing or a value is first read into, before its
+/// length is asked: every listing an ordinary entry gives, most often an empty
+/// one, and most lists and labels fit it, and so take one call.
+const FIRST_READ: usize = 512;
 
 /// How many times a listing or a value is read again after it grew between
 /// asking its size and reading it.
@@ -64,7 +70,8 @@ pub(super) fn remove_list(fd: BorrowedFd<'_>, list: &CStr) -> Result<(), Errno> 
 /// Extended attributes by name, each with its value.
 pub(super) type Named = Vec<(Vec<u8>, Vec<u8>)>;
 
-/// Where an entry's attributes are read from.
+/// Where an entry's attributes are read from, or set.
+#[derive(Clone, Copy)]
 pub(super) enum Holder<'a> {
     /// A descriptor of the entry itself, which a regular file and a directory
     /// are read through.
@@ -106,35 +113,71 @@ impl Holder<'_> {
     }
 }
 
-/// Every attribute `holder` carries that the caller can read, by name, with its
+/// The names of the attributes `holder` carries that the caller is told of, in
+/// no order. A filesystem without extended attributes carries none.
+pub(super) fn names(holder: Holder<'_>) -> Result<Vec<CString>, Errno> {
+    let listing = read_sized(|| holder.list_size(), |buffer| holder.list(buffer))?;
+    Ok(listing
+        .split(|byte| *byte == 0)
+        .filter(|name| !name.is_empty())
+        .filter_map(|name| CString::new(name).ok())
+        .collect())
+}
+
+/// The value of the attribute `name` of `holder`, or `None` where it carries
+/// none. A filesystem without attributes of its kind gives an empty value,
+/// which no reader of a list takes for one.
+pub(super) fn read(holder: Holder<'_>, name: &CStr) -> Result<Option<Vec<u8>>, Errno> {
+    match read_sized(
+        || holder.value_size(name),
+        |buffer| holder.value(name, buffer),
+    ) {
+        Ok(value) => Ok(Some(value)),
+        Err(Errno::NODATA) => Ok(None),
+        Err(errno) => Err(errno),
+    }
+}
+
+/// Every attribute `holder` carries whose name `keep` admits, by name, with its
 /// value, sorted by name.
+///
+/// `keep` is asked before a value is read, so a caller that has no use for what
+/// a host assigns, which on some hosts every entry carries, spends no call on
+/// it, and is not failed by one it may not read.
 ///
 /// Sorted so a copy of one tree is one sequence of frames, as a walk sorts its
 /// entries. An attribute removed between the listing and the read is passed
-/// over, and a filesystem without extended attributes carries none.
-pub(super) fn read_all(holder: Holder<'_>) -> Result<Named, Errno> {
-    let listing = read_sized(|| holder.list_size(), |buffer| holder.list(buffer))?;
+/// over.
+pub(super) fn read_all(holder: Holder<'_>, keep: &dyn Fn(&[u8]) -> bool) -> Result<Named, Errno> {
     let mut attributes = Vec::new();
-    for name in listing.split(|byte| *byte == 0) {
-        if name.is_empty() {
-            continue;
-        }
-        let mut terminated = name.to_vec();
-        terminated.push(0);
-        let Ok(name_c) = CStr::from_bytes_with_nul(&terminated) else {
-            continue;
-        };
-        match read_sized(
-            || holder.value_size(name_c),
-            |buffer| holder.value(name_c, buffer),
-        ) {
-            Ok(value) => attributes.push((name.to_vec(), value)),
-            Err(Errno::NODATA) => {}
-            Err(errno) => return Err(errno),
+    for name in names(holder)? {
+        if keep(name.to_bytes())
+            && let Some(value) = read(holder, &name)?
+        {
+            attributes.push((name.into_bytes(), value));
         }
     }
     attributes.sort();
     Ok(attributes)
+}
+
+/// Sets the attribute `name` of `holder` to `value`, whether or not it carries
+/// one of the name. `EINVAL` for a name holding a NUL, which none that was read
+/// does.
+pub(super) fn set(holder: Holder<'_>, name: &[u8], value: &[u8]) -> Result<(), Errno> {
+    let name = CString::new(name).map_err(|_| Errno::INVAL)?;
+    match holder {
+        Holder::Fd(fd) => rustix::fs::fsetxattr(fd, &name, value, XattrFlags::empty()),
+        Holder::Path(path) => rustix::fs::lsetxattr(path, &name, value, XattrFlags::empty()),
+    }
+}
+
+/// Sets each attribute of `named` on `holder`, stopping at the first that is
+/// refused. What `holder` carries besides stays.
+pub(super) fn set_all(holder: Holder<'_>, named: &Named) -> Result<(), Errno> {
+    named
+        .iter()
+        .try_for_each(|(name, value)| set(holder, name, value))
 }
 
 /// The value of the attribute `name` of the entry `path` leads to, a link at it
@@ -183,13 +226,8 @@ pub(super) fn lists(path: &CStr, name: &CStr) -> Result<bool, Errno> {
 /// owning group what the mask allows rather than what the list gave it. An
 /// entry without a list, or on a filesystem without lists, keeps its mode.
 pub(super) fn narrowed_mode(fd: BorrowedFd<'_>, mode: u32) -> Result<u32, Errno> {
-    let value = match read_sized(
-        || rustix::fs::fgetxattr_query(fd, ACCESS_ACL),
-        |buffer| rustix::fs::fgetxattr(fd, ACCESS_ACL, buffer),
-    ) {
-        Ok(value) => value,
-        Err(Errno::NODATA) => return Ok(mode),
-        Err(errno) => return Err(errno),
+    let Some(value) = read(Holder::Fd(fd), ACCESS_ACL)? else {
+        return Ok(mode);
     };
     Ok(match file_acl::xattr::decode(&value) {
         Ok(Some(acl)) => narrowed(&acl, mode),
@@ -212,9 +250,11 @@ pub(super) fn narrowed(list: &Acl, mode: u32) -> u32 {
 /// Reads a listing or a value whose length `query` answers, through `read`,
 /// which fills the buffer it is given and answers the length it filled.
 ///
-/// The length can change between the asking and the reading, which the read
-/// answers with `ERANGE`; it is asked again a few times before that is
-/// reported. A filesystem without extended attributes has none to read.
+/// It is read into a buffer of [`FIRST_READ`] bytes to begin with, and its
+/// length is asked only where that is too small, which the read answers with
+/// `ERANGE`. The length can change between the asking and the reading, which
+/// `ERANGE` says too; it is asked again a few times before that is reported. A
+/// filesystem without extended attributes has none to read.
 ///
 /// The buffer is never empty, even where the length asked was zero: the kernel
 /// takes a read into an empty buffer for another question about the length,
@@ -224,6 +264,13 @@ fn read_sized(
     mut query: impl FnMut() -> Result<usize, Errno>,
     mut read: impl FnMut(&mut [u8]) -> Result<usize, Errno>,
 ) -> Result<Vec<u8>, Errno> {
+    let mut first = [0u8; FIRST_READ];
+    match read(&mut first) {
+        Ok(read) => return Ok(first[..read].to_vec()),
+        Err(Errno::NOTSUP) => return Ok(Vec::new()),
+        Err(Errno::RANGE) => {}
+        Err(errno) => return Err(errno),
+    }
     for _ in 0..XATTR_ATTEMPTS {
         let size = match query() {
             Ok(size) => size,
@@ -361,11 +408,60 @@ mod tests {
     }
 
     #[test]
+    fn what_fits_the_first_buffer_is_read_in_one_call() {
+        for held in [&b""[..], &[b'v'; FIRST_READ]] {
+            let mut calls = 0;
+            let read = read_sized(
+                || panic!("no length is asked"),
+                |buffer| {
+                    calls += 1;
+                    buffer[..held.len()].copy_from_slice(held);
+                    Ok(held.len())
+                },
+            );
+            assert_eq!((read, calls), (Ok(held.to_vec()), 1));
+        }
+    }
+
+    #[test]
+    fn only_the_attributes_asked_for_are_read() {
+        let scratch = ferroday_cage_testkit::scratch::Scratch::for_test("xattr", "keep");
+        if !ferroday_cage_testkit::require::OVERLAY.holds(
+            ferroday_cage_testkit::xattr::holds_user_attributes(&scratch),
+            "this filesystem holds no user. attributes",
+        ) {
+            return;
+        }
+        let file = std::fs::File::create(scratch.join("file")).unwrap();
+        let holder = Holder::Fd(std::os::fd::AsFd::as_fd(&file));
+        let long = vec![b'l'; FIRST_READ * 2];
+        let given = vec![
+            (b"user.long".to_vec(), long),
+            (b"user.other".to_vec(), b"o".to_vec()),
+            (b"user.short".to_vec(), Vec::new()),
+        ];
+        set_all(holder, &given).unwrap();
+
+        let user = |name: &[u8]| name.starts_with(b"user.");
+        assert_eq!(read_all(holder, &user).unwrap(), given);
+        let asked = std::cell::Cell::new(0);
+        let kept = read_all(holder, &|name| {
+            asked.set(asked.get() + 1);
+            name == b"user.short"
+        })
+        .unwrap();
+        assert_eq!(kept, given[2..]);
+        assert!(asked.get() >= 3, "each name is put to the caller");
+        assert_eq!(read(holder, c"user.absent"), Ok(None));
+    }
+
+    #[test]
     fn a_value_that_grew_after_a_zero_length_answer_is_read_whole() {
         // The kernel answers a read into an empty buffer with the length, as
         // it answers the query, so an attribute empty when its length was
-        // asked and longer when it was read reads as nothing.
-        let value = b"grown";
+        // asked and longer when it was read reads as nothing. The value is
+        // longer than the buffer it is first read into, so its length is asked.
+        let value = &[b'g'; FIRST_READ + 1];
         let mut asked = 0;
         let read = read_sized(
             || {

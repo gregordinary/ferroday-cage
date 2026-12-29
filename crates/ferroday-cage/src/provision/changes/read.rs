@@ -14,10 +14,10 @@ use rustix::io::Errno;
 
 use super::super::containment;
 use super::super::error::ProvisionError;
-use super::super::overlay::{self, misread_record};
+use super::super::overlay;
 use super::super::walk::{by_path, read_names};
 use super::super::xattr::{self, Holder};
-use super::entry::{climb, held_to, open_dir};
+use super::entry::{climb, held_to, open_dir, refuse_records};
 use super::reference;
 use super::{Change, ChangeSet, Differs, UpperEntry, file_type};
 use crate::mechanism::bounds::{LINK_BUF, NAME_MAX};
@@ -228,10 +228,10 @@ impl Reader {
     /// whole, and the rest of the upper is read.
     fn walk<'a>(&mut self, upper: OwnedFd, tops: Vec<Lower<'a>>) -> Result<(), ProvisionError> {
         let top = Path::new("");
-        refuse_records(upper.as_fd(), top, Layer::Upper)?;
+        let opaque = is_opaque(upper.as_fd(), top, Layer::Upper)?;
         let mut lowers = Vec::with_capacity(tops.len());
         for lower in &tops {
-            refuse_records(lower.fd.as_fd(), top, Layer::Lower(lower.layer))?;
+            is_opaque(lower.fd.as_fd(), top, Layer::Lower(lower.layer))?;
             lowers.push(Lower {
                 fd: containment::open_child_dir(&lower.fd, c".", OFlags::RDONLY)
                     .map_err(ProvisionError::at("reading", lower.layer))?,
@@ -239,8 +239,6 @@ impl Reader {
                 index: lower.index,
             });
         }
-        let opaque =
-            overlay::is_opaque(upper.as_fd()).map_err(ProvisionError::at("reading", top))?;
         let mut stack = vec![open_level(upper, lowers, PathBuf::new(), opaque)?];
         while let Some(at) = stack.len().checked_sub(1) {
             let Some(item) = stack[at].items.next() else {
@@ -321,45 +319,50 @@ impl Reader {
             dir: dirs.upper.as_fd(),
             name,
             stat: &stat,
-            opened: dir.as_ref().map(AsFd::as_fd),
+            layer: Layer::Upper,
         };
-        let attributes = held.attributes(&change.path, Layer::Upper)?;
+        let descends = dir.is_some();
+        let ours = held.examine(dir, &change.path)?;
         if now == FileType::Symlink {
             change.link = Some(link_target(&held, &change.path)?);
         }
-        let opaque = match &dir {
-            Some(dir) => {
-                level.opaque
-                    || overlay::is_opaque(dir.as_fd())
-                        .map_err(ProvisionError::at("reading", &change.path))?
+
+        // What the lowers hold of the same type at the name, read the same way.
+        let theirs = match &before {
+            Some(before) if change.before == change.now => {
+                let lower = &dirs.lowers[before.at];
+                let theirs = Held {
+                    dir: lower.fd.as_fd(),
+                    name,
+                    stat: &before.stat,
+                    layer: Layer::Lower(lower.layer),
+                };
+                let read = theirs.examine(None, &change.path)?;
+                compare(&mut change, (&held, &ours), (&theirs, &read))?;
+                Some((before.at, read))
             }
-            None => false,
+            _ => {
+                change.readable &= ours.carried.is_some();
+                None
+            }
         };
 
-        match &before {
-            Some(before) if change.before == change.now => {
-                compare(
-                    &mut change,
-                    &held,
-                    attributes.as_ref(),
-                    &dirs.lowers[before.at],
-                    before,
-                )?;
-            }
-            _ => change.readable &= attributes.is_some(),
-        }
-
-        let next = match dir {
-            Some(dir) => {
-                let lowers = match &before {
-                    Some(before) if change.before == change.now => {
-                        descend(&dirs.lowers, before.at, name, &change.path)?
-                    }
-                    _ => Vec::new(),
+        let next = match ours {
+            Examined {
+                opened: Some(dir),
+                carried,
+            } if descends => {
+                let opaque = match carried {
+                    Some(carried) => level.opaque || carried.opaque,
+                    None => level.opaque || is_opaque(dir.as_fd(), &change.path, Layer::Upper)?,
+                };
+                let lowers = match theirs {
+                    Some((at, theirs)) => descend(&dirs.lowers, at, theirs, name, &change.path)?,
+                    None => Vec::new(),
                 };
                 Some(open_level(dir, lowers, change.path.clone(), opaque)?)
             }
-            None => None,
+            _ => None,
         };
         if change.before.is_none()
             || change.before != change.now
@@ -495,18 +498,25 @@ fn lookup(
 }
 
 /// The lowers' directories at `name`, from the lower at `from`, which holds
-/// the directory the lowers show there, down through each lower below it that
+/// the directory the lowers show there, examined as `first`, down through each lower below it that
 /// also holds a directory there, stopping at an opaque one, a whiteout, or an
 /// entry of another kind, as the kernel merges a directory.
 fn descend<'a>(
     lowers: &[Lower<'a>],
     from: usize,
+    first: Examined,
     name: &CStr,
     path: &Path,
 ) -> Result<Vec<Lower<'a>>, ProvisionError> {
     let mut found = Vec::new();
+    let mut first = Some(first);
     for lower in &lowers[from..] {
-        let fd = match containment::open_child_dir(&lower.fd, name, OFlags::RDONLY) {
+        let Examined { opened, carried } = first.take().unwrap_or_default();
+        let opening = match opened {
+            Some(fd) => Ok(fd),
+            None => containment::open_child_dir(&lower.fd, name, OFlags::RDONLY),
+        };
+        let fd = match opening {
             Ok(fd) => fd,
             Err(Errno::NOENT) if !found.is_empty() => continue,
             // A whiteout, a file, or a link holding the name: the lowers below
@@ -520,9 +530,10 @@ fn descend<'a>(
                 ));
             }
         };
-        refuse_records(fd.as_fd(), path, Layer::Lower(lower.layer))?;
-        let opaque = overlay::is_opaque(fd.as_fd())
-            .map_err(ProvisionError::at("reading", lower.layer.join(path)))?;
+        let opaque = match carried {
+            Some(carried) => carried.opaque,
+            None => is_opaque(fd.as_fd(), path, Layer::Lower(lower.layer))?,
+        };
         found.push(Lower {
             fd,
             layer: lower.layer,
@@ -555,114 +566,117 @@ impl Layer<'_> {
 }
 
 /// An entry a layer holds: its directory, its name there, the `stat` the walk
-/// took of it, and, for a directory, the descriptor the walk opened.
+/// took of it, and the layer.
 struct Held<'a> {
     dir: BorrowedFd<'a>,
     name: &'a CStr,
     stat: &'a Stat,
-    opened: Option<BorrowedFd<'a>>,
+    layer: Layer<'a>,
+}
+
+/// What the reader read of an entry a layer holds.
+#[derive(Default)]
+struct Examined {
+    /// The entry itself, open for reading, where it is a directory or a file
+    /// the caller can read: the one its attributes were read through, which
+    /// what is read of it next is read through too.
+    opened: Option<OwnedFd>,
+    /// What it carries, or `None` where the caller cannot read that.
+    carried: Option<Carried>,
+}
+
+/// What an entry's extended attributes say.
+struct Carried {
+    /// The attributes, those the host assigns left out.
+    named: xattr::Named,
+    /// Whether they mark the entry an opaque directory.
+    opaque: bool,
+}
+
+impl Carried {
+    /// What the attributes `named`, read as [`reads`] admits them off the entry
+    /// a failure names `path`, say, refusing a record the reader would read
+    /// otherwise than the kernel.
+    fn of(
+        mut named: xattr::Named,
+        path: impl FnOnce() -> PathBuf,
+    ) -> Result<Carried, ProvisionError> {
+        refuse_records(&named, path)?;
+        let opaque = overlay::holds_opaque(&named);
+        named.retain(|(name, _)| !containment::host_assigned_xattr(name));
+        Ok(Carried { named, opaque })
+    }
+}
+
+/// Whether the reader reads the value of the attribute `name`: one the host
+/// does not assign, or one of the overlay's records.
+fn reads(name: &[u8]) -> bool {
+    !containment::host_assigned_xattr(name) || overlay::is_record(name)
 }
 
 impl Held<'_> {
-    /// The entry's extended attributes, those the host assigns left out, or
-    /// `None` where the caller cannot read them. Refuses an entry carrying a
-    /// record the reader would read otherwise than the kernel.
-    fn attributes(
-        &self,
-        path: &Path,
-        layer: Layer<'_>,
-    ) -> Result<Option<xattr::Named>, ProvisionError> {
-        let read = match file_type(self.stat) {
-            FileType::Directory => match self.opened {
-                Some(dir) => xattr::read_all(Holder::Fd(dir)),
-                None => match containment::open_child_dir(self.dir, self.name, OFlags::RDONLY) {
-                    Ok(dir) => xattr::read_all(Holder::Fd(dir.as_fd())),
-                    Err(errno) => Err(errno),
-                },
-            },
+    /// Opens the entry where it is a directory or a file, and reads its
+    /// extended attributes. Refuses an entry carrying a record the reader
+    /// would read otherwise than the kernel.
+    ///
+    /// The attributes of the directory `opened`, where the walk opened it
+    /// already, are read through that.
+    fn examine(&self, opened: Option<OwnedFd>, path: &Path) -> Result<Examined, ProvisionError> {
+        let opening = match file_type(self.stat) {
+            _ if opened.is_some() => Ok(opened),
+            FileType::Directory => {
+                containment::open_child_dir(self.dir, self.name, OFlags::RDONLY).map(Some)
+            }
             FileType::RegularFile => {
-                match containment::open_typed_file(self.dir, self.name, self.stat, OFlags::RDONLY) {
-                    Ok(file) => xattr::read_all(Holder::Fd(file.as_fd())),
-                    Err(errno) => Err(errno),
-                }
+                containment::open_typed_file(self.dir, self.name, self.stat, OFlags::RDONLY)
+                    .map(Some)
             }
             // A link, a pipe, a socket or a device is asked by path, without
             // following the link or opening the pipe.
-            _ => {
-                let named = by_path(self.dir, self.name);
-                xattr::read_all(Holder::Path(&named))
-            }
+            _ => Ok(None),
         };
-        let named = match read {
-            Ok(named) => named,
-            Err(Errno::ACCESS) => return Ok(None),
+        let (opened, read) = match opening {
+            Ok(Some(opened)) => {
+                let read = xattr::read_all(Holder::Fd(opened.as_fd()), &reads);
+                (Some(opened), read)
+            }
+            Ok(None) => {
+                let named = by_path(self.dir, self.name);
+                (None, xattr::read_all(Holder::Path(&named), &reads))
+            }
+            Err(errno) => (None, Err(errno)),
+        };
+        let carried = match read {
+            Ok(named) => Some(Carried::of(named, || self.layer.name(path))?),
+            Err(Errno::ACCESS) => None,
             Err(Errno::STALE) => {
                 return Err(ProvisionError::SourceChanged {
-                    path: layer.name(path),
+                    path: self.layer.name(path),
                     recorded: self.stat.st_size as u64,
                 });
             }
             Err(errno) => {
                 return Err(ProvisionError::io(
                     "reading",
-                    layer.name(path),
+                    self.layer.name(path),
                     errno.into(),
                 ));
             }
         };
-        if let Some(record) = named
-            .iter()
-            .find_map(|(name, value)| misread_record(name, value))
-        {
-            return Err(ProvisionError::entry_refused(
-                layer.name(path),
-                format!(
-                    "it carries the overlay record {record}, which no overlay this library \
-                     mounts writes, and which the reader would read otherwise than the kernel"
-                ),
-            ));
-        }
-        Ok(Some(
-            named
-                .into_iter()
-                .filter(|(name, _)| !containment::host_assigned_xattr(name))
-                .collect(),
-        ))
+        Ok(Examined { opened, carried })
     }
 }
 
-/// Refuses a layer's directory `dir`, at `path`, carrying a record the reader
-/// would read otherwise than the kernel. A directory the caller cannot read the
-/// attributes of is left to the walk, which reports it unreadable.
-fn refuse_records(
-    dir: BorrowedFd<'_>,
-    path: &Path,
-    layer: Layer<'_>,
-) -> Result<(), ProvisionError> {
-    let named = match xattr::read_all(Holder::Fd(dir)) {
-        Ok(named) => named,
-        Err(Errno::ACCESS) => return Ok(()),
-        Err(errno) => {
-            return Err(ProvisionError::io(
-                "reading",
-                layer.name(path),
-                errno.into(),
-            ));
-        }
-    };
-    match named
-        .iter()
-        .find_map(|(name, value)| misread_record(name, value))
-    {
-        Some(record) => Err(ProvisionError::entry_refused(
-            layer.name(path),
-            format!(
-                "it carries the overlay record {record}, which no overlay this library mounts \
-                 writes, and which the reader would read otherwise than the kernel"
-            ),
-        )),
-        None => Ok(()),
-    }
+/// Whether a layer's directory `dir`, at `path`, is opaque, refusing one that
+/// carries a record the reader would read otherwise than the kernel.
+///
+/// Its other attributes are not read: the walk compares those of a directory
+/// it lists, and lists neither a layer's top nor what a lower holds beneath
+/// another.
+fn is_opaque(dir: BorrowedFd<'_>, path: &Path, layer: Layer<'_>) -> Result<bool, ProvisionError> {
+    let named = xattr::read_all(Holder::Fd(dir), &overlay::is_record)
+        .map_err(ProvisionError::at("reading", layer.name(path)))?;
+    Ok(Carried::of(named, || layer.name(path))?.opaque)
 }
 
 /// Whether the caller can both list the directory `name` in `dir` and search
@@ -691,44 +705,36 @@ fn link_target(held: &Held<'_>, path: &Path) -> Result<Vec<u8>, ProvisionError> 
     Ok(target.to_vec())
 }
 
-/// Compares the upper's entry `held`, listed as `change`, with `before`, the
-/// entry of the same type the lower `lower` holds at its path, and records in
-/// `change` how the two differ. `attributes` are those the walk read of
-/// `held`. Where the caller cannot read all the comparison needs, the change
-/// is marked unreadable.
+/// Compares the upper's entry `ours`, listed as `change`, with `theirs`, the
+/// entry of the same type a lower holds at its path, each as it was examined,
+/// and records in `change` how the two differ. Where the caller cannot read all
+/// the comparison needs, the change is marked unreadable.
 fn compare(
     change: &mut Change,
-    held: &Held<'_>,
-    attributes: Option<&xattr::Named>,
-    lower: &Lower<'_>,
-    before: &Before,
+    (ours, our_read): (&Held<'_>, &Examined),
+    (theirs, their_read): (&Held<'_>, &Examined),
 ) -> Result<(), ProvisionError> {
-    let (stat, now) = (held.stat, file_type(held.stat));
-    let theirs = Held {
-        dir: lower.fd.as_fd(),
-        name: held.name,
-        stat: &before.stat,
-        opened: None,
-    };
-    let lower_attributes = theirs.attributes(&change.path, Layer::Lower(lower.layer))?;
+    let (stat, before) = (ours.stat, theirs.stat);
     // `None` where the caller could not read what the comparison
     // needs.
-    let content = match now {
-        FileType::RegularFile if stat.st_size != before.stat.st_size => Some(true),
-        FileType::RegularFile => {
-            same_bytes(held, &theirs, &change.path, lower.layer)?.map(|same| !same)
-        }
+    let content = match file_type(stat) {
+        FileType::RegularFile if stat.st_size != before.st_size => Some(true),
+        FileType::RegularFile => match (&our_read.opened, &their_read.opened) {
+            (Some(a), Some(b)) => Some(!same_bytes(
+                (a.as_fd(), &ours.layer.name(&change.path)),
+                (b.as_fd(), &theirs.layer.name(&change.path)),
+            )?),
+            _ => None,
+        },
         FileType::Symlink => Some(
             change.link.as_deref()
-                != Some(&*link_target(&theirs, &lower.layer.join(&change.path))?),
+                != Some(&*link_target(theirs, &theirs.layer.name(&change.path))?),
         ),
-        FileType::CharacterDevice | FileType::BlockDevice => {
-            Some(stat.st_rdev != before.stat.st_rdev)
-        }
+        FileType::CharacterDevice | FileType::BlockDevice => Some(stat.st_rdev != before.st_rdev),
         _ => Some(false),
     };
-    let attributes_differ = match (attributes, &lower_attributes) {
-        (Some(ours), Some(theirs)) => Some(ours != theirs),
+    let attributes_differ = match (&our_read.carried, &their_read.carried) {
+        (Some(ours), Some(theirs)) => Some(ours.named != theirs.named),
         _ => None,
     };
     change.readable &= content.is_some() && attributes_differ.is_some();
@@ -736,53 +742,31 @@ fn compare(
         // Content that could not be compared is counted as
         // differing: what it holds is not known to match.
         content: content.unwrap_or(true),
-        mode: stat.st_mode & 0o7777 != before.stat.st_mode & 0o7777,
-        owner: (stat.st_uid, stat.st_gid) != (before.stat.st_uid, before.stat.st_gid),
+        mode: stat.st_mode & 0o7777 != before.st_mode & 0o7777,
+        owner: (stat.st_uid, stat.st_gid) != (before.st_uid, before.st_gid),
         attributes: attributes_differ.unwrap_or(false),
     };
     Ok(())
 }
 
-/// Whether the files `ours` and `theirs`, of one length, hold the same bytes,
-/// or `None` where the caller cannot read one of them.
+/// Whether two files of one length, each open at its start and named by a path
+/// for a failure, hold the same bytes.
 fn same_bytes(
-    ours: &Held<'_>,
-    theirs: &Held<'_>,
-    path: &Path,
-    lower: &Path,
-) -> Result<Option<bool>, ProvisionError> {
-    let open = |held: &Held<'_>, named: PathBuf| match containment::open_typed_file(
-        held.dir,
-        held.name,
-        held.stat,
-        OFlags::RDONLY,
-    ) {
-        Ok(file) => Ok(Some(file)),
-        Err(Errno::ACCESS) => Ok(None),
-        Err(Errno::STALE) => Err(ProvisionError::SourceChanged {
-            path: named,
-            recorded: held.stat.st_size as u64,
-        }),
-        Err(errno) => Err(ProvisionError::io("reading", named, errno.into())),
-    };
-    let (Some(a), Some(b)) = (
-        open(ours, path.to_path_buf())?,
-        open(theirs, lower.join(path))?,
-    ) else {
-        return Ok(None);
-    };
+    (a, a_named): (BorrowedFd<'_>, &Path),
+    (b, b_named): (BorrowedFd<'_>, &Path),
+) -> Result<bool, ProvisionError> {
     let mut left = vec![0u8; COMPARE_CHUNK];
     let mut right = vec![0u8; COMPARE_CHUNK];
     loop {
-        let read_a = frame::read_full_or_short(a.as_fd(), &mut left)
-            .map_err(ProvisionError::at("reading", path))?;
-        let read_b = frame::read_full_or_short(b.as_fd(), &mut right)
-            .map_err(ProvisionError::at("reading", lower.join(path)))?;
+        let read_a = frame::read_full_or_short(a, &mut left)
+            .map_err(ProvisionError::at("reading", a_named))?;
+        let read_b = frame::read_full_or_short(b, &mut right)
+            .map_err(ProvisionError::at("reading", b_named))?;
         if read_a != read_b || left[..read_a] != right[..read_b] {
-            return Ok(Some(false));
+            return Ok(false);
         }
         if read_a < COMPARE_CHUNK {
-            return Ok(Some(true));
+            return Ok(true);
         }
     }
 }

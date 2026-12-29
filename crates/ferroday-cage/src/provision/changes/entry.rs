@@ -9,17 +9,41 @@ use std::ffi::CString;
 use std::io;
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
-use std::path::{Component, Path};
+use std::path::{Component, Path, PathBuf};
 
 use rustix::fs::{self, Mode, OFlags, ResolveFlags, SeekFrom};
 use rustix::io::Errno;
 
+use crate::provision::error::ProvisionError;
+use crate::provision::overlay::misread_record;
 use crate::provision::{containment, xattr};
 
 /// Whether an apply carries the attribute `name`: one in the `user.` namespace
 /// or an access control list, and not one the host assigns.
 pub(super) fn carries(name: &[u8]) -> bool {
     (name.starts_with(b"user.") || xattr::is_list(name)) && !containment::host_assigned_xattr(name)
+}
+
+/// Refuses the entry at `path`, which carries the attributes `named`, where one
+/// is a record of the overlay's that a reader of the upper would read otherwise
+/// than the kernel ([`misread_record`]).
+pub(super) fn refuse_records(
+    named: &xattr::Named,
+    path: impl FnOnce() -> PathBuf,
+) -> Result<(), ProvisionError> {
+    match named
+        .iter()
+        .find_map(|(name, value)| misread_record(name, value))
+    {
+        Some(record) => Err(ProvisionError::entry_refused(
+            path(),
+            format!(
+                "it carries the overlay record {record}, which no overlay this library mounts \
+                 writes, and which the reader would read otherwise than the kernel"
+            ),
+        )),
+        None => Ok(()),
+    }
 }
 
 /// Takes off the directory `dir`, just made, the access control lists it
@@ -358,8 +382,6 @@ pub(super) fn split(path: &Path) -> Result<(&Path, CString), Errno> {
 
 #[cfg(test)]
 mod tests {
-    use std::path::PathBuf;
-
     use ferroday_cage_testkit::scratch::Scratch;
 
     use super::*;
