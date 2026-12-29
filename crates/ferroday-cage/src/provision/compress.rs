@@ -321,15 +321,7 @@ impl Refusal {
     /// The refusal `err` was marked as, or `err` as it stands where it is not
     /// one.
     pub(crate) fn of(err: io::Error) -> Result<Refusal, io::Error> {
-        if !err.get_ref().is_some_and(|inner| inner.is::<Refusal>()) {
-            return Err(err);
-        }
-        let inner = err
-            .into_inner()
-            .expect("a marked error carries its refusal");
-        Ok(*inner
-            .downcast::<Refusal>()
-            .expect("the refusal was checked for"))
+        err.downcast()
     }
 
     /// What refused, as a reason states it: `the gzip stream does not decode`.

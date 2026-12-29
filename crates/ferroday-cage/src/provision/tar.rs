@@ -295,15 +295,10 @@ pub(crate) fn decoded<'r>(
 /// is [`ProvisionError::Io`] naming the archive: a caller that retries such a
 /// failure can tell it from a malformed archive, which a retry will not mend.
 pub(crate) fn read_failure(path: &Path, offset: u64, err: io::Error) -> ProvisionError {
-    if err.get_ref().is_some_and(|inner| inner.is::<Carried>()) {
-        let carried = err
-            .into_inner()
-            .expect("a carried error carries its failure");
-        return carried
-            .downcast::<Carried>()
-            .expect("the carried failure was checked for")
-            .0;
-    }
+    let err = match err.downcast::<Carried>() {
+        Ok(Carried(failure)) => return failure,
+        Err(err) => err,
+    };
     match Refusal::of(err) {
         Ok(refusal) => ProvisionError::Archive {
             path: path.to_path_buf(),
