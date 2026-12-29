@@ -133,6 +133,7 @@ mod replay;
 pub(super) use refusal::Refusals;
 pub(super) use replay::{Arriving, admit, missing};
 
+use std::cell::OnceCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
@@ -1057,7 +1058,7 @@ impl<'a> Resolution<'a> {
     fn way_around(&mut self, refused: &Refused) -> Option<Lesson> {
         let name = refused.atom.name();
         let answerable = |run: &mut Self, build: &Record| {
-            run.requires_of(build, name, &mut |run, asked| {
+            run.requires_of(&Classes::of(build), name, &mut |run, asked| {
                 matches!(run.answer(asked), Answer::Held(_) | Answer::Free(_))
             })
         };
@@ -1077,8 +1078,9 @@ impl<'a> Resolution<'a> {
             }
         }
         let content = |run: &mut Self, build: &Record| {
+            let classes = Classes::of(build);
             answering.iter().any(|answer| {
-                run.requires_of(build, name, &mut |run, asked| {
+                run.requires_of(&classes, name, &mut |run, asked| {
                     run.compared.charge(asked.reads(*answer)) && asked.matches(*answer)
                 })
             })
@@ -1144,28 +1146,24 @@ impl<'a> Resolution<'a> {
         suited.then(|| Lesson::PassOver(cpv.to_string(), chosen.build_id))
     }
 
-    /// Whether everything `build` requires of the package `name` is something
-    /// `met` accepts: each atom of its dependencies that names it, and of an
+    /// Whether everything the build of `classes` requires of the package `name`
+    /// is something `met` accepts: each atom of its dependencies that names it, and of an
     /// any-of group those of one alternative.
     fn requires_of(
         &mut self,
-        build: &Record,
+        classes: &Classes<'_>,
         name: &str,
         met: &mut dyn FnMut(&mut Self, &Atom) -> bool,
     ) -> bool {
-        if !self
-            .compared
-            .charge(build.rdepend().len() + build.pdepend().len())
-        {
+        if !self.compared.charge(classes.bytes()) {
             return false;
         }
         let mut accepts = |run: &mut Self, atom: &Atom| {
             atom.name() != name || atom.blocker().is_some() || met(run, atom)
         };
-        build
-            .runtime()
+        classes
+            .dependencies()
             .iter()
-            .chain(&build.post_merge())
             .all(|dependency| match dependency {
                 Dependency::One(atom) => accepts(self, atom),
                 Dependency::AnyOf(alternatives) => alternatives
@@ -1195,6 +1193,37 @@ impl<'a> Resolution<'a> {
                 required_by: Rc::clone(required_by),
             });
         }
+    }
+}
+
+/// A build's two dependency classes, for a question asked of them more than
+/// once: they are parsed at the first, and the parsed form kept.
+struct Classes<'r> {
+    build: &'r Record,
+    parsed: OnceCell<Vec<Dependency>>,
+}
+
+impl<'r> Classes<'r> {
+    /// The classes `build` states, none of them parsed yet.
+    fn of(build: &'r Record) -> Classes<'r> {
+        Classes {
+            build,
+            parsed: OnceCell::new(),
+        }
+    }
+
+    /// How long the two are, which is what a question about them is charged.
+    fn bytes(&self) -> usize {
+        self.build.rdepend().len() + self.build.pdepend().len()
+    }
+
+    /// What the runtime class requires, and then the post-merge one.
+    fn dependencies(&self) -> &[Dependency] {
+        self.parsed.get_or_init(|| {
+            let mut both = self.build.runtime();
+            both.append(&mut self.build.post_merge());
+            both
+        })
     }
 }
 
