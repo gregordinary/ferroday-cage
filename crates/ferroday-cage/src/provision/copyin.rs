@@ -444,11 +444,7 @@ pub(super) fn refuse_dest_inside(
     source: &Path,
     rootfs: &Path,
 ) -> Result<(), ProvisionError> {
-    let Ok(dest) = fs::open(
-        rootfs,
-        OFlags::PATH | OFlags::DIRECTORY | OFlags::CLOEXEC,
-        fs::Mode::empty(),
-    ) else {
+    let Ok(dest) = containment::hold_top(rootfs) else {
         return Ok(());
     };
     let inside =
@@ -931,12 +927,7 @@ fn put_attributes(
 /// anything is forked. It is one resolution, so the directory checked is the
 /// directory read.
 fn open_source(source: &Path) -> Result<OwnedFd, ProvisionError> {
-    fs::open(
-        source,
-        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
-        fs::Mode::empty(),
-    )
-    .map_err(ProvisionError::at("copying", source))
+    containment::open_top(source, OFlags::RDONLY).map_err(ProvisionError::at("copying", source))
 }
 
 /// Opens the regular file `name` under `dir` that the walk typed as `typed`,

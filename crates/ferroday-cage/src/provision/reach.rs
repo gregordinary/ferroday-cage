@@ -430,8 +430,7 @@ mod tests {
         assert!(!containment::is_restorable(&stat, caller));
 
         // The mount point of a procfs is root's, and denies its owner write.
-        let proc = rustix::fs::open("/proc", OFlags::PATH | OFlags::DIRECTORY, Mode::empty())
-            .expect("a procfs is mounted");
+        let proc = containment::hold_top("/proc").expect("a procfs is mounted");
         struct Unasked;
         impl Restores for Unasked {
             fn opened(&mut self, _: BorrowedFd<'_>, _: &[Vec<u8>], _: &Stat) -> Result<(), Errno> {

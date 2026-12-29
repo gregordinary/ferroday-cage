@@ -222,6 +222,8 @@ consumer upgrading can skip it.
   named in, or for an event where no observer is attached.
 - A layered build finds an entry's directory through both layers once for a run
   of entries it holds, rather than once for each entry.
+- The directory a caller names as the top of a tree is opened in one place by
+  every operation that walks one.
 
 ## [0.8.0] - 2026-12-28
 

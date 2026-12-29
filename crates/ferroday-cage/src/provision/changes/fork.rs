@@ -80,18 +80,10 @@ impl ChangeSet {
         let to = to.as_ref();
         let made = |errno: Errno| ProvisionError::io("forking into", to, errno.into());
         let (_, name) = split(to).map_err(made)?;
-        let parent_fd = fs::open(
-            crate::path::parent_of(to),
-            OFlags::PATH | OFlags::DIRECTORY | OFlags::CLOEXEC,
-            Mode::empty(),
-        )
-        .map_err(made)?;
-        let source = fs::open(
-            &self.upper,
-            OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
-            Mode::empty(),
-        )
-        .map_err(ProvisionError::at("reading", &self.upper))?;
+        let parent_fd =
+            containment::open_top(crate::path::parent_of(to), OFlags::PATH).map_err(made)?;
+        let source = containment::open_top(&self.upper, OFlags::RDONLY)
+            .map_err(ProvisionError::at("reading", &self.upper))?;
         if containment::lies_within(parent_fd.as_fd(), source.as_fd())
             .map_err(ProvisionError::at("forking into", to))?
         {

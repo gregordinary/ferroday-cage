@@ -12,6 +12,7 @@ use std::{fs, io};
 use rustix::fs::{AtFlags, FileType, FlockOperation, Mode, OFlags};
 use rustix::io::Errno;
 
+use super::containment;
 use super::status::EntryId;
 use crate::mechanism::frame;
 
@@ -236,12 +237,11 @@ pub(crate) fn create_tree_top(parent: BorrowedFd<'_>, name: &CStr) -> Result<Tre
         Err(Errno::EXIST) => return occupant(parent, name).map(TreeTop::Found),
         Err(errno) => return Err(errno),
     }
-    let settled =
-        super::containment::open_child_dir(parent, name, OFlags::RDONLY).and_then(|top| {
-            super::xattr::remove_list(top.as_fd(), super::xattr::ACCESS_ACL)?;
-            super::xattr::remove_list(top.as_fd(), super::xattr::DEFAULT_ACL)?;
-            rustix::fs::fchmod(&top, Mode::from_raw_mode(TREE_TOP_MODE))
-        });
+    let settled = containment::open_child_dir(parent, name, OFlags::RDONLY).and_then(|top| {
+        super::xattr::remove_list(top.as_fd(), super::xattr::ACCESS_ACL)?;
+        super::xattr::remove_list(top.as_fd(), super::xattr::DEFAULT_ACL)?;
+        rustix::fs::fchmod(&top, Mode::from_raw_mode(TREE_TOP_MODE))
+    });
     match settled {
         Ok(()) => Ok(TreeTop::Created),
         Err(errno) => {
@@ -276,11 +276,7 @@ pub(super) fn create_tree_top_at(dir: &Path) -> io::Result<TreeTop> {
 
     let name = dir.file_name().ok_or(Errno::INVAL)?;
     let name = std::ffi::CString::new(name.as_bytes())?;
-    let parent = rustix::fs::open(
-        crate::path::parent_of(dir),
-        OFlags::PATH | OFlags::DIRECTORY | OFlags::CLOEXEC,
-        Mode::empty(),
-    )?;
+    let parent = containment::hold_top(crate::path::parent_of(dir))?;
     Ok(create_tree_top(parent.as_fd(), &name)?)
 }
 
@@ -512,11 +508,7 @@ impl Staged {
     /// refused with [`io::ErrorKind::InvalidInput`]: a staging name is the
     /// destination's own name with a suffix, and it has none.
     pub(crate) fn beside(dest: &Path) -> io::Result<(Staged, fs::File)> {
-        let dir = rustix::fs::open(
-            crate::path::parent_of(dest),
-            OFlags::PATH | OFlags::DIRECTORY | OFlags::CLOEXEC,
-            Mode::empty(),
-        )?;
+        let dir = containment::hold_top(crate::path::parent_of(dest))?;
         Staged::beside_in(dir, dest)
     }
 
@@ -595,11 +587,7 @@ impl Staged {
     /// read, or a file that cannot be opened, locked, or removed, is left as it
     /// is, and what the sweep was for, the run, goes on.
     pub(crate) fn sweep(dir: &Path) {
-        let Ok(handle) = rustix::fs::open(
-            dir,
-            OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
-            Mode::empty(),
-        ) else {
+        let Ok(handle) = containment::open_top(dir, OFlags::RDONLY) else {
             return;
         };
         Staged::sweep_handle(&handle);
@@ -625,7 +613,7 @@ impl Staged {
 
         use rustix::fs::{AtFlags, FileType};
 
-        let Ok(entries) = crate::provision::containment::dir_entries(handle.as_fd()) else {
+        let Ok(entries) = containment::dir_entries(handle.as_fd()) else {
             return;
         };
         let names: Vec<std::ffi::CString> = entries
@@ -640,12 +628,9 @@ impl Staged {
             if FileType::from_raw_mode(typed.st_mode) != FileType::RegularFile {
                 continue;
             }
-            let Ok(file) = crate::provision::containment::open_typed_file(
-                handle.as_fd(),
-                &name,
-                &typed,
-                OFlags::RDONLY,
-            ) else {
+            let Ok(file) =
+                containment::open_typed_file(handle.as_fd(), &name, &typed, OFlags::RDONLY)
+            else {
                 continue;
             };
             if !matches!(try_lock(&file), Ok(Locked::Held)) {
@@ -935,12 +920,7 @@ mod tests {
     fn a_destination_that_names_no_file_is_not_staged() {
         let dir = Scratch::new("staged-no-name");
         for dest in [Path::new("/"), &dir.join("x/..")] {
-            let held = rustix::fs::open(
-                &*dir,
-                OFlags::PATH | OFlags::DIRECTORY | OFlags::CLOEXEC,
-                Mode::empty(),
-            )
-            .expect("the scratch directory opens");
+            let held = containment::hold_top(&dir).expect("the scratch directory opens");
             let Err(err) = Staged::beside_in(held, dest) else {
                 panic!("{} was staged", dest.display());
             };
@@ -1010,8 +990,7 @@ mod tests {
             return;
         }
         assert!(xattr::set(&dir, DEFAULT_ACL, &host_default()));
-        let parent = rustix::fs::open(&*dir, OFlags::PATH | OFlags::DIRECTORY, Mode::empty())
-            .expect("the scratch directory opens");
+        let parent = containment::hold_top(&dir).expect("the scratch directory opens");
 
         assert!(matches!(
             create_tree_top(parent.as_fd(), c"top"),
@@ -1032,8 +1011,7 @@ mod tests {
     #[test]
     fn a_tree_top_found_at_its_name_is_left_and_told_apart() {
         let dir = Scratch::for_test("staging", "tree-top-found");
-        let parent = rustix::fs::open(&*dir, OFlags::PATH | OFlags::DIRECTORY, Mode::empty())
-            .expect("the scratch directory opens");
+        let parent = containment::hold_top(&dir).expect("the scratch directory opens");
         fs::create_dir(dir.join("own")).unwrap();
         fs::create_dir(dir.join("target")).unwrap();
         std::os::unix::fs::symlink("target", dir.join("link")).unwrap();
@@ -1052,8 +1030,7 @@ mod tests {
         // A directory another user owns, which only a caller other than root
         // sees as another's.
         if ferroday_cage_testkit::require::not_root("root owns the directory it is shown") {
-            let root = rustix::fs::open("/", OFlags::PATH | OFlags::DIRECTORY, Mode::empty())
-                .expect("the root opens");
+            let root = containment::hold_top("/").expect("the root opens");
             assert!(matches!(
                 create_tree_top(root.as_fd(), c"usr"),
                 Ok(TreeTop::Found(Occupant::Unowned))

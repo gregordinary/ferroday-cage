@@ -968,12 +968,7 @@ fn a_change_deeper_than_path_max_applies() {
     assert_eq!(report.applied().len(), 1, "{:?}", report.applied());
     assert!(report.applied()[0].as_os_str().len() > 4096);
 
-    let mut dir = fs::open(
-        &lower,
-        OFlags::PATH | OFlags::DIRECTORY | OFlags::CLOEXEC,
-        Mode::empty(),
-    )
-    .unwrap();
+    let mut dir = containment::hold_top(&lower).unwrap();
     for _ in 0..DEPTH {
         dir = containment::open_child_dir(&dir, OsStr::new("level"), OFlags::PATH).unwrap();
     }

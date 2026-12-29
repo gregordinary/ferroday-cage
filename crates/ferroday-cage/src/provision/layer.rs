@@ -22,8 +22,8 @@ use std::os::fd::{AsFd, OwnedFd};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use super::Delegate;
 use super::error::ProvisionError;
+use super::{Delegate, containment};
 use crate::{IdMapper, IdentityMap};
 
 /// Where a wave of a provisioning run is rooted.
@@ -278,17 +278,15 @@ pub(crate) fn refuse_overlap(
     upper: &Path,
     refusal: impl FnOnce(String) -> ProvisionError,
 ) -> Result<(), ProvisionError> {
-    let base_dir = rustix::fs::open(base, DIRECTORY_HELD, rustix::fs::Mode::empty())
+    let base_dir = containment::hold_top(base)
         .map_err(ProvisionError::at("resolving the layer's base", base))?;
     let (upper_dir, upper_exists) = deepest_directory(upper)
         .map_err(ProvisionError::at("resolving the overlay upper", upper))?;
     let within = |dir: &OwnedFd, tree: &OwnedFd| {
-        crate::provision::containment::lies_within(dir.as_fd(), tree.as_fd()).map_err(
-            ProvisionError::at(
-                "telling whether the overlay upper and the layer's base are apart",
-                upper,
-            ),
-        )
+        containment::lies_within(dir.as_fd(), tree.as_fd()).map_err(ProvisionError::at(
+            "telling whether the overlay upper and the layer's base are apart",
+            upper,
+        ))
     };
     let holds_base = |upper_dir: &OwnedFd| -> Result<bool, ProvisionError> {
         Ok(upper_exists && within(&base_dir, upper_dir)?)
@@ -312,12 +310,6 @@ pub(crate) fn refuse_overlap(
     )))
 }
 
-/// How [`refuse_overlap`] holds a directory it compares: by a descriptor that
-/// opens nothing, which is all a comparison by device and inode needs.
-const DIRECTORY_HELD: rustix::fs::OFlags = rustix::fs::OFlags::PATH
-    .union(rustix::fs::OFlags::DIRECTORY)
-    .union(rustix::fs::OFlags::CLOEXEC);
-
 /// The deepest directory of `path` that exists, held, and whether it is `path`
 /// itself: where the last directories of `path` are still to be created, the
 /// one they will be created beneath.
@@ -325,12 +317,12 @@ fn deepest_directory(path: &Path) -> std::io::Result<(OwnedFd, bool)> {
     let absolute = std::path::absolute(path)?;
     let mut at = absolute.as_path();
     loop {
-        match rustix::fs::open(at, DIRECTORY_HELD, rustix::fs::Mode::empty()) {
+        match containment::hold_top(at) {
             Ok(dir) => return Ok((dir, at == absolute)),
-            Err(rustix::io::Errno::NOENT) => {
-                at = at.parent().ok_or(rustix::io::Errno::NOENT)?;
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                at = at.parent().ok_or(err)?;
             }
-            Err(errno) => return Err(errno.into()),
+            Err(err) => return Err(err),
         }
     }
 }

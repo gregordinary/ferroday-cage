@@ -107,11 +107,7 @@ pub(crate) struct Rooted {
 impl Rooted {
     /// Opens `root` as a contained tree.
     pub(crate) fn open(root: &Path) -> io::Result<Rooted> {
-        let fd = rustix::fs::open(
-            root,
-            OFlags::PATH | OFlags::DIRECTORY | OFlags::CLOEXEC,
-            Mode::empty(),
-        )?;
+        let fd = containment::hold_top(root)?;
         Ok(Rooted::held(fd, root))
     }
 

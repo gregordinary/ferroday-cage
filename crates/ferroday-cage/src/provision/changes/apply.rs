@@ -361,12 +361,8 @@ impl<'a> Apply<'a> {
 
     /// The chosen changes, checked against the target.
     fn plan(&self) -> Result<Plan<'_>, ProvisionError> {
-        let target = fs::open(
-            &self.target,
-            OFlags::PATH | OFlags::DIRECTORY | OFlags::CLOEXEC,
-            Mode::empty(),
-        )
-        .map_err(ProvisionError::at("applying changes to", &self.target))?;
+        let target = containment::hold_top(&self.target)
+            .map_err(ProvisionError::at("applying changes to", &self.target))?;
         let applying =
             |errno: Errno| ProvisionError::io("applying changes to", &self.target, errno.into());
         let top = Seen::at(target.as_fd(), c"").map_err(applying)?;
@@ -1090,13 +1086,9 @@ impl Plan<'_> {
     /// Writes every chosen file and link in full in a staging directory at the
     /// target's top, removing it again on a failure.
     fn stage(&self, upper: &Path) -> Result<Staged, ProvisionError> {
-        let upper_top = fs::open(
-            upper,
-            OFlags::PATH | OFlags::DIRECTORY | OFlags::CLOEXEC,
-            Mode::empty(),
-        )
-        .and_then(|top| Cursor::new(top.as_fd()))
-        .map_err(ProvisionError::at("reading", upper))?;
+        let upper_top = containment::open_top(upper, OFlags::PATH)
+            .and_then(|top| Cursor::new(top.as_fd()))
+            .map_err(ProvisionError::at("reading", upper))?;
         let name = CString::new(format!(".apply.{}.partial", crate::host::unique_hex()))
             .expect("a formatted name holds no NUL");
         let staging =

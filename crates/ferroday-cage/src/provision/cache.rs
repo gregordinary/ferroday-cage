@@ -51,6 +51,7 @@ use std::fs::{self, File};
 use std::io::{self, BufWriter, Seek, Write};
 use std::path::{Path, PathBuf};
 
+use super::containment;
 use super::error::ProvisionError;
 use super::fetch::Watch;
 use super::removal::Remove;
@@ -279,7 +280,6 @@ pub(crate) fn create_within(
     use std::os::fd::AsFd as _;
     use std::os::unix::ffi::OsStrExt as _;
 
-    use rustix::fs::{Mode, OFlags};
     use rustix::io::Errno;
 
     let fail = |err: io::Error| ProvisionError::io("creating the package cache", dir, err);
@@ -295,14 +295,9 @@ pub(crate) fn create_within(
         })
         .ok_or_else(|| fail(Errno::INVAL.into()))?;
     fs::create_dir_all(cache).map_err(ProvisionError::at("creating the package cache", cache))?;
-    let root = rustix::fs::open(
-        cache,
-        OFlags::PATH | OFlags::DIRECTORY | OFlags::CLOEXEC,
-        Mode::empty(),
-    )
-    .map_err(|errno| fail(errno.into()))?;
-    let held = super::containment::create_dirs_unlinked(root.as_fd(), &components, DIR_MODE)
-        .map_err(fail)?;
+    let root = containment::hold_top(cache).map_err(fail)?;
+    let held =
+        containment::create_dirs_unlinked(root.as_fd(), &components, DIR_MODE).map_err(fail)?;
     Staged::sweep_in(held.as_fd());
     Ok(held)
 }
@@ -1617,12 +1612,7 @@ mod tests {
         let (named, moved) = (dir.join("named"), dir.join("moved"));
         fs::create_dir(&named).unwrap();
         seed(&named.join("cached"), b"a body");
-        let held = rustix::fs::open(
-            &named,
-            rustix::fs::OFlags::PATH | rustix::fs::OFlags::DIRECTORY | rustix::fs::OFlags::CLOEXEC,
-            rustix::fs::Mode::empty(),
-        )
-        .unwrap();
+        let held = containment::hold_top(&named).unwrap();
         fs::rename(&named, &moved).unwrap();
         fs::create_dir(&named).unwrap();
         seed(&named.join("cached"), b"planted");

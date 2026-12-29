@@ -417,8 +417,9 @@ mod tests {
     use std::os::unix::fs::PermissionsExt;
 
     use ferroday_cage_testkit::scratch::Scratch;
-    use rustix::fs::{Mode, OFlags};
+    use rustix::fs::OFlags;
 
+    use super::super::super::containment;
     use super::super::super::error::ProvisionError;
     use super::super::super::identity::Ownership;
     use super::super::lists::ListRecords;
@@ -433,12 +434,7 @@ mod tests {
         // A descriptor opened for its path alone takes no mode, so the first
         // step of the directory's metadata fails, and the failure names it.
         let root = Scratch::for_test("extract", "deferred-mode-step");
-        let held = rustix::fs::open(
-            &*root,
-            OFlags::PATH | OFlags::DIRECTORY | OFlags::CLOEXEC,
-            Mode::empty(),
-        )
-        .expect("the root opens");
+        let held = containment::hold_top(&*root).expect("the root opens");
         let ownership = Ownership::default();
         let lists = ListIds::new(
             &ownership,
@@ -599,12 +595,7 @@ mod tests {
         // next directory made given its inode. What was recorded of the first
         // is not the second's.
         let root = Scratch::for_test("extract", "deferred-reused-inode");
-        let held = rustix::fs::open(
-            &*root,
-            OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
-            Mode::empty(),
-        )
-        .expect("the root opens");
+        let held = containment::open_top(&*root, OFlags::RDONLY).expect("the root opens");
         let ownership = Ownership::default();
         let lists = ListIds::new(
             &ownership,
@@ -665,12 +656,7 @@ mod tests {
         let mut dirs = DeferredDirs::default();
         dirs.record(&inner, b"shut/inner".to_vec(), DirMeta::of(0o755, None))
             .expect("a record without lists is kept");
-        let held = rustix::fs::open(
-            &*root,
-            OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
-            Mode::empty(),
-        )
-        .expect("the root opens");
+        let held = containment::open_top(&*root, OFlags::RDONLY).expect("the root opens");
         let ownership = Ownership::default();
         let lists = ListIds::new(
             &ownership,

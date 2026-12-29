@@ -301,6 +301,14 @@ operation = "rooted"
 why = "Whether a layer's upper and base are apart, which a copy and an export ask of the trees they name too."
 
 [[reach]]
+item = "provision::containment::hold_top"
+code = 3
+tests = 1
+cost = "share"
+operation = "rooted"
+why = "The top of a tree the caller names, opened by the path it named, which every walk of a tree starts from."
+
+[[reach]]
 item = "provision::reown::Owed"
 code = 2
 cost = "share"

@@ -60,6 +60,7 @@ use std::collections::VecDeque;
 use std::ffi::{CStr, CString};
 use std::io;
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd};
+use std::path::Path;
 
 use rustix::fs::{FileType, Mode, OFlags, ResolveFlags, Stat};
 use rustix::io::Errno;
@@ -136,6 +137,28 @@ fn joined<C: AsRef<[u8]>>(components: &[C]) -> Result<CString, Errno> {
         path.extend_from_slice(component.as_ref());
     }
     CString::new(path).map_err(|_| Errno::INVAL)
+}
+
+/// Opens the directory at `path`, a path of the caller's own: the top of a tree,
+/// which everything beneath it is then resolved against.
+///
+/// Its links are followed, one at the last name included, since it is the caller
+/// that named the tree. `access` is what the descriptor is for, as in
+/// [`open_dir`], and `O_DIRECTORY` and `O_CLOEXEC` are unconditional as they are
+/// there.
+pub(super) fn open_top(path: impl AsRef<Path>, access: OFlags) -> Result<OwnedFd, Errno> {
+    rustix::fs::open(
+        path.as_ref(),
+        access | OFlags::DIRECTORY | OFlags::CLOEXEC,
+        Mode::empty(),
+    )
+}
+
+/// Holds the directory at `path`, the top of a tree the caller named, as
+/// [`open_top`] opens it: by a descriptor that reads nothing, which is what
+/// comparing the directory and resolving names beneath it take.
+pub(super) fn hold_top(path: impl AsRef<Path>) -> io::Result<OwnedFd> {
+    Ok(open_top(path, OFlags::PATH)?)
 }
 
 /// Opens `components` as a directory, resolved against `anchor` under

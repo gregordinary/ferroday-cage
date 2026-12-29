@@ -33,9 +33,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::{fmt, fs};
 
-use super::Delegate;
 use super::error::ProvisionError;
 use super::identity::{Translation, compose_child_map};
+use super::{Delegate, containment};
 use crate::failure::ErrorChain;
 use crate::mechanism::{
     DATA_FAILED, ExportStep, FRAME_DIR, FRAME_END, FRAME_ERROR, FRAME_FILE, FRAME_LEAVE,
@@ -435,21 +435,17 @@ impl<'a> Export<'a> {
 ///
 /// [`containment::lies_within`]: crate::provision::containment::lies_within
 fn refuse_dest_inside(rootfs: &Path, dest: &Path, parent: &Path) -> Result<(), ProvisionError> {
-    let directory = |path: &Path| {
-        rustix::fs::open(
-            path,
-            rustix::fs::OFlags::PATH | rustix::fs::OFlags::DIRECTORY | rustix::fs::OFlags::CLOEXEC,
-            rustix::fs::Mode::empty(),
-        )
-    };
-    let (Ok(rootfs_dir), Ok(parent_dir)) = (directory(rootfs), directory(parent)) else {
+    let (Ok(rootfs_dir), Ok(parent_dir)) =
+        (containment::hold_top(rootfs), containment::hold_top(parent))
+    else {
         return Ok(());
     };
-    let inside = crate::provision::containment::lies_within(parent_dir.as_fd(), rootfs_dir.as_fd())
-        .map_err(ProvisionError::at(
+    let inside = containment::lies_within(parent_dir.as_fd(), rootfs_dir.as_fd()).map_err(
+        ProvisionError::at(
             "telling whether the archive lies inside the tree being exported",
             dest,
-        ))?;
+        ),
+    )?;
     if inside {
         return Err(ProvisionError::ExportDestInside {
             path: dest.to_path_buf(),

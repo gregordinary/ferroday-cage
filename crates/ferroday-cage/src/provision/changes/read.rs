@@ -791,12 +791,7 @@ fn birth_time(dir: BorrowedFd<'_>) -> Result<Option<SystemTime>, Errno> {
 
 /// Opens a layer's top directory, following the path the caller named.
 fn open_layer(layer: &Path) -> Result<OwnedFd, ProvisionError> {
-    fs::open(
-        layer,
-        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
-        fs::Mode::empty(),
-    )
-    .map_err(ProvisionError::at("reading", layer))
+    containment::open_top(layer, OFlags::RDONLY).map_err(ProvisionError::at("reading", layer))
 }
 
 #[cfg(test)]

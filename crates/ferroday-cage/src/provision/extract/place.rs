@@ -30,12 +30,7 @@ const IMPLIED_DIR_MODE: u32 = 0o755;
 /// Opens the directory at `path`, a tree an extraction writes into or reads
 /// as a base, as the anchor every resolve beneath it starts from.
 pub(super) fn open_root(path: &Path) -> Result<OwnedFd, ProvisionError> {
-    rustix::fs::open(
-        path,
-        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
-        Mode::empty(),
-    )
-    .map_err(ProvisionError::at("opening", path))
+    containment::open_top(path, OFlags::RDONLY).map_err(ProvisionError::at("opening", path))
 }
 
 /// Splits and validates an entry path: relative, no `..`, no NUL.

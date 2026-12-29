@@ -717,6 +717,7 @@ subjects, so search all of them before concluding that a question is not asked.
 | What can one path component contain? | `path::is_ordinary_component` |
 | What directory is a path's final component named in, as a path an `open` takes? | `path::parent_of` |
 | Resolve a path the kernel keeps inside a tree, retrying a raced walk | `mechanism::resolve::openat2` |
+| Open the top of a tree by the path the caller named | `provision::containment::open_top`, which follows its links, as the caller's own; `containment::hold_top` where nothing of it is read |
 | Open a directory inside a tree being provisioned | `provision::containment::open_dir`, or `containment::open_dir_path` after a fork |
 | Open the directory one name of a held directory holds, never through a link | `provision::containment::open_child_dir`, after a fork as well, and `containment::open_child_dir_on_mount` for a walk that removes what it reaches, which refuses a mount point |
 | List the entries of a held directory, `.` and `..` left out | `provision::containment::dir_entries`, which reads through a descriptor of its own; `provision::walk::read_names` for a walk's names, its failure a `ProvisionError`. After a fork, `rustix::fs::RawDir` with a buffer of the caller's |

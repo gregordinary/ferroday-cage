@@ -7,9 +7,10 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::{fmt, fs, io};
 
-use rustix::fs::{Mode, OFlags};
+use rustix::fs::OFlags;
 use rustix::io::Errno;
 
+use super::containment;
 use super::error::ProvisionError;
 use super::staging::{
     derived_caches, lock_exclusive, lock_path, publication_leftovers, removing_path,
@@ -392,14 +393,10 @@ fn remove_dest(
 fn set_aside(dest: &Path, removing: &Path) -> Result<bool, ProvisionError> {
     let (parent, leaf) = parent_and_leaf(dest)?;
     let (_, aside) = parent_and_leaf(removing)?;
-    let parent_dir = rustix::fs::open(
-        parent,
-        OFlags::PATH | OFlags::DIRECTORY | OFlags::CLOEXEC,
-        Mode::empty(),
-    )
-    .map_err(ProvisionError::at("opening", parent))?;
+    let parent_dir =
+        containment::hold_top(parent).map_err(ProvisionError::at("opening", parent))?;
     let parent_dir = std::os::fd::AsFd::as_fd(&parent_dir);
-    match super::containment::rename_noreplace(parent_dir, &leaf, parent_dir, &aside) {
+    match containment::rename_noreplace(parent_dir, &leaf, parent_dir, &aside) {
         Ok(()) => Ok(true),
         Err(Errno::NOENT) => Ok(false),
         Err(errno) => Err(ProvisionError::at("setting aside the tree to remove", dest)(errno)),
@@ -585,11 +582,7 @@ fn parent_and_leaf(dest: &Path) -> Result<(&Path, std::ffi::CString), ProvisionE
 /// Deletes `leaf` under the directory at `parent` as the calling user, through
 /// the walk every removal takes.
 fn delete_in_process(parent: &Path, leaf: &std::ffi::CStr) -> Result<(), Errno> {
-    let parent = rustix::fs::open(
-        parent,
-        OFlags::PATH | OFlags::DIRECTORY | OFlags::CLOEXEC,
-        Mode::empty(),
-    )?;
+    let parent = containment::open_top(parent, OFlags::PATH)?;
     crate::mechanism::delete_tree(std::os::fd::AsFd::as_fd(&parent), leaf)
 }
 
@@ -600,16 +593,13 @@ pub(super) mod fixture {
 
     use rustix::fs::{Mode, OFlags};
 
+    use super::containment;
+
     /// Lays out a chain of `depth` directories under `root`, each named
     /// `level`, through relative descriptors: a chain this deep is longer than
     /// `PATH_MAX` and cannot be spelled as one path. Returns the deepest.
     pub(in crate::provision) fn deep_chain(root: &Path, depth: usize) -> std::os::fd::OwnedFd {
-        let mut deep = rustix::fs::open(
-            root,
-            OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
-            Mode::empty(),
-        )
-        .expect("the root opens");
+        let mut deep = containment::open_top(root, OFlags::RDONLY).expect("the root opens");
         for _ in 0..depth {
             rustix::fs::mkdirat(&deep, c"level", Mode::RWXU).expect("a level is creatable");
             deep = rustix::fs::openat(
@@ -627,6 +617,8 @@ pub(super) mod fixture {
 #[cfg(test)]
 mod tests {
     use ferroday_cage_testkit::scratch::Scratch;
+
+    use rustix::fs::Mode;
 
     use super::fixture::deep_chain;
     use super::*;

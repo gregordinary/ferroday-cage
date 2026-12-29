@@ -79,8 +79,9 @@ mod tests {
     use std::os::fd::AsFd;
 
     use ferroday_cage_testkit::scratch::Scratch;
-    use rustix::fs::{Mode, OFlags};
+    use rustix::fs::OFlags;
 
+    use super::super::super::containment;
     use super::*;
 
     /// A reference reads back as it was recorded, an unknown one as unknown,
@@ -89,12 +90,7 @@ mod tests {
     #[test]
     fn a_recorded_reference_reads_back_and_nothing_else_does() {
         let scratch = Scratch::new("changes-reference");
-        let dir = fs::open(
-            &*scratch,
-            OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
-            Mode::empty(),
-        )
-        .unwrap();
+        let dir = containment::open_top(&*scratch, OFlags::RDONLY).unwrap();
         assert_eq!(recorded(dir.as_fd()), Ok(None));
         let at = SystemTime::UNIX_EPOCH + Duration::new(1_765_400_000, 123_456_789);
         record(dir.as_fd(), Some(at)).unwrap();
