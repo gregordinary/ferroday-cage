@@ -108,6 +108,9 @@ consumer upgrading can skip it.
 - A number in `/etc/subuid` or `/etc/subgid` with a leading `+` is no longer read
   as though the sign were not there. Its line is no entry, as any other line that
   does not spell one.
+- The network stack holds the head of a host's answer to 16 KiB however it is
+  split among reads. A longer one that arrived whole was read, and the same one in
+  pieces was not.
 
 ### Internal
 

@@ -683,27 +683,30 @@ impl Answers {
             match &mut self.state {
                 AnswerState::Idle => self.state = AnswerState::Lost,
                 AnswerState::Lost => break false,
-                AnswerState::Head(switch, head) => match head.read(rest, *switch) {
-                    Some(AnswerHead::Unfinished) if rest.len() < MAX_HEAD => break true,
-                    Some(AnswerHead::Unfinished) | None => self.state = AnswerState::Lost,
-                    Some(AnswerHead::Interim { length }) => {
-                        *head = AnswerReader::default();
-                        at += length;
+                // A head is held to its bound however it is split among reads.
+                AnswerState::Head(switch, head) => {
+                    match head.read(&rest[..rest.len().min(MAX_HEAD)], *switch) {
+                        Some(AnswerHead::Unfinished) if rest.len() < MAX_HEAD => break true,
+                        Some(AnswerHead::Unfinished) | None => self.state = AnswerState::Lost,
+                        Some(AnswerHead::Interim { length }) => {
+                            *head = AnswerReader::default();
+                            at += length;
+                        }
+                        Some(AnswerHead::Granted { length }) => {
+                            answered = Some(Answer::Granted);
+                            self.state = AnswerState::Idle;
+                            at += length;
+                        }
+                        Some(AnswerHead::Withheld { length, body }) => {
+                            answered = Some(Answer::Withheld);
+                            self.state = match body {
+                                Some(body) => AnswerState::Body(BodyReader::new(body), None),
+                                None => AnswerState::Lost,
+                            };
+                            at += length;
+                        }
                     }
-                    Some(AnswerHead::Granted { length }) => {
-                        answered = Some(Answer::Granted);
-                        self.state = AnswerState::Idle;
-                        at += length;
-                    }
-                    Some(AnswerHead::Withheld { length, body }) => {
-                        answered = Some(Answer::Withheld);
-                        self.state = match body {
-                            Some(body) => AnswerState::Body(BodyReader::new(body), None),
-                            None => AnswerState::Lost,
-                        };
-                        at += length;
-                    }
-                },
+                }
                 AnswerState::Body(body, due) => {
                     let (taken, part) = body.read(rest);
                     at += taken;
@@ -1514,6 +1517,36 @@ mod tests {
         assert_eq!(answers.read(b"ngth: 2\r\n\r\nok"), Some(Answer::Withheld));
         assert!(matches!(answers.state, AnswerState::Idle));
         assert!(answers.unread.is_empty());
+    }
+
+    /// A head within the bound is read and one past it is not, whether it comes
+    /// whole or in pieces.
+    #[test]
+    fn an_answers_head_is_held_to_its_bound_however_it_is_split() {
+        let head = |length: usize| {
+            let (start, end) = ("HTTP/1.1 200 OK\r\nX: ", "\r\n\r\n");
+            let filler = "y".repeat(length - start.len() - end.len());
+            format!("{start}{filler}{end}").into_bytes()
+        };
+        for (length, answered) in [
+            (MAX_HEAD, Some(Answer::Granted)),
+            (MAX_HEAD + 1, None),
+            (MAX_HEAD + 500, None),
+        ] {
+            let bytes = head(length);
+            for cut in [0, 1, 1_000, MAX_HEAD - 1, MAX_HEAD, length - 1] {
+                let mut answers = Answers::new();
+                assert!(answers.expect(Switch::Tunnel));
+                let (first, last) = bytes.split_at(cut);
+                let read = answers.read(first).or(answers.read(last));
+                assert_eq!(read, answered, "{length} bytes, split at {cut}");
+                assert_eq!(
+                    matches!(answers.state, AnswerState::Lost),
+                    answered.is_none(),
+                    "{length} bytes, split at {cut}",
+                );
+            }
+        }
     }
 
     #[test]
