@@ -15,6 +15,7 @@ use rustix::io::Errno;
 use super::super::containment;
 use super::super::error::ProvisionError;
 use super::super::overlay;
+use super::super::status::EntryId;
 use super::super::walk::{by_path, read_names};
 use super::super::xattr::{self, Holder};
 use super::entry::{climb, held_to, open_dir, refuse_records};
@@ -128,10 +129,10 @@ struct Level<'a> {
     held: Option<Dirs<'a>>,
     /// The upper's directory's device and inode, which the walk holds the
     /// directory it opens again to.
-    upper_id: (u64, u64),
+    upper_id: EntryId,
     /// Each lower's directory, by its layer's place among the lowers, with its
     /// device and inode.
-    lower_ids: Vec<(usize, (u64, u64))>,
+    lower_ids: Vec<(usize, EntryId)>,
     /// The path, relative to the top of the overlay.
     path: PathBuf,
     /// Whether the merged view shows nothing of the lowers here: the upper's
@@ -419,7 +420,7 @@ fn open_level<'a>(
     }
     let id = |dir: BorrowedFd<'_>, named: &Path| {
         fs::fstat(dir)
-            .map(|stat| (stat.st_dev, stat.st_ino))
+            .map(|stat| EntryId::of(&stat))
             .map_err(ProvisionError::at("reading", named))
     };
     let upper_id = id(upper.as_fd(), &path)?;

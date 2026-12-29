@@ -21,6 +21,7 @@ use rustix::fs::{self, AtFlags, FileType, OFlags};
 use rustix::io::Errno;
 
 use super::super::containment::{self, MAX_FOLLOWS, splice};
+use super::super::status::EntryId;
 use super::entry::Cursor;
 use super::protect::Protected;
 use super::{Change, file_type};
@@ -41,7 +42,7 @@ pub(super) struct Places {
     found: BTreeSet<PathBuf>,
     /// The directories [`links_within`](Self::links_within) has walked, by
     /// device and inode.
-    walked: HashSet<(u64, u64)>,
+    walked: HashSet<EntryId>,
 }
 
 impl Places {
@@ -227,7 +228,7 @@ impl Places {
                 continue;
             };
             let stat = fs::fstat(&dir)?;
-            if stat.st_dev != self.dev || !self.walked.insert((stat.st_dev, stat.st_ino)) {
+            if stat.st_dev != self.dev || !self.walked.insert(EntryId::of(&stat)) {
                 continue;
             }
             let entries = match containment::dir_entries(dir.as_fd()) {

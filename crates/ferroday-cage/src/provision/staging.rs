@@ -12,6 +12,7 @@ use std::{fs, io};
 use rustix::fs::{AtFlags, FileType, FlockOperation, Mode, OFlags};
 use rustix::io::Errno;
 
+use super::status::EntryId;
 use crate::mechanism::frame;
 
 /// `name` as the final component of a path beside `dest`, in the directory
@@ -397,7 +398,7 @@ fn take_lock(
             return Ok(None);
         }
         match rustix::fs::lstat(path) {
-            Ok(named) if named.st_dev == held.st_dev && named.st_ino == held.st_ino => {
+            Ok(named) if EntryId::of(&named) == EntryId::of(&held) => {
                 return Ok(Some(lock));
             }
             // Removed, or removed and created again, while this waited.
@@ -651,7 +652,7 @@ impl Staged {
                 continue;
             }
             let still = rustix::fs::statat(handle, &name, AtFlags::SYMLINK_NOFOLLOW);
-            if still.is_ok_and(|now| now.st_dev == typed.st_dev && now.st_ino == typed.st_ino) {
+            if still.is_ok_and(|now| EntryId::of(&now) == EntryId::of(&typed)) {
                 let _ = rustix::fs::unlinkat(handle, &name, AtFlags::empty());
             }
         }
@@ -725,7 +726,7 @@ fn still_named(
 ) -> io::Result<bool> {
     let held = rustix::fs::fstat(held)?;
     match rustix::fs::statat(dir, name, rustix::fs::AtFlags::SYMLINK_NOFOLLOW) {
-        Ok(named) => Ok(named.st_dev == held.st_dev && named.st_ino == held.st_ino),
+        Ok(named) => Ok(EntryId::of(&named) == EntryId::of(&held)),
         Err(Errno::NOENT) => Ok(false),
         Err(errno) => Err(errno.into()),
     }

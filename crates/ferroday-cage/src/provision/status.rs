@@ -90,7 +90,7 @@ impl Status {
 /// Which entry of the host's file systems one is, by its device and its inode
 /// number on it: what tells an entry apart from anything that has taken its
 /// name since.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) struct EntryId {
     /// The device.
     dev: u64,

@@ -30,6 +30,8 @@ use std::time::SystemTime;
 
 use rustix::fs::{FileType, Stat};
 
+use super::status::EntryId;
+
 /// What a run wrote through an overlay: each path its upper changed, against
 /// what the overlay's lowers held there.
 ///
@@ -173,8 +175,7 @@ pub struct Change {
 struct UpperEntry {
     /// Its device and inode, which tell two names of one file apart from two
     /// files.
-    dev: u64,
-    ino: u64,
+    id: EntryId,
     /// Its link count.
     nlink: u64,
     /// Its permission and set-id bits.
@@ -191,8 +192,7 @@ impl UpperEntry {
         #[allow(clippy::useless_conversion)]
         let nlink = u64::from(stat.st_nlink);
         UpperEntry {
-            dev: stat.st_dev,
-            ino: stat.st_ino,
+            id: EntryId::of(stat),
             nlink,
             mode: stat.st_mode & 0o7777,
             ctime: (stat.st_ctime, stat.st_ctime_nsec as i64),
@@ -202,7 +202,7 @@ impl UpperEntry {
     /// Whether `stat` is still this entry, unchanged since it was read.
     fn holds(&self, stat: &Stat) -> bool {
         let now = UpperEntry::of(stat);
-        (now.dev, now.ino, now.ctime) == (self.dev, self.ino, self.ctime)
+        (now.id, now.ctime) == (self.id, self.ctime)
     }
 }
 

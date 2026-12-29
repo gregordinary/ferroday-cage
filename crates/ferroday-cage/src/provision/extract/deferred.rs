@@ -17,6 +17,7 @@ use super::super::containment;
 use super::super::error::ProvisionError;
 use super::super::overlay;
 use super::super::reach::Restores;
+use super::super::status::EntryId;
 use super::CONTAINMENT;
 use super::lists::{ListIds, ListRecords, apply_lists};
 use super::place::{bytes_to_path, entry_refused, join};
@@ -36,7 +37,7 @@ use super::place::{bytes_to_path, entry_refused, join};
 /// took the directory's place.
 #[derive(Default)]
 pub(super) struct DeferredDirs {
-    dirs: HashMap<(u64, u64), Deferred>,
+    dirs: HashMap<EntryId, Deferred>,
     /// The next record's place in the order records were made.
     next: u64,
     /// Every access control list a record holds, once however many directories
@@ -73,7 +74,7 @@ const MAX_HELD_RECORDS: usize = 64 * 1024 * 1024;
 /// What one record of the directory at `path` takes, in bytes: the path, and
 /// the record the map holds it in.
 fn charge(path: &[u8]) -> usize {
-    path.len() + std::mem::size_of::<((u64, u64), Deferred)>()
+    path.len() + std::mem::size_of::<(EntryId, Deferred)>()
 }
 
 /// One directory's deferred metadata.
@@ -102,7 +103,7 @@ impl DeferredDirs {
     ) -> Result<(), ProvisionError> {
         let replaced = self
             .dirs
-            .get(&identity(stat))
+            .get(&EntryId::of(stat))
             .map_or(0, |deferred| charge(&deferred.path));
         if (self.recorded - replaced).saturating_add(charge(&path)) > MAX_HELD_RECORDS {
             return Err(entry_refused(
@@ -138,7 +139,7 @@ impl DeferredDirs {
         self.recorded = self.recorded.saturating_add(charge(&path));
         if let Some(replaced) = self
             .dirs
-            .insert(identity(stat), Deferred { path, meta, order })
+            .insert(EntryId::of(stat), Deferred { path, meta, order })
         {
             self.recorded -= charge(&replaced.path);
         }
@@ -154,7 +155,7 @@ impl DeferredDirs {
     /// that nothing describes. Such a record is of a directory since removed, as
     /// [`carry`](Self::carry) finds one.
     pub(super) fn forget(&mut self, stat: &rustix::fs::Stat) {
-        if let Some(forgotten) = self.dirs.remove(&identity(stat)) {
+        if let Some(forgotten) = self.dirs.remove(&EntryId::of(stat)) {
             self.recorded -= charge(&forgotten.path);
         }
     }
@@ -196,17 +197,12 @@ impl Restores for DeferredDirs {
     /// there are.
     fn opened(&mut self, _: BorrowedFd<'_>, own: &[Vec<u8>], had: &Stat) -> Result<(), Errno> {
         self.restores = true;
-        if !self.dirs.contains_key(&identity(had)) {
+        if !self.dirs.contains_key(&EntryId::of(had)) {
             let meta = DirMeta::of(had.st_mode & 0o7777, Some(overlay::modified(had)));
             self.carry(had, join(own), meta);
         }
         Ok(())
     }
-}
-
-/// A directory's identity: its device and inode.
-fn identity(stat: &rustix::fs::Stat) -> (u64, u64) {
-    (stat.st_dev, stat.st_ino)
 }
 
 /// Metadata of a directory entry, applied after all entries have been
@@ -269,7 +265,7 @@ pub(super) fn apply_dir_meta(
     dir_meta: DeferredDirs,
     lists: &ListIds<'_>,
 ) -> Result<(), ProvisionError> {
-    let mut entries: Vec<((u64, u64), Deferred)> = dir_meta.dirs.into_iter().collect();
+    let mut entries: Vec<(EntryId, Deferred)> = dir_meta.dirs.into_iter().collect();
     entries.sort_by_key(|(_, deferred)| (std::cmp::Reverse(depth(&deferred.path)), deferred.order));
     let mut outcome = Ok(());
     for (id, deferred) in &entries {
@@ -282,7 +278,7 @@ pub(super) fn apply_dir_meta(
 /// identifies is still the one at its path.
 fn apply_deferred(
     root: BorrowedFd<'_>,
-    id: (u64, u64),
+    id: EntryId,
     Deferred { path, meta, .. }: &Deferred,
     lists: &ListIds<'_>,
 ) -> Result<(), ProvisionError> {
@@ -326,13 +322,13 @@ fn apply_deferred(
 /// discipline the extraction leaves use.
 fn open_dir_meta_fd(
     root: BorrowedFd<'_>,
-    id: (u64, u64),
+    id: EntryId,
     components: &[&[u8]],
 ) -> Result<OwnedFd, Errno> {
     let open = |access| {
         let containment = CONTAINMENT | ResolveFlags::NO_SYMLINKS;
         let dir = containment::open_dir(root, components, access, containment)?;
-        match identity(&rustix::fs::fstat(&dir)?) == id {
+        match EntryId::of(&rustix::fs::fstat(&dir)?) == id {
             true => Ok(dir),
             false => Err(Errno::NOENT),
         }

@@ -19,6 +19,7 @@ use rustix::io::Errno;
 
 use super::super::ProvisionError;
 use super::super::containment;
+use super::super::status::EntryId;
 use super::super::walk::read_names;
 use super::super::xattr::{self, Holder};
 use super::entry::{
@@ -565,7 +566,7 @@ struct Plan<'p> {
     /// The file the target held at each chosen change's path when the plan
     /// judged it, by its device and inode and by the change's index among the
     /// chosen, where the change takes it away or rewrites it.
-    planned: Vec<Option<(u64, u64)>>,
+    planned: Vec<Option<EntryId>>,
     /// The permission bits the target's entry has at each chosen change's path
     /// where the change modifies it, and none elsewhere, by the change's index
     /// among the chosen.
@@ -587,7 +588,7 @@ struct Judged {
     refusal: Option<ApplyRefusalReason>,
     /// The file the target holds at the change's path, where the change takes
     /// it away or rewrites it.
-    held: Option<(u64, u64)>,
+    held: Option<EntryId>,
     /// The permission bits of the entry the change modifies.
     mode: u32,
 }
@@ -606,7 +607,7 @@ impl Judged {
 struct Removing {
     /// Each file beneath it that has another name besides: removing the
     /// directory moves its change time.
-    linked: Vec<(u64, u64)>,
+    linked: Vec<EntryId>,
     /// Each directory of the caller's, the one removed included, whose mode
     /// denies its owner, from the target's top, one above another first: each
     /// is opened to its owner for the removal.
@@ -622,25 +623,23 @@ struct Removing {
 /// went with a directory the commit removed has no time read: nothing the
 /// commit holds names it once the directory is gone.
 #[derive(Default)]
-struct Touched(HashMap<(u64, u64), Option<(i64, i64)>>);
+struct Touched(HashMap<EntryId, Option<(i64, i64)>>);
 
 impl Touched {
     /// Whether the change time of the entry `stat` describes, which the plan
     /// judged as `planned`, is this commit's doing: it is still the file the
     /// plan judged, the commit took one of its other names, and no one changed
     /// it since, where the commit read its time then.
-    fn explains(&self, stat: &Stat, planned: Option<(u64, u64)>) -> bool {
-        planned == Some((stat.st_dev, stat.st_ino)) && self.moved(stat)
+    fn explains(&self, stat: &Stat, planned: Option<EntryId>) -> bool {
+        planned == Some(EntryId::of(stat)) && self.moved(stat)
     }
 
     /// Whether the change time of the entry `stat` describes is the one this
     /// commit left it with, by taking another of its names.
     fn moved(&self, stat: &Stat) -> bool {
-        self.0
-            .get(&(stat.st_dev, stat.st_ino))
-            .is_some_and(|after| {
-                after.is_none_or(|after| after == (stat.st_ctime, stat.st_ctime_nsec as i64))
-            })
+        self.0.get(&EntryId::of(stat)).is_some_and(|after| {
+            after.is_none_or(|after| after == (stat.st_ctime, stat.st_ctime_nsec as i64))
+        })
     }
 
     /// Takes away or replaces the name `leaf` of `dir`, whose entry `stat`
@@ -665,9 +664,9 @@ impl Touched {
         )?;
         op()?;
         let after = fs::fstat(&held)?;
-        if (after.st_dev, after.st_ino) == (stat.st_dev, stat.st_ino) {
+        if EntryId::of(&after) == EntryId::of(stat) {
             self.0.insert(
-                (stat.st_dev, stat.st_ino),
+                EntryId::of(stat),
                 Some((after.st_ctime, after.st_ctime_nsec as i64)),
             );
         }
@@ -676,7 +675,7 @@ impl Touched {
 
     /// Records the files in `inodes`, whose names went with a directory the
     /// commit removed, with no time read.
-    fn removed_with_directory(&mut self, inodes: &[(u64, u64)]) {
+    fn removed_with_directory(&mut self, inodes: &[EntryId]) {
         for inode in inodes {
             self.0.insert(*inode, None);
         }
@@ -715,7 +714,7 @@ struct Beneath {
     dir: Option<OwnedFd>,
     /// Its device and inode, which the walk holds the directory it climbs back
     /// to.
-    id: (u64, u64),
+    id: EntryId,
     /// Its path from the target's top.
     path: PathBuf,
     /// The names still to visit.
@@ -824,7 +823,7 @@ impl Plan<'_> {
             held: held
                 .as_ref()
                 .filter(|_| kind != ChangeKind::Added)
-                .map(|stat| (stat.st_dev, stat.st_ino)),
+                .map(|stat| EntryId::of(stat)),
             mode: held
                 .as_ref()
                 .filter(|_| kind == ChangeKind::Modified)
@@ -943,7 +942,7 @@ impl Plan<'_> {
             }
             Ok(Some(Beneath {
                 dir: Some(dir),
-                id: (stat.st_dev, stat.st_ino),
+                id: EntryId::of(&stat),
                 path,
                 names: names.into_iter(),
             }))
@@ -992,7 +991,7 @@ impl Plan<'_> {
                 return Ok(Err(ApplyRefusalReason::Changed));
             }
             if file_type(&stat) != FileType::Directory && stat.st_nlink > 1 {
-                removing.linked.push((stat.st_dev, stat.st_ino));
+                removing.linked.push(EntryId::of(&stat));
             }
             if file_type(&stat) == FileType::Directory {
                 let child = match containment::open_child_dir(dir, &name, OFlags::RDONLY) {
@@ -1057,7 +1056,7 @@ impl Plan<'_> {
     /// Stages each chosen file and link into `staged`, a file shared by several
     /// chosen names once, and holds each chosen directory to what was read.
     fn stage_entries(&self, upper: &Path, staged: &mut Staged) -> Result<(), ProvisionError> {
-        let mut linked: HashSet<(u64, u64)> = HashSet::new();
+        let mut linked: HashSet<EntryId> = HashSet::new();
         for (index, change) in self.chosen.iter().enumerate() {
             let (Some(now), Some(entry)) = (change.now(), change.upper) else {
                 continue;
@@ -1065,7 +1064,7 @@ impl Plan<'_> {
             if !matches!(now, EntryKind::File | EntryKind::Symlink) {
                 continue;
             }
-            if now == EntryKind::File && entry.nlink > 1 && !linked.insert((entry.dev, entry.ino)) {
+            if now == EntryKind::File && entry.nlink > 1 && !linked.insert(entry.id) {
                 continue;
             }
             let named = upper.join(change.path());
@@ -1340,7 +1339,7 @@ impl Plan<'_> {
         // The rest in path order, so a directory exists before what is put in
         // it; each directory's own mode waits, since one denying its owner
         // write would refuse what goes into it.
-        let mut first_of: HashMap<(u64, u64), &Change> = HashMap::new();
+        let mut first_of: HashMap<EntryId, &Change> = HashMap::new();
         for (index, change) in self.chosen.iter().enumerate() {
             let (Some(now), Some(entry)) = (change.now(), change.upper) else {
                 continue;
@@ -1382,10 +1381,8 @@ impl Plan<'_> {
                     }
                     directories.named.insert(index);
                 }
-                EntryKind::File
-                    if entry.nlink > 1 && first_of.contains_key(&(entry.dev, entry.ino)) =>
-                {
-                    let first = first_of[&(entry.dev, entry.ino)];
+                EntryKind::File if entry.nlink > 1 && first_of.contains_key(&entry.id) => {
+                    let first = first_of[&entry.id];
                     let (first_parent, first_leaf) =
                         split(first.path()).map_err(|errno| failed(change, errno.into()))?;
                     let first_dir = self
@@ -1414,7 +1411,7 @@ impl Plan<'_> {
                     }
                     .map_err(|err| failed(change, err))?;
                     if now == EntryKind::File && entry.nlink > 1 {
-                        first_of.insert((entry.dev, entry.ino), change);
+                        first_of.insert(entry.id, change);
                     }
                 }
                 EntryKind::Other => unreachable!("skipped above"),

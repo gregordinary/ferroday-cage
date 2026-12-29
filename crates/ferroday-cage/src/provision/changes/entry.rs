@@ -16,6 +16,7 @@ use rustix::io::Errno;
 
 use crate::provision::error::ProvisionError;
 use crate::provision::overlay::misread_record;
+use crate::provision::status::EntryId;
 use crate::provision::{containment, xattr};
 
 /// Whether an apply carries the attribute `name`: one in the `user.` namespace
@@ -232,7 +233,7 @@ pub(super) struct Cursor {
     names: Vec<CString>,
     /// The device and inode of the top and of each directory `names` leads
     /// through, the top's first.
-    ids: Vec<(u64, u64)>,
+    ids: Vec<EntryId>,
     /// The directory the cursor is in, or `None` at the top.
     at: Option<OwnedFd>,
 }
@@ -250,7 +251,7 @@ impl Cursor {
         Ok(Cursor {
             top,
             names: Vec::new(),
-            ids: vec![(stat.st_dev, stat.st_ino)],
+            ids: vec![EntryId::of(&stat)],
             at: None,
         })
     }
@@ -298,7 +299,7 @@ impl Cursor {
             let stat = fs::fstat(&dir)?;
             self.names
                 .push(CString::new(name.as_bytes()).map_err(|_| Errno::INVAL)?);
-            self.ids.push((stat.st_dev, stat.st_ino));
+            self.ids.push(EntryId::of(&stat));
             self.at = Some(dir);
         }
         rustix::io::fcntl_dupfd_cloexec(self.at.as_ref().unwrap_or(&self.top), 0)
@@ -353,7 +354,7 @@ pub(super) fn open_dir(top: BorrowedFd<'_>, path: &Path, access: OFlags) -> Resu
 /// meanwhile, is a failure, and the walk never continues there.
 pub(super) fn climb(
     dir: BorrowedFd<'_>,
-    above: (u64, u64),
+    above: EntryId,
     access: OFlags,
 ) -> Result<OwnedFd, io::Error> {
     held_to(containment::open_child_dir(dir, c"..", access)?, above)
@@ -362,9 +363,9 @@ pub(super) fn climb(
 /// `dir`, a directory a walk opened again by name on its way back up, where it
 /// is still the one whose device and inode are `id`, and a failure where
 /// something moved it meanwhile; see [`climb`].
-pub(super) fn held_to(dir: OwnedFd, id: (u64, u64)) -> Result<OwnedFd, io::Error> {
+pub(super) fn held_to(dir: OwnedFd, id: EntryId) -> Result<OwnedFd, io::Error> {
     let stat = fs::fstat(&dir)?;
-    if (stat.st_dev, stat.st_ino) != id {
+    if EntryId::of(&stat) != id {
         return Err(io::Error::other(
             "a directory the walk was beneath was moved, so the way back up leads elsewhere",
         ));
@@ -396,11 +397,11 @@ mod tests {
         let top = fs::open(&*scratch, OFlags::PATH | OFlags::CLOEXEC, Mode::empty()).unwrap();
         let a = open_dir(top.as_fd(), Path::new("a"), OFlags::RDONLY).unwrap();
         let stat = fs::fstat(&a).unwrap();
-        let above = (stat.st_dev, stat.st_ino);
+        let above = EntryId::of(&stat);
         let b = open_dir(top.as_fd(), Path::new("a/b"), OFlags::RDONLY).unwrap();
         let climbed = climb(b.as_fd(), above, OFlags::RDONLY).unwrap();
         let again = fs::fstat(&climbed).unwrap();
-        assert_eq!((again.st_dev, again.st_ino), above);
+        assert_eq!(EntryId::of(&again), above);
 
         std::fs::rename(scratch.join("a/b"), scratch.join("elsewhere/b")).unwrap();
         let err = climb(b.as_fd(), above, OFlags::RDONLY).unwrap_err();
@@ -421,7 +422,7 @@ mod tests {
         let top = fs::open(&*scratch, OFlags::PATH | OFlags::CLOEXEC, Mode::empty()).unwrap();
         let id = |dir: &OwnedFd| {
             let stat = fs::fstat(dir).unwrap();
-            (stat.st_dev, stat.st_ino)
+            EntryId::of(&stat)
         };
         let mut cursor = Cursor::new(top.as_fd()).unwrap();
         for path in ["a/b/c", "a/b", "a/d", "e/f", "", "a/b/c", "a/b/c"] {
@@ -470,7 +471,7 @@ mod tests {
         assert!(path.as_os_str().len() > 2 * KERNEL_PATH_MAX);
         let walked = resolve(top.as_fd(), &path).unwrap();
         let (a, b) = (fs::fstat(&walked).unwrap(), fs::fstat(&dir).unwrap());
-        assert_eq!((a.st_dev, a.st_ino), (b.st_dev, b.st_ino));
+        assert_eq!(EntryId::of(&a), EntryId::of(&b));
     }
 
     /// A file cut short since its size was read is refused, however little of

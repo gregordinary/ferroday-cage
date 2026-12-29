@@ -29,6 +29,7 @@ use rustix::fs::{self, AtFlags, OFlags};
 
 use super::error::ProvisionError;
 use super::identity::{Translation, compose_child_map};
+use super::status::EntryId;
 use super::walk::{SourceLevel, by_path, open_dir_below};
 use super::xattr::{self, Holder, Named, Restated};
 use super::{Delegate, containment};
@@ -526,7 +527,7 @@ struct Walk<'a> {
     /// The parent keeps this for the same reason the export does: the child
     /// has no heap and no path assembly, so recognizing that two names are one
     /// file is work only this side can do.
-    links: HashMap<(u64, u64), Vec<u8>>,
+    links: HashMap<EntryId, Vec<u8>>,
     /// The current directory's path relative to the destination root, with a
     /// trailing separator, so appending a name gives that entry's own path.
     /// Empty at the top of the tree.
@@ -700,10 +701,6 @@ impl Walk<'_> {
     ///
     /// A file with one link is never recorded: the table would then hold every
     /// regular file in the tree to answer a question that can only be no.
-    ///
-    /// The device and inode widths are the architecture's; see
-    /// [`emit_named`](Self::emit_named).
-    #[allow(clippy::unnecessary_cast, clippy::useless_conversion)]
     fn emit_link(
         &mut self,
         stream: impl Sink,
@@ -714,7 +711,7 @@ impl Walk<'_> {
         if meta.st_nlink <= 1 {
             return Ok(false);
         }
-        let key = (meta.st_dev as u64, meta.st_ino as u64);
+        let key = EntryId::of(meta);
         if let Some(anchor) = self.links.get(&key) {
             put(stream, &[COPY_LINK], path)?;
             put_bytes_u16(stream, name, path)?;

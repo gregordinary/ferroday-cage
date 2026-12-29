@@ -13,6 +13,7 @@ use rustix::io::Errno;
 use super::super::ProvisionError;
 use super::super::containment;
 use super::super::overlay;
+use super::super::status::EntryId;
 use super::super::walk::{by_path, read_names};
 use super::super::xattr::{self, Holder};
 use super::entry::{
@@ -131,7 +132,7 @@ struct Fork<'a> {
     dest: &'a OwnedFd,
     /// The first copy made of each file with several names, by the source's
     /// device and inode, as its path in the copy.
-    links: HashMap<(u64, u64), PathBuf>,
+    links: HashMap<EntryId, PathBuf>,
     /// Each directory copied, in the order made.
     directories: Vec<Copied>,
 }
@@ -155,7 +156,7 @@ struct Level {
     held: Option<(OwnedFd, OwnedFd)>,
     /// The device and inode of the source's directory and of its copy, which
     /// the walk holds the two it climbs back to.
-    ids: ((u64, u64), (u64, u64)),
+    ids: (EntryId, EntryId),
     path: PathBuf,
     names: std::vec::IntoIter<CString>,
 }
@@ -244,7 +245,7 @@ impl Fork<'_> {
     ) -> Result<Level, ProvisionError> {
         let mut names = read_names(source.as_fd(), &self.from.join(&path))?;
         names.sort();
-        let id = |dir: &OwnedFd| fs::fstat(dir).map(|stat| (stat.st_dev, stat.st_ino));
+        let id = |dir: &OwnedFd| fs::fstat(dir).map(|stat| EntryId::of(&stat));
         let ids = (
             id(&source).map_err(|errno| self.io(&path, errno))?,
             id(&dest).map_err(|errno| self.io(&path, errno))?,
@@ -348,7 +349,7 @@ impl Fork<'_> {
         mode: Mode,
     ) -> Result<(), ProvisionError> {
         let io = |errno: Errno| self.io(path, errno);
-        let key = (stat.st_dev, stat.st_ino);
+        let key = EntryId::of(stat);
         if stat.st_nlink > 1
             && let Some(first) = self.links.get(&key)
         {

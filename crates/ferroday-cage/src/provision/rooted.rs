@@ -66,7 +66,7 @@ use super::overlay::{self, AncestorLink, Merged, merged_lookup};
 #[cfg(feature = "tarball")]
 use super::reach::{Restores, reaching};
 use super::reown::{Owed, Reown};
-use super::status::Status;
+use super::status::{EntryId, Status};
 use super::{containment, read_within};
 
 /// The mode an intermediate directory is left at.
@@ -504,7 +504,7 @@ impl Rooted {
         )?;
         let stat = rustix::fs::fstat(&held)?;
         if FileType::from_raw_mode(stat.st_mode) != FileType::RegularFile
-            || (stat.st_dev, stat.st_ino) != (typed.st_dev, typed.st_ino)
+            || EntryId::of(&stat) != EntryId::of(typed)
         {
             return Err(self.replaced(relative));
         }

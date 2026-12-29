@@ -63,6 +63,7 @@ use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd};
 use rustix::fs::{FileType, Mode, OFlags, ResolveFlags, Stat};
 use rustix::io::Errno;
 
+use super::status::EntryId;
 #[cfg(feature = "tarball")]
 use crate::mechanism::bounds::LINK_BUF;
 
@@ -81,8 +82,8 @@ use crate::mechanism::bounds::LINK_BUF;
 /// destination would be a tree it is still reading, an export into the tree it
 /// archives, and a layered build's upper and base.
 pub(crate) fn lies_within(dir: BorrowedFd<'_>, tree: BorrowedFd<'_>) -> io::Result<bool> {
-    let tree = rustix::fs::fstat(tree)?;
-    let is_tree = |stat: &Stat| stat.st_dev == tree.st_dev && stat.st_ino == tree.st_ino;
+    let id = |dir: BorrowedFd<'_>| rustix::fs::fstat(dir).map(|stat| EntryId::of(&stat));
+    let tree = id(tree)?;
     let up = |at: BorrowedFd<'_>| {
         rustix::fs::openat(
             at,
@@ -91,21 +92,21 @@ pub(crate) fn lies_within(dir: BorrowedFd<'_>, tree: BorrowedFd<'_>) -> io::Resu
             Mode::empty(),
         )
     };
-    let mut stat = rustix::fs::fstat(dir)?;
-    if is_tree(&stat) {
+    let mut here = id(dir)?;
+    if here == tree {
         return Ok(true);
     }
     let mut at = up(dir)?;
     loop {
-        let above = rustix::fs::fstat(&at)?;
+        let above = id(at.as_fd())?;
         // The root of this process's view is its own `..`.
-        if above.st_dev == stat.st_dev && above.st_ino == stat.st_ino {
+        if above == here {
             return Ok(false);
         }
-        if is_tree(&above) {
+        if above == tree {
             return Ok(true);
         }
-        stat = above;
+        here = above;
         at = up(at.as_fd())?;
     }
 }
@@ -747,7 +748,7 @@ mod tests {
         .unwrap();
         let identity = |fd: BorrowedFd<'_>| {
             let stat = rustix::fs::fstat(fd).unwrap();
-            (stat.st_dev, stat.st_ino)
+            EntryId::of(&stat)
         };
         let mut made = None;
         let opened = create_dirs(
@@ -826,7 +827,7 @@ mod tests {
                 let dir =
                     open_dir(fd.as_fd(), &components, OFlags::PATH, ResolveFlags::IN_ROOT).unwrap();
                 let stat = rustix::fs::fstat(&dir).unwrap();
-                (stat.st_dev, stat.st_ino)
+                EntryId::of(&stat)
             });
             assert_eq!(by_name, by_path, "{path}");
         }
