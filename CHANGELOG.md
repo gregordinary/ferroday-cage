@@ -266,6 +266,8 @@ consumer upgrading can skip it.
   comparison, which takes 25 KB off a release `fcage`.
 - The launch benchmark has cases for a bind, alone and with a hundred hides
   beneath it.
+- The kernel's release is read once in a process rather than at each launch, and
+  the init sends its reports in fewer writes.
 
 ## [0.8.0] - 2026-12-28
 

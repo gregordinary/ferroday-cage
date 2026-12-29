@@ -9,10 +9,10 @@
 //! torn down before the error is returned.
 
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 use std::time::{Duration, Instant};
 
-use rustix::event::{PollFd, PollFlags, Timespec};
+use rustix::event::PollFlags;
 use rustix::io::Errno;
 use rustix::net::{AddressFamily, SendFlags, SocketFlags, SocketType};
 use rustix::process;
@@ -28,7 +28,7 @@ use super::listener;
 use super::plan::SeccompReports;
 use super::plan::{IdentityPlan, JoinTarget, LaunchPlan, StdioPlan};
 use super::postfork::child;
-use super::postfork::process::{Forked, above_stdio, await_exit, reap_after};
+use super::postfork::process::{Forked, above_stdio, await_exit, is_running, reap_after};
 use super::protocol::{
     CONTROL_END, CreatedTarget, PIPES_LEN, PROCEED_BYTE, Report, TERMINAL_BYTE,
     decode_pipes_failure, read_report,
@@ -157,6 +157,11 @@ struct ParentSide {
     /// hands the foreground back.
     foreground: Option<Foreground>,
 }
+
+/// What the running kernel answers `mount_setattr` with, read from its release
+/// once: the kernel under a process does not change.
+static RUNNING_KERNEL_SETATTR: LazyLock<child::Setattr> =
+    LazyLock::new(child::Setattr::of_running_kernel);
 
 /// Marshals the launch data, creates the launch channels, and forks the
 /// launch stage.
@@ -323,7 +328,7 @@ fn fork_launch(
         setattr: if plan.noexec_writable {
             child::Setattr::Offered
         } else {
-            child::Setattr::of_running_kernel()
+            *RUNNING_KERNEL_SETATTR
         },
         join,
     };
@@ -1289,10 +1294,8 @@ fn reopened(sent: OwnedFd, pid: u32) -> OwnedFd {
         .ok()
         .and_then(process::Pid::from_raw)
         .and_then(|pid| process::pidfd_open(pid, process::PidfdFlags::empty()).ok());
-    // A poll that fails says nothing about the process, so only one that finds the
-    // pidfd not yet readable will do, unlike `has_exited`.
-    let mut exited = [PollFd::new(&sent, PollFlags::IN)];
-    let runs = rustix::event::poll(&mut exited, Some(&Timespec::default())) == Ok(0);
+    // Asked after the open, and only a process known to run counts.
+    let runs = is_running(sent.as_fd());
     opened.filter(|_| runs).unwrap_or(sent)
 }
 
