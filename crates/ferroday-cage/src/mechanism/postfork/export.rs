@@ -4,6 +4,7 @@
 //! post-fork discipline, in the arenas its caller allocated before the fork.
 
 use std::cell::Cell;
+use std::cmp::Ordering;
 use std::ffi::CStr;
 use std::mem::MaybeUninit;
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd, RawFd};
@@ -307,7 +308,7 @@ impl<'a> Walker<'a> {
         let (mine, names) = names.split_at_mut_checked(used).ok_or(crowded)?;
         let (sorted, order) = order.split_at_mut_checked(count).ok_or(crowded)?;
         let mine: &[u8] = mine;
-        sorted.sort_unstable_by(|a, b| stored_name(mine, *a).cmp(stored_name(mine, *b)));
+        sorted.sort_unstable_by(|a, b| by_name(mine, *a, *b));
         for &at in sorted.iter() {
             let name = stored_cstr(mine, at).ok_or((ExportStep::ReadDir, Errno::INVAL))?;
             let below = Arena {
@@ -582,6 +583,16 @@ fn stored_name(names: &[u8], at: u32) -> &[u8] {
         return &[];
     };
     rest.get(..usize::from(len)).unwrap_or_default()
+}
+
+/// How the names stored at `a` and `b` order, by their bytes.
+///
+/// Out of line, since a sort's routine holds its comparison at every place it
+/// compares: with this one written into each, the walk's sort is nearly three
+/// times the code.
+#[inline(never)]
+fn by_name(names: &[u8], a: u32, b: u32) -> Ordering {
+    stored_name(names, a).cmp(stored_name(names, b))
 }
 
 /// A name [`Walker::walk_dir`] stored at `at`, with its terminator, for the
