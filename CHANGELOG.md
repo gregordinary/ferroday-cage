@@ -92,6 +92,8 @@ consumer upgrading can skip it.
   whether a test's scratch filesystem holds what it needs, reporting the skip
   where it does not, and `scratch::set_mode` gives an entry a mode, beside
   `scratch::mode_of`.
+- `ferroday_cage_testkit::dns::wire` is public: the wire form of a dotted name,
+  for a test that lays out a DNS message by hand.
 
 ## [0.8.0] - 2026-12-28
 

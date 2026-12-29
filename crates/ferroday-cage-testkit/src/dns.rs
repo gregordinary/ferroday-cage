@@ -197,8 +197,9 @@ pub fn query(id: u16, name: &str, record_type: u16) -> Vec<u8> {
     query
 }
 
-/// The wire form of a dotted name.
-fn wire(name: &str) -> Vec<u8> {
+/// The wire form of a dotted name, uncompressed: each label after its length,
+/// and the root's empty one.
+pub fn wire(name: &str) -> Vec<u8> {
     let mut bytes = Vec::new();
     for label in name.split('.').filter(|label| !label.is_empty()) {
         bytes.push(u8::try_from(label.len()).expect("a label's length"));
