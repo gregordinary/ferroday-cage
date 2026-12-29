@@ -20,7 +20,7 @@ pub(crate) use values::{
 
 use std::ffi::{OsStr, OsString};
 use std::net::{IpAddr, SocketAddr};
-use std::os::unix::ffi::{OsStrExt, OsStringExt};
+use std::os::unix::ffi::OsStrExt;
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -479,7 +479,6 @@ fn walk(mode: Mode, args: Vec<OsString>) -> Result<Walked, String> {
     if !takes_command && let Some(answer) = help_or_version(&args) {
         return Ok(Walked::Answered(answer));
     }
-    let name = mode_name(mode, &args);
     // The flags the walk applied, in order, for the checks a launch makes once
     // it is done. A value is the flag's, whatever it looks like, so only what
     // the walk took as a flag is a flag here.
@@ -504,7 +503,7 @@ fn walk(mode: Mode, args: Vec<OsString>) -> Result<Walked, String> {
             // The joined form's value, where the argument carries one. The
             // lookup only matches a joined argument against a flag that takes
             // exactly one value, so this is `Some` for those and nothing else.
-            let joined = flag_value(&arg, format!("{}=", flag.long).as_bytes());
+            let joined = joined_value(flag, &arg);
             apply_flag(flag, &mut options, joined, &mut args)?;
             applied.push(flag);
             continue;
@@ -530,6 +529,7 @@ fn walk(mode: Mode, args: Vec<OsString>) -> Result<Walked, String> {
                     .filter(|flag| flag.modes.contains(&mode))
                     .map(|flag| flag.long)
                     .collect();
+                let name = mode_name(mode, &applied, args.as_slice());
                 mode_conflict(&arg, name, &vocabulary)
             }
         });
@@ -537,24 +537,19 @@ fn walk(mode: Mode, args: Vec<OsString>) -> Result<Walked, String> {
     Ok(Walked::Applied(options, applied))
 }
 
-/// How `mode` names itself in a refusal: the first argument anywhere that is
-/// a flag selecting it, whole or joined, or else the first flag that does.
+/// How `mode` names itself in a refusal: the first flag given that selects it,
+/// whole or joined, among those `applied` and then in the `rest` of the command
+/// line, or else the first flag that does.
 ///
 /// A mode two flags select, a removal's, is named by the one the caller
 /// wrote.
-fn mode_name(mode: Mode, args: &[OsString]) -> &'static str {
-    let selecting = || {
-        FLAGS
-            .iter()
-            .filter(move |flag| flag.selected() == Some(mode))
-    };
-    args.iter()
-        .find_map(|arg| {
-            selecting().find(|flag| {
-                arg == flag.long || flag_value(arg, format!("{}=", flag.long).as_bytes()).is_some()
-            })
-        })
-        .or_else(|| selecting().next())
+fn mode_name(mode: Mode, applied: &[&'static Flag], rest: &[OsString]) -> &'static str {
+    let given = applied.iter().copied();
+    let to_come = rest.iter().filter_map(|arg| named(arg));
+    given
+        .chain(to_come)
+        .chain(FLAGS)
+        .find(|flag| flag.selected() == Some(mode))
         .map_or("", |flag| flag.long)
 }
 
@@ -1076,7 +1071,7 @@ fn not_empty(flag: &Flag, value: OsString) -> Result<OsString, String> {
 /// Converts a flag value to a `String`, requiring UTF-8.
 ///
 /// The library's examples carry helpers answering the same questions as this,
-/// [`value_for`], and [`flag_value`], and keep them because a crate's examples
+/// [`value_for`], and [`joined_value`], and keep them because a crate's examples
 /// cannot reach another crate's code, so sharing the argument-parsing functions
 /// would mean publishing a crate for them. Each side owns the wording of its
 /// own diagnostics.
@@ -1091,11 +1086,11 @@ fn extend_comma(target: &mut Vec<String>, value: &str) {
     target.extend(comma_items(value).map(str::to_string));
 }
 
-/// Splits `--flag=value` syntax, preserving non-UTF-8 values.
-fn flag_value(arg: &OsStr, prefix: &[u8]) -> Option<OsString> {
-    arg.as_bytes()
-        .strip_prefix(prefix)
-        .map(|value| OsString::from_vec(value.to_vec()))
+/// The value `arg` joins to `flag`'s name, written `--flag=value`, UTF-8 or not.
+fn joined_value(flag: &Flag, arg: &OsStr) -> Option<OsString> {
+    let joined = arg.as_bytes().strip_prefix(flag.long.as_bytes())?;
+    let value = joined.strip_prefix(b"=")?;
+    Some(OsStr::from_bytes(value).to_os_string())
 }
 
 /// Helpers the unit tests of fcage's command line share: an argument list
