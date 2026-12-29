@@ -17,6 +17,7 @@ use super::digests::{Digests, RECORDED};
 use super::error::DebianError;
 use crate::provision::clock::{MAX_FUTURE_SECONDS, not_valid_yet};
 use crate::provision::digest::Algorithm;
+use crate::provision::document::{Draft, Refused};
 use crate::provision::durable::write_atomically;
 use crate::provision::staging::lock_exclusive;
 use crate::provision::{cache, document, now_epoch, read_within};
@@ -546,15 +547,17 @@ const ALL: &str = "all";
 /// The record is a hidden file in the cache directory, [`NEWEST_PREFIX`] and
 /// the SHA-256 of the mirror and the suite, holding both, the date, as
 /// [`format_rfc5322`] writes it, and the codename where the release states one,
-/// in the field-and-stanza form. It is read as a
-/// cache entry is, only where no other user could write it. Where one could,
-/// and where the calling user cannot read it, the release is refused rather
-/// than held to nothing: a package another user could write is downloaded
-/// again, and nothing can fetch the date a record held again, so a file planted
-/// at the name would otherwise let a superseded release through. A run writes
-/// its record at a mode no other user can write, so such a file is not one it
-/// left. One lock in the cache, [`NEWEST_LOCK`], serializes every record's read
-/// and replacement, so two runs never record an older date over a newer one.
+/// in the field-and-stanza form. A release whose codename spans more than one
+/// line, which that form cannot hold, is refused rather than recorded as
+/// another. The record is read as a cache entry is, only where no other user
+/// could write it. Where one could, and where the calling user cannot read it,
+/// the release is refused rather than held to nothing: a package another user
+/// could write is downloaded again, and nothing can fetch the date a record
+/// held again, so a file planted at the name would otherwise let a superseded
+/// release through. A run writes its record at a mode no other user can write,
+/// so such a file is not one it left. One lock in the cache, [`NEWEST_LOCK`],
+/// serializes every record's read and replacement, so two runs never record an
+/// older date over a newer one.
 ///
 /// The record is as good as the directory it is in: a user who can remove a
 /// file from the cache can make a run forget a date, and no check of the record
@@ -738,15 +741,19 @@ impl Newest {
             ))),
             (Some(recorded), Some(dated)) if dated == recorded => Ok(()),
             (_, Some(dated)) => {
-                let mut record = format!(
-                    "Mirror: {}\nSuite: {}\nDate: {}\n",
-                    self.own.mirror,
-                    self.suite,
-                    format_rfc5322(dated),
-                );
+                let mut draft = Draft::new();
+                draft.put("Mirror", &self.own.mirror);
+                draft.put("Suite", &self.suite);
+                draft.put("Date", &format_rfc5322(dated));
+                // Empty where the release states it so, since that is what the
+                // next release is compared with.
                 if let Some(codename) = codename {
-                    record.push_str(&format!("Codename: {codename}\n"));
+                    draft.put_allowing_empty("Codename", codename);
                 }
+                let mut record = String::new();
+                draft.render(&mut record).map_err(|Refused(reason)| {
+                    refuse(format!("this cache cannot record it: {reason}"))
+                })?;
                 write_atomically(&self.own.path, record.as_bytes()).map_err(DebianError::at(
                     "recording the release date in",
                     &self.own.path,
@@ -1098,6 +1105,32 @@ mod tests {
         newest
             .hold(&stable("Codename: forky\n", 24), "accepted")
             .unwrap();
+    }
+
+    #[test]
+    fn a_codename_no_record_can_hold_is_refused_as_it_arrives() {
+        // A folded value would be written as two lines and read back as the
+        // first, so the same release would be refused the next time as one of
+        // another series.
+        let scratch = ferroday_cage_testkit::scratch::Scratch::new("debian-newest-folded");
+        let newest = Newest::of(
+            &scratch.join("cache"),
+            "http://deb.example/debian",
+            "stable",
+        );
+        let release = Release::parse(
+            "Suite: stable\nCodename: tri\n xie\nDate: Sat, 10 May 2025 10:00:00 UTC\n",
+        )
+        .unwrap();
+        let err = newest
+            .hold(&release, "the release")
+            .expect_err("a folded codename is refused");
+        assert!(
+            matches!(&err, DebianError::Release { reason, .. }
+                if reason.contains("Codename") && reason.contains("more than one line")),
+            "{err}",
+        );
+        assert!(!newest.own.path.exists(), "nothing is recorded");
     }
 
     /// A release of trixie dated `date`, or stating no date.

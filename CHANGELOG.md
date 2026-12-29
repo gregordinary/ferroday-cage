@@ -199,6 +199,9 @@ consumer upgrading can skip it.
 - A client of `--netstack-ask` is told that a request ran out of time before it
   is sent the next one. Where both were due at once, it could be told of the new
   request first.
+- With a package cache, a Debian release whose `Codename` spans more than one
+  line is refused when it is first read. It was accepted once, recorded by its
+  first line, and then refused on the next run as a release of another series.
 
 ### Internal
 
