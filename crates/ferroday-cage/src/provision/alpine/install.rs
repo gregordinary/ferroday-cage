@@ -42,14 +42,10 @@ const APK_CACHE: &str = ".fcage-apks";
 /// take; see [`sandbox_preflight`](crate::provision::preflight::sandbox_preflight).
 pub(super) fn preflight(alpine: &Alpine) -> Result<Ownership, AlpineError> {
     if alpine.extract_only {
-        return Ok(Ownership::new(
-            &alpine.identity_map,
-            alpine.id_mapper.as_ref(),
-        ));
+        return Ok(alpine.ownership.clone());
     }
     preflight_foreign(&host_architecture(), &alpine.architecture)?;
-    crate::provision::preflight::sandbox_preflight(&alpine.identity_map, alpine.id_mapper.as_ref())
-        .map_err(AlpineError::config)
+    crate::provision::preflight::sandbox_preflight(&alpine.ownership).map_err(AlpineError::config)
 }
 
 /// The whole bootstrap: preflight, then install into the staging tree.
@@ -164,8 +160,7 @@ pub(super) fn install(
         bootstrap::Site {
             staging: into,
             rooting: Rooting::over(base.map(Base::path)),
-            identity_map: ownership.map(),
-            id_mapper: ownership.mapper(),
+            ownership,
             source_date_epoch: alpine.source_date_epoch,
         },
         &mut database,

@@ -4,10 +4,8 @@
 //! entry point called is one this provisioner is used through.
 
 use std::path::Path;
-use std::sync::Arc;
 
 use super::identity::Ownership;
-use crate::{IdMapper, IdentityMap};
 
 /// Whether the cages a bootstrap's waves run in can launch on this host, as far
 /// as the network filter they carry decides it: the preflight a layer takes
@@ -49,12 +47,9 @@ pub(crate) fn network_filter_preflight() -> Result<(), String> {
 ///
 /// Returns the reason the first check refuses, for the layer to wrap in its own
 /// configuration failure.
-pub(crate) fn sandbox_preflight(
-    identity_map: &IdentityMap,
-    id_mapper: Option<&Arc<dyn IdMapper>>,
-) -> Result<Ownership, String> {
+pub(crate) fn sandbox_preflight(ownership: &Ownership) -> Result<Ownership, String> {
     network_filter_preflight()?;
-    Ownership::new(identity_map, id_mapper)
+    ownership
         .settle()
         .map_err(|refusal| crate::ErrorChain::new(&refusal).to_string())
 }

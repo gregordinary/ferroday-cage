@@ -20,13 +20,12 @@
 use std::fmt;
 use std::os::fd::{AsFd, OwnedFd};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 
+use super::containment;
 use super::document::{Refused, Stanza};
 use super::error::ProvisionError;
+use super::identity::Ownership;
 use super::rooted::Rooted;
-use super::{Delegate, containment};
-use crate::{IdMapper, IdentityMap};
 
 /// Where a wave of a provisioning run is rooted.
 ///
@@ -59,8 +58,8 @@ impl<'a> Rooting<'a> {
 
     /// A cage builder for `command`, which a bootstrap runs in the tree at
     /// `staging`: rooted on the whole root or on the increment's upper
-    /// according to which rooting this is, under `identity_map` through
-    /// `id_mapper`, with no standard input, and stopped with the caller.
+    /// according to which rooting this is, under the map `ownership` holds, with
+    /// no standard input, and stopped with the caller.
     ///
     /// The command exists only to serve the bootstrap, a `dpkg` wave or a
     /// package's install script. Tied to the caller, a caller killed part way
@@ -71,8 +70,7 @@ impl<'a> Rooting<'a> {
         self,
         staging: &Path,
         command: &str,
-        identity_map: &IdentityMap,
-        id_mapper: Option<&Arc<dyn IdMapper>>,
+        ownership: &Ownership,
     ) -> crate::CageBuilder {
         let builder = match self {
             Rooting::Whole => crate::Cage::builder().rootfs(staging),
@@ -85,15 +83,12 @@ impl<'a> Rooting<'a> {
                 .overlay_rootfs(base, staging)
                 .overlay_probed(),
         };
-        let builder = builder
-            .command(command)
-            .stdin(crate::Stdio::Null)
-            .stop_with_caller(true)
-            .identity_map(identity_map.clone());
-        match id_mapper {
-            Some(mapper) => builder.id_mapper(Arc::clone(mapper)),
-            None => builder,
-        }
+        ownership.entered_by(
+            builder
+                .command(command)
+                .stdin(crate::Stdio::Null)
+                .stop_with_caller(true),
+        )
     }
 }
 
@@ -166,30 +161,19 @@ pub struct BuildLayer {
     /// The overlay upper the increment was installed into: the build root's
     /// writable layer.
     upper: PathBuf,
-    /// The identity map the increment was configured under, which decides how the
-    /// upper and the work directory beside it are removed.
-    identity_map: IdentityMap,
-    /// The delegate that map was established through, where the provisioner's
-    /// caller supplied one, so the removal re-enters the same map.
-    id_mapper: Option<Arc<dyn IdMapper>>,
+    /// The map the increment was configured under and the delegate it was
+    /// established through, which decide how the upper and the work directory
+    /// beside it are removed: the removal re-enters the same map.
+    ownership: Ownership,
 }
 
 impl fmt::Debug for BuildLayer {
     /// Renders the upper and the map, and the delegate by its presence rather
     /// than its contents: it is a caller's trait object.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let BuildLayer {
-            upper,
-            identity_map,
-            id_mapper,
-        } = self;
-        f.debug_struct("BuildLayer")
-            .field("upper", upper)
-            .field("identity_map", identity_map)
-            .field(
-                "id_mapper",
-                &id_mapper.as_ref().map(|_| Delegate("dyn IdMapper")),
-            )
+        let BuildLayer { upper, ownership } = self;
+        ownership
+            .render(f.debug_struct("BuildLayer").field("upper", upper))
             .finish()
     }
 }
@@ -198,15 +182,10 @@ impl BuildLayer {
     /// Builds a layer handle over a staged `upper`, which disposal removes with
     /// the work directory the overlay-rooted cage manages beside it, through the
     /// map and the delegate the increment was staged under.
-    pub(crate) fn new(
-        upper: &Path,
-        identity_map: IdentityMap,
-        id_mapper: Option<Arc<dyn IdMapper>>,
-    ) -> BuildLayer {
+    pub(crate) fn new(upper: &Path, ownership: Ownership) -> BuildLayer {
         BuildLayer {
             upper: upper.to_path_buf(),
-            identity_map,
-            id_mapper,
+            ownership,
         }
     }
 
@@ -224,12 +203,12 @@ impl Drop for BuildLayer {
     /// Removes the upper and the overlay work directory beside it, through the
     /// map the increment was staged under and the delegate that established it.
     fn drop(&mut self) {
-        dispose(&self.upper, &self.identity_map, self.id_mapper.as_ref());
+        dispose(&self.upper, &self.ownership);
     }
 }
 
-/// Removes `upper` and the overlay work directory beside it, through
-/// `identity_map` and the delegate that established it.
+/// Removes `upper` and the overlay work directory beside it, through the map
+/// and the delegate `ownership` holds.
 ///
 /// That map rather than the subordinate default: an explicit range map
 /// allocates ids the bundled chain would not, and a removal the calling user is
@@ -244,13 +223,10 @@ impl Drop for BuildLayer {
 ///
 /// Best-effort, since both callers are drops and a drop cannot report an
 /// error.
-fn dispose(upper: &Path, identity_map: &IdentityMap, id_mapper: Option<&Arc<dyn IdMapper>>) {
-    let removal = crate::provision::Remove::overlay_upper(upper).identity_map(identity_map.clone());
-    let removal = match id_mapper {
-        Some(mapper) => removal.id_mapper(Arc::clone(mapper)),
-        None => removal,
-    };
-    let _ = removal.run();
+fn dispose(upper: &Path, ownership: &Ownership) {
+    let _ = crate::provision::Remove::overlay_upper(upper)
+        .owned_through(ownership.clone())
+        .run();
 }
 
 /// Refuses a layered build whose `base` and `upper` are not apart: one
@@ -382,11 +358,9 @@ fn deepest_directory(path: &Path) -> std::io::Result<(OwnedFd, bool)> {
 pub(crate) struct Staging {
     /// The upper the increment is installed into.
     upper: PathBuf,
-    /// The identity map the increment is configured under.
-    identity_map: IdentityMap,
-    /// The delegate that map is established through, where the caller
-    /// supplied one.
-    id_mapper: Option<Arc<dyn IdMapper>>,
+    /// The identity map the increment is configured under, and the delegate it
+    /// is established through.
+    ownership: Ownership,
     /// Whether this staging created the upper, which is what makes removing
     /// it on failure its own to do.
     created: bool,
@@ -416,11 +390,7 @@ impl Staging {
     /// something other, wherever it leads: a launch refuses to mount a layer
     /// through one, and the layer's disposal would remove the link and leave
     /// the increment.
-    pub(crate) fn begin(
-        upper: &Path,
-        identity_map: IdentityMap,
-        id_mapper: Option<Arc<dyn IdMapper>>,
-    ) -> Result<Staging, ProvisionError> {
+    pub(crate) fn begin(upper: &Path, ownership: Ownership) -> Result<Staging, ProvisionError> {
         use super::staging::{Occupant, TreeTop};
 
         let creating = |err| ProvisionError::io("creating the overlay upper", upper, err);
@@ -443,8 +413,7 @@ impl Staging {
         };
         Ok(Staging {
             upper: upper.to_path_buf(),
-            identity_map,
-            id_mapper,
+            ownership,
             created,
             finished: false,
         })
@@ -454,11 +423,7 @@ impl Staging {
     /// it from here on.
     pub(crate) fn finish(mut self) -> BuildLayer {
         self.finished = true;
-        BuildLayer::new(
-            &self.upper,
-            self.identity_map.clone(),
-            self.id_mapper.clone(),
-        )
+        BuildLayer::new(&self.upper, self.ownership.clone())
     }
 }
 
@@ -466,7 +431,7 @@ impl Drop for Staging {
     /// Disposes of an upper this staging created, where it did not finish.
     fn drop(&mut self) {
         if self.created && !self.finished {
-            dispose(&self.upper, &self.identity_map, self.id_mapper.as_ref());
+            dispose(&self.upper, &self.ownership);
         }
     }
 }
@@ -571,6 +536,7 @@ mod tests {
     use ferroday_cage_testkit::scratch::Scratch;
 
     use super::*;
+    use crate::IdentityMap;
     use crate::idmap::testing::{Asked, Scripted};
 
     /// A run over a base asked before its first sandbox whether the upper's
@@ -582,8 +548,7 @@ mod tests {
             (Rooting::Whole, "overlay_probed: false"),
             (Rooting::Over(Path::new("/base")), "overlay_probed: true"),
         ] {
-            let cage =
-                rooting.script_cage(Path::new("/upper"), "/bin/sh", &IdentityMap::Single, None);
+            let cage = rooting.script_cage(Path::new("/upper"), "/bin/sh", &Ownership::default());
             assert!(format!("{cage:?}").contains(told), "{cage:?}");
         }
     }
@@ -607,7 +572,7 @@ mod tests {
         std::fs::set_permissions(work.join("work"), std::fs::Permissions::from_mode(0o000))
             .unwrap();
 
-        let layer = BuildLayer::new(&upper, IdentityMap::Single, None);
+        let layer = BuildLayer::new(&upper, Ownership::default());
         assert_eq!(layer.path(), upper.as_path());
         drop(layer);
 
@@ -635,7 +600,7 @@ mod tests {
         // sibling, and for the escalating one, which did.
         for map in [IdentityMap::Single, IdentityMap::Subordinate] {
             std::fs::create_dir_all(&upper).unwrap();
-            drop(BuildLayer::new(&upper, map, None));
+            drop(BuildLayer::new(&upper, Ownership::new(&map, None)));
             assert!(!upper.exists(), "the upper is removed");
             assert!(
                 sibling.exists(),
@@ -655,8 +620,7 @@ mod tests {
         let dir = Scratch::for_test("layer", "staging-failed");
 
         let fresh = dir.join("nested/fresh");
-        let staging =
-            Staging::begin(&fresh, IdentityMap::Single, None).expect("the upper is created");
+        let staging = Staging::begin(&fresh, Ownership::default()).expect("the upper is created");
         assert!(fresh.is_dir(), "the upper and its parents are created");
         let mode = std::os::unix::fs::PermissionsExt::mode(
             &std::fs::metadata(dir.join("nested")).unwrap().permissions(),
@@ -669,7 +633,7 @@ mod tests {
         let kept = dir.join("kept");
         std::fs::create_dir_all(kept.join("usr/bin")).unwrap();
         std::fs::write(kept.join("usr/bin/earlier"), b"earlier work").unwrap();
-        let staging = Staging::begin(&kept, IdentityMap::Single, None).expect("the upper is found");
+        let staging = Staging::begin(&kept, Ownership::default()).expect("the upper is found");
         std::fs::write(kept.join("partial"), b"x").unwrap();
         drop(staging);
         assert_eq!(
@@ -690,7 +654,7 @@ mod tests {
             if existing {
                 std::fs::create_dir_all(&upper).unwrap();
             }
-            let staging = Staging::begin(&upper, IdentityMap::Single, None).expect("staged");
+            let staging = Staging::begin(&upper, Ownership::default()).expect("staged");
             let layer = staging.finish();
             assert!(upper.is_dir(), "{name}: finishing removes nothing");
             assert_eq!(layer.path(), upper.as_path());
@@ -747,7 +711,7 @@ mod tests {
         let dir = Scratch::for_test("layer", "staging-file");
         let upper = dir.join("upper");
         std::fs::write(&upper, b"a file").unwrap();
-        assert!(Staging::begin(&upper, IdentityMap::Single, None).is_err());
+        assert!(Staging::begin(&upper, Ownership::default()).is_err());
         assert_eq!(std::fs::read(&upper).unwrap(), b"a file", "left alone");
     }
 
@@ -759,7 +723,7 @@ mod tests {
         if !ferroday_cage_testkit::require::not_root("root owns the directory it is shown") {
             return;
         }
-        let err = Staging::begin(Path::new("/usr"), IdentityMap::Single, None)
+        let err = Staging::begin(Path::new("/usr"), Ownership::default())
             .err()
             .expect("another user's directory is refused");
         assert!(
@@ -779,7 +743,7 @@ mod tests {
         let upper = dir.join("upper");
         std::os::unix::fs::symlink("target", &upper).unwrap();
         for spelled in [upper.clone(), dir.join("upper/"), dir.join("upper/.")] {
-            let err = Staging::begin(&spelled, IdentityMap::Single, None)
+            let err = Staging::begin(&spelled, Ownership::default())
                 .err()
                 .expect("a link is refused");
             assert!(
@@ -814,11 +778,9 @@ mod tests {
         std::fs::set_permissions(&sealed, std::fs::Permissions::from_mode(0o000)).unwrap();
 
         let delegate = Scripted::refusing("the test's delegate refuses");
-        let layer = BuildLayer::new(
-            &upper,
-            IdentityMap::Subordinate,
-            Some(Arc::new(delegate.clone()) as Arc<dyn IdMapper>),
-        );
+        let mut ownership = Ownership::new(&IdentityMap::Subordinate, None);
+        ownership.set_mapper(delegate.clone());
+        let layer = BuildLayer::new(&upper, ownership);
         drop(layer);
 
         assert_eq!(

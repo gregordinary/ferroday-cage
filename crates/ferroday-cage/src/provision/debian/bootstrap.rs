@@ -34,7 +34,6 @@ pub(crate) use sources::{PACKAGE_KEYRING_STEM, TRUST_ANCHOR_STEM, keyring_path};
 use std::collections::{BTreeMap, HashSet};
 use std::io;
 use std::path::Path;
-use std::sync::Arc;
 
 use super::error::DebianError;
 use super::event::{DebianEvent, DebianObserver};
@@ -47,7 +46,6 @@ use crate::provision::rooted::Rooted;
 use crate::provision::stated::{self, Stated};
 use crate::provision::status::Status;
 use crate::provision::{Stream, document, shadow};
-use crate::{IdMapper, IdentityMap};
 use sources::write_repository_sources;
 
 /// The core packages configured before the rest, in dependency order, so the
@@ -70,7 +68,7 @@ const CORE_ORDER: [&str; 5] = ["base-passwd", "base-files", "dpkg", "libc6", "pe
 /// [`StatOverride`] keeps the ownership the rootfs intends, and there is no
 /// such record for an ACL to keep, so stubbing it would discard the intent
 /// instead of deferring it. The coverage is documented for callers on
-/// [`IdentityMap::Single`].
+/// [`IdentityMap::Single`](crate::IdentityMap::Single).
 const OWNERSHIP_TOOLS: [&str; 2] = ["chown", "chgrp"];
 
 /// The body of an ownership-tool stub: a shell script that succeeds and does
@@ -288,11 +286,10 @@ pub(crate) struct Configure<'a> {
     /// other than root, which [`give_owners`] gives them under a range map.
     pub(crate) stated: &'a [Stated],
     /// The map the wave's cages run under, deciding whether the
-    /// single-identity ownership reconciliation happens at all.
-    pub(crate) identity_map: &'a IdentityMap,
-    /// The delegate a range map is established through, where the caller
-    /// supplied one.
-    pub(crate) id_mapper: Option<&'a Arc<dyn IdMapper>>,
+    /// single-identity ownership reconciliation happens at all, and the delegate
+    /// a range map is established through. A directory the host side carries up
+    /// from the base is re-owned through the same.
+    pub(crate) ownership: &'a Ownership,
     /// The maintainer-script environment.
     pub(crate) env: &'a [(String, String)],
     /// The `SOURCE_DATE_EPOCH` that environment carries, if any, by which the
@@ -360,9 +357,8 @@ pub(crate) fn configure(
         installables,
         statoverride,
         stated,
-        identity_map,
+        ownership,
         source_date_epoch,
-        id_mapper,
         // Read by the dpkg waves this hands the gathered value down to.
         archives_host: _,
         env: _,
@@ -370,10 +366,7 @@ pub(crate) fn configure(
     // Under a range map every id Debian assigns is real and every chown
     // works; the reconciliation below exists solely for the single-identity
     // map, where no id but root can be represented.
-    let single = matches!(identity_map, IdentityMap::Single);
-    // What a directory the host side carries up from the base is re-owned
-    // through: the map the waves run under.
-    let ownership = Ownership::new(identity_map, id_mapper);
+    let single = ownership.is_single();
     let rooting = Rooting::over(base);
 
     // Every host-side step below is anchored to this descriptor, so a symbolic
@@ -431,7 +424,7 @@ pub(crate) fn configure(
     // after configuration would be too late to steer it.
     if let Some(overlay) = overlay {
         TreeOverlay::new(into, overlay)
-            .over(base.map(|lower| (lower, &ownership)))
+            .over(base.map(|lower| (lower, ownership)))
             .run()
             .map_err(DebianError::Overlay)?;
     }
@@ -441,7 +434,7 @@ pub(crate) fn configure(
         // write beneath a directory given to another id, and before any
         // remaining postinst runs, which finds the owners dpkg gives.
         if !single {
-            give_owners(stated, into, &tree, beneath.as_ref(), &ownership)?;
+            give_owners(stated, into, &tree, beneath.as_ref(), ownership)?;
         }
         run_dpkg("configure", into, rooting, &CONFIGURE_ARGS, wave, observer)?;
 
@@ -529,7 +522,7 @@ fn prime_base_system(
     wave: &Configure<'_>,
     observer: &mut dyn DebianObserver,
 ) -> Result<(), DebianError> {
-    let single = matches!(wave.identity_map, IdentityMap::Single);
+    let single = wave.ownership.is_single();
     symlink_awk(tree)?;
     core_install("base-passwd", staging, wave, observer)?;
     if single {
@@ -710,8 +703,7 @@ fn run_dpkg(
     }
     let &Configure {
         archives_host,
-        identity_map,
-        id_mapper,
+        ownership,
         env,
         // The wave's own selection is spelled out in `args` by the caller,
         // which is what dpkg is told to act on. Read here to name what failed.
@@ -722,7 +714,7 @@ fn run_dpkg(
         source_date_epoch: _,
     } = wave;
     let cage = rooting
-        .script_cage(staging, "/usr/bin/dpkg", identity_map, id_mapper)
+        .script_cage(staging, "/usr/bin/dpkg", ownership)
         .args(args)
         // Read-only so a wave cannot rewrite the packages it installs, in the
         // ordinary course of unpacking or otherwise. The command enters a nested

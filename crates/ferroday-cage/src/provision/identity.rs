@@ -17,9 +17,11 @@
 //! What an id on one side of such a map is on the other is asked here too
 //! ([`Translation`]).
 
+use std::fmt;
 use std::path::Path;
 use std::sync::Arc;
 
+use super::Delegate;
 use super::error::ProvisionError;
 use crate::IdentityMap;
 use crate::error::ConfigError;
@@ -50,6 +52,55 @@ impl Ownership {
             map: map.clone(),
             mapper: mapper.cloned(),
         }
+    }
+
+    /// Replaces the map, for a builder's own setter.
+    pub(crate) fn set_map(&mut self, map: IdentityMap) {
+        self.map = map;
+    }
+
+    /// Replaces the delegate, for a builder's own setter.
+    pub(crate) fn set_mapper(&mut self, mapper: impl IdMapper + 'static) {
+        self.mapper = Some(Arc::new(mapper));
+    }
+
+    /// Whether the map is the single-identity one, under which no id but root
+    /// exists and nothing is given another owner.
+    pub(crate) fn is_single(&self) -> bool {
+        matches!(self.map, IdentityMap::Single)
+    }
+
+    /// The map.
+    pub(super) fn map(&self) -> &IdentityMap {
+        &self.map
+    }
+
+    /// The caller's delegate, where one was supplied.
+    pub(super) fn mapper(&self) -> Option<&Arc<dyn IdMapper>> {
+        self.mapper.as_ref()
+    }
+
+    /// Has the sandbox `cage` builds run under this map, through this delegate.
+    pub(super) fn entered_by(&self, cage: crate::CageBuilder) -> crate::CageBuilder {
+        let cage = cage.identity_map(self.map.clone());
+        match &self.mapper {
+            Some(mapper) => cage.id_mapper(Arc::clone(mapper)),
+            None => cage,
+        }
+    }
+
+    /// Adds the two to a rendering of what holds this, as the fields its
+    /// builder's setters name: the map, and the delegate by its presence rather
+    /// than its contents, since it is a caller's trait object.
+    pub(super) fn render<'r, 'a, 'b>(
+        &self,
+        out: &'r mut fmt::DebugStruct<'a, 'b>,
+    ) -> &'r mut fmt::DebugStruct<'a, 'b> {
+        let Ownership { map, mapper } = self;
+        out.field("identity_map", map).field(
+            "id_mapper",
+            &mapper.as_ref().map(|_| Delegate("dyn IdMapper")),
+        )
     }
 
     /// This ownership with its range map resolved, or why the map cannot be
@@ -83,17 +134,6 @@ impl Ownership {
                 })),
             },
         })
-    }
-
-    /// The map.
-    pub(crate) fn map(&self) -> &IdentityMap {
-        &self.map
-    }
-
-    /// The delegate a sandbox under the map is given, or `None` for the
-    /// bundled chain.
-    pub(crate) fn mapper(&self) -> Option<&Arc<dyn IdMapper>> {
-        self.mapper.as_ref()
     }
 
     /// The child's map for this ownership; see [`compose_child_map`].

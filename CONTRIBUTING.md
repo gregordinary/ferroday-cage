@@ -848,7 +848,7 @@ subjects, so search all of them before concluding that a question is not asked.
 | The question | The answer |
 | --- | --- |
 | Give entries a tree already holds the owner only its identity map can express | `provision::reown::Reown`, an `Owed` per entry, `Owner::Host` or `Owner::Tree` |
-| Which identity map, and which delegate, is a tree owned through? | `provision::identity::Ownership` |
+| Which identity map, and which delegate, is a tree owned through? | `provision::identity::Ownership`, which a builder fills with `set_map` and `set_mapper`, a sandbox is given with `entered_by`, a removal takes, and a `Debug` renders with `render` |
 | Which id does a root's `/etc/passwd` or `/etc/group` give a name? | `provision::accounts::ids` |
 | What owner other than root does a package's archive state for an entry, and which ids is it in the root? | `provision::stated::StatedOwner`, by the names first, as dpkg and apk both read it |
 | Which entries of an extraction state an owner, what was each laid down as, and is it still that when it is given its owner? | `provision::stated::StatedOwners` as the entries go past, `StatedOwners::laid` once they are written, and `provision::stated::give` once the root has its accounts |

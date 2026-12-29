@@ -73,15 +73,14 @@ pub use repository::{Repository, RepositoryBuilder};
 
 use std::fmt;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 
 use ferrata::record::Record;
 
 use super::error::ProvisionError;
+use super::identity::Ownership;
 use super::layer::{Staging, refuse_overlap, refuse_staged};
 use super::observe::layer_observer;
 use super::{Available, BuildLayer, Delegate, Fetch, PlanKind, ProvisionRequest, Provisioner};
-use crate::{IdMapper, IdentityMap};
 #[cfg(any(test, fuzzing))]
 use archive::MAX_CONTROL_SEGMENT;
 use archive::read_index;
@@ -144,12 +143,9 @@ pub struct Alpine {
     plan: Option<Plan>,
     /// Whether to lay the files out and run nothing.
     extract_only: bool,
-    /// The map the script cages run under.
-    identity_map: IdentityMap,
-    /// The delegate that map is established through, set by
-    /// [`AlpineBuilder::id_mapper`]; `None` resolves a range map through the
-    /// bundled chain.
-    id_mapper: Option<Arc<dyn IdMapper>>,
+    /// The map the cages run under, and the delegate it is established through:
+    /// the bundled chain where the caller supplied none.
+    ownership: Ownership,
     /// Where downloaded packages are kept across runs, where the caller named a
     /// place.
     cache_dir: Option<PathBuf>,
@@ -175,31 +171,25 @@ impl fmt::Debug for Alpine {
             pins,
             plan,
             extract_only,
-            identity_map,
-            id_mapper,
+            ownership,
             cache_dir,
             overlay,
             source_date_epoch,
             fetcher: _,
         } = self;
-        f.debug_struct("Alpine")
-            .field("architecture", architecture)
+        let mut out = f.debug_struct("Alpine");
+        out.field("architecture", architecture)
             .field("repositories", repositories)
             .field("world", world)
             .field("excludes", excludes)
             .field("pins", pins)
             .field("plan", plan)
             .field("extract_only", extract_only)
-            .field("identity_map", identity_map)
-            .field(
-                "id_mapper",
-                &id_mapper.as_ref().map(|_| Delegate("dyn IdMapper")),
-            )
             .field("cache_dir", cache_dir)
             .field("overlay", overlay)
             .field("source_date_epoch", source_date_epoch)
-            .field("fetcher", &Delegate("dyn Fetch"))
-            .finish()
+            .field("fetcher", &Delegate("dyn Fetch"));
+        ownership.render(&mut out).finish()
     }
 }
 
@@ -528,7 +518,7 @@ impl Alpine {
         // orphaning it: there is no handle in an `Err` for the caller to drop.
         // It disposes only of an upper this call created; one that was already
         // there is the caller's.
-        let staging = Staging::begin(upper, self.identity_map.clone(), self.id_mapper.clone())?;
+        let staging = Staging::begin(upper, self.ownership.clone())?;
         // Refuse a host that cannot establish an unprivileged overlay on the
         // upper's filesystem before any download.
         //

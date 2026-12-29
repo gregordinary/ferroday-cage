@@ -4,8 +4,8 @@
 
 use std::fmt;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 
+use super::super::identity::Ownership;
 use super::super::{Delegate, Fetch, HttpFetch, compose_mirrors, settings};
 use super::arch::host_architecture;
 use super::archive::{IndexSlot, index_slots};
@@ -38,8 +38,7 @@ impl Alpine {
             pin: None,
             plan: None,
             extract_only: false,
-            identity_map: IdentityMap::Single,
-            id_mapper: None,
+            ownership: Ownership::default(),
             cache_dir: None,
             overlay: None,
             source_date_epoch: None,
@@ -67,8 +66,7 @@ pub struct AlpineBuilder {
     pin: Option<Plan>,
     plan: Option<Plan>,
     extract_only: bool,
-    identity_map: IdentityMap,
-    id_mapper: Option<Arc<dyn IdMapper>>,
+    ownership: Ownership,
     cache_dir: Option<PathBuf>,
     overlay: Option<PathBuf>,
     source_date_epoch: Option<i64>,
@@ -93,16 +91,15 @@ impl fmt::Debug for AlpineBuilder {
             pin,
             plan,
             extract_only,
-            identity_map,
-            id_mapper,
+            ownership,
             cache_dir,
             overlay,
             source_date_epoch,
             repositories,
             fetcher,
         } = self;
-        f.debug_struct("AlpineBuilder")
-            .field("release", release)
+        let mut out = f.debug_struct("AlpineBuilder");
+        out.field("release", release)
             .field("architecture", architecture)
             .field("mirror", mirror)
             .field("fallbacks", fallbacks)
@@ -113,17 +110,12 @@ impl fmt::Debug for AlpineBuilder {
             .field("pin", pin)
             .field("plan", plan)
             .field("extract_only", extract_only)
-            .field("identity_map", identity_map)
-            .field(
-                "id_mapper",
-                &id_mapper.as_ref().map(|_| Delegate("dyn IdMapper")),
-            )
             .field("cache_dir", cache_dir)
             .field("overlay", overlay)
             .field("source_date_epoch", source_date_epoch)
             .field("repositories", repositories)
-            .field("fetcher", &fetcher.as_ref().map(|_| Delegate("dyn Fetch")))
-            .finish()
+            .field("fetcher", &fetcher.as_ref().map(|_| Delegate("dyn Fetch")));
+        ownership.render(&mut out).finish()
     }
 }
 
@@ -381,7 +373,7 @@ impl AlpineBuilder {
     /// [`extract_only`](Self::extract_only) runs no `.pre-install`, so it gives
     /// no owner under either map.
     pub fn identity_map(mut self, map: IdentityMap) -> Self {
-        self.identity_map = map;
+        self.ownership.set_map(map);
         self
     }
 
@@ -401,7 +393,7 @@ impl AlpineBuilder {
     ///
     /// [`CageBuilder::id_mapper`]: crate::CageBuilder::id_mapper
     pub fn id_mapper(mut self, mapper: impl IdMapper + 'static) -> Self {
-        self.id_mapper = Some(Arc::new(mapper));
+        self.ownership.set_mapper(mapper);
         self
     }
 
@@ -606,8 +598,7 @@ impl AlpineBuilder {
             },
             plan: self.plan,
             extract_only: self.extract_only,
-            identity_map: self.identity_map,
-            id_mapper: self.id_mapper,
+            ownership: self.ownership,
             cache_dir: self.cache_dir,
             overlay: self.overlay,
             source_date_epoch: self.source_date_epoch,

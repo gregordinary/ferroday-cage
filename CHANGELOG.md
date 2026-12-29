@@ -332,6 +332,9 @@ consumer upgrading can skip it.
   numbered stanza for every plan reader. Gentoo refuses a plan for another
   architecture, and a plan document without a number it needs, in the words the
   other two layers use.
+- The provisioners, their builders, a build layer and a removal hold a
+  `provision::identity::Ownership`, which applies itself to a sandbox and
+  renders its two fields, where each held the map and the delegate apart.
 
 ## [0.8.0] - 2026-12-28
 

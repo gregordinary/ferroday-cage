@@ -140,7 +140,7 @@ why = "A cache entry's path, and a `.deb`'s control entry's, split as every path
 
 [[reach]]
 item = "provision::Delegate"
-code = 8
+code = 7
 cost = "copy"
 why = "How a `Debug` rendering names a caller's delegate it cannot render: the layers' builders and observers."
 
@@ -453,22 +453,22 @@ why = "As above."
 
 [[reach]]
 item = "provision::identity::Ownership"
-code = 7
+code = 12
 cost = "share"
 operation = "identity"
 why = "The identity map and its delegate as one value, made from the public `IdentityMap` and `IdMapper`, which every operation that writes to a tree takes. A layered build asks it whether the map can be established before it does anything else."
 
 [[reach]]
 item = "provision::identity::Ownership::default"
-tests = 8
+code = 3
+tests = 16
 cost = "share"
 operation = "identity"
 why = "As above."
 
 [[reach]]
 item = "provision::identity::Ownership::new"
-code = 4
-tests = 3
+tests = 9
 cost = "share"
 operation = "identity"
 why = "As above."
@@ -728,6 +728,10 @@ why = "What `Tarball` does with an entry whose mode and access control list disa
 [[kept]]
 item = "provision::identity::Ownership::child_map"
 why = "The map as the child that enters it takes it, for the library's own operations."
+
+[[kept]]
+item = "provision::identity::Ownership::mapper"
+why = "The delegate apart from its map, for a removal through the map."
 
 [[kept]]
 item = "provision::rooted::Rooted::is_opaque"

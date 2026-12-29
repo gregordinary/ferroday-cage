@@ -58,19 +58,18 @@
 use std::borrow::Cow;
 use std::ffi::OsStr;
 use std::path::Path;
-use std::sync::Arc;
 
 use super::error::AlpineError;
 use super::event::{AlpineEvent, AlpineObserver};
 use super::installed::{DB_DIR, Database, EXEC_DIR};
 use super::repository::Repository;
+use crate::number;
 use crate::provision::identity::Ownership;
 use crate::provision::layer::{Forward, Rooting};
 use crate::provision::rooted::Rooted;
 use crate::provision::shadow;
 use crate::provision::stated::{self, Stated};
 use crate::provision::status::Status;
-use crate::{IdMapper, IdentityMap, number};
 use trigger::fire_triggers;
 
 /// The set the caller asked for, as against the closure it resolved to.
@@ -140,11 +139,9 @@ pub(super) struct Site<'a> {
     pub(super) staging: &'a Path,
     /// Whole, or over a base layer for a layered build.
     pub(super) rooting: Rooting<'a>,
-    /// The map the script cages run under.
-    pub(super) identity_map: &'a IdentityMap,
-    /// The delegate a range map is established through, where the caller
-    /// supplied one.
-    pub(super) id_mapper: Option<&'a Arc<dyn IdMapper>>,
+    /// The map the script cages run under, and the delegate a range map is
+    /// established through.
+    pub(super) ownership: &'a Ownership,
     /// The `SOURCE_DATE_EPOCH` every script is given, and the date the accounts
     /// the run creates are recorded at. `None` gives the scripts none and
     /// leaves the dates as they wrote them.
@@ -259,7 +256,7 @@ fn reown_declared(
     database: &mut Database,
     declared: &[Declared],
 ) -> Result<bool, AlpineError> {
-    if declared.is_empty() || matches!(site.identity_map, IdentityMap::Single) {
+    if declared.is_empty() || site.ownership.is_single() {
         return Ok(false);
     }
     let given = stated::give(
@@ -373,12 +370,11 @@ fn launch(
     let Site {
         staging,
         rooting,
-        identity_map,
-        id_mapper,
+        ownership,
         source_date_epoch,
     } = site;
     let mut builder = rooting
-        .script_cage(staging, script, identity_map, id_mapper)
+        .script_cage(staging, script, ownership)
         .args(args)
         .base_env(false)
         .env("PATH", SCRIPT_PATH)
@@ -573,6 +569,7 @@ mod tests {
     use ferroday_cage_testkit::scratch::Scratch;
 
     use super::*;
+    use crate::IdentityMap;
     use crate::provision::layer::scratch_tree;
     use crate::provision::stated::{Found, StatedOwner};
 
@@ -591,12 +588,12 @@ mod tests {
         let staging = Scratch::for_test("alpine-script", "delegate");
         let recording =
             Scripted::caller().refusing_to_apply("the caller's delegate will not apply");
-        let delegate = Arc::new(recording.clone()) as Arc<dyn IdMapper>;
+        let mut ownership = Ownership::new(&IdentityMap::Subordinate, None);
+        ownership.set_mapper(recording.clone());
         let site = Site {
             staging: &staging,
             rooting: Rooting::over(None),
-            identity_map: &IdentityMap::Subordinate,
-            id_mapper: Some(&delegate),
+            ownership: &ownership,
             source_date_epoch: None,
         };
         let subject = ScriptSubject {
@@ -744,8 +741,7 @@ mod tests {
         let site = Site {
             staging: &staging,
             rooting: Rooting::over(None),
-            identity_map: &IdentityMap::Single,
-            id_mapper: None,
+            ownership: &Ownership::default(),
             source_date_epoch: None,
         };
         let ownership = Ownership::default();
@@ -781,8 +777,7 @@ mod tests {
         let site = Site {
             staging: &staging,
             rooting: Rooting::over(None),
-            identity_map: &IdentityMap::Subordinate,
-            id_mapper: None,
+            ownership: &Ownership::new(&IdentityMap::Subordinate, None),
             source_date_epoch: None,
         };
         assert!(
@@ -841,8 +836,7 @@ mod tests {
         let site = Site {
             staging: &staging,
             rooting: Rooting::over(None),
-            identity_map: &IdentityMap::Subordinate,
-            id_mapper: None,
+            ownership: &Ownership::new(&IdentityMap::Subordinate, None),
             source_date_epoch: None,
         };
         let state = owned_through(&ownership);
@@ -918,8 +912,7 @@ mod tests {
         let site = Site {
             staging: &staging,
             rooting: Rooting::over(None),
-            identity_map: &IdentityMap::Subordinate,
-            id_mapper: None,
+            ownership: &Ownership::new(&IdentityMap::Subordinate, None),
             source_date_epoch: None,
         };
         let ownership = Ownership::new(&IdentityMap::Subordinate, None);

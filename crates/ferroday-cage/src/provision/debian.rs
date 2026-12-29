@@ -73,13 +73,12 @@ pub use repository::{Repository, RepositoryBuilder};
 
 use std::fmt;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 
 use super::error::ProvisionError;
+use super::identity::Ownership;
 use super::layer::{Staging, refuse_overlap, refuse_staged};
 use super::observe::layer_observer;
 use super::{Available, BuildLayer, Delegate, Fetch, PlanKind, ProvisionRequest, Provisioner};
-use crate::{IdMapper, IdentityMap};
 use archive::fetch_archives;
 use base::Base;
 use install::{install, preflight, resolution};
@@ -111,7 +110,9 @@ pub struct Debian {
     /// Empty for a resolution free to take whatever the archives now offer.
     pin: Pins,
     extract_only: bool,
-    identity_map: IdentityMap,
+    /// The map the cages run under, and the delegate it is established through:
+    /// the bundled chain where the caller supplied none.
+    ownership: Ownership,
     cache_dir: Option<PathBuf>,
     overlay: Option<PathBuf>,
     /// The `SOURCE_DATE_EPOCH` every maintainer script is given, set by
@@ -121,9 +122,6 @@ pub struct Debian {
     /// additional repositories, merged into one resolution.
     repositories: Vec<Repository>,
     fetcher: Box<dyn Fetch>,
-    /// The caller's identity-map delegate, set by [`DebianBuilder::id_mapper`];
-    /// `None` resolves a range map through the bundled chain.
-    id_mapper: Option<Arc<dyn IdMapper>>,
 }
 
 impl fmt::Debug for Debian {
@@ -140,16 +138,15 @@ impl fmt::Debug for Debian {
             plan,
             pin,
             extract_only,
-            identity_map,
+            ownership,
             cache_dir,
             overlay,
             source_date_epoch,
             repositories,
             fetcher: _,
-            id_mapper,
         } = self;
-        f.debug_struct("Debian")
-            .field("suite", suite)
+        let mut out = f.debug_struct("Debian");
+        out.field("suite", suite)
             .field("architecture", architecture)
             .field("base_priority", base_priority)
             .field("includes", includes)
@@ -157,17 +154,12 @@ impl fmt::Debug for Debian {
             .field("plan", plan)
             .field("pin", pin)
             .field("extract_only", extract_only)
-            .field("identity_map", identity_map)
             .field("cache_dir", cache_dir)
             .field("overlay", overlay)
             .field("source_date_epoch", source_date_epoch)
             .field("repositories", repositories)
-            .field("fetcher", &Delegate("dyn Fetch"))
-            .field(
-                "id_mapper",
-                &id_mapper.as_ref().map(|_| Delegate("dyn IdMapper")),
-            )
-            .finish()
+            .field("fetcher", &Delegate("dyn Fetch"));
+        ownership.render(&mut out).finish()
     }
 }
 
@@ -429,7 +421,7 @@ impl Debian {
         // orphaning it: there is no handle in an `Err` for the caller to drop.
         // It disposes only of an upper this call created; one that was already
         // there is the caller's.
-        let staging = Staging::begin(upper, self.identity_map.clone(), self.id_mapper.clone())?;
+        let staging = Staging::begin(upper, self.ownership.clone())?;
         super::preflight::overlay_preflight(upper)
             .map_err(|reason| ProvisionError::from(DebianError::config(reason)))?;
 

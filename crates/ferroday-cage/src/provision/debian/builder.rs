@@ -4,8 +4,8 @@
 
 use std::fmt;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 
+use super::super::identity::Ownership;
 use super::super::{Delegate, Fetch, HttpFetch, compose_mirrors, settings};
 use super::error::DebianError;
 use super::index::Priority;
@@ -34,7 +34,7 @@ impl Debian {
             plan: None,
             pin: None,
             extract_only: false,
-            identity_map: IdentityMap::Single,
+            ownership: Ownership::default(),
             cache_dir: None,
             overlay: None,
             source_date_epoch: None,
@@ -43,7 +43,6 @@ impl Debian {
             allow_stale: false,
             repositories: Vec::new(),
             fetcher: None,
-            id_mapper: None,
         }
     }
 }
@@ -69,7 +68,7 @@ pub struct DebianBuilder {
     /// than to install in place of one.
     pin: Option<Plan>,
     extract_only: bool,
-    identity_map: IdentityMap,
+    ownership: Ownership,
     cache_dir: Option<PathBuf>,
     overlay: Option<PathBuf>,
     source_date_epoch: Option<i64>,
@@ -78,7 +77,6 @@ pub struct DebianBuilder {
     allow_stale: bool,
     repositories: Vec<Repository>,
     fetcher: Option<Box<dyn Fetch>>,
-    id_mapper: Option<Arc<dyn IdMapper>>,
 }
 
 impl fmt::Debug for DebianBuilder {
@@ -100,7 +98,7 @@ impl fmt::Debug for DebianBuilder {
             plan,
             pin,
             extract_only,
-            identity_map,
+            ownership,
             cache_dir,
             overlay,
             source_date_epoch,
@@ -109,10 +107,9 @@ impl fmt::Debug for DebianBuilder {
             allow_stale,
             repositories,
             fetcher,
-            id_mapper,
         } = self;
-        f.debug_struct("DebianBuilder")
-            .field("suite", suite)
+        let mut out = f.debug_struct("DebianBuilder");
+        out.field("suite", suite)
             .field("architecture", architecture)
             .field("mirror", mirror)
             .field("fallbacks", fallbacks)
@@ -124,7 +121,6 @@ impl fmt::Debug for DebianBuilder {
             .field("plan", plan)
             .field("pin", pin)
             .field("extract_only", extract_only)
-            .field("identity_map", identity_map)
             .field("cache_dir", cache_dir)
             .field("overlay", overlay)
             .field("source_date_epoch", source_date_epoch)
@@ -132,12 +128,8 @@ impl fmt::Debug for DebianBuilder {
             .field("trust_unsigned", trust_unsigned)
             .field("allow_stale", allow_stale)
             .field("repositories", repositories)
-            .field("fetcher", &fetcher.as_ref().map(|_| Delegate("dyn Fetch")))
-            .field(
-                "id_mapper",
-                &id_mapper.as_ref().map(|_| Delegate("dyn IdMapper")),
-            )
-            .finish()
+            .field("fetcher", &fetcher.as_ref().map(|_| Delegate("dyn Fetch")));
+        ownership.render(&mut out).finish()
     }
 }
 
@@ -543,7 +535,7 @@ impl DebianBuilder {
     /// Extraction without configuration ([`extract_only`](Self::extract_only))
     /// runs no cage and is unaffected by the map.
     pub fn identity_map(mut self, map: IdentityMap) -> Self {
-        self.identity_map = map;
+        self.ownership.set_map(map);
         self
     }
 
@@ -563,7 +555,7 @@ impl DebianBuilder {
     ///
     /// [`CageBuilder::id_mapper`]: crate::CageBuilder::id_mapper
     pub fn id_mapper(mut self, mapper: impl IdMapper + 'static) -> Self {
-        self.id_mapper = Some(Arc::new(mapper));
+        self.ownership.set_mapper(mapper);
         self
     }
 
@@ -860,13 +852,12 @@ impl DebianBuilder {
             plan: self.plan,
             pin,
             extract_only: self.extract_only,
-            identity_map: self.identity_map,
+            ownership: self.ownership,
             cache_dir: self.cache_dir,
             overlay: self.overlay,
             source_date_epoch: self.source_date_epoch,
             repositories,
             fetcher: self.fetcher.unwrap_or_else(|| Box::new(HttpFetch::new())),
-            id_mapper: self.id_mapper,
         })
     }
 }

@@ -39,14 +39,11 @@ const ROOTFS_ROOT_MODE: u32 = 0o755;
 /// [`sandbox_preflight`](crate::provision::preflight::sandbox_preflight).
 pub(super) fn preflight(debian: &Debian) -> Result<Ownership, ProvisionError> {
     if debian.extract_only {
-        return Ok(Ownership::new(
-            &debian.identity_map,
-            debian.id_mapper.as_ref(),
-        ));
+        return Ok(debian.ownership.clone());
     }
     arch::preflight_foreign(&arch::host_architecture(), &debian.architecture)
         .map_err(ProvisionError::from)?;
-    crate::provision::preflight::sandbox_preflight(&debian.identity_map, debian.id_mapper.as_ref())
+    crate::provision::preflight::sandbox_preflight(&debian.ownership)
         .map_err(|reason| ProvisionError::from(DebianError::config(reason)))
 }
 
@@ -82,13 +79,12 @@ pub(super) fn install(
         architecture,
         repositories,
         extract_only,
+        // What preflight made the `ownership` this is given of.
+        ownership: _,
         cache_dir,
         overlay,
         source_date_epoch,
         fetcher,
-        // What `ownership` was made of.
-        identity_map: _,
-        id_mapper: _,
         // Read by the resolution above rather than here.
         plan: _,
         base_priority: _,
@@ -136,8 +132,7 @@ pub(super) fn install(
         installables: &installables,
         statoverride: &statoverride,
         stated: &stated,
-        identity_map: ownership.map(),
-        id_mapper: ownership.mapper(),
+        ownership,
         env: &env,
         source_date_epoch,
     };

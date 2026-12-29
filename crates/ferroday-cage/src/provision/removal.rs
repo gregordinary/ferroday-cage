@@ -12,10 +12,10 @@ use rustix::io::Errno;
 
 use super::containment;
 use super::error::ProvisionError;
+use super::identity::{self, Ownership};
 use super::staging::{
     derived_caches, lock_exclusive, lock_path, publication_leftovers, removing_path,
 };
-use super::{Delegate, identity};
 
 /// A rootfs removal, configured then run.
 ///
@@ -40,8 +40,9 @@ pub struct Remove {
     /// The overlay work directory removed after `dest`, for a removal of an
     /// overlay upper.
     work: Option<PathBuf>,
-    identity_map: crate::IdentityMap,
-    id_mapper: Option<Arc<dyn crate::idmap::IdMapper>>,
+    /// The map the tree was written under, and the delegate it was established
+    /// through.
+    ownership: Ownership,
     remove_lock: bool,
 }
 
@@ -54,17 +55,14 @@ impl fmt::Debug for Remove {
         let Remove {
             dest,
             work,
-            identity_map,
-            id_mapper,
+            ownership,
             remove_lock,
         } = self;
-        f.debug_struct("Remove")
-            .field("dest", dest)
-            .field("work", work)
-            .field("identity_map", identity_map)
-            .field(
-                "id_mapper",
-                &id_mapper.as_ref().map(|_| Delegate("dyn IdMapper")),
+        ownership
+            .render(
+                f.debug_struct("Remove")
+                    .field("dest", dest)
+                    .field("work", work),
             )
             .field("remove_lock", remove_lock)
             .finish()
@@ -95,8 +93,7 @@ impl Remove {
         Remove {
             dest: dest.as_ref().to_path_buf(),
             work: None,
-            identity_map: crate::IdentityMap::Subordinate,
-            id_mapper: None,
+            ownership: Ownership::new(&crate::IdentityMap::Subordinate, None),
             remove_lock: true,
         }
     }
@@ -130,15 +127,14 @@ impl Remove {
         Remove {
             dest: upper.to_path_buf(),
             work: crate::mechanism::overlay_work_dir(upper),
-            identity_map: crate::IdentityMap::Subordinate,
-            id_mapper: None,
+            ownership: Ownership::new(&crate::IdentityMap::Subordinate, None),
             remove_lock: false,
         }
     }
 
     /// Sets the identity map the tree was written under.
     pub fn identity_map(mut self, map: crate::IdentityMap) -> Remove {
-        self.identity_map = map;
+        self.ownership.set_map(map);
         self
     }
 
@@ -156,7 +152,14 @@ impl Remove {
     ///
     /// [`CageBuilder::id_mapper`]: crate::CageBuilder::id_mapper
     pub fn id_mapper(mut self, mapper: impl crate::idmap::IdMapper + 'static) -> Remove {
-        self.id_mapper = Some(Arc::new(mapper));
+        self.ownership.set_mapper(mapper);
+        self
+    }
+
+    /// Removes through the map and the delegate `ownership` holds, for a step
+    /// that wrote the tree through them.
+    pub(super) fn owned_through(mut self, ownership: Ownership) -> Remove {
+        self.ownership = ownership;
         self
     }
 
@@ -201,12 +204,7 @@ impl Remove {
     ///
     /// As [`remove`].
     pub fn run(self) -> Result<(), ProvisionError> {
-        remove_dest(
-            &self.dest,
-            &self.identity_map,
-            self.id_mapper.as_ref(),
-            self.remove_lock,
-        )?;
+        remove_dest(&self.dest, &self.ownership, self.remove_lock)?;
         // Both are there for an overlay upper alone. An upper whose work
         // directory's name is too long to be has none.
         let Some(work) = self.work.as_ref().filter(|work| {
@@ -215,9 +213,9 @@ impl Remove {
         }) else {
             return Ok(());
         };
-        remove_dest(work, &self.identity_map, self.id_mapper.as_ref(), false)?;
+        remove_dest(work, &self.ownership, false)?;
         for cache in derived_caches(&self.dest) {
-            remove_dest(&cache, &crate::IdentityMap::Single, None, false)?;
+            remove_dest(&cache, &Ownership::default(), false)?;
         }
         Ok(())
     }
@@ -288,7 +286,8 @@ impl Remove {
 ///
 /// [`ensure`]: crate::provision::publish::ensure
 pub fn remove(dest: impl AsRef<Path>) -> Result<(), ProvisionError> {
-    remove_dest(dest.as_ref(), &crate::IdentityMap::Subordinate, None, true)
+    let ownership = Ownership::new(&crate::IdentityMap::Subordinate, None);
+    remove_dest(dest.as_ref(), &ownership, true)
 }
 
 /// The shared body of [`remove`] and [`Remove::run`]: take the publication lock
@@ -309,12 +308,8 @@ pub fn remove(dest: impl AsRef<Path>) -> Result<(), ProvisionError> {
 /// flag rather than this probing for it.
 ///
 /// [`ensure`]: crate::provision::publish::ensure
-fn remove_dest(
-    dest: &Path,
-    map: &crate::IdentityMap,
-    mapper: Option<&Arc<dyn crate::idmap::IdMapper>>,
-    lock: bool,
-) -> Result<(), ProvisionError> {
+fn remove_dest(dest: &Path, ownership: &Ownership, lock: bool) -> Result<(), ProvisionError> {
+    let (map, mapper) = (ownership.map(), ownership.mapper());
     // Ahead of the lock and the absence check, so a path that cannot name a
     // tree is refused whether or not something is there.
     removal_leaf(dest)?;

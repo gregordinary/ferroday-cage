@@ -105,11 +105,11 @@ use std::time::Duration;
 
 use super::digest::{self, Digest};
 use super::error::ProvisionError;
+use super::identity::Ownership;
 use super::layer::{BuildLayer, Staging, refuse_overlap};
 use super::observe::layer_observer;
 use super::openpgp::Keyring;
 use super::{Delegate, Fetch, PackageCache, ProvisionRequest, Provisioner, Tarball, cache};
-use crate::IdentityMap;
 use install::cached_or_fetched;
 use stage3::{Resolution, kept_digests};
 
@@ -646,7 +646,7 @@ impl Gentoo {
             .into());
         }
         refuse_overlap(base, upper, |reason| GentooError::config(reason).into())?;
-        let staging = Staging::begin(upper, IdentityMap::Single, None)?;
+        let staging = Staging::begin(upper, Ownership::default())?;
         self.install_wave(upper, Some(base), observer)?;
         Ok(staging.finish())
     }

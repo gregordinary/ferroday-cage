@@ -4,6 +4,7 @@ use ferroday_cage_testkit::scratch::Scratch;
 use ferroday_cage_testkit::tar::Tar;
 
 use super::*;
+use crate::IdentityMap;
 use crate::provision::debian::repository::fixture::signed_repo;
 #[cfg(feature = "subid")]
 use crate::provision::extract::{Extraction, Placement};
@@ -229,8 +230,7 @@ fn a_cancelled_bootstrap_stops_before_the_next_wave() {
         installables: &[],
         statoverride: &StatOverride::default(),
         stated: &[],
-        identity_map: &IdentityMap::Single,
-        id_mapper: None,
+        ownership: &Ownership::default(),
         env: &[],
         source_date_epoch: None,
     };
