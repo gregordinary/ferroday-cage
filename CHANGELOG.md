@@ -237,6 +237,9 @@ consumer upgrading can skip it.
   every operation that walks one.
 - What a read or a removal inside a root does where the root holds no directory
   for the path is written once.
+- The Alpine layer checks a pin in one pass over the index, records a package's
+  files without searching their directory for each, and writes a base's records
+  into an increment's database without copying them on the way.
 
 ## [0.8.0] - 2026-12-28
 

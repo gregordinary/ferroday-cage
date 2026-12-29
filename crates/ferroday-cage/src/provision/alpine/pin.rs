@@ -146,12 +146,19 @@ impl Pins {
     /// [`AlpineError::Pin`] naming every package that could not be held, in name
     /// order, and for each of them what the repositories offer instead.
     pub(super) fn check(&self, index: &Index) -> Result<(), AlpineError> {
+        // The records of the pinned names alone, in one pass over an index that
+        // holds thousands of others.
+        let mut offers: HashMap<&str, Vec<&Record>> = HashMap::new();
+        for record in index.records() {
+            if let Some(name) = record.name().to_str()
+                && self.by_name.contains_key(name)
+            {
+                offers.entry(name).or_default().push(record);
+            }
+        }
         let mut unheld: Vec<UnheldPin> = Vec::new();
         for (package, pinned) in &self.by_name {
-            let offered: Vec<&Record> = index
-                .records()
-                .filter(|record| record.name() == package)
-                .collect();
+            let offered = offers.remove(package.as_str()).unwrap_or_default();
             let at_version: Vec<&Record> = offered
                 .iter()
                 .copied()
