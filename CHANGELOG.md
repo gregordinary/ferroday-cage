@@ -341,6 +341,10 @@ consumer upgrading can skip it.
 - `DebianBuilder` and `AlpineBuilder` hold their primary repository's settings
   as a `RepositoryBuilder`, which renders as the `primary` field of each
   builder's `Debug`.
+- `provision::compress::inflate_text` reads a package index as text, and
+  `Inflate::refusal` words the refusal of a document that does not decompress or
+  expands past its bound. The Gentoo index and an Alpine base's `scripts.tar.gz`
+  are refused in the words the Debian index is.
 
 ## [0.8.0] - 2026-12-28
 

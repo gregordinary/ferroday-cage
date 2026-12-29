@@ -203,24 +203,15 @@ fn read_index_body(url: &str, served: Vec<u8>, limit: u64) -> Result<index::Inde
             ),
         ));
     }
-    let bytes = compress::inflate(&served, limit).map_err(|refused| match refused {
-        compress::Inflate::Undecodable(err) => GentooError::Index {
+    let text = compress::inflate_text(&served, limit).map_err(|refused: compress::Inflate| {
+        let (reason, source) = refused.refusal(limit);
+        GentooError::Index {
             subject: url.to_string(),
-            reason: "does not decompress".to_string(),
-            source: Some(err),
-        },
-        compress::Inflate::Overlong => GentooError::index(
-            url,
-            format!("holds more than the {limit} bytes this layer reads of an index"),
-        ),
+            reason,
+            source,
+        }
     })?;
     drop(served);
-    // Lossy rather than strict: the index is fifteen thousand stanzas of which
-    // this layer reads a dozen fields, and one package's description holding a
-    // byte sequence that is not UTF-8 is not a reason to refuse the archive.
-    // Every field this layer acts on is held to its own grammar afterwards.
-    let text = String::from_utf8(bytes)
-        .unwrap_or_else(|invalid| String::from_utf8_lossy(invalid.as_bytes()).into_owned());
     let parsed = index::Index::parse(&text);
     drop(text);
     if parsed.records().is_empty() {
@@ -795,7 +786,7 @@ mod tests {
             let err = read_index_body(&url, served, ceiling - 1)
                 .expect_err("an index past the ceiling is refused");
             assert!(matches!(err, GentooError::Index { .. }), "{err:?}");
-            assert!(err.to_string().contains("holds more than"), "{err}");
+            assert!(err.to_string().contains("expands past"), "{err}");
         }
     }
 

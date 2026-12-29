@@ -28,6 +28,7 @@ use super::plan::{PlannedPackage, ResolvedArchive};
 use super::release::{Release, ReleasePriority};
 use super::repository::Repository;
 use super::{DEB_CACHE, bootstrap, index, release};
+use crate::provision::compress::{Inflate, inflate_text};
 use crate::provision::digest::{Algorithm, Digest};
 use crate::provision::openpgp::MAX_SIGNED_DOCUMENT_BYTES;
 
@@ -774,23 +775,14 @@ pub(super) const MAX_INDEX_BYTES: u64 = 256 * 1024 * 1024;
 /// acts on is held to an ASCII alphabet afterwards, so a stanza with such a byte
 /// in one of those is left out as any malformed one is.
 fn decompress_index(url: &str, bytes: &[u8], limit: u64) -> Result<String, DebianError> {
-    let unusable = |reason: &str, source: Option<io::Error>| DebianError::Index {
-        subject: url.to_string(),
-        reason: reason.to_string(),
-        source,
-    };
-    let text =
-        crate::provision::compress::inflate(bytes, limit).map_err(|refused| match refused {
-            crate::provision::compress::Inflate::Undecodable(err) => {
-                unusable("it does not decompress", Some(err))
-            }
-            crate::provision::compress::Inflate::Overlong => unusable(
-                &format!("it expands past the {limit} bytes it may expand to"),
-                None,
-            ),
-        })?;
-    Ok(String::from_utf8(text)
-        .unwrap_or_else(|err| String::from_utf8_lossy(err.as_bytes()).into_owned()))
+    inflate_text(bytes, limit).map_err(|refused: Inflate| {
+        let (reason, source) = refused.refusal(limit);
+        DebianError::Index {
+            subject: url.to_string(),
+            reason: format!("it {reason}"),
+            source,
+        }
+    })
 }
 
 /// Packages as an acquisition leaves them, for the tests of what reads one and

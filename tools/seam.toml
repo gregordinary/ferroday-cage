@@ -246,10 +246,10 @@ why = "As above."
 
 [[reach]]
 item = "provision::compress::Inflate"
-code = 6
+code = 2
 cost = "share"
 operation = "decoding"
-why = "A compressed document read whole over the decoder an archive is read through: an index, a package list, a digest file."
+why = "Why `inflate` or `inflate_text` gave back no document, which each layer words into an error of its own."
 
 [[reach]]
 item = "provision::compress::GZIP_BUFFER"
@@ -281,10 +281,17 @@ why = "A document as one gzip member, the way a Debian pool publishes `Packages.
 
 [[reach]]
 item = "provision::compress::inflate"
-code = 3
+code = 1
 cost = "share"
 operation = "decoding"
-why = "As for `Inflate`."
+why = "A compressed document read whole over the decoder an archive is read through: a base's script archive."
+
+[[reach]]
+item = "provision::compress::inflate_text"
+code = 2
+cost = "share"
+operation = "decoding"
+why = "As for `inflate`, a package index as text."
 
 [[reach]]
 item = "provision::compress::lzma"

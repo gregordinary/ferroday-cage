@@ -481,13 +481,9 @@ fn read_scripts(tree: &Rooted, base: &Path) -> Result<Vec<u8>, AlpineError> {
     // In memory already, so a failure is the archive's: a stream the decoder
     // refuses, or one that inflates past the ceiling.
     crate::provision::compress::inflate(&compressed, MAX_SCRIPTS).map_err(|refused| {
-        let why = match refused {
-            crate::provision::compress::Inflate::Undecodable(err) => {
-                format!("is not readable: {}", ErrorChain::new(&err))
-            }
-            crate::provision::compress::Inflate::Overlong => {
-                format!("inflates past the {MAX_SCRIPTS} bytes it may hold")
-            }
+        let why = match refused.refusal(MAX_SCRIPTS) {
+            (reason, Some(err)) => format!("{reason}: {}", ErrorChain::new(&err)),
+            (reason, None) => reason,
         };
         AlpineError::config(format!(
             "the base layer at {}: its {SCRIPTS_GZ} {why}",

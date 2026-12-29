@@ -274,6 +274,21 @@ pub(crate) enum Inflate {
     Overlong,
 }
 
+impl Inflate {
+    /// What is wrong with a document held to `limit` bytes, as the words a
+    /// message puts after the document's name, and the decoder's failure
+    /// beneath it where there is one.
+    pub(crate) fn refusal(self, limit: u64) -> (String, Option<io::Error>) {
+        match self {
+            Inflate::Undecodable(err) => ("does not decompress".to_string(), Some(err)),
+            Inflate::Overlong => (
+                format!("expands past the {limit} bytes it may expand to"),
+                None,
+            ),
+        }
+    }
+}
+
 /// `bytes`, decoded as their leading bytes say ([`decoder`]), or refused where
 /// they decode to more than `limit` bytes rather than cut at it.
 ///
@@ -295,6 +310,18 @@ pub(crate) fn inflate(bytes: &[u8], limit: u64) -> Result<Vec<u8>, Inflate> {
     read_within(decoded, limit)
         .map_err(undecodable)?
         .ok_or(Inflate::Overlong)
+}
+
+/// [`inflate`], as text.
+///
+/// A byte that is not UTF-8 is read as the replacement character rather than
+/// refused, so one package's description in another encoding does not cost a
+/// reader the whole index. A caller holds every field it acts on to that
+/// field's own grammar afterwards.
+pub(crate) fn inflate_text(bytes: &[u8], limit: u64) -> Result<String, Inflate> {
+    let text = inflate(bytes, limit)?;
+    Ok(String::from_utf8(text)
+        .unwrap_or_else(|invalid| String::from_utf8_lossy(invalid.as_bytes()).into_owned()))
 }
 
 /// A decoder's refusal of the stream it was given, carried through `Read`.
