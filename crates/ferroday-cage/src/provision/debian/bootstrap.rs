@@ -450,27 +450,24 @@ pub(crate) fn configure(
     if let (Some(epoch), Some(found)) = (source_date_epoch, &found) {
         date_accounts(&tree, found, epoch)?;
     }
+    if !waves {
+        return Ok(());
+    }
+    // Read once, now that no wave is left to change it. An increment's dpkg
+    // copied the base's status database up into the upper on its first write,
+    // so the merged database — base plus increment — is read from the upper.
+    let installed = installed_packages(&tree)?;
     // The finished root's apt sources. An increment's are its base's.
     if base.is_none() {
-        write_repository_sources(&tree, repositories)?;
+        write_repository_sources(&tree, repositories, &installed)?;
         if single {
             write_apt_sandbox_user(&tree)?;
         }
     }
-
-    if !waves {
-        return Ok(());
-    }
-    // An increment's dpkg copied the base's status database up into the upper
-    // on its first write, so the merged database — base plus increment — is
-    // read from the upper. Verify the call's own packages reached the
-    // installed state.
+    // Verify the call's own packages reached the installed state.
     verify_installed(
-        &tree,
-        &installables
-            .iter()
-            .map(|p| p.name.clone())
-            .collect::<Vec<_>>(),
+        &installed,
+        installables.iter().map(|package| package.name.as_str()),
     )
 }
 
@@ -771,14 +768,16 @@ fn installed_packages(tree: &Rooted) -> Result<HashSet<String>, DebianError> {
     Ok(installed)
 }
 
-/// Verifies every selected package reached the installed state, as
-/// [`is_configured`] reads it.
-fn verify_installed(tree: &Rooted, selected: &[String]) -> Result<(), DebianError> {
-    let installed = installed_packages(tree)?;
+/// Verifies every selected package is among `installed`, the ones
+/// [`installed_packages`] read as having reached the installed state.
+fn verify_installed<'a>(
+    installed: &HashSet<String>,
+    selected: impl IntoIterator<Item = &'a str>,
+) -> Result<(), DebianError> {
     let mut missing: Vec<String> = selected
-        .iter()
+        .into_iter()
         .filter(|name| !installed.contains(*name))
-        .cloned()
+        .map(str::to_string)
         .collect();
     missing.sort();
     if missing.is_empty() {

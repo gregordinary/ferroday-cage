@@ -280,9 +280,10 @@ fn a_status_reads_as_configured_by_its_flag_and_state_alone() {
               Package: broken\nStatus: install reinstreq installed\n",
     )
     .unwrap();
-    verify_installed(&tree, &["held".to_string()]).expect("a held package is installed");
+    let installed = installed_packages(&tree).expect("the database reads");
+    verify_installed(&installed, ["held"]).expect("a held package is installed");
     assert!(matches!(
-        verify_installed(&tree, &["broken".to_string()]),
+        verify_installed(&installed, ["broken"]),
         Err(DebianError::NotConfigured { packages }) if packages == ["broken"],
     ));
 }
@@ -326,7 +327,7 @@ fn a_planted_link_cannot_redirect_a_host_side_step_out_of_the_tree() {
         b"anchor",
         None,
     );
-    write_repository_sources(&tree, &[primary]).expect("the sources are written");
+    write_repository_sources(&tree, &[primary], &HashSet::new()).expect("the sources are written");
     symlink_awk(&tree).expect("the awk shim is linked");
     let stand_ins = StandIns { single: false };
     stand_ins.before_unpack(&tree).expect("the stand-ins go in");

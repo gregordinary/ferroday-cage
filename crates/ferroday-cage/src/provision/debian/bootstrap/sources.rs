@@ -2,9 +2,11 @@
 //! bootstrap resolved against, and the keyring each signed one is verified by
 //! in the root.
 
+use std::collections::HashSet;
+
 use super::super::DebianError;
 use super::super::repository::{Repository, Trust};
-use super::{MAX_FILE_LIST, at, installed_packages};
+use super::{MAX_FILE_LIST, at};
 use crate::provision::rooted::Rooted;
 
 /// The file-name stem a trust anchor the bootstrap writes for the primary
@@ -78,6 +80,7 @@ pub(crate) fn keyring_path(stem: &str) -> String {
 pub(super) fn write_repository_sources(
     tree: &Rooted,
     repositories: &[Repository],
+    installed: &HashSet<String>,
 ) -> Result<(), DebianError> {
     for (index, repository) in repositories.iter().enumerate() {
         // The primary mirror; a snapshot backstop is not carried into the
@@ -103,7 +106,7 @@ pub(super) fn write_repository_sources(
         };
 
         let mut options = match &repository.trust {
-            Trust::Archive(_) if ships_archive_keyring(tree)? => {
+            Trust::Archive(_) if ships_archive_keyring(tree, installed)? => {
                 format!("signed-by={}", keyring_path(PACKAGE_KEYRING_STEM))
             }
             Trust::Archive(_) => {
@@ -149,6 +152,8 @@ fn names_host_path(mirror: &str) -> bool {
 /// whether it owns the path: a file a script left there, or one a later
 /// release of the package stops shipping, is not one an upgrade keeps current.
 ///
+/// `installed` is what the status database says, read once the waves are over.
+///
 /// It is asked of the package whichever repository supplied it. Any configured
 /// repository can supersede the package by offering a higher version at the
 /// primary's rank, and the keys its version installs are then the ones the
@@ -157,8 +162,8 @@ fn names_host_path(mirror: &str) -> bool {
 /// trust apt gives a source of equal priority.
 ///
 /// [`DebianBuilder::repository`]: crate::provision::debian::DebianBuilder::repository
-fn ships_archive_keyring(tree: &Rooted) -> Result<bool, DebianError> {
-    if !installed_packages(tree)?.contains(ARCHIVE_KEYRING_PACKAGE) {
+fn ships_archive_keyring(tree: &Rooted, installed: &HashSet<String>) -> Result<bool, DebianError> {
+    if !installed.contains(ARCHIVE_KEYRING_PACKAGE) {
         return Ok(false);
     }
     let list = format!("var/lib/dpkg/info/{ARCHIVE_KEYRING_PACKAGE}.list");
@@ -189,10 +194,22 @@ fn write_sources_file(tree: &Rooted, rootfs_path: &str, line: &str) -> Result<()
 mod tests {
     use std::fs;
 
+    use super::super::installed_packages;
     use super::*;
     use crate::provision::debian::installed::STATUS;
     use crate::provision::debian::repository::fixture::signed_repo;
     use crate::provision::layer::scratch_tree;
+
+    /// Writes the sources as a bootstrap does, over the packages the tree's
+    /// database records, where it has one.
+    fn write_sources(tree: &Rooted, repositories: &[Repository]) -> Result<(), DebianError> {
+        let installed = if tree.exists(STATUS).unwrap() {
+            installed_packages(tree)?
+        } else {
+            HashSet::new()
+        };
+        write_repository_sources(tree, repositories, &installed)
+    }
 
     #[test]
     fn the_primary_sources_list_is_signed_by_the_trust_anchor() {
@@ -207,7 +224,7 @@ mod tests {
             b"keyring-bytes",
             None,
         );
-        write_repository_sources(&tree, &[primary]).expect("the sources are written");
+        write_sources(&tree, &[primary]).expect("the sources are written");
 
         // The keyring lands at the canonical anchor path.
         let anchor = staging.join(keyring_path(TRUST_ANCHOR_STEM).trim_start_matches('/'));
@@ -281,7 +298,7 @@ mod tests {
             &[&keyring_path(PACKAGE_KEYRING_STEM)],
         );
 
-        write_repository_sources(&tree, &[archive_repo()]).expect("the sources are written");
+        write_sources(&tree, &[archive_repo()]).expect("the sources are written");
 
         assert_eq!(
             fs::read_to_string(staging.join("etc/apt/sources.list")).unwrap(),
@@ -335,7 +352,7 @@ mod tests {
                     .unwrap(),
             }
 
-            write_repository_sources(&tree, &[archive_repo()]).expect("the sources are written");
+            write_sources(&tree, &[archive_repo()]).expect("the sources are written");
 
             assert_eq!(
                 fs::read_to_string(staging.join("etc/apt/sources.list")).unwrap(),
@@ -369,7 +386,7 @@ mod tests {
             None,
         );
 
-        write_repository_sources(&tree, &[primary]).expect("the sources are written");
+        write_sources(&tree, &[primary]).expect("the sources are written");
 
         let anchor = keyring_path(TRUST_ANCHOR_STEM);
         assert_eq!(
@@ -406,7 +423,7 @@ mod tests {
             b"feature-keyring",
             Some("features"),
         );
-        write_repository_sources(&tree, &[primary, feature]).expect("the sources are written");
+        write_sources(&tree, &[primary, feature]).expect("the sources are written");
 
         let entry = fs::read_to_string(staging.join("etc/apt/sources.list.d/features.list"))
             .expect("the additional entry exists");
@@ -442,7 +459,7 @@ mod tests {
             snapshots: Vec::new(),
             name: Some("local".to_string()),
         };
-        write_repository_sources(&tree, &[primary, local]).expect("the sources are written");
+        write_sources(&tree, &[primary, local]).expect("the sources are written");
 
         let entry = fs::read_to_string(staging.join("etc/apt/sources.list.d/local.list"))
             .expect("the local entry exists");
@@ -486,8 +503,7 @@ mod tests {
             b"pool-keyring",
             Some("signed"),
         );
-        write_repository_sources(&tree, &[primary, pool, signed_pool])
-            .expect("the sources are written");
+        write_sources(&tree, &[primary, pool, signed_pool]).expect("the sources are written");
 
         assert!(staging.join("etc/apt/sources.list").is_file());
         for absent in [
@@ -504,7 +520,7 @@ mod tests {
         // A primary on a host path leaves the root no sources.list at all.
         let (staging, tree) = scratch_tree("bootstrap", "sources-host-path-primary");
         let primary = signed_repo("file:///srv/mirror", "trixie", &["main"], b"k", None);
-        write_repository_sources(&tree, &[primary]).expect("the sources are written");
+        write_sources(&tree, &[primary]).expect("the sources are written");
         assert!(fs::symlink_metadata(staging.join("etc/apt/sources.list")).is_err());
         assert!(
             fs::symlink_metadata(
@@ -528,7 +544,7 @@ mod tests {
             None,
         );
         primary.allow_stale = true;
-        write_repository_sources(&tree, &[primary]).expect("the sources are written");
+        write_sources(&tree, &[primary]).expect("the sources are written");
         assert_eq!(
             fs::read_to_string(staging.join("etc/apt/sources.list")).unwrap(),
             format!(
