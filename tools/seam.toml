@@ -252,6 +252,13 @@ operation = "decoding"
 why = "A compressed document read whole over the decoder an archive is read through: an index, a package list, a digest file."
 
 [[reach]]
+item = "provision::compress::GZIP_BUFFER"
+code = 1
+cost = "share"
+operation = "decoding"
+why = "The buffer a gzip stream is read through, for an apk's segments, which are read as gzip members one at a time."
+
+[[reach]]
 item = "provision::compress::gzip_member"
 code = 1
 cost = "share"

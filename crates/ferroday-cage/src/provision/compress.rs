@@ -487,7 +487,7 @@ impl Read for Watched<'_> {
 
 /// The buffer a gzip stream's compressed bytes are read through: 32 KiB, so
 /// that a refill hands the decoder enough for many reads of its output.
-const GZIP_BUFFER: usize = 32 * 1024;
+pub(crate) const GZIP_BUFFER: usize = 32 * 1024;
 
 /// A gzip reader that decodes every member of a stream, and reads the zero
 /// padding a writer may leave after the last one as `gzip` reads it.

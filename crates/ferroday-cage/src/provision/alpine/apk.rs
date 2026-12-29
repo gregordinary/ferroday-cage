@@ -66,7 +66,7 @@ impl<R: Read> Segments<R> {
     /// Starts a walk at the beginning of a container.
     pub(super) fn new(inner: R) -> Segments<R> {
         Segments {
-            inner: BufReader::new(inner),
+            inner: BufReader::with_capacity(compress::GZIP_BUFFER, inner),
             offset: 0,
         }
     }
