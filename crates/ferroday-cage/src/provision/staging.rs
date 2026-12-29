@@ -421,13 +421,13 @@ fn take_lock(
 ///
 /// The staging name is a hidden sibling of the destination, unique to the call
 /// that made it, so the rename stays within one directory and one filesystem,
-/// and concurrent writers of one destination each stage their own file. It
-/// begins with as much of the destination's name as a name has room for. That is
+/// and concurrent writers of one destination each stage their own file:
 /// provisions sharing a package cache, publishers sharing a pool, or two
 /// threads exporting to one archive. A staging name shared between them would
 /// let one writer's rename consume the other's file, publishing a file still
 /// being written and failing the second writer with `ENOENT`. A name keyed to
-/// the process alone is shared that way by every thread in it.
+/// the process alone is shared that way by every thread in it. The name begins
+/// with as much of the destination's name as a name has room for.
 ///
 /// The file is created exclusively, which establishes that the name is this
 /// call's alone and refuses a symbolic link planted at it rather than writing
@@ -1004,7 +1004,8 @@ mod tests {
 
         let dir = Scratch::for_test("staging", "tree-top-lists");
         if !xattr::holds_acls(&dir) {
-            eprintln!("skipped: the scratch filesystem holds no access control lists");
+            ferroday_cage_testkit::require::FILESYSTEM
+                .skip("the scratch filesystem holds no access control lists");
             return;
         }
         assert!(xattr::set(&dir, DEFAULT_ACL, &host_default()));

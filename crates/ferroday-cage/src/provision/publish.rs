@@ -437,7 +437,8 @@ mod tests {
 
         let dir = Scratch::for_test("provision", "inherited-lists");
         if !xattr::holds_acls(&dir) {
-            eprintln!("skipped: the scratch filesystem holds no access control lists");
+            ferroday_cage_testkit::require::FILESYSTEM
+                .skip("the scratch filesystem holds no access control lists");
             return;
         }
         let host_default = acl(&[
