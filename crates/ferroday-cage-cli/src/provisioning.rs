@@ -24,8 +24,8 @@ use crate::output;
 use layers::{alpine_provisioner, debian_provisioner, gentoo_provisioner};
 use progress::Progress;
 
-/// Reads the plan document a `--*-plan` or `--*-pin` flag names and parses it
-/// with `parse`.
+/// Reads the plan document a `--*-plan` or `--*-pin` flag names, where one was
+/// given, and parses it with `parse`.
 ///
 /// The parse is each userland's own -- three formats, three `Plan` types, three
 /// `parse_document` functions -- but reading the file and saying what stopped it
@@ -33,18 +33,31 @@ use progress::Progress;
 /// the layer that could not read it. Both failures are environment failures, so
 /// both are 125.
 fn plan_from<P, E: std::error::Error + 'static>(
-    path: &Path,
+    path: Option<&Path>,
     parse: impl FnOnce(&str) -> Result<P, E>,
-) -> Result<P, ExitCode> {
-    let document = crate::input::read_document(path).map_err(|error| {
-        fail(Diagnostic(Fault::doing(
-            "fcage",
-            format_args!("reading {}", path.display()),
-            &error,
-        )))
-    })?;
-    parse(&document)
-        .map_err(|error| fail(Diagnostic(Fault::doing("fcage", path.display(), &error))))
+) -> Result<Option<P>, ExitCode> {
+    let Some(path) = path else {
+        return Ok(None);
+    };
+    match parse(&plan_document(path)?) {
+        Ok(plan) => Ok(Some(plan)),
+        Err(error) => Err(unusable_plan(format_args!("{}", path.display()), &error)),
+    }
+}
+
+/// The text of the plan document at `path`.
+fn plan_document(path: &Path) -> Result<String, ExitCode> {
+    crate::input::read_document(path)
+        .map_err(|error| unusable_plan(format_args!("reading {}", path.display()), &error))
+}
+
+/// Reports that a plan document could not be used, for `error`, met while
+/// `doing` what it says.
+fn unusable_plan(
+    doing: std::fmt::Arguments<'_>,
+    error: &(dyn std::error::Error + 'static),
+) -> ExitCode {
+    fail(Diagnostic(Fault::doing("fcage", doing, error)))
 }
 
 /// The provisioner a `--provision-*` flag configures.

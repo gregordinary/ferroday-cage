@@ -746,8 +746,8 @@ fn made_by_provisioning(options: &Options) -> Option<Vec<PathBuf>> {
     provisions.then(|| {
         [
             &options.rootfs,
-            &options.debian_cache,
-            &options.alpine_cache,
+            &options.debian.cache_dir,
+            &options.alpine.cache_dir,
             &options.gentoo_cache,
         ]
         .into_iter()

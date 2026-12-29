@@ -468,7 +468,7 @@ pub(super) const FLAGS: &[Flag] = &[
             "Target architecture for --provision-debian (default:",
             "the one a plan or a pin states, or the host's)",
         ],
-        take: Take::One(text!(debian_arch)),
+        take: Take::One(text!(debian.architecture)),
         ..Flag::DEFAULTS
     },
     Flag {
@@ -476,7 +476,7 @@ pub(super) const FLAGS: &[Flag] = &[
         section: Section::Provisioning,
         placeholder: "URL",
         help: &["Archive mirror (default: http://deb.debian.org/debian)"],
-        take: Take::One(value!(debian_mirror, fetchable_mirror)),
+        take: Take::One(value!(debian.mirror, fetchable_mirror)),
         ..Flag::DEFAULTS
     },
     Flag {
@@ -484,7 +484,7 @@ pub(super) const FLAGS: &[Flag] = &[
         section: Section::Provisioning,
         placeholder: "L",
         help: &["Comma-separated components (default: main; repeatable)"],
-        take: Take::One(items!(debian_components)),
+        take: Take::One(items!(debian.components)),
         ..Flag::DEFAULTS
     },
     Flag {
@@ -496,7 +496,7 @@ pub(super) const FLAGS: &[Flag] = &[
             "NAME/RELEASE installs NAME from the repository",
             "configured with suite RELEASE",
         ],
-        take: Take::One(items!(debian_include)),
+        take: Take::One(items!(debian.include)),
         ..Flag::DEFAULTS
     },
     Flag {
@@ -507,7 +507,7 @@ pub(super) const FLAGS: &[Flag] = &[
             "Packages to keep out of the resolution, with their",
             "dependents (comma-separated, repeatable)",
         ],
-        take: Take::One(items!(debian_exclude)),
+        take: Take::One(items!(debian.exclude)),
         ..Flag::DEFAULTS
     },
     Flag {
@@ -522,7 +522,7 @@ pub(super) const FLAGS: &[Flag] = &[
             "--debian-base-priority, --debian-pin) cannot be given",
             "with it",
         ],
-        take: Take::One(path!(debian_plan)),
+        take: Take::One(path!(debian.plan)),
         ..Flag::DEFAULTS
     },
     Flag {
@@ -535,7 +535,7 @@ pub(super) const FLAGS: &[Flag] = &[
             "Where --debian-plan replaces a resolution, this",
             "constrains one",
         ],
-        take: Take::One(path!(debian_pin)),
+        take: Take::One(path!(debian.pin)),
         ..Flag::DEFAULTS
     },
     Flag {
@@ -545,7 +545,7 @@ pub(super) const FLAGS: &[Flag] = &[
             "Lay out files without configuring them (runs no",
             "maintainer scripts; for a foreign architecture)",
         ],
-        take: Take::Bare(switch!(debian_extract_only)),
+        take: Take::Bare(switch!(debian.extract_only)),
         ..Flag::DEFAULTS
     },
     Flag {
@@ -553,7 +553,7 @@ pub(super) const FLAGS: &[Flag] = &[
         section: Section::Provisioning,
         placeholder: "DIR",
         help: &["Cache downloaded packages in DIR, reused across runs"],
-        take: Take::One(path!(debian_cache)),
+        take: Take::One(path!(debian.cache_dir)),
         ..Flag::DEFAULTS
     },
     Flag {
@@ -577,7 +577,7 @@ pub(super) const FLAGS: &[Flag] = &[
             "primary mirror does not serve a resource (repeatable,",
             "in order)",
         ],
-        take: Take::One(values!(debian_mirror_fallback, fetchable_mirror)),
+        take: Take::One(values!(debian.mirror_fallback, fetchable_mirror)),
         ..Flag::DEFAULTS
     },
     Flag {
@@ -631,7 +631,7 @@ pub(super) const FLAGS: &[Flag] = &[
             "Overlay DIR onto the root after the packages are",
             "unpacked and before the configure wave runs",
         ],
-        take: Take::One(path!(debian_pre_configure_overlay)),
+        take: Take::One(path!(debian.pre_configure_overlay)),
         ..Flag::DEFAULTS
     },
     Flag {
@@ -644,7 +644,7 @@ pub(super) const FLAGS: &[Flag] = &[
             "install creates are dated by EPOCH rather than by",
             "the day the bootstrap ran",
         ],
-        take: Take::One(value!(debian_source_date_epoch, parse_source_date_epoch)),
+        take: Take::One(value!(debian.source_date_epoch, parse_source_date_epoch)),
         ..Flag::DEFAULTS
     },
     Flag {
@@ -656,7 +656,7 @@ pub(super) const FLAGS: &[Flag] = &[
             "form --identity-map takes; a range map records real",
             "ownership instead of the single-map stubs",
         ],
-        take: Take::One(value!(debian_identity_map, parse_identity_map)),
+        take: Take::One(value!(debian.identity_map, parse_identity_map)),
         ..Flag::DEFAULTS
     },
     Flag {
@@ -696,7 +696,7 @@ pub(super) const FLAGS: &[Flag] = &[
             "Target architecture for --provision-alpine (default:",
             "the one a plan or a pin states, or the host's)",
         ],
-        take: Take::One(text!(alpine_arch)),
+        take: Take::One(text!(alpine.architecture)),
         ..Flag::DEFAULTS
     },
     Flag {
@@ -707,7 +707,7 @@ pub(super) const FLAGS: &[Flag] = &[
             "Archive mirror (default:",
             "http://dl-cdn.alpinelinux.org/alpine)",
         ],
-        take: Take::One(value!(alpine_mirror, fetchable_mirror)),
+        take: Take::One(value!(alpine.mirror, fetchable_mirror)),
         ..Flag::DEFAULTS
     },
     Flag {
@@ -715,7 +715,7 @@ pub(super) const FLAGS: &[Flag] = &[
         section: Section::Provisioning,
         placeholder: "L",
         help: &["Comma-separated components (default: main; repeatable)"],
-        take: Take::One(items!(alpine_components)),
+        take: Take::One(items!(alpine.components)),
         ..Flag::DEFAULTS
     },
     Flag {
@@ -727,7 +727,7 @@ pub(super) const FLAGS: &[Flag] = &[
             "apk has no priority band, so nothing is installed that",
             "was not named here or required by something that was",
         ],
-        take: Take::One(items!(alpine_include)),
+        take: Take::One(items!(alpine.include)),
         ..Flag::DEFAULTS
     },
     Flag {
@@ -738,7 +738,7 @@ pub(super) const FLAGS: &[Flag] = &[
             "Packages to keep out of the resolution (comma-separated,",
             "repeatable)",
         ],
-        take: Take::One(items!(alpine_exclude)),
+        take: Take::One(items!(alpine.exclude)),
         ..Flag::DEFAULTS
     },
     Flag {
@@ -752,7 +752,7 @@ pub(super) const FLAGS: &[Flag] = &[
             "(--alpine-include, --alpine-exclude, --alpine-pin)",
             "cannot be given with it",
         ],
-        take: Take::One(path!(alpine_plan)),
+        take: Take::One(path!(alpine.plan)),
         ..Flag::DEFAULTS
     },
     Flag {
@@ -765,7 +765,7 @@ pub(super) const FLAGS: &[Flag] = &[
             "Where --alpine-plan replaces a resolution, this",
             "constrains one",
         ],
-        take: Take::One(path!(alpine_pin)),
+        take: Take::One(path!(alpine.pin)),
         ..Flag::DEFAULTS
     },
     Flag {
@@ -775,7 +775,7 @@ pub(super) const FLAGS: &[Flag] = &[
             "Lay out files and register them without running any",
             "install script (for a foreign architecture)",
         ],
-        take: Take::Bare(switch!(alpine_extract_only)),
+        take: Take::Bare(switch!(alpine.extract_only)),
         ..Flag::DEFAULTS
     },
     Flag {
@@ -783,7 +783,7 @@ pub(super) const FLAGS: &[Flag] = &[
         section: Section::Provisioning,
         placeholder: "DIR",
         help: &["Cache downloaded packages in DIR, reused across runs"],
-        take: Take::One(path!(alpine_cache)),
+        take: Take::One(path!(alpine.cache_dir)),
         ..Flag::DEFAULTS
     },
     Flag {
@@ -808,7 +808,7 @@ pub(super) const FLAGS: &[Flag] = &[
             "primary mirror does not serve a resource (repeatable,",
             "in order)",
         ],
-        take: Take::One(values!(alpine_mirror_fallback, fetchable_mirror)),
+        take: Take::One(values!(alpine.mirror_fallback, fetchable_mirror)),
         ..Flag::DEFAULTS
     },
     Flag {
@@ -819,7 +819,7 @@ pub(super) const FLAGS: &[Flag] = &[
             "Overlay DIR onto the root after the files are laid",
             "out and before any install script runs",
         ],
-        take: Take::One(path!(alpine_pre_configure_overlay)),
+        take: Take::One(path!(alpine.pre_configure_overlay)),
         ..Flag::DEFAULTS
     },
     Flag {
@@ -830,7 +830,7 @@ pub(super) const FLAGS: &[Flag] = &[
             "Identity map for the bootstrap's own cages, in the",
             "form --identity-map takes",
         ],
-        take: Take::One(value!(alpine_identity_map, parse_identity_map)),
+        take: Take::One(value!(alpine.identity_map, parse_identity_map)),
         ..Flag::DEFAULTS
     },
     Flag {
@@ -843,7 +843,7 @@ pub(super) const FLAGS: &[Flag] = &[
             "the install creates by EPOCH rather than by the",
             "day the bootstrap ran",
         ],
-        take: Take::One(value!(alpine_source_date_epoch, parse_source_date_epoch)),
+        take: Take::One(value!(alpine.source_date_epoch, parse_source_date_epoch)),
         ..Flag::DEFAULTS
     },
     Flag {

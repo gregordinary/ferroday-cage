@@ -112,6 +112,11 @@ consumer upgrading can skip it.
 - Three quarters of the entries of `fcage`'s flag table name the option they fill
   through one of nine macros. `tools/check-parity.py` reads them, and fails on a
   flag that fills another flag's option.
+- `args::ArchiveArgs` holds the thirteen settings `fcage`'s `--debian-*` and
+  `--alpine-*` flags share. `args::set_each!` gives a builder the settings the
+  flags state, `args::refused_beside` says why one flag does not go with
+  another, and `Options::provisions` and `Options::launches_nothing` answer what
+  a run does.
 
 ## [0.8.0] - 2026-12-28
 

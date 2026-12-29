@@ -45,6 +45,25 @@ use flags::{Arity, FLAGS, Flag, Mode, Take};
 use help::{mode_conflict, unrecognized_option};
 use seccomp::assemble_seccomp;
 
+/// Sets on `$builder` each of the settings `$options` holds, by the method of
+/// the option's name, or of the name after `as` where the two differ. A setting
+/// no flag gave is left as the builder has it: a profile's, or the library's
+/// default.
+macro_rules! set_each {
+    ($builder:ident, $options:expr, [$($option:ident $(as $setting:ident)?),+ $(,)?]) => {
+        $(if let Some(value) = $options.$option {
+            $builder = set_each!(@set $builder, value, $option $($setting)?);
+        })+
+    };
+    (@set $builder:ident, $value:ident, $setting:ident) => {
+        $builder.$setting($value)
+    };
+    (@set $builder:ident, $value:ident, $option:ident $setting:ident) => {
+        $builder.$setting($value)
+    };
+}
+pub(crate) use set_each;
+
 /// A parsed command line.
 pub(crate) enum Invocation {
     /// Launch a sandbox.
@@ -115,6 +134,28 @@ pub(crate) struct ProcessArgs {
     pub(crate) seccomp_reports: Option<bool>,
 }
 
+/// What the flags say of a bootstrap from an archive of packages, which
+/// Debian's flags and Alpine's say alike: each setting under the name both
+/// layers' builders give it.
+#[derive(Clone, Default)]
+pub(crate) struct ArchiveArgs {
+    pub(crate) architecture: Option<String>,
+    pub(crate) mirror: Option<String>,
+    pub(crate) mirror_fallback: Vec<String>,
+    pub(crate) components: Vec<String>,
+    pub(crate) include: Vec<String>,
+    pub(crate) exclude: Vec<String>,
+    /// The file the plan to install is read from.
+    pub(crate) plan: Option<PathBuf>,
+    /// The file the plan to hold versions to is read from.
+    pub(crate) pin: Option<PathBuf>,
+    pub(crate) extract_only: bool,
+    pub(crate) cache_dir: Option<PathBuf>,
+    pub(crate) pre_configure_overlay: Option<PathBuf>,
+    pub(crate) identity_map: Option<IdentityMap>,
+    pub(crate) source_date_epoch: Option<i64>,
+}
+
 /// Everything a command line configures: a launch's settings, and beside them
 /// what each other mode takes of its own. Toggles are three-state: `None`
 /// leaves the profile's (or library's) value in place.
@@ -136,40 +177,18 @@ pub(crate) struct Options {
     /// `--tar-list-disagreement`.
     pub(crate) tar_list_disagreement: Option<ferroday_cage::provision::ListDisagreement>,
     pub(crate) provision_debian: Option<String>,
-    pub(crate) debian_arch: Option<String>,
-    pub(crate) debian_mirror: Option<String>,
-    pub(crate) debian_components: Vec<String>,
-    pub(crate) debian_include: Vec<String>,
-    pub(crate) debian_exclude: Vec<String>,
-    pub(crate) debian_plan: Option<PathBuf>,
-    pub(crate) debian_pin: Option<PathBuf>,
-    pub(crate) debian_extract_only: bool,
-    pub(crate) debian_cache: Option<PathBuf>,
+    /// What the `--debian-*` flags say that the `--alpine-*` ones say too.
+    pub(crate) debian: ArchiveArgs,
     pub(crate) debian_keyring: Option<PathBuf>,
-    pub(crate) debian_mirror_fallback: Vec<String>,
     pub(crate) debian_snapshot_fallback: Vec<String>,
     pub(crate) debian_base_priority: Option<Priority>,
     pub(crate) debian_trust_unsigned: bool,
     pub(crate) debian_allow_stale_release: bool,
-    pub(crate) debian_pre_configure_overlay: Option<PathBuf>,
-    pub(crate) debian_source_date_epoch: Option<i64>,
-    pub(crate) debian_identity_map: Option<IdentityMap>,
     pub(crate) debian_repositories: Vec<DebianRepositorySpec>,
     pub(crate) provision_alpine: Option<String>,
-    pub(crate) alpine_arch: Option<String>,
-    pub(crate) alpine_mirror: Option<String>,
-    pub(crate) alpine_components: Vec<String>,
-    pub(crate) alpine_include: Vec<String>,
-    pub(crate) alpine_exclude: Vec<String>,
-    pub(crate) alpine_plan: Option<PathBuf>,
-    pub(crate) alpine_pin: Option<PathBuf>,
-    pub(crate) alpine_extract_only: bool,
-    pub(crate) alpine_cache: Option<PathBuf>,
+    /// What the `--alpine-*` flags say that the `--debian-*` ones say too.
+    pub(crate) alpine: ArchiveArgs,
     pub(crate) alpine_keys: Option<AlpineKeys>,
-    pub(crate) alpine_mirror_fallback: Vec<String>,
-    pub(crate) alpine_pre_configure_overlay: Option<PathBuf>,
-    pub(crate) alpine_identity_map: Option<IdentityMap>,
-    pub(crate) alpine_source_date_epoch: Option<i64>,
     pub(crate) alpine_repositories: Vec<AlpineRepositorySpec>,
     pub(crate) provision_gentoo: Option<String>,
     pub(crate) gentoo_variant: Option<String>,
@@ -854,24 +873,24 @@ fn launch_invocation(
     // is, named by its flag rather than by the builder method it reaches.
     plan_alone(
         "--debian-plan",
-        options.debian_plan.is_some(),
+        options.debian.plan.is_some(),
         &[
-            (!options.debian_include.is_empty(), "--debian-include"),
-            (!options.debian_exclude.is_empty(), "--debian-exclude"),
+            (!options.debian.include.is_empty(), "--debian-include"),
+            (!options.debian.exclude.is_empty(), "--debian-exclude"),
             (
                 options.debian_base_priority.is_some(),
                 "--debian-base-priority",
             ),
-            (options.debian_pin.is_some(), "--debian-pin"),
+            (options.debian.pin.is_some(), "--debian-pin"),
         ],
     )?;
     plan_alone(
         "--alpine-plan",
-        options.alpine_plan.is_some(),
+        options.alpine.plan.is_some(),
         &[
-            (!options.alpine_include.is_empty(), "--alpine-include"),
-            (!options.alpine_exclude.is_empty(), "--alpine-exclude"),
-            (options.alpine_pin.is_some(), "--alpine-pin"),
+            (!options.alpine.include.is_empty(), "--alpine-include"),
+            (!options.alpine.exclude.is_empty(), "--alpine-exclude"),
+            (options.alpine.pin.is_some(), "--alpine-pin"),
         ],
     )?;
     plan_alone(

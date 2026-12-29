@@ -9,7 +9,7 @@ use ferroday_cage::ErrorChain;
 use ferroday_cage::provision::alpine::KeySet as AlpineKeySet;
 
 use super::plan_from;
-use crate::args::{AlpineKeys, Options};
+use crate::args::{AlpineKeys, Options, set_each};
 use crate::events::Fault;
 use crate::exit::{fail, usage_error};
 
@@ -82,6 +82,47 @@ fn alpine_key_set(
     Ok(set)
 }
 
+/// Sets on `$builder`, a Debian bootstrap's or an Alpine one's, every setting
+/// `$archive` holds, with the `$plan` and the `$pin` read from the documents it
+/// names.
+///
+/// A macro rather than a trait, since the two builders have the same methods
+/// and no type in common, and only this asks for them alike.
+macro_rules! archive_settings {
+    ($builder:ident, $archive:expr, $plan:expr, $pin:expr) => {
+        let archive = $archive;
+        $builder = $builder
+            .extract_only(archive.extract_only)
+            .include(archive.include)
+            .exclude(archive.exclude);
+        // An empty list would take the place of the ones the layer starts from.
+        if !archive.components.is_empty() {
+            $builder = $builder.components(archive.components);
+        }
+        for fallback in archive.mirror_fallback {
+            $builder = $builder.mirror_fallback(fallback);
+        }
+        set_each!(
+            $builder,
+            archive,
+            [
+                architecture,
+                mirror,
+                cache_dir,
+                pre_configure_overlay,
+                identity_map,
+                source_date_epoch,
+            ]
+        );
+        if let Some(plan) = $plan {
+            $builder = $builder.plan(plan);
+        }
+        if let Some(pin) = $pin {
+            $builder = $builder.pin(pin);
+        }
+    };
+}
+
 /// The Debian bootstrap the `--debian-*` flags configure, built.
 pub(super) fn debian_provisioner(
     suite: &str,
@@ -89,57 +130,20 @@ pub(super) fn debian_provisioner(
 ) -> Result<ferroday_cage::provision::debian::Debian, ExitCode> {
     use ferroday_cage::provision::debian::{Debian, Plan};
 
-    let mut builder = Debian::builder(suite).extract_only(options.debian_extract_only);
-    if let Some(arch) = &options.debian_arch {
-        builder = builder.architecture(arch.as_str());
-    }
-    if let Some(mirror) = &options.debian_mirror {
-        builder = builder.mirror(mirror.as_str());
-    }
-    if !options.debian_components.is_empty() {
-        builder = builder.components(options.debian_components.clone());
-    }
-    if !options.debian_include.is_empty() {
-        builder = builder.include(options.debian_include.clone());
-    }
-    if !options.debian_exclude.is_empty() {
-        builder = builder.exclude(options.debian_exclude.clone());
-    }
-    if let Some(path) = &options.debian_plan {
-        builder = builder.plan(plan_from(path, Plan::parse_document)?);
-    }
-    if let Some(path) = &options.debian_pin {
-        builder = builder.pin(plan_from(path, Plan::parse_document)?);
-    }
-    if let Some(cache) = &options.debian_cache {
-        builder = builder.cache_dir(cache);
-    }
+    let plan = plan_from(options.debian.plan.as_deref(), Plan::parse_document)?;
+    let pin = plan_from(options.debian.pin.as_deref(), Plan::parse_document)?;
+    let mut builder = Debian::builder(suite)
+        .trust_unsigned(options.debian_trust_unsigned)
+        .allow_stale_release(options.debian_allow_stale_release);
+    archive_settings!(builder, options.debian.clone(), plan, pin);
     if let Some(keyring) = &options.debian_keyring {
         builder = builder.keyring(keyring);
     }
-    for fallback in &options.debian_mirror_fallback {
-        builder = builder.mirror_fallback(fallback.as_str());
-    }
     for snapshot in &options.debian_snapshot_fallback {
-        builder = builder.snapshot_fallback(snapshot.as_str());
+        builder = builder.snapshot_fallback(snapshot);
     }
     if let Some(priority) = options.debian_base_priority {
         builder = builder.base_priority(priority);
-    }
-    if options.debian_trust_unsigned {
-        builder = builder.trust_unsigned(true);
-    }
-    if options.debian_allow_stale_release {
-        builder = builder.allow_stale_release(true);
-    }
-    if let Some(overlay) = &options.debian_pre_configure_overlay {
-        builder = builder.pre_configure_overlay(overlay);
-    }
-    if let Some(epoch) = options.debian_source_date_epoch {
-        builder = builder.source_date_epoch(epoch);
-    }
-    if let Some(map) = &options.debian_identity_map {
-        builder = builder.identity_map(map.clone());
     }
     for spec in &options.debian_repositories {
         // As `--debian-keyring`'s is, a keyring this machine cannot supply is a
@@ -190,20 +194,15 @@ pub(super) fn alpine_provisioner(
     use ferroday_cage::provision::alpine::{Alpine, Plan, Repository};
 
     let usage = |message: String| usage_error(format_args!("{message}"));
-    let plan = match &options.alpine_plan {
-        Some(path) => Some(plan_from(path, Plan::parse_document)?),
-        None => None,
-    };
-    let pin = match &options.alpine_pin {
-        Some(path) => Some(plan_from(path, Plan::parse_document)?),
-        None => None,
-    };
+    let plan = plan_from(options.alpine.plan.as_deref(), Plan::parse_document)?;
+    let pin = plan_from(options.alpine.pin.as_deref(), Plan::parse_document)?;
     // The architecture the key sets are chosen by, which is the one the builder
     // settles on: the one named, or the one a plan or a pin states, or the
     // host's. The builder is told only of one that was named, so it settles the
     // rest, and refuses a plan for another than the one named.
     let architecture = options
-        .alpine_arch
+        .alpine
+        .architecture
         .clone()
         .or_else(|| {
             let stated = plan.as_ref().or(pin.as_ref());
@@ -211,34 +210,8 @@ pub(super) fn alpine_provisioner(
         })
         .unwrap_or_else(ferroday_cage::provision::alpine::host_architecture);
 
-    let mut builder = Alpine::builder(release).extract_only(options.alpine_extract_only);
-    if let Some(named) = &options.alpine_arch {
-        builder = builder.architecture(named);
-    }
-    if let Some(mirror) = &options.alpine_mirror {
-        builder = builder.mirror(mirror);
-    }
-    for fallback in &options.alpine_mirror_fallback {
-        builder = builder.mirror_fallback(fallback);
-    }
-    if !options.alpine_components.is_empty() {
-        builder = builder.components(options.alpine_components.clone());
-    }
-    if !options.alpine_include.is_empty() {
-        builder = builder.include(options.alpine_include.clone());
-    }
-    if !options.alpine_exclude.is_empty() {
-        builder = builder.exclude(options.alpine_exclude.clone());
-    }
-    if let Some(plan) = plan {
-        builder = builder.plan(plan);
-    }
-    if let Some(pin) = pin {
-        builder = builder.pin(pin);
-    }
-    if let Some(cache) = &options.alpine_cache {
-        builder = builder.cache_dir(cache);
-    }
+    let mut builder = Alpine::builder(release);
+    archive_settings!(builder, options.alpine.clone(), plan, pin);
     // Reading a key set is not spelling: the selector was checked when the
     // command line was parsed, so what is left is whether this machine can
     // supply the keys — an unreadable directory, a file that is not a PEM key,
@@ -248,15 +221,6 @@ pub(super) fn alpine_provisioner(
     // command line" from "fix my machine" reads the two codes.
     if let Some(keys) = &options.alpine_keys {
         builder = builder.keys(alpine_key_set("--alpine-keys", keys, &architecture).map_err(fail)?);
-    }
-    if let Some(overlay) = &options.alpine_pre_configure_overlay {
-        builder = builder.pre_configure_overlay(overlay);
-    }
-    if let Some(map) = &options.alpine_identity_map {
-        builder = builder.identity_map(map.clone());
-    }
-    if let Some(epoch) = options.alpine_source_date_epoch {
-        builder = builder.source_date_epoch(epoch);
     }
     for spec in &options.alpine_repositories {
         let mut repository = Repository::builder(&spec.release)
@@ -310,8 +274,8 @@ pub(super) fn gentoo_provisioner(
     if !options.gentoo_prefer_use.is_empty() {
         builder = builder.prefer_use(&options.gentoo_prefer_use);
     }
-    if let Some(path) = &options.gentoo_plan {
-        builder = builder.plan(plan_from(path, Plan::parse_document)?);
+    if let Some(plan) = plan_from(options.gentoo_plan.as_deref(), Plan::parse_document)? {
+        builder = builder.plan(plan);
     }
     if let Some(build_id) = &options.gentoo_build_id {
         builder = builder.build_id(build_id);

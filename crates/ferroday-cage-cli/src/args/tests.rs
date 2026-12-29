@@ -270,12 +270,12 @@ fn the_alpine_options_reach_the_builder_they_mirror() {
         "--alpine-extract-only",
     ]);
     assert_eq!(options.provision_alpine.as_deref(), Some("v3.23"));
-    assert_eq!(options.alpine_arch.as_deref(), Some("aarch64"));
+    assert_eq!(options.alpine.architecture.as_deref(), Some("aarch64"));
     // Repeatable and comma-separated, as the Debian list flags are.
-    assert_eq!(options.alpine_include, ["build-base", "git", "curl"]);
-    assert_eq!(options.alpine_exclude, ["docs"]);
-    assert_eq!(options.alpine_components, ["main", "community"]);
-    assert!(options.alpine_extract_only);
+    assert_eq!(options.alpine.include, ["build-base", "git", "curl"]);
+    assert_eq!(options.alpine.exclude, ["docs"]);
+    assert_eq!(options.alpine.components, ["main", "community"]);
+    assert!(options.alpine.extract_only);
 }
 
 #[test]
@@ -1165,7 +1165,7 @@ fn a_debian_source_date_epoch_is_a_timestamp_named_by_its_own_flag() {
         "--debian-source-date-epoch",
         "1700000000",
     ]);
-    assert_eq!(options.debian_source_date_epoch, Some(1_700_000_000));
+    assert_eq!(options.debian.source_date_epoch, Some(1_700_000_000));
     let options = run_options(&[
         "--rootfs",
         "/roots/trixie",
@@ -1173,7 +1173,7 @@ fn a_debian_source_date_epoch_is_a_timestamp_named_by_its_own_flag() {
         "trixie",
         "--debian-source-date-epoch=1700000000",
     ]);
-    assert_eq!(options.debian_source_date_epoch, Some(1_700_000_000));
+    assert_eq!(options.debian.source_date_epoch, Some(1_700_000_000));
 
     // The parse is the one --clamp-mtime uses, and the error names the flag
     // it was given to rather than the other one.
@@ -1201,7 +1201,7 @@ fn an_alpine_source_date_epoch_is_a_timestamp_named_by_its_own_flag() {
         "--alpine-source-date-epoch",
         "1700000000",
     ]);
-    assert_eq!(options.alpine_source_date_epoch, Some(1_700_000_000));
+    assert_eq!(options.alpine.source_date_epoch, Some(1_700_000_000));
     let error = parse_error(&[
         "--rootfs",
         "/roots/alpine",
@@ -2697,10 +2697,10 @@ fn every_userland_takes_a_plan_document_the_same_way() {
                 &path,
             ]);
             let parsed = match (userland, document) {
-                ("debian", "plan") => options.debian_plan,
-                ("debian", _) => options.debian_pin,
-                (_, "plan") => options.alpine_plan,
-                _ => options.alpine_pin,
+                ("debian", "plan") => options.debian.plan,
+                ("debian", _) => options.debian.pin,
+                (_, "plan") => options.alpine.plan,
+                _ => options.alpine.pin,
             };
             assert_eq!(parsed.as_deref(), Some(Path::new(&path)), "{flag}");
         }
