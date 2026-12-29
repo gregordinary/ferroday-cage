@@ -3,6 +3,7 @@
 //! directory and resource limits) are made here for every way of running one.
 
 use std::ffi::{CString, OsStr};
+use std::os::fd::OwnedFd;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -102,7 +103,7 @@ impl CageBuilder {
 
         // What the host holds of it: the root, what the mounts are made from,
         // the identity map, and what this kernel enforces.
-        let canonical = rootfs.map(canonical_rootfs).transpose()?;
+        let (canonical, held_root) = rootfs.map(canonical_rootfs).transpose()?.unzip();
         let mut lowering = self.lower_mounts()?;
         let SettledIdentity {
             identity,
@@ -147,7 +148,7 @@ impl CageBuilder {
         // a mount that rests on a name the command can change keeps the command
         // in its mount namespace.
         let as_caller = matches!(identity, IdentityPlan::Single);
-        let landings = lowering.settle_matching(&root, self.mounts.len(), as_caller)?;
+        let landings = lowering.settle_matching(&root, held_root, self.mounts.len(), as_caller)?;
         refuse_own_entry_targets(&lowering.ops, &landings)?;
         require_found_hides(&mut lowering.ops, &landings);
         let managed_placeholders = created_file_targets(&lowering.ops, &landings);
@@ -889,7 +890,8 @@ fn ensure_cgroup_kept(
 
 /// Resolves a configured rootfs to the canonical directory a launch roots on,
 /// and proves it can be opened as one, so a missing or unusable rootfs is a
-/// typed configuration error at build rather than a launch failure.
+/// typed configuration error at build rather than a launch failure. The
+/// directory is returned open with its path, for the build to read through.
 ///
 /// The host's root is refused by its path and as the directory it is: a bind
 /// mount of `/` at another path resolves to that path, and is `/`'s own inode
@@ -899,7 +901,7 @@ fn ensure_cgroup_kept(
 ///
 /// The launch resolves the canonical path again inside the new mount
 /// namespace, where a descriptor opened here could not anchor the mounts.
-fn canonical_rootfs(rootfs: &Path) -> Result<PathBuf, Error> {
+fn canonical_rootfs(rootfs: &Path) -> Result<(PathBuf, OwnedFd), Error> {
     let unusable = |source: std::io::Error| ConfigError::RootfsUnusable {
         path: rootfs.to_path_buf(),
         source,
@@ -914,12 +916,12 @@ fn canonical_rootfs(rootfs: &Path) -> Result<PathBuf, Error> {
         Mode::empty(),
     )
     .map_err(|errno| unusable(errno.into()))?;
-    let held = rustix::fs::fstat(&held).map_err(|errno| unusable(errno.into()))?;
+    let stat = rustix::fs::fstat(&held).map_err(|errno| unusable(errno.into()))?;
     let root = rustix::fs::stat("/").map_err(|errno| unusable(errno.into()))?;
-    if (held.st_dev, held.st_ino) == (root.st_dev, root.st_ino) {
+    if (stat.st_dev, stat.st_ino) == (root.st_dev, root.st_ino) {
         return Err(ConfigError::RootfsIsHostRoot.into());
     }
-    Ok(canonical)
+    Ok((canonical, held))
 }
 
 /// The host uid the command of a cage whose identity plan is `identity` runs

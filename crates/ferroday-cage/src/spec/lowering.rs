@@ -5,6 +5,7 @@
 use std::ffi::{CStr, CString, OsStr};
 use std::net::IpAddr;
 use std::ops::RangeInclusive;
+use std::os::fd::OwnedFd;
 use std::os::unix::ffi::OsStrExt;
 use std::path::PathBuf;
 
@@ -660,16 +661,21 @@ impl Lowering {
     /// as the ops before it leave the sandbox over `root`, and returns where the
     /// ops then come to rest.
     ///
+    /// `held` is the directory a plain root is, where the build has it open.
     /// `named` is how many mounts the caller named, which what is found adds to,
     /// and `as_caller` whether the command has the caller's identity alone; see
     /// [`Wanted::as_caller`].
     pub(super) fn settle_matching(
         &mut self,
         root: &RootPlan,
+        held: Option<OwnedFd>,
         named: usize,
         as_caller: bool,
     ) -> Result<Landings, Error> {
         let mut landings = Landings::over(root);
+        if let Some(held) = held {
+            landings.hold_root(held);
+        }
         let count = self.ops.len();
         let lowered = std::mem::take(&mut self.ops).into_iter();
         let mut lowered = lowered.zip(std::mem::take(&mut self.labels));
@@ -888,6 +894,9 @@ const OWN_ENTRY_NAMES: [&[u8]; 4] = [b"self", b"thread-self", b"mounts", b"net"]
 /// read-only, which shows the tree it found. A link the build cannot see, in a
 /// tree changed since or a procfs of the host's bound in, is the launch's to
 /// refuse; see `Profile::reach`.
+///
+/// The names are asked first: they settle it for nearly every path, and what a
+/// bind brings takes a look at its source.
 pub(super) fn refuse_own_entry_targets(
     ops: &[MountOp],
     landings: &Landings,
@@ -902,13 +911,13 @@ pub(super) fn refuse_own_entry_targets(
         let named = latest_cover(&ops[..at], path, |cover| {
             !matches!(cover.op.action, MountAction::ReadOnly { .. })
         })
-        .is_some_and(|cover| brings_procfs_root(cover.op) && through_own_entry(cover.rest));
+        .is_some_and(|cover| through_own_entry(cover.rest) && brings_procfs_root(cover.op));
         let placed = landings.found(at).is_some_and(|found| {
-            found
-                .within()
-                .and_then(|within| ops.get(within))
-                .is_some_and(brings_procfs_root)
-                && through_own_entry(found.rest())
+            through_own_entry(found.rest())
+                && found
+                    .within()
+                    .and_then(|within| ops.get(within))
+                    .is_some_and(brings_procfs_root)
         });
         if named || placed {
             let target = match &op.action {

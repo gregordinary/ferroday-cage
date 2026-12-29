@@ -46,6 +46,9 @@ consumer upgrading can skip it.
   `--keep-caps` item it does not know was refused with no word of which flag
   held it. Every comma-separated value may have a space after its commas:
   `--run-as` refused one before a supplementary group.
+- Building a sandbox with many mounts asks the filesystem far less: each question
+  about a mount's source and target is asked once, and only where its answer
+  decides something.
 
 ### Fixed
 

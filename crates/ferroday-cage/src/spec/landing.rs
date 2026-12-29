@@ -26,6 +26,7 @@ mod matching;
 use std::cell::OnceCell;
 use std::collections::VecDeque;
 use std::ffi::{CStr, CString, OsStr};
+use std::os::fd::OwnedFd;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
@@ -178,6 +179,26 @@ impl Landings {
         Landings {
             root: Tree::of_root(root),
             placed: Vec::new(),
+        }
+    }
+
+    /// Reads a plain root through `held`, the directory the caller has open
+    /// already. An overlay root is read through its layers, whichever of them
+    /// `held` is.
+    pub(super) fn hold_root(&mut self, held: OwnedFd) {
+        if let Shows::Layers {
+            layers,
+            merged: false,
+            opened,
+        } = &self.root.shows
+            && let [root] = &layers[..]
+        {
+            // Unset until a path in the tree is looked up, which none has been.
+            let _ = opened.set(Opened {
+                layers: vec![Rooted::held(held, root)],
+                whole: true,
+                upper: false,
+            });
         }
     }
 
@@ -366,13 +387,19 @@ impl Landings {
         let mut real: Vec<Vec<u8>> = names(over.to_bytes()).collect();
         let mut pending: VecDeque<Vec<u8>> = names(rest.to_bytes()).collect();
         let mut follows = 0u32;
+        // The path the last name walked made and what stands at it, kept for
+        // the end of the walk, which is there unless the name was a `..` or a
+        // link, or more was taken as written after it.
+        let mut last = None;
         while let Some(name) = pending.pop_front() {
+            last = None;
             if climbs(&name) {
                 real.pop();
                 continue;
             }
             real.push(name);
-            match self.entry(before, &joined(&real).ok_or(Lost::Unread)?) {
+            let path = joined(&real).ok_or(Lost::Unread)?;
+            match self.entry(before, &path) {
                 Entry::Link(link) if leaf == Leaf::Followed || !pending.is_empty() => {
                     follows += 1;
                     if follows > MAX_FOLLOWS {
@@ -386,8 +413,8 @@ impl Landings {
                         pending.push_front(name);
                     }
                 }
-                Entry::Directory | Entry::Link(_) => {}
-                Entry::Missing { .. } | Entry::Unknown | Entry::Other => {
+                stands @ (Entry::Directory | Entry::Link(_)) => last = Some((path, stands)),
+                stops @ (Entry::Missing { .. } | Entry::Unknown | Entry::Other) => {
                     if pending.iter().any(|name| climbs(name)) {
                         return Err(Lost::Unread);
                     }
@@ -395,11 +422,18 @@ impl Landings {
                         real.extend(pending);
                         break;
                     }
+                    last = Some((path, stops));
                 }
             }
         }
-        let path = joined(&real).ok_or(Lost::Unread)?;
-        let entry = self.entry(before, &path);
+        let (path, entry) = match last {
+            Some(last) => last,
+            None => {
+                let path = joined(&real).ok_or(Lost::Unread)?;
+                let entry = self.entry(before, &path);
+                (path, entry)
+            }
+        };
         let within = self.top(before, &path);
         let rest = match within.and_then(|at| self.placed[at].landing.path()) {
             Some(over) => beneath(over, &path).ok_or(Lost::Unread)?.to_owned(),

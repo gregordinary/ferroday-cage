@@ -218,7 +218,9 @@ fn left_read_only(later: &[MountOp], target: &CStr) -> bool {
 /// route: a read-only bind, a raw procfs carrying `MS_RDONLY`, and a bind of a
 /// source mounted read-only. A bound tree must also be a procfs's root, since
 /// the map files are named from there. A bind of `/proc/sys` or `/proc/1`
-/// carries the procfs magic number and holds no `self` to name them under.
+/// carries the procfs magic number and holds no `self` to name them under. A
+/// bind of a file, which the build found to be one and creates its target as,
+/// brings no directory at all, so nothing is asked of its source.
 /// [`Writable::Ignored`] admits a procfs that arrives read-only, and nothing
 /// else.
 fn procfs_op_target(op: &MountOp, needs_fresh: bool, writable: Writable) -> Option<&CStr> {
@@ -234,6 +236,7 @@ fn procfs_op_target(op: &MountOp, needs_fresh: bool, writable: Writable) -> Opti
             },
             _,
         ) => (!needs_fresh
+            && op.create_file.is_none()
             && procfs_root_writable(source).is_some_and(|w| admits(w && !read_only)))
         .then_some(target.as_c_str()),
         (MountAction::Raw { source, target, .. }, (_, Arrival::Tree)) => (!needs_fresh
@@ -269,7 +272,8 @@ const PROC_ROOT_INO: u64 = 1;
 /// Whether the bind source is the root of a procfs, and then whether it is
 /// mounted writable, by the filesystem's own magic number rather than by its
 /// path: the managed profile binds `/proc`, and a caller is free to bind a
-/// procfs mounted anywhere else.
+/// procfs mounted anywhere else. The number settles it for nearly every source,
+/// so the rest is asked of a procfs alone.
 ///
 /// A bind takes its source mount's flags, and `mount(2)` ignores `MS_RDONLY` on
 /// the bind itself, so a source mounted read-only arrives read-only whatever the
@@ -284,8 +288,9 @@ fn procfs_root_writable(source: &CStr) -> Option<bool> {
     let source = rustix::fs::open(source, OFlags::PATH | OFlags::CLOEXEC, Mode::empty()).ok()?;
     let procfs =
         rustix::fs::fstatfs(&source).is_ok_and(|stat| stat.f_type == rustix::fs::PROC_SUPER_MAGIC);
-    let root = rustix::fs::fstat(&source).is_ok_and(|stat| stat.st_ino == PROC_ROOT_INO);
-    let writable = rustix::fs::fstatvfs(&source)
-        .is_ok_and(|stat| !stat.f_flag.contains(rustix::fs::StatVfsMountFlags::RDONLY));
-    (procfs && root).then_some(writable)
+    let root = procfs && rustix::fs::fstat(&source).is_ok_and(|stat| stat.st_ino == PROC_ROOT_INO);
+    root.then(|| {
+        rustix::fs::fstatvfs(&source)
+            .is_ok_and(|stat| !stat.f_flag.contains(rustix::fs::StatVfsMountFlags::RDONLY))
+    })
 }
