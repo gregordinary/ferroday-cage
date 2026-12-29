@@ -115,6 +115,9 @@ consumer upgrading can skip it.
   their number. Now it asks about each mount once. A launch with 100 hides
   beneath a bind makes 121 `statx` calls where it made 5,924, and one with 300
   makes 321 where it made 47,624.
+- A launch makes fewer system calls for its mount points. It no longer creates a
+  directory that is there already, or takes the lock on a mount point that it
+  creates on a mount of its own.
 
 ### Fixed
 

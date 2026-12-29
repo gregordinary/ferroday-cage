@@ -398,6 +398,16 @@ impl<'a> Profile<'a> {
         self.slots.get(at).is_some_and(|slot| slot.root().is_some())
     }
 
+    /// Whether the `at`th op mounts a tmpfs of the launch's own, which nothing
+    /// outside the sandbox holds.
+    fn is_own_tmpfs(&self, at: usize) -> bool {
+        let action = self.ops.get(at).map(|op| &op.action);
+        matches!(
+            action,
+            Some(MountAction::Tmpfs { .. } | MountAction::Hide { .. })
+        )
+    }
+
     /// The part of `path` beneath the target of the op `anchor` names, empty
     /// where `path` is that target, or `None` where `path` is not at or beneath
     /// it.
@@ -612,12 +622,29 @@ fn make_targets(
 ) -> Result<(), Errno> {
     const DIRECTORY: OFlags = OFlags::PATH.union(OFlags::DIRECTORY);
     let anchor = profile.anchor(index, op.action.anchored_path());
+    // The directory a file bind's target is named in, and its name there.
+    let mut directory = StackBuf::<LINK_BUF>::new();
+    let file = op.create_file.as_deref().map(|file| {
+        let (parent, name) = parent_and_name(file);
+        directory.push(parent);
+        (file, name)
+    });
+    // The last directory to make: the file's, or the target itself.
+    let last = match file {
+        Some(_) => directory.as_cstr(),
+        None => op.action.anchored_path(),
+    };
     // One directory at a time, beneath the mount the target lies in: those at
     // and above that mount's own target stood when its step resolved that
     // target through them. Each parent is resolved first, so a symlinked
     // component is followed as the command follows it, and an existing entry,
-    // directory or symlink, is left alone.
-    for dir in &op.dirs {
+    // directory or symlink, is left alone. Where the last of them is there, so
+    // are the rest.
+    let dirs = match op.dirs.is_empty() || profile.stands(anchor, last) {
+        true => &[],
+        false => op.dirs.as_slice(),
+    };
+    for dir in dirs {
         if anchor.is_some_and(|anchor| profile.beneath(anchor, &dir.parent).is_none()) {
             continue;
         }
@@ -628,20 +655,21 @@ fn make_targets(
     // The target of a file bind must exist before a file can be bound onto
     // it; create it empty where the tree holds nothing at that path. One that
     // is an earlier mount's own target is a mount, there already.
-    let Some(file) = op.create_file.as_deref() else {
+    let Some((file, name)) = file else {
         return Ok(());
     };
     if anchor.is_some_and(|anchor| profile.beneath(anchor, file).is_none_or(CStr::is_empty)) {
         return Ok(());
     }
-    let (parent, name) = parent_and_name(file);
-    let mut directory = StackBuf::<LINK_BUF>::new();
-    directory.push(parent);
     if directory.dropped() {
         return Err(Errno::NAMETOOLONG);
     }
     let parent = profile.reach(index, directory.as_cstr(), DIRECTORY, Own::Held)?;
-    hold_file_target(parent.fd.as_fd(), name, index, report_fd, || {
+    // In a tmpfs of the launch's own, a file made is no other sandbox's to
+    // remove, and none of the caller's either.
+    let shared = !parent.on.is_some_and(|on| profile.is_own_tmpfs(on));
+    let report = shared.then_some(report_fd);
+    hold_file_target(parent.fd.as_fd(), name, index, report, || {
         profile
             .reach(index, file, OFlags::PATH, Own::Held)
             .map(|reached| reached.fd)
@@ -1057,6 +1085,50 @@ mod tests {
         // An op that ran before the cover resolves from the first.
         let anchor = profile.anchor(1, c"run/x").expect("the hide covers it");
         assert_eq!((anchor.op, anchor.held), (0, 0));
+    }
+
+    #[test]
+    fn a_directory_stands_only_where_no_link_leads_to_it() {
+        // One found so needs none of the directories on the way made. A link on
+        // the way is left to the walk that makes them, which refuses one that
+        // leads into a procfs.
+        let dir = Scratch::new("stands");
+        std::fs::create_dir_all(dir.join("work/sub")).unwrap();
+        std::os::unix::fs::symlink("work", dir.join("link")).unwrap();
+        std::os::unix::fs::symlink("sub", dir.join("work/link")).unwrap();
+        let root = open_root(dir.path());
+        let ops = MountProfile::of(vec![
+            op(MountAction::ReadOnly {
+                target: c"work".into(),
+            }),
+            op(MountAction::ReadOnly {
+                target: c"work/sub".into(),
+            }),
+        ]);
+        let slots = [MountSlot::default(), MountSlot::default()];
+        let profile = Profile::new(root.as_fd(), &ops, &slots, None, Setattr::Offered);
+        for (path, stands) in [
+            (c"work/sub", true),
+            (c"work/none", false),
+            (c"link/sub", false),
+            (c"work/link", false),
+        ] {
+            assert_eq!(profile.stands(None, path), stands, "{path:?} from the root");
+        }
+        let work = open_root(&dir.join("work"));
+        let is = Identity::of(work.as_fd()).expect("the directory is asked of");
+        slots[0].keep(work, is);
+        let anchor = profile.anchor(1, c"work/sub");
+        assert!(anchor.is_some());
+        for (path, stands) in [
+            (c"work", true),
+            (c"work/sub", true),
+            (c"work/none", false),
+            (c"work/link", false),
+            (c"elsewhere", false),
+        ] {
+            assert_eq!(profile.stands(anchor, path), stands, "{path:?} from `work`");
+        }
     }
 
     #[test]

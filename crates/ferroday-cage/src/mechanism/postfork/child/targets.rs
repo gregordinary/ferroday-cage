@@ -129,7 +129,9 @@ const TARGET_ATTEMPTS: u128 = TARGET_PATIENCE.as_nanos() / TARGET_INTERVAL.as_na
 /// it once the sandbox is gone; see
 /// [`LaunchPlan::managed_placeholders`](crate::mechanism::LaunchPlan::managed_placeholders).
 /// Its identity goes back with it, so the removal can tell this file from one
-/// that later took its name.
+/// that later took its name. With no `report_fd` the directory is in a mount
+/// that is the launch's alone: a target created there goes with the mount, so
+/// it is neither reported nor locked.
 ///
 /// A target already at the path is the root's own, or another sandbox's on a
 /// root two of them share: the first to bind creates it, the second finds it,
@@ -159,7 +161,7 @@ pub(super) fn hold_file_target(
     directory: BorrowedFd<'_>,
     name: &CStr,
     op: usize,
-    report_fd: BorrowedFd<'_>,
+    report_fd: Option<BorrowedFd<'_>>,
     reach: impl Fn() -> Result<OwnedFd, Errno>,
 ) -> Result<(), Errno> {
     let interval = thread::Timespec {
@@ -170,6 +172,9 @@ pub(super) fn hold_file_target(
         if let Some(file) =
             create_mount_file(directory, name, Mode::from_raw_mode(FILE_TARGET_MODE))?
         {
+            let Some(report_fd) = report_fd else {
+                return Ok(());
+            };
             // A file nobody else has opened yet: the lock cannot be refused.
             let _ = share_target(&file);
             report_created(report_fd, op, &fs::fstat(&file)?);
@@ -494,7 +499,7 @@ mod tests {
             rustix::pipe::pipe_with(PipeFlags::CLOEXEC).expect("the report pipe opens");
 
         let reach = || open_in_root(root.as_fd(), c"target", OFlags::PATH);
-        hold_file_target(root.as_fd(), c"target", 7, write.as_fd(), reach)
+        hold_file_target(root.as_fd(), c"target", 7, Some(write.as_fd()), reach)
             .expect("the target is held");
         drop(write);
         teardown.join().unwrap();

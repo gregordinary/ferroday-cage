@@ -29,7 +29,7 @@ use rustix::fs::{self, Mode, OFlags, ResolveFlags};
 use rustix::io::Errno;
 
 use super::mount::open_in_root;
-use super::profile::{Identity, MountSlot, Profile};
+use super::profile::{Anchor, Identity, MountSlot, Profile};
 use super::stack::StackBuf;
 use crate::mechanism::bounds::LINK_BUF;
 use crate::mechanism::postfork::resolve;
@@ -107,6 +107,32 @@ impl Profile<'_> {
             return Err(Errno::LOOP);
         }
         Ok(reached)
+    }
+
+    /// Whether there is an entry at `path`, which `anchor` is the mount of, with
+    /// no link on the way to it, nor at it. One reached through a link is
+    /// answered `false`, as one whose lookup failed is, for
+    /// [`reach`](Self::reach) to follow or refuse.
+    pub(super) fn stands(&self, anchor: Option<Anchor>, path: &CStr) -> bool {
+        let look = |at: BorrowedFd<'_>, path: &CStr| {
+            resolve::openat2(
+                at,
+                path,
+                OFlags::PATH | OFlags::CLOEXEC,
+                Mode::empty(),
+                ResolveFlags::BENEATH | ResolveFlags::NO_SYMLINKS,
+            )
+        };
+        let found = match anchor {
+            None => look(self.root, path),
+            Some(anchor) => match self.beneath(anchor, path) {
+                // The mount itself.
+                Some(beneath) if beneath.is_empty() => return true,
+                Some(beneath) => self.within(anchor, |at| look(at, beneath)),
+                None => return false,
+            },
+        };
+        found.is_ok()
     }
 
     /// Looks `path` up once, beneath the mount it lies in.
