@@ -288,8 +288,9 @@ impl Debian {
     ///
     /// Returns a [`DebianError`] for the same fetch, signature, and resolution
     /// failures as [`resolve`](Self::resolve), and [`DebianError::Config`] when
-    /// the base is not a fully configured bootstrap or a
-    /// [`plan`](DebianBuilder::plan) is a whole root ([`PlanKind`]).
+    /// the base is not a fully configured bootstrap, its `dpkg` is another
+    /// architecture's, or a [`plan`](DebianBuilder::plan) is a whole root
+    /// ([`PlanKind`]).
     pub fn resolve_layer(&mut self, base: impl AsRef<Path>) -> Result<Plan, DebianError> {
         self.observe(&mut Silent).resolve_layer(base)
     }
@@ -375,7 +376,7 @@ impl Debian {
     /// Returns [`ProvisionError`], with a [`DebianError`] surfaced through
     /// [`ProvisionError::Other`] for a fetch, resolution, or configuration
     /// failure, an unmet host precondition, or a base that is not a configured
-    /// bootstrap, and [`DebianError::Config`] for a [`plan`](DebianBuilder::plan)
+    /// bootstrap of the same architecture, and [`DebianError::Config`] for a [`plan`](DebianBuilder::plan)
     /// that is a whole root ([`PlanKind`]), for an `upper` that is the base,
     /// lies inside it or holds it, or that an increment was staged into
     /// already, each refused before anything is made, and for a provisioner built

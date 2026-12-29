@@ -147,6 +147,9 @@ consumer upgrading can skip it.
   laid the packages it shared with the first again, dropped the first one's
   statoverride records, and failed part way where the two conflicted. Stage each
   increment into an upper of its own.
+- `Debian::stage_layer` and `Debian::resolve_layer` refuse a base whose own
+  `dpkg` is another architecture's than the one the increment is resolved for,
+  with `DebianError::Config`, as the Alpine layer refuses such a base.
 
 ### Fixed
 

@@ -13,6 +13,7 @@
 //! orchestration lives in the [parent module](super) beside the full-bootstrap
 //! pipeline it reuses.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 
@@ -63,6 +64,10 @@ pub(super) struct InstalledSet {
     packages: BTreeMap<String, Installed>,
     /// The installed packages stating a [`Clash`] on each name, in name order.
     clashing: HashMap<String, Vec<String>>,
+    /// The architecture of the installed `dpkg`, which is the one the root is
+    /// built for: `dpkg` runs in it, and names it as the root's own. `None`
+    /// where the database states none.
+    built_for: Option<String>,
 }
 
 /// One way a base layer supplies a name: as the package of that name, or as a
@@ -253,7 +258,9 @@ impl Base {
 /// base must be a fully configured bootstrap, so a base whose status database is
 /// absent or lists nothing installed — an `extract_only` tree — is rejected
 /// rather than treated as an empty base, which would draw the whole base system
-/// into the increment.
+/// into the increment. So is a base whose `dpkg` is another architecture's: an
+/// increment's packages are laid over the base's files, so two architectures in
+/// one root is a build root that cannot run.
 ///
 /// The base is a caller-supplied tree, so the read is anchored to a descriptor
 /// for it: a symbolic link at the status path would otherwise be followed
@@ -291,6 +298,15 @@ pub(super) fn read_installed_set(
             base.display(),
         )));
     }
+    if let Some(built_for) = &installed.built_for
+        && built_for != architecture
+    {
+        return Err(DebianError::config(format!(
+            "the base layer at {}: it was built for {built_for:?}, and the increment is being \
+             resolved for {architecture}",
+            base.display(),
+        )));
+    }
     Ok(installed)
 }
 
@@ -309,6 +325,7 @@ pub(super) fn parse_installed_set(text: &str, architecture: &str) -> InstalledSe
             conflicts,
             breaks,
             multi_arch,
+            built_for,
         ] = stanza.get_each([
             "Package",
             "Status",
@@ -319,6 +336,7 @@ pub(super) fn parse_installed_set(text: &str, architecture: &str) -> InstalledSe
             "Conflicts",
             "Breaks",
             "Multi-Arch",
+            "Architecture",
         ]);
         let (Some(name), Some(status)) = (name, status) else {
             continue;
@@ -327,6 +345,9 @@ pub(super) fn parse_installed_set(text: &str, architecture: &str) -> InstalledSe
         // increment may assume satisfied.
         if !super::installed::is_configured(&status) {
             continue;
+        }
+        if name == "dpkg" {
+            installed.built_for = built_for.map(Cow::into_owned);
         }
         // A version dpkg would not have written is read as none: the database
         // is the base's own text, which its scripts could write too.
@@ -555,5 +576,35 @@ mod tests {
             read_installed_set(&empty, "amd64"),
             Err(DebianError::Config { .. }),
         ));
+    }
+
+    #[test]
+    fn a_base_built_for_another_architecture_is_refused() {
+        // `dpkg` is what says it, being the one package that is always the
+        // root's own architecture: a root can hold others' beside it, and a
+        // database that does not state it is no reason to refuse the base.
+        let dir = Scratch::for_test("layer", "another-architecture");
+        base_with_status(
+            &dir,
+            "Package: libfoo1\nStatus: install ok installed\nVersion: 1.0\n\
+             Architecture: i386\n\n\
+             Package: dpkg\nStatus: install ok installed\nVersion: 1.22\n\
+             Architecture: amd64\n",
+        );
+        read_installed_set(&dir, "amd64").expect("the base is the increment's own architecture");
+        let err = read_installed_set(&dir, "arm64").expect_err("another architecture's base");
+        assert!(
+            matches!(&err, DebianError::Config { reason, .. }
+                if reason.contains("it was built for \"amd64\", and the increment is being \
+                                    resolved for arm64")),
+            "{err}",
+        );
+
+        base_with_status(
+            &dir,
+            "Package: libfoo1\nStatus: install ok installed\nVersion: 1.0\n\
+             Architecture: i386\n",
+        );
+        read_installed_set(&dir, "arm64").expect("nothing states the base's architecture");
     }
 }

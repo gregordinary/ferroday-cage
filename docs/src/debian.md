@@ -1652,7 +1652,8 @@ version is written beside it as `<path>.dpkg-dist`.
   the increment reads the dpkg database from the base.
 - **The base and its layers must have the same suite, architecture, and
   [identity map](identity-maps.md).** Under a different map, the ownership in
-  the base and in the layer wouldn't match.
+  the base and in the layer wouldn't match. A base whose own `dpkg` is for
+  another architecture is refused.
 - **The increment is always configured**, because that's what registers it in
   dpkg's database. `stage_layer` therefore refuses a provisioner built with
   `extract_only`.
