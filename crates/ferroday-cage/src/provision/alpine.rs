@@ -78,14 +78,14 @@ use std::sync::Arc;
 use ferrata::record::Record;
 
 use super::error::ProvisionError;
-use super::layer::{Staging, refuse_overlap};
+use super::layer::{Staging, refuse_overlap, refuse_staged};
 use super::observe::layer_observer;
 use super::{Available, BuildLayer, Delegate, Fetch, PlanKind, ProvisionRequest, Provisioner};
 use crate::{IdMapper, IdentityMap};
 #[cfg(any(test, fuzzing))]
 use archive::MAX_CONTROL_SEGMENT;
 use archive::read_index;
-use base::{Base, refuse_staged};
+use base::Base;
 use index::Index;
 use install::{Resolved, bootstrap_release, install, preflight, refuse_carried};
 use pin::Pins;
@@ -515,7 +515,12 @@ impl Alpine {
             refuse_overlap(base, upper, |reason| AlpineError::config(reason).into())?;
             read
         };
-        refuse_staged(upper).map_err(ProvisionError::from)?;
+        refuse_staged(
+            upper,
+            &format!("{}/{}", installed::DB_DIR, base::INSTALLED),
+            "apk",
+            |reason| AlpineError::config(reason).into(),
+        )?;
 
         // The guard is taken as the upper is created, not on the way out, so a
         // failure below disposes of a partly-installed increment instead of

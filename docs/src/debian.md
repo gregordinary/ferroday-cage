@@ -1571,6 +1571,9 @@ own, like any overlay layer at a launch. The upper has to be separate from the
 base. If it's the base itself, is inside it or contains it, `stage_layer`
 refuses before it creates anything.
 
+An upper can have only one layer. If it already has a dpkg database from an
+earlier increment, `stage_layer` refuses it with `DebianError::Config`.
+
 ### What a layer resolves against
 
 The increment is resolved against the packages that are *already installed* in

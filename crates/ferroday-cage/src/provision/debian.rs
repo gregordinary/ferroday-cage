@@ -76,7 +76,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use super::error::ProvisionError;
-use super::layer::{Staging, refuse_overlap};
+use super::layer::{Staging, refuse_overlap, refuse_staged};
 use super::observe::layer_observer;
 use super::{Available, BuildLayer, Delegate, Fetch, PlanKind, ProvisionRequest, Provisioner};
 use crate::{IdMapper, IdentityMap};
@@ -352,9 +352,12 @@ impl Debian {
     /// leaves it in place, holding whatever the call wrote into it. It is taken
     /// only where it is a directory the caller owns, as a launch takes an
     /// overlay layer: anything else at its name, a link to a directory or
-    /// another user's directory, is refused. The package
-    /// cache goes with the call either way, unless the builder named a
-    /// [`cache_dir`](DebianBuilder::cache_dir), which is the caller's and
+    /// another user's directory, is refused. So is one that already holds an
+    /// increment's dpkg database: an increment is resolved against its base
+    /// alone, so a second one would answer for nothing the first installed.
+    ///
+    /// The package cache goes with the call either way, unless the builder named
+    /// a [`cache_dir`](DebianBuilder::cache_dir), which is the caller's and
     /// survives.
     ///
     /// # Preconditions
@@ -374,11 +377,12 @@ impl Debian {
     /// failure, an unmet host precondition, or a base that is not a configured
     /// bootstrap, and [`DebianError::Config`] for a [`plan`](DebianBuilder::plan)
     /// that is a whole root ([`PlanKind`]), for an `upper` that is the base,
-    /// lies inside it or holds it, refused before anything is made, and for a
-    /// provisioner built [`extract_only`](DebianBuilder::extract_only): an
-    /// increment is registered in the base's dpkg database only by running
-    /// dpkg over the merged view, so an extract-only one would leave files in
-    /// the merged root that no database records.
+    /// lies inside it or holds it, or that an increment was staged into
+    /// already, each refused before anything is made, and for a provisioner built
+    /// [`extract_only`](DebianBuilder::extract_only): an increment is registered
+    /// in the base's dpkg database only by running dpkg over the merged view, so
+    /// an extract-only one would leave files in the merged root that no database
+    /// records.
     pub fn stage_layer(
         &mut self,
         base: impl AsRef<Path>,
@@ -413,6 +417,9 @@ impl Debian {
             refuse_overlap(base, upper, |reason| DebianError::config(reason).into())?;
             read
         };
+        refuse_staged(upper, installed::STATUS, "dpkg", |reason| {
+            DebianError::config(reason).into()
+        })?;
 
         // Create the upper and refuse a host that cannot establish an
         // unprivileged overlay on its filesystem, before any download. The

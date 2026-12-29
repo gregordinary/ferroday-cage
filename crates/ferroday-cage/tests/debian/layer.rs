@@ -475,3 +475,45 @@ fn an_increment_is_staged_into_a_directory_apart_from_its_base() {
         status
     );
 }
+
+#[test]
+fn an_increment_is_staged_once_into_an_upper() {
+    // A second increment is resolved over the base alone. Staged into the upper
+    // the first one is in, it lays again what the two share, and one that
+    // conflicts with it fails in dpkg with the wave half unpacked.
+    // The host's own architecture, so a full bootstrap meets no
+    // foreign-architecture preflight on a host other than amd64.
+    let arch = ferroday_cage::provision::debian::host_architecture();
+    let dir = common::scratch_dir("debian-layer-twice");
+    let status = "Package: base\nStatus: install ok installed\nVersion: 1.0\n";
+    let (base, upper) = (dir.join("base"), dir.join("upper"));
+    for tree in [&base, &upper] {
+        std::fs::create_dir_all(tree.join("var/lib/dpkg")).unwrap();
+        std::fs::write(tree.join("var/lib/dpkg/status"), status).unwrap();
+    }
+
+    let watcher = Watching::default();
+    let asked = std::sync::Arc::clone(&watcher.asked);
+    let mut debian = Debian::builder("trixie")
+        .architecture(&arch)
+        .mirror("https://mirror.invalid/debian")
+        .trust_unsigned(true)
+        .fetcher(watcher)
+        .build()
+        .expect("the builder validates");
+    let err = debian
+        .stage_layer(&base, &upper)
+        .expect_err("the upper holds an increment already");
+    let text = ferroday_cage::ErrorChain::new(&err).to_string();
+    assert!(
+        text.contains("already holds an increment's dpkg database"),
+        "{text}"
+    );
+    assert!(asked.lock().unwrap().is_empty(), "nothing was fetched");
+    assert_eq!(common::entries(&dir), ["base", "upper"]);
+    assert_eq!(
+        std::fs::read_to_string(upper.join("var/lib/dpkg/status")).unwrap(),
+        status,
+        "the first increment is as it was",
+    );
+}

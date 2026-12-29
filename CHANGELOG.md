@@ -141,6 +141,12 @@ consumer upgrading can skip it.
 - An `Export` whose helper process is killed partway says that the process ended
   without saying why. It read as "failed to fill whole buffer", or as a broken
   pipe.
+- **Breaking.** `Debian::stage_layer` refuses an upper that already holds an
+  increment's dpkg database, with `DebianError::Config`, as `Alpine::stage_layer`
+  does for apk's. A second increment was resolved against the base alone, so it
+  laid the packages it shared with the first again, dropped the first one's
+  statoverride records, and failed part way where the two conflicted. Stage each
+  increment into an upper of its own.
 
 ### Fixed
 

@@ -528,7 +528,7 @@ why = "As above: what the merged view shows."
 
 [[reach]]
 item = "provision::rooted::Rooted"
-code = 18
+code = 19
 tests = 1
 cost = "share"
 operation = "rooted"

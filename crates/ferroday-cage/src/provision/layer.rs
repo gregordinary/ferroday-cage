@@ -23,6 +23,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use super::error::ProvisionError;
+use super::rooted::Rooted;
 use super::{Delegate, containment};
 use crate::{IdMapper, IdentityMap};
 
@@ -308,6 +309,45 @@ pub(crate) fn refuse_overlap(
         upper.display(),
         base.display(),
     )))
+}
+
+/// Refuses an `upper` that an increment was staged into earlier, told by the
+/// package `database` it holds: a tree-relative path, of the package manager
+/// `manager`.
+///
+/// An increment is resolved against its base alone, so a second one staged into
+/// the same upper answers for nothing the first one installed: it lays again
+/// what the two share, and what conflicts with the first is met, if at all, by
+/// the package manager, part way through. Asked before anything is created, so
+/// the first increment is left as it was.
+///
+/// Asked of the upper alone, whose own links lead where the database was
+/// written: a directory link of the base's was carried up as the link it is.
+///
+/// # Errors
+///
+/// Returns [`ProvisionError::Io`] where the upper cannot be inspected, and what
+/// `refusal` makes of the reason where it holds the database, for the layer to
+/// state as its own configuration failure.
+pub(crate) fn refuse_staged(
+    upper: &Path,
+    database: &str,
+    manager: &str,
+    refusal: impl FnOnce(String) -> ProvisionError,
+) -> Result<(), ProvisionError> {
+    let held = match Rooted::open(upper) {
+        Ok(tree) => tree.exists(database),
+        // Nothing is there yet, or something staging refuses to open.
+        Err(_) => Ok(false),
+    };
+    match held.map_err(ProvisionError::at("inspecting the overlay upper", upper))? {
+        true => Err(refusal(format!(
+            "the overlay upper {} already holds an increment's {manager} database; a layer is \
+             staged into an upper of its own",
+            upper.display(),
+        ))),
+        false => Ok(()),
+    }
 }
 
 /// The deepest directory of `path` that exists, held, and whether it is `path`
