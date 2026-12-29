@@ -13,7 +13,7 @@ use ferroday_cage::{
 };
 
 use super::start::{route_streams, start, supervise, wait_with_deadline};
-use crate::args::Options;
+use crate::args::{Options, set_each};
 use crate::events::{Event, Fault};
 use crate::exit::{Failure, fail, finish, settle, settled_code};
 use crate::netstack::{Asking, LearnFile, Learner};
@@ -36,24 +36,21 @@ const _: () = assert!(ASK_TIMEOUT.as_secs() == 120);
 /// setting it names.
 pub(super) fn netstack_builder(options: &Options, base: NetStackBuilder) -> NetStackBuilder {
     let mut stack = base;
-    if let Some(enabled) = options.netstack_ipv4 {
-        stack = stack.ipv4(enabled);
-    }
-    if let Some(enabled) = options.netstack_ipv6 {
-        stack = stack.ipv6(enabled);
-    }
-    if let Some(enabled) = options.netstack_host_loopback {
-        stack = stack.host_loopback(enabled);
-    }
-    if let Some(enabled) = options.netstack_nameserver {
-        stack = stack.nameserver(enabled);
-    }
-    if let Some(enabled) = options.netstack_report_servers {
-        stack = stack.report_servers(enabled);
-    }
-    if let Some(upstream) = options.netstack_upstream {
-        stack = stack.upstream(upstream);
-    }
+    set_each!(
+        stack,
+        options,
+        [
+            netstack_ipv4 as ipv4,
+            netstack_ipv6 as ipv6,
+            netstack_host_loopback as host_loopback,
+            netstack_nameserver as nameserver,
+            netstack_report_servers as report_servers,
+            netstack_upstream as upstream,
+            netstack_cidr as ipv4_cidr,
+            netstack_cidr6 as ipv6_cidr,
+            netstack_mtu as mtu,
+        ]
+    );
     for port in &options.netstack_host_ports {
         stack = stack.host_loopback_port(*port);
     }
@@ -66,21 +63,12 @@ pub(super) fn netstack_builder(options: &Options, base: NetStackBuilder) -> NetS
     for rule in &options.netstack_deny {
         stack = stack.deny(rule.clone());
     }
-    if let Some(subnet) = options.netstack_cidr {
-        stack = stack.ipv4_cidr(subnet);
-    }
-    if let Some(subnet) = options.netstack_cidr6 {
-        stack = stack.ipv6_cidr(subnet);
-    }
     // Only the flag has it ask: a profile that states it is refused.
     if options.netstack_ask.is_some() {
         stack = stack.ask(options.netstack_ask_timeout.unwrap_or(ASK_TIMEOUT));
     }
     if let Some(name) = &options.netstack_interface {
         stack = stack.interface(name);
-    }
-    if let Some(mtu) = options.netstack_mtu {
-        stack = stack.mtu(mtu);
     }
     stack
 }

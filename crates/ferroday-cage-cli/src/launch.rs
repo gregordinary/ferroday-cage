@@ -21,7 +21,7 @@ use ferroday_cage::{
     Cage, CageBuilder, ConfigError, Error, Mount, NetStackBuilder, Network, Overlay, Stdio,
 };
 
-use crate::args::{CapsChoice, Joining, KILL_AFTER, Options, compose_seccomp};
+use crate::args::{CapsChoice, Joining, KILL_AFTER, Options, compose_seccomp, set_each};
 use crate::events::{EndReason, Event, Fault};
 use crate::exit::{Diagnostic, Failure, fail, usage_error};
 use crate::netstack::{LearnFile, Learner, unbounded};
@@ -410,9 +410,7 @@ impl Launch<CageBuilder> {
                  --overlay-lower"
             )));
         }
-        if let Some(rootfs) = options.rootfs {
-            builder = builder.rootfs(rootfs);
-        }
+        set_each!(builder, options, [rootfs]);
         if options.empty_rootfs {
             builder = builder.empty_rootfs();
         }
@@ -430,12 +428,11 @@ impl Launch<CageBuilder> {
             for lower in options.overlay_lowers {
                 overlay = overlay.lower(lower);
             }
-            if let Some(upper) = options.overlay_upper {
-                overlay = overlay.upper(upper);
-            }
-            if let Some(work) = options.overlay_work {
-                overlay = overlay.work(work);
-            }
+            set_each!(
+                overlay,
+                options,
+                [overlay_upper as upper, overlay_work as work]
+            );
             builder = builder.overlay(overlay);
         }
         // What the flags say of the process, which a restriction takes too,
@@ -450,62 +447,32 @@ impl Launch<CageBuilder> {
         // One sequence, so a `--raw-mount` written between two `--bind` flags
         // is applied between them.
         builder = builder.mounts(options.mounts);
-        if let Some(map) = options.identity_map {
-            builder = builder.identity_map(map);
-        }
-        if let Some(identity) = options.run_as {
-            builder = builder.run_as(identity);
-        }
-        if let Some(identity) = options.present_as {
-            builder = builder.present_as(identity);
-        }
-        if let Some(enabled) = options.path_lookup {
-            builder = builder.path_lookup(enabled);
-        }
-        if let Some(read_only) = options.read_only_rootfs {
-            builder = builder.read_only_rootfs(read_only);
-        }
-        if let Some(noexec) = options.noexec_writable {
-            builder = builder.noexec_writable(noexec);
-        }
-        if let Some(hostname) = options.hostname {
-            builder = builder.hostname(hostname);
-        }
-        if let Some(network) = options.network {
-            builder = builder.network(network);
-        }
-        if let Some(isolate) = options.pid_namespace {
-            builder = builder.pid_namespace(isolate);
-        }
-        if let Some(mount) = options.mount_proc {
-            builder = builder.mount_proc(mount);
-        }
-        if let Some(mount) = options.mount_dev {
-            builder = builder.mount_dev(mount);
-        }
-        if let Some(mount) = options.mount_tmp {
-            builder = builder.mount_tmp(mount);
-        }
-        if let Some(bytes) = options.tmp_size {
-            builder = builder.tmp_size(bytes);
-        }
-        if let Some(bytes) = options.shm_size {
-            builder = builder.shm_size(bytes);
-        }
-        if let Some(bind) = options.resolv_conf {
-            builder = builder.resolv_conf(bind);
-        }
+        set_each!(
+            builder,
+            options,
+            [
+                identity_map,
+                run_as,
+                present_as,
+                path_lookup,
+                read_only_rootfs,
+                noexec_writable,
+                hostname,
+                network,
+                pid_namespace,
+                mount_proc,
+                mount_dev,
+                mount_tmp,
+                tmp_size,
+                shm_size,
+                resolv_conf,
+                resolver_wait,
+                managed_mounts,
+                mount_filter,
+            ]
+        );
         if !options.nameservers.is_empty() {
-            builder = builder.nameservers(options.nameservers.iter().copied());
-        }
-        if let Some(wait) = options.resolver_wait {
-            builder = builder.resolver_wait(wait);
-        }
-        if let Some(managed) = options.managed_mounts {
-            builder = builder.managed_mounts(managed);
-        }
-        if let Some(filter) = options.mount_filter {
-            builder = builder.mount_filter(filter);
+            builder = builder.nameservers(options.nameservers);
         }
         match options.caps {
             Some(CapsChoice::DropAll) => builder = builder.drop_all_capabilities(),

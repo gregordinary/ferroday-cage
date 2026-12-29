@@ -12,7 +12,7 @@ use ferroday_cage::{
 };
 
 use super::{passed_term, stop_with_caller};
-use crate::args::ProcessArgs;
+use crate::args::{ProcessArgs, set_each};
 
 /// The settings of a process that [`CageBuilder`] and [`RestrictionBuilder`]
 /// spell alike, as [`apply_process`] sets them.
@@ -166,55 +166,43 @@ pub(super) fn apply_process<B: ProcessSettings>(
     if let Some(command) = command_line.next() {
         builder = builder.replace_command(PathBuf::from(command), command_line);
     }
-    if let Some(base) = args.base_env {
-        builder = builder.base_env(base);
-    }
+    set_each!(builder, args, [base_env]);
     let mut env = args.setenv;
     let named = builder.names_term() || env.iter().any(|(name, _)| name == "TERM");
     if let Some(term) = passed_term(builder.get_base_env(), named, host_term) {
         env.push((OsString::from("TERM"), term));
     }
     builder = builder.envs(env);
-    if let Some(chdir) = args.chdir {
-        builder = builder.current_dir(chdir);
-    }
-    if let Some(stdin) = args.stdin {
-        builder = builder.stdin(stdin);
-    }
     for (resource, soft, hard) in args.rlimits {
         builder = builder.rlimit(resource, soft, hard);
-    }
-    if let Some(parent) = args.cgroup_parent {
-        builder = builder.cgroup_parent(parent);
     }
     for limit in args.cgroup_limits {
         builder = builder.cgroup_limit(limit);
     }
-    if let Some(required) = args.cgroup_required {
-        builder = builder.cgroup_required(required);
-    }
     builder = builder.stop_with_caller(stop_with_caller(args.stop_with_caller, stated_tie));
-    if let Some(allow) = args.allow_vsock {
-        builder = builder.allow_vsock(allow);
-    }
     for (path, access) in args.landlock {
         builder = builder.landlock_fs(access, path);
     }
     for (port, access) in args.landlock_net {
         builder = builder.landlock_net(access, port);
     }
-    if let Some(scopes) = args.landlock_scope {
-        builder = builder.landlock_scope(scopes);
-    }
-    if let Some(restrict) = args.landlock_resolve_unix {
-        builder = builder.landlock_resolve_unix(restrict);
-    }
     if let Some(policy) = seccomp {
         builder = builder.seccomp(policy);
     }
-    if let Some(reports) = args.seccomp_reports {
-        builder = builder.seccomp_reports(reports);
-    }
+    set_each!(
+        builder,
+        args,
+        [
+            chdir as current_dir,
+            stdin,
+            cgroup_parent,
+            cgroup_required,
+            allow_vsock,
+            landlock_scope,
+            landlock_resolve_unix,
+            seccomp_reports,
+        ]
+    );
     builder
 }
 
