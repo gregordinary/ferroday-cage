@@ -65,6 +65,9 @@ consumer upgrading can skip it.
   three times on its way out.
 - A path as bytes, the names of the standard streams and the signals that ask
   a program to end are each stated once in `fcage`.
+- `ferroday_cage_testkit::process::finish_bounded`, and `run_bounded` over it,
+  wait for the child on its pidfd rather than asking every 20 milliseconds, so a
+  run is collected as it ends.
 
 ## [0.8.0] - 2026-12-28
 

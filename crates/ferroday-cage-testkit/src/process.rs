@@ -263,14 +263,10 @@ pub fn finish_bounded(mut child: Child, patience: Duration) -> Output {
     let stdout = child.stdout.take().map(collect);
     let stderr = child.stderr.take().map(collect);
     let deadline = Instant::now().checked_add(patience);
-    let past = || deadline.is_some_and(|deadline| Instant::now() >= deadline);
 
-    while !exited(pid) {
-        if past() {
-            end_group(pid, &mut child);
-            panic!("the run did not finish within {patience:?}");
-        }
-        std::thread::sleep(Duration::from_millis(20));
+    if !exited_by(pid, deadline) {
+        end_group(pid, &mut child);
+        panic!("the run did not finish within {patience:?}");
     }
     let mut drained = |stream: Option<Receiver<Vec<u8>>>, name: &str| {
         let Some(stream) = stream else {
@@ -304,15 +300,25 @@ pub fn finish_bounded(mut child: Child, patience: Duration) -> Output {
     }
 }
 
-/// Whether the process `pid`, a child of this one, has exited, without reaping
-/// it: its pid stays its own, and the group it names stays signallable.
-fn exited(pid: Pid) -> bool {
-    use rustix::process::{WaitId, WaitIdOptions};
+/// Waits until the process `pid`, a child of this one, has exited, and reports
+/// whether it did before `deadline`, or waits for as long as it takes where
+/// there is none. The child is not reaped: its pid stays its own, and the group
+/// it names stays signallable.
+///
+/// A pidfd is readable once its process has exited, so the wait ends with the
+/// process rather than at the next of a series of looks.
+fn exited_by(pid: Pid, deadline: Option<Instant>) -> bool {
+    use rustix::process::{PidfdFlags, WaitId, WaitIdOptions};
 
-    let options = WaitIdOptions::EXITED | WaitIdOptions::NOHANG | WaitIdOptions::NOWAIT;
-    rustix::process::waitid(WaitId::Pid(pid), options)
-        .expect("the child can be waited for")
-        .is_some()
+    let Some(deadline) = deadline else {
+        let options = WaitIdOptions::EXITED | WaitIdOptions::NOWAIT;
+        rustix::io::retry_on_intr(|| rustix::process::waitid(WaitId::Pid(pid), options))
+            .expect("the child can be waited for");
+        return true;
+    };
+    let process = rustix::process::pidfd_open(pid, PidfdFlags::empty())
+        .expect("an unreaped child has a pidfd");
+    crate::fd::readable_by(&process, deadline)
 }
 
 /// Kills the process group `pid` leads, and reaps its leader, `child`.
@@ -408,10 +414,9 @@ mod tests {
         assert_eq!(process_parent(child.id()), Some(std::process::id()));
         child.kill().expect("the child is killed");
         let pid = pid_of(&child);
-        crate::wait::until(
-            Duration::from_secs(30),
+        assert!(
+            exited_by(pid, Instant::now().checked_add(Duration::from_secs(30))),
             "the child outlived its kill",
-            || exited(pid),
         );
         // Exited and not yet collected, its record is still there to read.
         assert_eq!(process_state(child.id()), Some('Z'));
@@ -428,6 +433,10 @@ mod tests {
         assert_eq!(output.status.code(), Some(3));
         assert_eq!(output.stdout, b"out\n");
         assert_eq!(output.stderr, b"err\n");
+
+        // A patience the clock cannot count to the end of is no bound at all.
+        let output = run_bounded(&mut shell("exit 3"), Duration::MAX);
+        assert_eq!(output.status.code(), Some(3));
     }
 
     #[test]
