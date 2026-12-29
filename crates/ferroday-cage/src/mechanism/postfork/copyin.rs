@@ -10,7 +10,7 @@ use rustix::fs::{self, AtFlags, FileType, Mode, OFlags, ResolveFlags, Timestamps
 use rustix::io::Errno;
 
 use super::child::MapFailure;
-use super::frame::{self, Meta, OwnFrame, StreamFailure};
+use super::frame::{self, Frames, Meta, OwnFrame, StreamFailure};
 use super::sys;
 use crate::mechanism::bounds::{LINK_BUF, MAX_DEPTH, NAME_MAX, XATTR_NAME_MAX, XATTR_SIZE_MAX};
 use crate::mechanism::copyin::{
@@ -22,8 +22,12 @@ use crate::path;
 use crate::provision::containment;
 
 /// The child: unshare, gate, create, report. Never returns.
+///
+/// The frames are read through `buffer`, which the caller allocated before the
+/// fork.
 pub(in crate::mechanism) fn copy_child(
     stream: BorrowedFd<'_>,
+    buffer: &mut [u8],
     gate: BorrowedFd<'_>,
     rootfs: &CStr,
     map: &ChildMap<'_>,
@@ -60,7 +64,7 @@ pub(in crate::mechanism) fn copy_child(
     };
 
     let mut at = AtEntry::new();
-    match consume(stream, root, &mut at) {
+    match consume(&mut Frames::new(stream, buffer), root, &mut at) {
         Ok(()) => {
             report(gate, frame::RECORD_DONE, 0, &[]);
             sys::exit_group(0)
@@ -89,7 +93,7 @@ pub(in crate::mechanism) fn copy_child(
 /// `at` names the entry each frame acts on while it acts, so a failure is
 /// reported against it.
 fn consume(
-    stream: BorrowedFd<'_>,
+    stream: &mut Frames<'_>,
     root: OwnedFd,
     at: &mut AtEntry,
 ) -> Result<(), (CopyStep, Errno)> {
@@ -103,13 +107,9 @@ fn consume(
     loop {
         at.clear();
         let mut tag = [0u8; 1];
-        match frame::read_full_or_eof(stream, &mut tag) {
-            Ok(true) => {}
-            // End of input with no COPY_END: the parent died. Report it rather
-            // than claiming the tree was copied.
-            Ok(false) => return Err((CopyStep::ReadFrame, Errno::PIPE)),
-            Err(errno) => return Err((CopyStep::ReadFrame, errno)),
-        }
+        // End of input with no COPY_END is `EPIPE`: the parent died. It is
+        // reported rather than the tree claimed to be copied.
+        read_full(stream, &mut tag)?;
         match tag[0] {
             COPY_END => {
                 // The stream ends where it began. A COPY_END with directories
@@ -189,10 +189,8 @@ fn consume(
             }
             COPY_SYMLINK => {
                 let (name, meta) = read_named(stream)?;
-                let mut raw = [0u8; LINK_BUF];
-                let target = read_bytes_u16(stream, &mut raw)?;
-                let mut terminated = [0u8; LINK_BUF + 1];
-                let target = cstr_in(&mut terminated, target)?;
+                let mut target = [0u8; LINK_BUF + 1];
+                let target = terminated(read_terminated(stream, &mut target)?)?;
                 let name = name.component()?;
                 at.set_in(&mut trail, name);
                 containment::replacing(&current, name, || fs::symlinkat(target, &current, name))
@@ -597,30 +595,43 @@ fn apply_meta(fd: BorrowedFd<'_>, meta: &Meta) -> Result<(), (CopyStep, Errno)> 
 /// entry `fd` holds, or reads the block past where there is no entry to give
 /// it to: a directory the copy adopted rather than created.
 ///
-/// The value is read into a buffer of [`XATTR_SIZE_MAX`], the kernel's own
-/// bound, so a frame declaring more is a stream the child does not understand.
-/// So is a name that is empty or carries a NUL. A failure to set one is the
+/// A failure to set one is the
 /// copy's failure: the parent sends only attributes the sandbox's root can set,
 /// so one the destination refuses is a filesystem that cannot hold what the
 /// source does, which is not something to pass over in silence.
-///
-/// Kept out of line, so its buffer is on the stack only while a block is read.
-#[inline(never)]
 fn apply_xattrs(
-    stream: BorrowedFd<'_>,
+    stream: &mut Frames<'_>,
     fd: Option<BorrowedFd<'_>>,
 ) -> Result<(), (CopyStep, Errno)> {
     let mut count = [0u8; 2];
     read_full(stream, &mut count)?;
+    match u16::from_le_bytes(count) {
+        0 => Ok(()),
+        count => apply_counted_xattrs(stream, fd, count),
+    }
+}
+
+/// [`apply_xattrs`] for a block of `count` attributes, past its count.
+///
+/// The value is read into a buffer of [`XATTR_SIZE_MAX`], the kernel's own
+/// bound, so a frame declaring more is a stream the child does not understand.
+/// So is a name that is empty or carries a NUL.
+///
+/// Kept out of line, so its buffer is on the stack, and zeroed, only for an
+/// entry that has an attribute, which few do.
+#[inline(never)]
+fn apply_counted_xattrs(
+    stream: &mut Frames<'_>,
+    fd: Option<BorrowedFd<'_>>,
+    count: u16,
+) -> Result<(), (CopyStep, Errno)> {
     let mut value = [0u8; XATTR_SIZE_MAX];
-    for _ in 0..u16::from_le_bytes(count) {
-        let mut raw = [0u8; XATTR_NAME_MAX];
-        let name = read_bytes_u16(stream, &mut raw)?;
+    for _ in 0..count {
+        let mut name = [0u8; XATTR_NAME_MAX + 1];
+        let name = terminated(read_terminated(stream, &mut name)?)?;
         if name.is_empty() {
             return Err((CopyStep::BadName, Errno::INVAL));
         }
-        let mut terminated = [0u8; XATTR_NAME_MAX + 1];
-        let name = cstr_in(&mut terminated, name)?;
         let mut size = [0u8; 4];
         read_full(stream, &mut size)?;
         let size = usize::try_from(u32::from_le_bytes(size)).unwrap_or(usize::MAX);
@@ -660,47 +671,62 @@ fn set_times_at(dir: &OwnedFd, name: &CStr, mtime: i64) -> Result<(), (CopyStep,
 }
 
 /// Reads a frame's name alone, for a frame that carries no metadata block.
-fn read_bare_name(stream: BorrowedFd<'_>) -> Result<Name, (CopyStep, Errno)> {
+fn read_bare_name(stream: &mut Frames<'_>) -> Result<Name, (CopyStep, Errno)> {
     let mut buf = [0u8; NAME_MAX + 1];
-    let len = read_bytes_u16(stream, &mut buf[..NAME_MAX])?.len();
-    if let Some(terminator) = buf.get_mut(len) {
-        *terminator = 0;
-    }
+    let len = read_terminated(stream, &mut buf)?.len();
     Ok(Name { buf, len })
 }
 
 /// Reads a frame's name and metadata block.
-fn read_named(stream: BorrowedFd<'_>) -> Result<(Name, Meta), (CopyStep, Errno)> {
+fn read_named(stream: &mut Frames<'_>) -> Result<(Name, Meta), (CopyStep, Errno)> {
     let name = read_bare_name(stream)?;
     let mut block = [0u8; frame::META_LEN];
     read_full(stream, &mut block)?;
     Ok((name, Meta::decode(block)))
 }
 
-/// Reads a `u16`-prefixed byte string into `buf`, refusing one that does not
-/// fit.
-fn read_bytes_u16<'b>(
-    stream: BorrowedFd<'_>,
+/// Reads a `u16`-prefixed byte string into `buf` and answers it with the
+/// terminator the call it is for needs, refusing one that does not fit with
+/// that terminator, and one with a NUL inside it.
+///
+/// Every name, path and link target a frame carries is read here. A string
+/// carrying a NUL is not one any filesystem can hold, so a frame naming `a\0b`
+/// is a stream this walk does not understand; taking the `a` it happens to
+/// begin with would create an entry the source does not have and call the tree
+/// copied.
+fn read_terminated<'b>(
+    stream: &mut Frames<'_>,
     buf: &'b mut [u8],
-) -> Result<&'b [u8], (CopyStep, Errno)> {
-    frame::read_bytes_u16(stream, buf).map_err(|errno| match errno {
+) -> Result<&'b mut [u8], (CopyStep, Errno)> {
+    let malformed = (CopyStep::BadName, Errno::INVAL);
+    let (_, room) = buf.split_last_mut().ok_or(malformed)?;
+    let read = stream.read_bytes_u16(room).map_err(|errno| match errno {
         // A declared length past the buffer is a name this build cannot hold,
         // which is the frame's fault rather than the stream's.
         Errno::NAMETOOLONG => (CopyStep::BadName, errno),
         errno => (CopyStep::ReadFrame, errno),
-    })
+    })?;
+    if read.contains(&0) {
+        return Err(malformed);
+    }
+    let len = read.len();
+    let terminated = buf.get_mut(..=len).ok_or(malformed)?;
+    if let Some(terminator) = terminated.last_mut() {
+        *terminator = 0;
+    }
+    Ok(terminated)
 }
 
-/// A frame's name: the bytes the frame carried, terminated for the `*at` calls,
-/// and the length the frame declared for them.
-///
-/// The length is kept rather than recovered from the terminator, because the
-/// two disagree exactly when a frame names something with a NUL inside it — and
-/// [`Name::component`] refuses such a name rather than accept the prefix.
+/// The `CStr` a string from [`read_terminated`] is.
+fn terminated(bytes: &[u8]) -> Result<&CStr, (CopyStep, Errno)> {
+    CStr::from_bytes_with_nul(bytes).map_err(|_| (CopyStep::BadName, Errno::INVAL))
+}
+
+/// A frame's name, as [`read_terminated`] reads one.
 struct Name {
     /// The name, followed by its terminator.
     buf: [u8; NAME_MAX + 1],
-    /// The declared length, excluding the terminator.
+    /// The name's length, its terminator included.
     len: usize,
 }
 
@@ -715,25 +741,12 @@ impl Name {
     /// and an empty name are all refused rather than resolved.
     /// [`path::is_ordinary_component`] is that rule, and the walk's host side
     /// refuses the same shapes before sending a frame at all.
-    ///
-    /// The NUL is refused for the reason the rest are, one step earlier. A name
-    /// carrying one is not a name any filesystem can hold, so a frame naming
-    /// `a\0b` is a stream this walk does not understand; taking the `a` it
-    /// happens to begin with would create an entry the source does not have and
-    /// call the tree copied.
     fn component(&self) -> Result<&CStr, (CopyStep, Errno)> {
-        let bytes = self
-            .buf
-            .get(..self.len)
-            .ok_or((CopyStep::BadName, Errno::INVAL))?;
-        if !path::is_ordinary_component(bytes) {
+        let name = terminated(self.buf.get(..self.len).unwrap_or_default())?;
+        if !path::is_ordinary_component(name.to_bytes()) {
             return Err((CopyStep::BadName, Errno::INVAL));
         }
-        let terminated = self
-            .buf
-            .get(..=self.len)
-            .ok_or((CopyStep::BadName, Errno::INVAL))?;
-        CStr::from_bytes_with_nul(terminated).map_err(|_| (CopyStep::BadName, Errno::INVAL))
+        Ok(name)
     }
 }
 
@@ -777,37 +790,19 @@ fn contained_path(bytes: &[u8]) -> Result<&CStr, (CopyStep, Errno)> {
 /// terminator, and holds it to [`contained_path`]: the path a [`COPY_LINK`] or
 /// [`COPY_OWN`] frame carries, as [`parent_in_root`] takes one.
 fn read_path<'b>(
-    stream: BorrowedFd<'_>,
+    stream: &mut Frames<'_>,
     buf: &'b mut [u8; LINK_BUF + 1],
 ) -> Result<&'b mut [u8], (CopyStep, Errno)> {
-    let len = read_bytes_u16(stream, &mut buf[..LINK_BUF])?.len();
-    let terminated = buf
-        .get_mut(..=len)
-        .ok_or((CopyStep::BadName, Errno::INVAL))?;
-    if let Some(terminator) = terminated.last_mut() {
-        *terminator = 0;
-    }
-    contained_path(terminated)?;
-    Ok(terminated)
+    let path = read_terminated(stream, buf)?;
+    contained_path(path)?;
+    Ok(path)
 }
 
 /// Fills `buf` completely, treating a short stream as a truncated frame.
-fn read_full(stream: BorrowedFd<'_>, buf: &mut [u8]) -> Result<(), (CopyStep, Errno)> {
-    frame::read_full(stream, buf).map_err(|errno| (CopyStep::ReadFrame, errno))
-}
-
-/// Writes a null-terminated copy of `bytes` into `buf` and returns it as a
-/// `CStr`.
-fn cstr_in<'b>(buf: &'b mut [u8], bytes: &[u8]) -> Result<&'b CStr, (CopyStep, Errno)> {
-    let malformed = (CopyStep::BadName, Errno::INVAL);
-    if bytes.contains(&0) {
-        return Err(malformed);
-    }
-    let terminated = buf.get_mut(..=bytes.len()).ok_or(malformed)?;
-    let (terminator, held) = terminated.split_last_mut().ok_or(malformed)?;
-    held.copy_from_slice(bytes);
-    *terminator = 0;
-    CStr::from_bytes_with_nul(terminated).map_err(|_| malformed)
+fn read_full(stream: &mut Frames<'_>, buf: &mut [u8]) -> Result<(), (CopyStep, Errno)> {
+    stream
+        .read_full(buf)
+        .map_err(|errno| (CopyStep::ReadFrame, errno))
 }
 
 /// Writes the outcome message to the gate, best effort: the record, and
@@ -893,7 +888,10 @@ mod tests {
         frame.extend_from_slice(&0x0607_0809u32.to_le_bytes());
         frame.extend_from_slice(&0x0A0B_0C0D_0E0F_1011i64.to_le_bytes());
         frame::write_full(write.as_fd(), &frame).unwrap();
-        let (name, meta) = read_named(read.as_fd()).expect("the header reads");
+        // A buffer shorter than any field, so each is met across reads.
+        let mut buffer = [0u8; 3];
+        let (name, meta) =
+            read_named(&mut Frames::new(read.as_fd(), &mut buffer)).expect("the header reads");
         assert_eq!(name.component().ok(), Some(c"entry"));
         assert_eq!(
             (meta.mode, meta.uid, meta.gid, meta.mtime),
@@ -1537,7 +1535,12 @@ mod tests {
             Mode::empty(),
         )
         .expect("the destination opens");
-        consume(read.as_fd(), root, &mut AtEntry::new())
+        let mut buffer = [0u8; 4096];
+        consume(
+            &mut Frames::new(read.as_fd(), &mut buffer),
+            root,
+            &mut AtEntry::new(),
+        )
     }
 
     /// A failure names the entry the frame was acting on, by its path from the
@@ -1562,7 +1565,8 @@ mod tests {
         )
         .expect("the destination opens");
         let mut at = AtEntry::new();
-        let failed = consume(read.as_fd(), root, &mut at);
+        let mut buffer = [0u8; 4096];
+        let failed = consume(&mut Frames::new(read.as_fd(), &mut buffer), root, &mut at);
         assert!(
             matches!(failed, Err((CopyStep::Create, _))),
             "a non-empty directory holds the name: {failed:?}"

@@ -15,9 +15,9 @@
 //! must-be-in-map work — `statat`, `flistxattr`/`fgetxattr`, `readlinkat`, and
 //! reading file data — under the post-fork rule [`postfork`](super::postfork)
 //! states (no allocation, no locks, no panic, rustix syscalls only). Its memory
-//! is a stack frame per level of the tree and two arenas its caller allocates
+//! is a stack frame per level of the tree, two arenas its caller allocates
 //! before the fork, which hold the names of the directories it is inside while
-//! it sorts them. It never assembles a path, tracks hardlinks, or formats a tar header:
+//! it sorts them, and the buffer it gathers its frames in. It never assembles a path, tracks hardlinks, or formats a tar header:
 //! those want a heap. It emits a flat stream of [frames](#frame-protocol)
 //! instead, and the parent — in ordinary `std` context, with an allocator —
 //! reassembles paths, coalesces hardlinks, and encodes the archive (see
@@ -90,6 +90,7 @@ use rustix::fs::{self, OFlags};
 use rustix::io::Errno;
 use rustix::net::{AddressFamily, SocketFlags, SocketType};
 
+use super::bounds::DATA_BUF;
 use super::channel::Incoming;
 use super::frame;
 use super::gate::ChildMap;
@@ -254,6 +255,9 @@ pub(crate) fn start_export(
 ) -> Result<ExportChild, StartError> {
     let (stream_read, stream_write) =
         rustix::pipe::pipe_with(rustix::pipe::PipeFlags::CLOEXEC).map_err(StartError::Spawn)?;
+    // This caller's end alone: `Incoming` waits where it can watch the child,
+    // and `early_report` does not wait at all. The child's writes block.
+    fs::fcntl_setfl(&stream_read, OFlags::NONBLOCK).map_err(StartError::Spawn)?;
     // A stream socket rather than a pipe, as the copy-in's frame stream is: the
     // caller writes it, and the child it writes to can die before it reads.
     let (replies_read, replies_write) = rustix::net::socketpair(
@@ -269,6 +273,7 @@ pub(crate) fn start_export(
     // own until the child writes to them, and this caller never does.
     let mut names = vec![0u8; NAMES_ARENA];
     let mut order = vec![0u32; ORDER_ARENA];
+    let mut frames = vec![0u8; DATA_BUF];
 
     // The gate exists only for a delegated map; a self-mapped child needs no
     // handshake.
@@ -312,6 +317,7 @@ pub(crate) fn start_export(
             };
             let ends = Ends {
                 stream: stream_write.as_fd(),
+                buffer: &mut frames,
                 replies: replies_read.as_fd(),
                 filtered,
             };
@@ -320,8 +326,9 @@ pub(crate) fn start_export(
         Ok(PidfdFork::ParentOf(child)) => {
             drop(stream_write);
             drop(replies_read);
-            // The child has its own copy of the arenas; this side's is unused.
-            drop((names, order));
+            // The child has its own copy of the arenas and the buffer; this
+            // side's is unused.
+            drop((names, order, frames));
             if let (Some((caller, child_end)), ChildMap::Delegated { mapper, map }) = (gate, &map) {
                 drop(child_end);
                 // Anything but a released child leaves one blocked at the gate
@@ -367,7 +374,7 @@ fn unreleased(failure: super::gate::Unreleased) -> StartError {
 /// The failure an export child put on the stream before it reached the gate, or
 /// `None` where it put nothing there.
 ///
-/// Read without blocking, because neither a frame nor an end of input is
+/// Read without waiting, which this end of the stream never does, because neither a frame nor an end of input is
 /// guaranteed to arrive: a sibling process the caller forked concurrently holds
 /// its own copy of the child's write end — a fork copies the whole
 /// descriptor table — so even a dead child's end-of-file can be held off
@@ -381,9 +388,6 @@ fn unreleased(failure: super::gate::Unreleased) -> StartError {
 /// the gate is walking rather than reporting, and this runs only for one that
 /// never got there.
 fn early_report(stream: BorrowedFd<'_>) -> Option<StartError> {
-    // The descriptor belongs to a `start_export` that is on its way to
-    // returning an error, so it is dropped rather than restored to blocking.
-    fs::fcntl_setfl(stream, OFlags::NONBLOCK).ok()?;
     let mut error = [0u8; 1 + frame::RECORD_LEN + 2];
     let read = frame::retry_on_intr!(rustix::io::read(stream, &mut error)).ok()?;
     let [tag, rest @ ..] = error;

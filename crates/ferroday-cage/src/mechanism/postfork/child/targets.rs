@@ -297,7 +297,7 @@ fn own_file(root: BorrowedFd<'_>, contents: &[u8]) -> Result<OwnedFd, Errno> {
         OFlags::CREATE | OFlags::EXCL | OFlags::WRONLY | OFlags::CLOEXEC,
         Mode::from_raw_mode(OWN_FILE_MODE),
     )?;
-    frame::write_full(file.as_fd(), contents)?;
+    frame::write_plain(file.as_fd(), contents)?;
     drop(file);
     attach(tmpfs.as_fd(), root)?;
     let clone = mount::open_tree(

@@ -110,7 +110,7 @@ use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use rustix::io::Errno;
 use rustix::net::{AddressFamily, RecvFlags, SocketFlags, SocketType};
 
-use super::bounds::LINK_BUF;
+use super::bounds::{DATA_BUF, LINK_BUF};
 use super::channel::{self, Outgoing};
 use super::frame;
 use super::gate::ChildMap;
@@ -410,6 +410,10 @@ pub(crate) fn start_copy_in(rootfs: &CStr, map: ChildMap<'_>) -> Result<CopyChil
     )
     .map_err(spawn_failure)?;
 
+    // What the child reads the stream through, allocated here because the child
+    // cannot allocate, and zeroed, so this caller never touches its pages.
+    let mut frames = vec![0u8; DATA_BUF];
+
     // SAFETY: the child branch runs `copy_child`, which performs raw rustix
     // syscalls over the frozen paths and descriptors — no allocation, no
     // locking, no panic — and never returns: every path ends in `exit_group`.
@@ -424,11 +428,18 @@ pub(crate) fn start_copy_in(rootfs: &CStr, map: ChildMap<'_>) -> Result<CopyChil
             // the caller had open is closed by the sweep inside `copy_child`.
             drop(stream_write);
             drop(gate_caller);
-            copy_child(stream_read.as_fd(), gate_child.as_fd(), rootfs, &map)
+            copy_child(
+                stream_read.as_fd(),
+                &mut frames,
+                gate_child.as_fd(),
+                rootfs,
+                &map,
+            )
         }),
         Ok(PidfdFork::ParentOf(child)) => {
             drop(stream_read);
             drop(gate_child);
+            drop(frames);
             if let ChildMap::Delegated { mapper, map } = &map {
                 // Anything but a released child leaves one blocked at the gate
                 // in an unmapped namespace, having created nothing.

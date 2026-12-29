@@ -28,6 +28,16 @@
 //! `std::io::Read` rather than a descriptor and keeps its own readers, but uses
 //! these names for the shapes they share.
 //!
+//! What the descriptor is decides the writer: [`write_full`] writes to anything,
+//! a socket included, and [`write_plain`] to a file or a pipe.
+//!
+//! # Buffers
+//!
+//! A frame is a handful of short fields, and a tree is mostly small files, so
+//! neither end makes a call for each. A writer gathers what it sends in a
+//! [`Gathered`], and the copy child reads through [`Frames`]. Each stands over
+//! a buffer its owner allocated, since a child cannot.
+//!
 //! # Headers
 //!
 //! A frame that names an entry begins with a header: its tag, the name behind
@@ -38,6 +48,7 @@
 //! once, on its length, and both ends go through its encoder and decoder.
 //! [`write_header`] sends a header in one write.
 
+use std::cell::Cell;
 use std::mem::MaybeUninit;
 use std::os::fd::{BorrowedFd, OwnedFd};
 
@@ -56,22 +67,63 @@ use crate::mechanism::bounds::DATA_BUF;
 /// that signal at its default action, which ends the process, and a child the
 /// caller streams frames to can die mid-stream. Every stream the caller writes
 /// a child's frames on is a socket for that reason. Anything else, which `send`
-/// answers with `ENOTSOCK`, is written with `write`.
+/// answers with `ENOTSOCK`, is written with `write`. A descriptor known to be
+/// one of those goes to [`write_plain`], which does not ask, and one written
+/// again and again to an [`Output`], which asks once.
 ///
 /// A write that reports zero bytes on a descriptor that is neither full nor
 /// closed is an anomaly with no progress to make, so it is reported as `EIO`
 /// rather than looped on forever, and so is one that reports more bytes than
 /// it was given.
 pub(crate) fn write_full(fd: BorrowedFd<'_>, data: &[u8]) -> Result<(), Errno> {
-    let mut socket = true;
-    write_each(data, |rest| {
-        if socket {
-            match rustix::net::send(fd, rest, SendFlags::NOSIGNAL) {
-                Err(Errno::NOTSOCK) => socket = false,
-                sent => return sent,
+    Output::new(fd).write_full(data)
+}
+
+/// A descriptor written as [`write_full`] writes one, which remembers between
+/// the writes that it is no socket.
+#[derive(Debug)]
+pub(crate) struct Output<'a> {
+    fd: BorrowedFd<'a>,
+    /// Whether the descriptor may be a socket: until it answers `ENOTSOCK`.
+    socket: bool,
+}
+
+impl<'a> Output<'a> {
+    pub(crate) fn new(fd: BorrowedFd<'a>) -> Output<'a> {
+        Output { fd, socket: true }
+    }
+
+    /// Writes `data` in full, as [`write_full`] does.
+    pub(crate) fn write_full(&mut self, data: &[u8]) -> Result<(), Errno> {
+        write_each(data, |rest| {
+            if self.socket {
+                match rustix::net::send(self.fd, rest, SendFlags::NOSIGNAL) {
+                    Err(Errno::NOTSOCK) => self.socket = false,
+                    sent => return sent,
+                }
             }
-        }
-        rustix::io::write(fd, rest)
+            rustix::io::write(self.fd, rest)
+        })
+    }
+}
+
+/// Writes `data` in full to `fd`, a file or a pipe, as [`write_full`] does
+/// without first trying it as a socket.
+///
+/// A pipe whose reader has gone raises `SIGPIPE`, so the caller of this for a
+/// pipe is a child process that ignores the signal. A socket is written by
+/// [`write_full`], which raises none.
+pub(crate) fn write_plain(fd: BorrowedFd<'_>, data: &[u8]) -> Result<(), Errno> {
+    write_each(data, |rest| rustix::io::write(fd, rest))
+}
+
+/// Writes `data` in full to the file `fd` from the offset `at` on, as
+/// [`write_plain`] does from the file's own offset.
+fn write_at(fd: BorrowedFd<'_>, data: &[u8], mut at: u64) -> Result<(), Errno> {
+    write_each(data, |rest| {
+        let written = rustix::io::pwrite(fd, rest, at)?;
+        at = at.saturating_add(written as u64);
+        Ok(written)
     })
 }
 
@@ -94,9 +146,9 @@ pub(crate) fn write_each(
     Ok(())
 }
 
-/// Where a frame goes: a descriptor, written by [`write_full`], or the stream of
-/// a child the caller watches while it writes, by
-/// `mechanism::channel`'s `Outgoing`.
+/// Where a frame goes: a file or a pipe, written by [`write_plain`]; the stream
+/// of a child the caller watches while it writes, by `mechanism::channel`'s
+/// `Outgoing`; or either through a [`Gathered`].
 pub(crate) trait Sink: Copy {
     /// Writes `data` in full, as [`write_full`] does.
     fn write_full(self, data: &[u8]) -> Result<(), Errno>;
@@ -104,7 +156,87 @@ pub(crate) trait Sink: Copy {
 
 impl Sink for BorrowedFd<'_> {
     fn write_full(self, data: &[u8]) -> Result<(), Errno> {
-        write_full(self, data)
+        write_plain(self, data)
+    }
+}
+
+/// A sink that gathers what is written to it in a buffer, and passes it on in
+/// one write where the buffer has no room for more.
+///
+/// Data the buffer could not hold at all goes to the sink beneath as it is,
+/// after what was gathered before it. What is still held is sent by
+/// [`flush`](Self::flush) and by nothing else: a writer calls it at the end of
+/// what it says, and before it waits for an answer to any of it. One that ends
+/// on a failure of its own has nothing to send, and drops what is held.
+///
+/// The buffer is lent by the owner, so a child process writes through one
+/// allocated before its fork.
+pub(crate) struct Gathered<'b, S> {
+    sink: S,
+    buf: Cell<&'b mut [u8]>,
+    /// How much of `buf` is held.
+    held: Cell<usize>,
+}
+
+impl<'b, S: Sink> Gathered<'b, S> {
+    /// A sink that passes on to `sink` what it gathers in `buf`.
+    pub(crate) fn new(sink: S, buf: &'b mut [u8]) -> Gathered<'b, S> {
+        Gathered {
+            sink,
+            buf: Cell::new(buf),
+            held: Cell::new(0),
+        }
+    }
+
+    /// Sends what is held.
+    pub(crate) fn flush(&self) -> Result<(), Errno> {
+        let buf = self.buf.take();
+        let sent = self.send(buf);
+        self.buf.set(buf);
+        sent
+    }
+
+    /// Sends what is held at the front of `buf`. A write that fails is of a
+    /// stream that is over, so nothing is kept to send again.
+    fn send(&self, buf: &[u8]) -> Result<(), Errno> {
+        match buf.get(..self.held.replace(0)) {
+            Some(held) if !held.is_empty() => self.sink.write_full(held),
+            _ => Ok(()),
+        }
+    }
+
+    /// Holds `data` in `buf` after what is held there, and answers whether
+    /// there was room.
+    fn hold(&self, buf: &mut [u8], data: &[u8]) -> bool {
+        let held = self.held.get();
+        let end = held.saturating_add(data.len());
+        let Some(room) = buf.get_mut(held..end) else {
+            return false;
+        };
+        room.copy_from_slice(data);
+        self.held.set(end);
+        true
+    }
+
+    /// [`Sink::write_full`], with the buffer taken out of its cell.
+    fn write(&self, buf: &mut [u8], data: &[u8]) -> Result<(), Errno> {
+        if self.hold(buf, data) {
+            return Ok(());
+        }
+        self.send(buf)?;
+        match self.hold(buf, data) {
+            true => Ok(()),
+            false => self.sink.write_full(data),
+        }
+    }
+}
+
+impl<S: Sink> Sink for &Gathered<'_, S> {
+    fn write_full(self, data: &[u8]) -> Result<(), Errno> {
+        let buf = self.buf.take();
+        let written = self.write(buf, data);
+        self.buf.set(buf);
+        written
     }
 }
 
@@ -153,16 +285,102 @@ pub(crate) fn read_full_or_eof(fd: BorrowedFd<'_>, buf: &mut [u8]) -> Result<boo
 /// another inside one: nothing at all is an ending, and part of a frame is a
 /// conversation cut off. [`read_full_or_eof`] answers both with `false`.
 pub(crate) fn read_full_or_short(fd: BorrowedFd<'_>, buf: &mut [u8]) -> Result<usize, Errno> {
-    let mut read = 0;
-    while let Some(rest) = buf.get_mut(read..).filter(|rest| !rest.is_empty()) {
-        match rustix::io::read(fd, rest) {
+    read_each(buf, |rest| rustix::io::read(fd, rest))
+}
+
+/// Fills `buf` through `read`, which is given what is left of it and answers
+/// how much of that it filled, nothing at end of input: the loop
+/// [`read_full_or_short`] makes, for a reader that is no descriptor.
+fn read_each(
+    buf: &mut [u8],
+    mut read: impl FnMut(&mut [u8]) -> Result<usize, Errno>,
+) -> Result<usize, Errno> {
+    let mut filled = 0;
+    while let Some(rest) = buf.get_mut(filled..).filter(|rest| !rest.is_empty()) {
+        match read(rest) {
             Ok(0) => break,
-            Ok(n) => read = read.saturating_add(n),
+            Ok(n) => filled = filled.saturating_add(n),
             Err(Errno::INTR) => continue,
             Err(errno) => return Err(errno),
         }
     }
-    Ok(read)
+    Ok(filled)
+}
+
+/// A frame stream read through a buffer: as much as the stream has ready is
+/// read at once, and the fields and the data are taken from there.
+///
+/// The one reader of its descriptor, since what it holds has left the stream.
+/// The buffer is lent by the owner, so a child process reads through one
+/// allocated before its fork.
+pub(crate) struct Frames<'a> {
+    stream: BorrowedFd<'a>,
+    buf: &'a mut [u8],
+    /// What of `buf` has been read off the stream and not taken: from `at` to
+    /// `end`.
+    at: usize,
+    end: usize,
+}
+
+impl<'a> Frames<'a> {
+    /// The frames of `stream`, read through `buf`, which is not empty.
+    pub(crate) fn new(stream: BorrowedFd<'a>, buf: &'a mut [u8]) -> Frames<'a> {
+        Frames {
+            stream,
+            buf,
+            at: 0,
+            end: 0,
+        }
+    }
+
+    /// Takes the next of the stream's bytes, at most `most` of them and at
+    /// least one, reading where none is held. None at all is end of input.
+    pub(crate) fn take(&mut self, most: u64) -> Result<&[u8], Errno> {
+        if self.at == self.end {
+            self.end = retry_on_intr!(rustix::io::read(self.stream, &mut *self.buf))?;
+            self.at = 0;
+        }
+        let from = self.at;
+        let left = self.end.saturating_sub(from);
+        let len = usize::try_from(most).map_or(left, |most| most.min(left));
+        self.at = from.saturating_add(len);
+        self.buf.get(from..self.at).ok_or(Errno::IO)
+    }
+
+    /// Fills `buf` as [`read_full_or_short`] does.
+    fn read_full_or_short(&mut self, buf: &mut [u8]) -> Result<usize, Errno> {
+        read_each(buf, |rest| {
+            let taken = self.take(rest.len() as u64)?;
+            if let Some(filled) = rest.get_mut(..taken.len()) {
+                filled.copy_from_slice(taken);
+            }
+            Ok(taken.len())
+        })
+    }
+
+    /// Fills `buf`, and treats end of input as a truncated frame, as
+    /// [`read_full`] does.
+    pub(crate) fn read_full(&mut self, buf: &mut [u8]) -> Result<(), Errno> {
+        match self.read_full_or_short(buf)? == buf.len() {
+            true => Ok(()),
+            false => Err(Errno::PIPE),
+        }
+    }
+
+    /// Reads a `u16`-length-prefixed byte string into `buf` and returns the
+    /// part of it that was filled.
+    ///
+    /// A declared length larger than `buf` is `ENAMETOOLONG`. The bytes are not
+    /// consumed in that case: the conversation is already lost, and the caller
+    /// ends it rather than resynchronizing.
+    pub(crate) fn read_bytes_u16<'b>(&mut self, buf: &'b mut [u8]) -> Result<&'b mut [u8], Errno> {
+        let mut len = [0u8; 2];
+        self.read_full(&mut len)?;
+        let len = usize::from(u16::from_le_bytes(len));
+        let filled = buf.get_mut(..len).ok_or(Errno::NAMETOOLONG)?;
+        self.read_full(filled)?;
+        Ok(filled)
+    }
 }
 
 /// Which end of [`stream_exact`] or [`receive_runs`] failed.
@@ -242,7 +460,8 @@ pub(crate) fn stream_exact(
     size: u64,
     holes: Holes,
 ) -> Result<bool, StreamFailure> {
-    let mut buf = [0u8; DATA_BUF];
+    // Not zeroed: a read says how much of it is the file's.
+    let mut buf = [MaybeUninit::uninit(); DATA_BUF];
     // On a failure of the file's, the stream is already whole.
     let short = match holes {
         Holes::Zeros => send_range(file, stream, 0, size, &mut buf)?,
@@ -264,7 +483,7 @@ fn send_runs(
     file: BorrowedFd<'_>,
     stream: impl Sink,
     size: u64,
-    buf: &mut [u8],
+    buf: &mut [MaybeUninit<u8>],
 ) -> Result<bool, StreamFailure> {
     let rest_as_hole = |from: u64, failure: StreamFailure| {
         if let StreamFailure::File(_) = failure
@@ -336,44 +555,39 @@ fn send_run(stream: impl Sink, tag: u8, len: u64) -> Result<(), StreamFailure> {
 /// the file ends first, and answers whether it did.
 ///
 /// A read that fails pads the rest the same way before the failure is
-/// returned, so the range is whole either way. A read that reports more bytes
-/// than it was asked for is `EIO` on the file's side.
+/// returned, so the range is whole either way.
 fn send_range(
     file: BorrowedFd<'_>,
     stream: impl Sink,
     at: u64,
     len: u64,
-    buf: &mut [u8],
+    buf: &mut [MaybeUninit<u8>],
 ) -> Result<bool, StreamFailure> {
     let mut sent = 0;
     let mut failed = None;
     while sent < len {
         let chunk = up_to(buf, len.saturating_sub(sent));
-        let read = match retry_on_intr!(rustix::io::pread(
+        let data: &[u8] = match retry_on_intr!(rustix::io::pread(
             file,
             &mut *chunk,
             at.saturating_add(sent)
         )) {
-            Ok(0) => break,
-            Ok(read) => read,
+            Ok((data, _)) => data,
             Err(errno) => {
                 failed = Some(errno);
                 break;
             }
         };
-        let Some(data) = chunk.get(..read) else {
-            failed = Some(Errno::IO);
+        if data.is_empty() {
             break;
-        };
+        }
         stream.write_full(data).map_err(StreamFailure::Stream)?;
-        sent = sent.saturating_add(read as u64);
+        sent = sent.saturating_add(data.len() as u64);
     }
     let short = sent != len;
-    if short {
-        buf.fill(0);
-    }
     while sent < len {
-        let zeros = up_to(buf, len.saturating_sub(sent));
+        let left = usize::try_from(len.saturating_sub(sent)).unwrap_or(usize::MAX);
+        let zeros = ZEROS.get(..left).unwrap_or(&ZEROS);
         stream.write_full(zeros).map_err(StreamFailure::Stream)?;
         sent = sent.saturating_add(zeros.len() as u64);
     }
@@ -383,9 +597,12 @@ fn send_range(
     }
 }
 
+/// What [`send_range`] pads a range with, as often as it takes.
+static ZEROS: [u8; 4096] = [0; 4096];
+
 /// The front of `buf` that `left` more bytes of a transfer fill: the whole of
 /// it where `left` is more than it holds.
-fn up_to(buf: &mut [u8], left: u64) -> &mut [u8] {
+fn up_to(buf: &mut [MaybeUninit<u8>], left: u64) -> &mut [MaybeUninit<u8>] {
     let len = usize::try_from(left).map_or(buf.len(), |left| left.min(buf.len()));
     buf.get_mut(..len).unwrap_or_default()
 }
@@ -395,23 +612,20 @@ fn up_to(buf: &mut [u8], left: u64) -> &mut [u8] {
 /// bytes.
 ///
 /// A data run's bytes are written where the run begins, and a hole is passed
-/// over, so the file holds no blocks for it. The length is set to `size` at
-/// the end, which is what makes a hole at the end of the file. A run that is
+/// over, so the file holds no blocks for it. A hole that ends the file has the
+/// length set to `size` after it, since nothing written there would. A run that is
 /// empty, that reaches past `size`, or whose tag is neither is a stream this
 /// does not understand, `EINVAL` on the stream's side.
-///
-/// Kept out of line for the reason [`stream_exact`] is.
-#[inline(never)]
 pub(crate) fn receive_runs(
-    stream: BorrowedFd<'_>,
+    stream: &mut Frames<'_>,
     file: BorrowedFd<'_>,
     size: u64,
 ) -> Result<(), StreamFailure> {
-    let mut buf = [0u8; DATA_BUF];
     let mut at = 0;
+    let mut ends_in_hole = false;
     while at < size {
         let mut run = [0u8; 9];
-        read_full(stream, &mut run).map_err(StreamFailure::Stream)?;
+        stream.read_full(&mut run).map_err(StreamFailure::Stream)?;
         let [tag, len @ ..] = run;
         let len = u64::from_le_bytes(len);
         let end = match at.checked_add(len) {
@@ -420,22 +634,28 @@ pub(crate) fn receive_runs(
         };
         match tag {
             RUN_DATA => {
-                rustix::fs::seek(file, rustix::fs::SeekFrom::Start(at))
-                    .map_err(StreamFailure::File)?;
-                let mut left = len;
-                while left > 0 {
-                    let chunk = up_to(&mut buf, left);
-                    read_full(stream, chunk).map_err(StreamFailure::Stream)?;
-                    write_full(file, chunk).map_err(StreamFailure::File)?;
-                    left = left.saturating_sub(chunk.len() as u64);
+                while at < end {
+                    let data = stream
+                        .take(end.saturating_sub(at))
+                        .map_err(StreamFailure::Stream)?;
+                    if data.is_empty() {
+                        // The peer stopped inside the run.
+                        return Err(StreamFailure::Stream(Errno::PIPE));
+                    }
+                    write_at(file, data, at).map_err(StreamFailure::File)?;
+                    at = at.saturating_add(data.len() as u64);
                 }
+                ends_in_hole = false;
             }
-            RUN_HOLE => {}
+            RUN_HOLE => ends_in_hole = true,
             _ => return Err(StreamFailure::Stream(Errno::INVAL)),
         }
         at = end;
     }
-    rustix::fs::ftruncate(file, size).map_err(StreamFailure::File)
+    match ends_in_hole {
+        true => rustix::fs::ftruncate(file, size).map_err(StreamFailure::File),
+        false => Ok(()),
+    }
 }
 
 /// The length of a helper child's outcome record: a step's wire value then an
@@ -551,21 +771,6 @@ pub(crate) fn write_header(
         .into_iter()
         .chain(blocks.iter().copied());
     fd.write_full(assemble(buf, parts)?)
-}
-
-/// Reads a `u16`-length-prefixed byte string into `buf` and returns the part
-/// of it that was filled.
-///
-/// A declared length larger than `buf` is `ENAMETOOLONG`. The bytes are not
-/// consumed in that case: the conversation is already lost, and the caller ends
-/// it rather than resynchronizing.
-pub(crate) fn read_bytes_u16<'b>(fd: BorrowedFd<'_>, buf: &'b mut [u8]) -> Result<&'b [u8], Errno> {
-    let mut len = [0u8; 2];
-    read_full(fd, &mut len)?;
-    let len = usize::from(u16::from_le_bytes(len));
-    let filled = buf.get_mut(..len).ok_or(Errno::NAMETOOLONG)?;
-    read_full(fd, filled)?;
-    Ok(filled)
 }
 
 /// Retries a `rustix` call that was interrupted by a signal.
@@ -899,6 +1104,21 @@ mod tests {
         run
     }
 
+    /// Reads the runs `stream` holds into `landed`, through a buffer shorter
+    /// than a run's header, so that every field is met across two reads.
+    fn received(
+        stream: &std::fs::File,
+        landed: &std::fs::File,
+        size: u64,
+    ) -> Result<(), StreamFailure> {
+        let mut buf = [0u8; 7];
+        receive_runs(
+            &mut Frames::new(stream.as_fd(), &mut buf),
+            landed.as_fd(),
+            size,
+        )
+    }
+
     /// A sparse file goes as runs whose holes carry no bytes, and comes back
     /// as a file of the same length, holding the same bytes, and as sparse.
     #[test]
@@ -928,7 +1148,7 @@ mod tests {
 
         let landed = sparse(&dir.join("landed"), 0, &[]);
         let stream = std::fs::File::open(dir.join("stream")).expect("the stream opens");
-        receive_runs(stream.as_fd(), landed.as_fd(), SIZE).expect("the runs land");
+        received(&stream, &landed, SIZE).expect("the runs land");
         let meta = landed.metadata().expect("the copy stats");
         assert_eq!(meta.len(), SIZE);
         assert!(
@@ -1001,10 +1221,11 @@ mod tests {
                 Holes::Runs => {
                     let stream = std::fs::File::open(dir.join("stream")).unwrap();
                     let landed = sparse(&dir.join("landed"), 0, &[]);
-                    receive_runs(stream.as_fd(), landed.as_fd(), 5).expect("the runs add up");
+                    let mut buf = [0u8; 7];
+                    let mut frames = Frames::new(stream.as_fd(), &mut buf);
+                    receive_runs(&mut frames, landed.as_fd(), 5).expect("the runs add up");
                     assert_eq!(std::fs::read(dir.join("landed")).unwrap(), [0; 5]);
-                    let mut beyond = [0u8; 1];
-                    assert_eq!(rustix::io::read(&stream, &mut beyond), Ok(0));
+                    assert_eq!(frames.take(1), Ok(&[][..]), "the stream holds more");
                 }
             }
         }
@@ -1026,7 +1247,7 @@ mod tests {
             let stream = std::fs::File::open(dir.join("stream")).unwrap();
             let landed = sparse(&dir.join(tag), 0, &[]);
             assert_eq!(
-                receive_runs(stream.as_fd(), landed.as_fd(), 2),
+                received(&stream, &landed, 2),
                 Err(StreamFailure::Stream(Errno::INVAL)),
                 "{tag}",
             );
@@ -1036,9 +1257,54 @@ mod tests {
         let stream = std::fs::File::open(dir.join("stream")).unwrap();
         let landed = sparse(&dir.join("cut"), 0, &[]);
         assert_eq!(
-            receive_runs(stream.as_fd(), landed.as_fd(), 2),
+            received(&stream, &landed, 2),
             Err(StreamFailure::Stream(Errno::PIPE)),
         );
+    }
+
+    /// What is written to a [`Gathered`] goes on in the order it was written,
+    /// in as few writes as its buffer allows, and only once it is asked for or
+    /// the buffer has no room.
+    #[test]
+    fn a_gathered_stream_goes_on_whole_and_in_order() {
+        // A seqpacket pair, on which one write is one message.
+        let (ours, theirs) = rustix::net::socketpair(
+            rustix::net::AddressFamily::UNIX,
+            rustix::net::SocketType::SEQPACKET,
+            rustix::net::SocketFlags::CLOEXEC,
+            None,
+        )
+        .expect("the socket pair opens");
+        let arrived = || {
+            let mut message = [0u8; 32];
+            match rustix::net::recv(&theirs, &mut message[..], RecvFlags::DONTWAIT) {
+                Ok((received, _)) => Some(message[..received].to_vec()),
+                Err(errno) => {
+                    assert_eq!(errno, Errno::AGAIN);
+                    None
+                }
+            }
+        };
+        let mut buf = [0u8; 8];
+        let stream = Gathered::new(ours.as_fd(), &mut buf);
+        let write = |data: &[u8]| Sink::write_full(&stream, data).expect("the data is taken");
+
+        write(b"abc");
+        write(b"defgh");
+        assert_eq!(arrived(), None, "the buffer has room for what it was given");
+        write(b"i");
+        assert_eq!(arrived().as_deref(), Some(&b"abcdefgh"[..]));
+        assert_eq!(arrived(), None);
+        // More than the buffer holds goes as it is, after what came before it.
+        write(b"0123456789");
+        assert_eq!(arrived().as_deref(), Some(&b"i"[..]));
+        assert_eq!(arrived().as_deref(), Some(&b"0123456789"[..]));
+        write(b"end");
+        assert_eq!(arrived(), None);
+        stream.flush().expect("what is held is sent");
+        assert_eq!(arrived().as_deref(), Some(&b"end"[..]));
+        stream.flush().expect("nothing is held");
+        assert_eq!(arrived(), None);
     }
 
     /// The metadata block of `encode` and `decode`, at each field's offset and

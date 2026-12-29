@@ -191,7 +191,7 @@ use rustix::process::Signal;
 use rustix::termios::{self, SpecialCodeIndex};
 
 use crate::error::Error;
-use crate::mechanism::frame;
+use crate::mechanism::frame::Output;
 use crate::poll;
 use crate::running::Running;
 use crate::status::ExitStatus;
@@ -486,6 +486,7 @@ impl<'fd> Relay<'fd> {
         let mut input_open = true;
         let mut pending: Vec<u8> = Vec::new();
         let mut buf = [0u8; RELAY_BUF];
+        let mut output = Output::new(self.output);
         // Whether the last pass found the session in the background.
         let mut behind = false;
 
@@ -493,7 +494,7 @@ impl<'fd> Relay<'fd> {
             // Nothing is left to watch once the command is known to have ended,
             // which a caller that waited before relaying may know already.
             let Some(exit) = command.watched() else {
-                return self.drain(pty, &mut buf);
+                return self.drain(pty, &mut output, &mut buf);
             };
             // The caller's input is watched only while there is room to put what
             // it produces: with a full pending buffer, reading more would grow
@@ -612,7 +613,7 @@ impl<'fd> Relay<'fd> {
                     Ok(0) => return Ok(()),
                     // Blocking, and outside the poll; see the module's "The two
                     // directions are not symmetric".
-                    Ok(read) => write_all(self.output, &buf[..read])?,
+                    Ok(read) => write_all(&mut output, &buf[..read])?,
                     Err(Errno::INTR | Errno::AGAIN) => {}
                     // Hangup on a pseudoterminal primary is EIO, and it is the
                     // same end of relaying.
@@ -628,7 +629,7 @@ impl<'fd> Relay<'fd> {
             // now is delivered, and nothing after it. Answered after this
             // pass's own reads, which the drain then continues.
             if !ready[EXIT].is_empty() && command.ended() {
-                return self.drain(pty, &mut buf);
+                return self.drain(pty, &mut output, &mut buf);
             }
         }
     }
@@ -659,7 +660,7 @@ impl<'fd> Relay<'fd> {
     /// wrote, so "nothing ready" includes the command's last write. The limit
     /// is what keeps a descendant that writes without pause from holding the
     /// session open.
-    fn drain(&self, pty: &Pty, buf: &mut [u8]) -> Result<(), RelayError> {
+    fn drain(&self, pty: &Pty, output: &mut Output<'_>, buf: &mut [u8]) -> Result<(), RelayError> {
         let mut drained = 0;
         while drained < DRAIN_LIMIT {
             let room = buf.len().min(DRAIN_LIMIT - drained);
@@ -668,7 +669,7 @@ impl<'fd> Relay<'fd> {
                 // primary is non-blocking, so an empty one answers `EAGAIN`.
                 Ok(0) | Err(Errno::AGAIN | Errno::IO) => return Ok(()),
                 Ok(read) => {
-                    write_all(self.output, &buf[..read])?;
+                    write_all(output, &buf[..read])?;
                     drained += read;
                 }
                 Err(Errno::INTR) => {}
@@ -986,11 +987,13 @@ fn flush_pending(pty: &Pty, pending: &mut Vec<u8>) -> Result<(), RelayError> {
 /// relay states that this direction blocks, and a caller that arranged otherwise
 /// has arranged something the loop cannot honour.
 ///
-/// The loop over short writes is [`frame::write_full`]'s, which is where this
+/// The loop over short writes is `mechanism::frame`'s, which is where this
 /// crate answers "write all of these bytes to a descriptor, retrying `EINTR`".
 /// All that is left here is the step this failure names.
-fn write_all(output: BorrowedFd<'_>, bytes: &[u8]) -> Result<(), RelayError> {
-    frame::write_full(output, bytes).map_err(RelayError::at("writing to the caller's terminal"))
+fn write_all(output: &mut Output<'_>, bytes: &[u8]) -> Result<(), RelayError> {
+    output
+        .write_full(bytes)
+        .map_err(RelayError::at("writing to the caller's terminal"))
 }
 
 /// The replica's current end-of-file character.

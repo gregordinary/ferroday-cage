@@ -35,8 +35,8 @@ use super::xattr::{self, Holder, Named, Restated};
 use super::{Delegate, containment};
 use crate::failure::ErrorChain;
 use crate::idmap::IdMapper;
-use crate::mechanism::bounds::{LINK_BUF, NAME_MAX, XATTR_NAME_MAX, XATTR_SIZE_MAX};
-use crate::mechanism::frame::{self, Holes, META_LEN, Meta, Sink, StreamFailure};
+use crate::mechanism::bounds::{DATA_BUF, LINK_BUF, NAME_MAX, XATTR_NAME_MAX, XATTR_SIZE_MAX};
+use crate::mechanism::frame::{self, Gathered, Holes, META_LEN, Meta, Sink, StreamFailure};
 use crate::mechanism::{
     COPY_DIR, COPY_END, COPY_FIFO, COPY_FILE, COPY_LEAVE, COPY_LINK, COPY_SYMLINK, CopyFailure,
     start_copy_in,
@@ -411,7 +411,8 @@ fn copy_in_inner(
 
     let child = start_copy_in(&rootfs_c, child_map).map_err(|err| failure(err, rootfs))?;
 
-    // The walk writes to the child's stream. A failure part-way leaves the
+    // The walk writes to the child's stream, gathered, so that a small file is
+    // not a call for each of its fields. A failure part-way leaves the
     // child mid-tree, so it is killed rather than left to read an input that
     // will never end.
     //
@@ -420,7 +421,15 @@ fn copy_in_inner(
     // child has already died — of a step this side cannot see, an id the map
     // refuses or an entry the destination will not take — so this side's broken
     // pipe would name the symptom and drop the cause.
-    let report = match walk(child.stream(), source_root, source, &translation) {
+    let mut buffer = vec![0; DATA_BUF];
+    let stream = Gathered::new(child.stream(), &mut buffer);
+    let sent = walk(&stream, source_root, source, &translation).and_then(|report| {
+        stream
+            .flush()
+            .map_err(ProvisionError::at("copying", source))?;
+        Ok(report)
+    });
+    let report = match sent {
         Ok(report) => report,
         Err(err) => {
             return Err(match child.abandon() {

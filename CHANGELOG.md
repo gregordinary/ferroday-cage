@@ -118,6 +118,9 @@ consumer upgrading can skip it.
 - A launch makes fewer system calls for its mount points. It no longer creates a
   directory that is there already, or takes the lock on a mount point that it
   creates on a mount of its own.
+- `Export` and `CopyIn` make far fewer system calls for a tree of small files.
+  An export of a tree of 528 entries makes 2,875 where it made 8,259, and a copy
+  of it 6,079 where it made 11,441. The archives are the same, byte for byte.
 
 ### Fixed
 

@@ -37,6 +37,7 @@ use super::error::ProvisionError;
 use super::identity::{Translation, compose_child_map};
 use super::{Delegate, containment};
 use crate::failure::ErrorChain;
+use crate::mechanism::bounds::DATA_BUF;
 use crate::mechanism::{
     DATA_FAILED, ExportStep, FRAME_DIR, FRAME_END, FRAME_ERROR, FRAME_FILE, FRAME_LEAVE,
     FRAME_SYMLINK, REPLY_SEND, REPLY_SKIP, StartError, asks_for_file, kill_export, start_export,
@@ -548,7 +549,8 @@ fn drive(
     filter: Option<&EntryPredicate<'_>>,
     overflow: Overflow,
 ) -> Result<(), ProvisionError> {
-    let mut reader = BufReader::new(stream);
+    // As large as the child's writes, so each is taken in one read.
+    let mut reader = BufReader::with_capacity(DATA_BUF, stream);
     let filtered = filter.is_some();
     let mut tar = TarWriter::new(BufWriter::new(writer), clamp_mtime, filter).overflow(overflow);
 

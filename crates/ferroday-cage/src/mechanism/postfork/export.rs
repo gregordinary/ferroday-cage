@@ -12,7 +12,9 @@ use rustix::fs::{self, AtFlags, FileType, Mode, OFlags, RawDir};
 use rustix::io::Errno;
 
 use super::child::MapFailure;
-use super::frame::{self, FILE_META_LEN, FileMeta, Holes, META_LEN, Meta, StreamFailure};
+use super::frame::{
+    self, FILE_META_LEN, FileMeta, Gathered, Holes, META_LEN, Meta, Sink, StreamFailure,
+};
 use super::sys;
 use crate::mechanism::bounds::{LINK_BUF, MAX_DEPTH, NAME_MAX, XATTR_SIZE_MAX};
 use crate::mechanism::export::{
@@ -34,6 +36,9 @@ pub(crate) fn asks_for_file(filtered: bool, nlink: u64) -> bool {
 /// export is filtered.
 pub(in crate::mechanism) struct Ends<'a> {
     pub(in crate::mechanism) stream: BorrowedFd<'a>,
+    /// Where the frames are gathered, between one write of the stream and the
+    /// next: allocated by the caller before the fork, as the [`Arena`] is.
+    pub(in crate::mechanism) buffer: &'a mut [u8],
     pub(in crate::mechanism) replies: BorrowedFd<'a>,
     pub(in crate::mechanism) filtered: bool,
 }
@@ -87,20 +92,24 @@ pub(in crate::mechanism) fn export_child(
         Err(errno) => fail(ExportStep::Open, errno),
     };
 
-    let walker = Walker::new(stream, ends.replies, ends.filtered);
-    match walker.walk_root(root.as_fd(), arena) {
+    let stream = Gathered::new(stream, ends.buffer);
+    let walker = Walker::new(&stream, ends.replies, ends.filtered);
+    let code = match walker.walk_root(root.as_fd(), arena) {
         Ok(()) => {
-            emit_tag(stream, FRAME_END);
-            sys::exit_group(0)
+            let _ = put(&stream, &[FRAME_END]);
+            0
         }
         // Carried in the entry's frame already.
-        Err(_) if walker.reported.get() => sys::exit_group(1),
+        Err(_) if walker.reported.get() => 1,
         Err((step, errno)) => {
             let (name, len) = walker.blamed();
-            emit_error(stream, step, errno, name.get(..len).unwrap_or_default());
-            sys::exit_group(1)
+            emit_error(&stream, step, errno, name.get(..len).unwrap_or_default());
+            1
         }
-    }
+    };
+    // Best effort: a parent that is gone is already the caller's problem.
+    let _ = stream.flush();
+    sys::exit_group(code)
 }
 
 /// The directory-iteration buffer, one per open level.
@@ -141,7 +150,9 @@ pub(in crate::mechanism) struct Arena<'a> {
 /// of the [`Arena`] the level's own names take, and the large metadata buffers
 /// live in the leaf helpers so they never span a recursive call.
 struct Walker<'a> {
-    stream: BorrowedFd<'a>,
+    /// The frame stream, gathered. The walk sends what it holds before it waits
+    /// for a [reply](Self::sent), and the child sends the last of it.
+    stream: &'a Gathered<'a, BorrowedFd<'a>>,
     /// Where the parent's [replies](self#replies) arrive.
     replies: BorrowedFd<'a>,
     /// Whether the export is filtered, so every entry is asked of.
@@ -158,7 +169,11 @@ struct Walker<'a> {
 impl<'a> Walker<'a> {
     /// A walk streaming to `stream` and reading the parent's replies from
     /// `replies`, asking of every entry where `filtered`.
-    fn new(stream: BorrowedFd<'a>, replies: BorrowedFd<'a>, filtered: bool) -> Walker<'a> {
+    fn new(
+        stream: &'a Gathered<'a, BorrowedFd<'a>>,
+        replies: BorrowedFd<'a>,
+        filtered: bool,
+    ) -> Walker<'a> {
         Walker {
             stream,
             replies,
@@ -169,8 +184,8 @@ impl<'a> Walker<'a> {
     }
 
     /// Puts a failure met inside an entry's frame into the frame, in band:
-    /// `marker`, in place of what failed, and the outcome record, in one
-    /// write. Hands the failure back for the walk to end on.
+    /// `marker`, in place of what failed, and the outcome record, whole or not
+    /// at all. Hands the failure back for the walk to end on.
     ///
     /// Where the write fails, the parent is gone, and the failure handed back
     /// is that one, for which no error frame would arrive either.
@@ -221,7 +236,7 @@ impl<'a> Walker<'a> {
         if !self.filtered || self.sent()? {
             self.walk_dir(root, 0, arena)?;
         }
-        emit_tag_checked(self.stream, FRAME_LEAVE)
+        emit_tag(self.stream, FRAME_LEAVE)
     }
 
     /// Walks `dir` in sorted name order, emitting a frame per entry and
@@ -341,7 +356,7 @@ impl<'a> Walker<'a> {
                 if !self.filtered || self.sent()? {
                     self.walk_dir(child.as_fd(), depth.saturating_add(1), arena)?;
                 }
-                emit_tag_checked(self.stream, FRAME_LEAVE)
+                emit_tag(self.stream, FRAME_LEAVE)
             }
             FileType::RegularFile => {
                 let file = containment::open_typed_file(dir, name, &stat, OFlags::RDONLY).map_err(
@@ -423,15 +438,14 @@ impl<'a> Walker<'a> {
         fd: BorrowedFd<'_>,
     ) -> Result<(), (ExportStep, Errno)> {
         let stream = self.stream;
-        let mut names = [0u8; XATTR_SIZE_MAX];
-        let list_len = match fs::flistxattr(fd, &mut names[..]) {
-            Ok(len) => len,
-            Err(Errno::NOTSUP) | Err(Errno::NODATA) => 0,
+        // Neither buffer is zeroed: most entries hold no attribute, and use
+        // neither.
+        let mut names = [MaybeUninit::uninit(); XATTR_SIZE_MAX];
+        let list: &[u8] = match fs::flistxattr(fd, &mut names[..]) {
+            Ok((list, _)) => list,
+            Err(Errno::NOTSUP) | Err(Errno::NODATA) => &[],
             Err(e) => return Err((ExportStep::Xattr, e)),
         };
-        let list = names
-            .get(..list_len)
-            .ok_or((ExportStep::Xattr, Errno::RANGE))?;
 
         // Count the NUL-terminated names first, so the count leads the block.
         let count = list.iter().filter(|b| **b == 0).count();
@@ -439,7 +453,7 @@ impl<'a> Walker<'a> {
         put_header(stream, tag, name.to_bytes(), blocks)?;
         put(stream, &count.to_le_bytes())?;
 
-        let mut value = [0u8; XATTR_SIZE_MAX];
+        let mut value = [MaybeUninit::uninit(); XATTR_SIZE_MAX];
         // Each name with its terminator is a valid C string; bytes after the
         // last terminator are no name. Every name was counted, so each is
         // emitted, one that does not read as a C string as a failure in band.
@@ -469,22 +483,19 @@ impl<'a> Walker<'a> {
         &self,
         fd: BorrowedFd<'_>,
         name: &CStr,
-        value: &mut [u8],
+        value: &mut [MaybeUninit<u8>],
     ) -> Result<(), (ExportStep, Errno)> {
         let stream = self.stream;
-        let read = fs::fgetxattr(fd, name, &mut *value);
+        let read = fs::fgetxattr(fd, name, value);
         put_bytes_u16(stream, name.to_bytes())?;
-        let len = match read {
-            Ok(len) => len,
+        let held: &[u8] = match read {
+            Ok((held, _)) => held,
             Err(Errno::NODATA) => return put(stream, &XATTR_GONE.to_le_bytes()),
             Err(errno) => {
                 return Err(self.in_band(&XATTR_FAILED.to_le_bytes(), ExportStep::Xattr, errno));
             }
         };
-        let Some(held) = value.get(..len) else {
-            return Err(self.in_band(&XATTR_FAILED.to_le_bytes(), ExportStep::Xattr, Errno::RANGE));
-        };
-        put(stream, &(len as u32).to_le_bytes())?;
+        put(stream, &(held.len() as u32).to_le_bytes())?;
         put(stream, held)
     }
 
@@ -520,11 +531,13 @@ impl<'a> Walker<'a> {
     }
 
     /// Waits for the parent's [reply](self#replies) to the entry just emitted:
-    /// whether it writes the entry's data or contents into the archive.
+    /// whether it writes the entry's data or contents into the archive. What
+    /// the stream has gathered goes first, the entry in it.
     ///
     /// A parent gone, or a byte that is neither reply, ends the walk as a
     /// failed stream.
     fn sent(&self) -> Result<bool, (ExportStep, Errno)> {
+        self.stream.flush().map_err(|e| (ExportStep::Stream, e))?;
         let mut reply = [0u8; 1];
         frame::read_full(self.replies, &mut reply).map_err(|e| (ExportStep::Stream, e))?;
         match reply[0] {
@@ -581,16 +594,16 @@ fn stored_cstr(names: &[u8], at: u32) -> Option<&CStr> {
 /// Writes `data` in full to the frame stream, retrying short writes and
 /// interruptions. A stream failure is a gone parent, reported as
 /// [`ExportStep::Stream`].
-fn put(stream: BorrowedFd<'_>, data: &[u8]) -> Result<(), (ExportStep, Errno)> {
-    frame::write_full(stream, data).map_err(|e| (ExportStep::Stream, e))
+fn put(stream: impl Sink, data: &[u8]) -> Result<(), (ExportStep, Errno)> {
+    stream.write_full(data).map_err(|e| (ExportStep::Stream, e))
 }
 
 /// Writes a `u16` length prefix and the bytes it counts.
-fn put_bytes_u16(stream: BorrowedFd<'_>, data: &[u8]) -> Result<(), (ExportStep, Errno)> {
+fn put_bytes_u16(stream: impl Sink, data: &[u8]) -> Result<(), (ExportStep, Errno)> {
     frame::write_bytes_u16(stream, data).map_err(|e| (ExportStep::Stream, e))
 }
 
-/// Writes an entry's header in one write, through [`frame::write_header`]:
+/// Writes an entry's header, through [`frame::write_header`]:
 /// `tag`, `name`, and `blocks`, a metadata block and, for a file, the file
 /// block after it.
 ///
@@ -600,7 +613,7 @@ fn put_bytes_u16(stream: BorrowedFd<'_>, data: &[u8]) -> Result<(), (ExportStep,
 /// [`Walker::walk_dir`] holds, so the walk's bound on its frames holds with it
 /// inlined.
 fn put_header(
-    stream: BorrowedFd<'_>,
+    stream: impl Sink,
     tag: u8,
     name: &[u8],
     blocks: &[&[u8]],
@@ -625,15 +638,9 @@ fn meta_of(stat: &fs::Stat) -> Meta {
     }
 }
 
-/// Emits a lone tag byte (a directory-leave or the terminator), checked.
-fn emit_tag_checked(stream: BorrowedFd<'_>, tag: u8) -> Result<(), (ExportStep, Errno)> {
+/// Emits a lone tag byte, a directory-leave.
+fn emit_tag(stream: impl Sink, tag: u8) -> Result<(), (ExportStep, Errno)> {
     put(stream, &[tag])
-}
-
-/// Emits a lone tag byte, best-effort (the terminator, where a gone parent is
-/// already the caller's problem).
-fn emit_tag(stream: BorrowedFd<'_>, tag: u8) {
-    let _ = frame::write_full(stream, &[tag]);
 }
 
 /// The most bytes an error frame takes: the tag, the outcome record, and a
@@ -644,15 +651,15 @@ const ERROR_FRAME_MAX: usize = 1 + frame::RECORD_LEN + 2 + NAME_MAX;
 /// errno, and `name`, the entry it was met on, empty where none was.
 ///
 /// One write, of at most [`ERROR_FRAME_MAX`] bytes, which is under `PIPE_BUF`,
-/// so the frame arrives whole or not at all.
-fn emit_error(stream: BorrowedFd<'_>, step: ExportStep, errno: Errno, name: &[u8]) {
+/// so a frame written to the pipe itself arrives whole or not at all.
+fn emit_error(stream: impl Sink, step: ExportStep, errno: Errno, name: &[u8]) {
     let name = name.get(..NAME_MAX).unwrap_or(name);
     let record = frame::encode_record(step.wire(), errno.raw_os_error());
     let len = (name.len() as u16).to_le_bytes();
     let mut error = [0u8; ERROR_FRAME_MAX];
     let parts = [&[FRAME_ERROR][..], &record, &len, name];
     if let Ok(error) = frame::assemble(&mut error, parts) {
-        let _ = frame::write_full(stream, error);
+        let _ = stream.write_full(error);
     }
 }
 
@@ -677,6 +684,38 @@ mod tests {
         std::fs::read(dir.join("stream")).expect("the stream file reads")
     }
 
+    /// The sink a walk takes, over a stream from `stream_into`, gathering
+    /// nothing, so what is written is there to be read back at once.
+    fn through(stream: &OwnedFd) -> Gathered<'_, BorrowedFd<'_>> {
+        Gathered::new(stream.as_fd(), &mut [])
+    }
+
+    /// The entry the parent is asked about reaches it before the walk waits for
+    /// the answer, which it would otherwise wait for without end.
+    #[test]
+    fn an_entry_is_sent_before_the_walk_waits_for_its_reply() {
+        let dir = Scratch::new("export-asks");
+        std::fs::create_dir_all(dir.join("tree")).unwrap();
+        std::fs::write(dir.join("tree/file"), b"data").unwrap();
+        let tree = std::fs::File::open(dir.join("tree")).unwrap();
+        let stream = stream_into(&dir);
+        // No reply comes: the walk ends where it reads one.
+        let (replies, _) = rustix::pipe::pipe_with(rustix::pipe::PipeFlags::CLOEXEC).unwrap();
+        let mut buffer = [0u8; 4096];
+        let gathered = Gathered::new(stream.as_fd(), &mut buffer);
+        let walker = Walker::new(&gathered, replies.as_fd(), true);
+        let (mut names, mut order) = (vec![0u8; 4096], vec![0u32; 16]);
+        let arena = Arena {
+            names: &mut names,
+            order: &mut order,
+        };
+        assert_eq!(
+            walker.visit_entry(tree.as_fd(), c"file", 0, arena),
+            Err((ExportStep::Stream, Errno::PIPE)),
+        );
+        assert!(written(&dir).starts_with(b"\x03\x04\0file"));
+    }
+
     /// A file or a directory the parent skips crosses the stream as its
     /// metadata alone, and one it keeps with its data or its contents.
     #[test]
@@ -695,7 +734,8 @@ mod tests {
             let stream = stream_into(&dir);
             let (read, write) = rustix::pipe::pipe_with(rustix::pipe::PipeFlags::CLOEXEC).unwrap();
             frame::write_full(write.as_fd(), replies).unwrap();
-            let walker = Walker::new(stream.as_fd(), read.as_fd(), true);
+            let stream = through(&stream);
+            let walker = Walker::new(&stream, read.as_fd(), true);
             let (mut names, mut order) = (vec![0u8; 4096], vec![0u32; 16]);
             let arena = Arena {
                 names: &mut names,
@@ -742,9 +782,10 @@ mod tests {
         let file = std::fs::File::open(dir.join("file")).unwrap();
         let emitted = |name: &CStr| {
             let stream = stream_into(&dir);
-            let walker = Walker::new(stream.as_fd(), stream.as_fd(), false);
+            let gathered = through(&stream);
+            let walker = Walker::new(&gathered, stream.as_fd(), false);
             walker
-                .emit_xattr(file.as_fd(), name, &mut [0u8; 16])
+                .emit_xattr(file.as_fd(), name, &mut [MaybeUninit::uninit(); 16])
                 .expect("the attribute is emitted");
             written(&dir)
         };
@@ -773,8 +814,10 @@ mod tests {
         )
         .unwrap();
         let stream = stream_into(&dir);
-        let walker = Walker::new(stream.as_fd(), stream.as_fd(), false);
-        let failure = walker.emit_xattr(held.as_fd(), c"user.note", &mut [0u8; 16]);
+        let gathered = through(&stream);
+        let walker = Walker::new(&gathered, stream.as_fd(), false);
+        let failure =
+            walker.emit_xattr(held.as_fd(), c"user.note", &mut [MaybeUninit::uninit(); 16]);
         assert_eq!(failure, Err((ExportStep::Xattr, Errno::BADF)));
         assert!(walker.reported.get());
         let mut expected = b"\x09\0user.note".to_vec();
@@ -790,7 +833,8 @@ mod tests {
         )
         .unwrap();
         let stream = stream_into(&dir);
-        let walker = Walker::new(stream.as_fd(), stream.as_fd(), false);
+        let gathered = through(&stream);
+        let walker = Walker::new(&gathered, stream.as_fd(), false);
         let failure = walker.stream_data(directory.as_fd(), 5);
         assert_eq!(failure, Err((ExportStep::ReadData, Errno::ISDIR)));
         assert!(walker.reported.get());
@@ -819,7 +863,7 @@ mod tests {
             )
             .unwrap();
             let (replies, _) = rustix::pipe::pipe_with(rustix::pipe::PipeFlags::CLOEXEC).unwrap();
-            Walker::new(stream.as_fd(), replies.as_fd(), false)
+            Walker::new(&through(&stream), replies.as_fd(), false)
                 .stream_data(file.as_fd(), declared)
                 .expect("the data streams");
             let mut expected = data.to_vec();
@@ -885,7 +929,7 @@ mod tests {
                 names: &mut names,
                 order: &mut order,
             };
-            Walker::new(stream.as_fd(), read.as_fd(), true)
+            Walker::new(&through(&stream), read.as_fd(), true)
                 .visit_entry(tree.as_fd(), name, 0, arena)
                 .expect("the entry is visited");
             written(&dir)
@@ -941,7 +985,8 @@ mod tests {
         .unwrap();
         let stream = stream_into(&dir);
         let (replies, _) = rustix::pipe::pipe_with(rustix::pipe::PipeFlags::CLOEXEC).unwrap();
-        let walker = Walker::new(stream.as_fd(), replies.as_fd(), false);
+        let stream = through(&stream);
+        let walker = Walker::new(&stream, replies.as_fd(), false);
 
         let (mut names, mut order) = (vec![0u8; 4096], vec![0u32; 4]);
         let arena = Arena {
@@ -1009,7 +1054,8 @@ mod tests {
         let stream = stream_into(&dir);
         let (replies, _) = rustix::pipe::pipe_with(rustix::pipe::PipeFlags::CLOEXEC).unwrap();
         let visit = |name: &CStr, order: usize| {
-            let walker = Walker::new(stream.as_fd(), replies.as_fd(), false);
+            let stream = through(&stream);
+            let walker = Walker::new(&stream, replies.as_fd(), false);
             let (mut names, mut order) = (vec![0u8; 4096], vec![0u32; order]);
             let arena = Arena {
                 names: &mut names,

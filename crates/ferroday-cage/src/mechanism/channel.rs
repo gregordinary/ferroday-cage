@@ -90,10 +90,13 @@ pub(super) fn receive<T>(
 
 /// The stream a child writes to its caller, read to its end: every writer has
 /// closed it, or the child has exited and all it wrote has been read.
+///
+/// The caller's end does not block, so a read answers at once with what the
+/// stream holds, and waits, watching the child, only where it holds nothing.
 #[cfg(feature = "tarball")]
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Incoming<'a> {
-    /// The caller's end of the stream.
+    /// The caller's end of the stream, set `O_NONBLOCK`.
     pub(super) stream: BorrowedFd<'a>,
     /// The child that writes it.
     pub(super) child: &'a Forked,
@@ -102,10 +105,15 @@ pub(crate) struct Incoming<'a> {
 #[cfg(feature = "tarball")]
 impl std::io::Read for Incoming<'_> {
     fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
-        let read = receive(self.stream, self.child, |stream| {
-            frame::retry_on_intr!(rustix::io::read(stream, &mut *buf))
-        })?;
-        Ok(read.unwrap_or(0))
+        loop {
+            match frame::retry_on_intr!(rustix::io::read(self.stream, &mut *buf)) {
+                Err(Errno::AGAIN) => match wait(self.stream, PollFlags::IN, self.child, None)? {
+                    Waited::Ready => {}
+                    Waited::Exited | Waited::TimedOut => return Ok(0),
+                },
+                read => return Ok(read?),
+            }
+        }
     }
 }
 
@@ -221,6 +229,8 @@ mod tests {
 
         let (ours, held) =
             rustix::pipe::pipe_with(rustix::pipe::PipeFlags::CLOEXEC).expect("a pipe is made");
+        rustix::fs::fcntl_setfl(&ours, rustix::fs::OFlags::NONBLOCK)
+            .expect("the caller's end is set not to block");
         frame::write_full(held.as_fd(), b"frames").expect("the frames are written");
         let read = ends(move || {
             let mut read = Vec::new();
