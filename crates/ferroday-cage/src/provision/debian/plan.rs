@@ -1365,7 +1365,7 @@ Source: local-suite
     /// and a package `bb` of nothing unusual resolves to.
     fn resolved(release: &str, stanza: &str) -> Result<Plan, DebianError> {
         use crate::provision::debian::index::fixture;
-        use crate::provision::fetch::fixture::Canned;
+        use crate::provision::debian::repository::fixture::{PACKAGES, listing, unsigned_mirror};
 
         let index = format!(
             "{}\n{stanza}\n",
@@ -1376,22 +1376,10 @@ Source: local-suite
                 "Priority: required\nRecommends: aa"
             )
         );
-        let release = format!(
-            "{release}SHA256:\n {} {} main/binary-amd64/Packages\n",
-            Algorithm::Sha256.hex_of(index.as_bytes()),
-            index.len(),
-        );
-        let served = [
-            ("Release", release.into_bytes()),
-            ("main/binary-amd64/Packages", index.into_bytes()),
-        ]
-        .map(|(path, body)| (format!("https://mirror.example/dists/trixie/{path}"), body));
-        crate::provision::debian::Debian::builder("trixie")
-            .architecture("amd64")
-            .mirror("https://mirror.example")
-            .trust_unsigned(true)
+        let served = [(PACKAGES.to_string(), index.clone().into_bytes())];
+        let (debian, _) = unsigned_mirror(listing(release, index.as_bytes()), served);
+        debian
             .extract_only(true)
-            .fetcher(Canned::new(served.into_iter().collect()))
             .build()
             .expect("the builder validates")
             .resolve()

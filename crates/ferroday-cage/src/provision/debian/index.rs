@@ -1503,6 +1503,10 @@ fn os_and_cpu(architecture: &str) -> (&str, &str) {
 /// spells them.
 #[cfg(test)]
 pub(crate) mod fixture {
+    use super::{Index, Source};
+    use crate::provision::debian::pin::Pins;
+    use crate::provision::debian::release::ReleasePriority;
+
     /// A stanza offering `name` at `version` for amd64, whose SHA-256 is
     /// `sha256`, with `fields` after it, one or more lines, where there are
     /// any, and the blank line that ends a stanza.
@@ -1535,6 +1539,45 @@ pub(crate) mod fixture {
             digest.push('0');
         }
         digest
+    }
+
+    /// An index over the primary trixie (origin 0) and, at origins 1 and 2, a
+    /// backports suite and experimental, ranked as their releases mark them.
+    pub(crate) fn ranked(primary: &str, backports: &str, experimental: &str) -> Index<'static> {
+        ranked_under(primary, backports, experimental, &Pins::none())
+    }
+
+    /// [`ranked`], merged under `pins`.
+    pub(crate) fn ranked_under(
+        primary: &str,
+        backports: &str,
+        experimental: &str,
+        pins: &Pins,
+    ) -> Index<'static> {
+        Index::merge(
+            [
+                Source {
+                    origin: 0,
+                    suite: "trixie",
+                    priority: ReleasePriority::Default,
+                    text: kept(primary),
+                },
+                Source {
+                    origin: 1,
+                    suite: "trixie-backports",
+                    priority: ReleasePriority::AutomaticUpgrades,
+                    text: kept(backports),
+                },
+                Source {
+                    origin: 2,
+                    suite: "experimental",
+                    priority: ReleasePriority::NotAutomatic,
+                    text: kept(experimental),
+                },
+            ],
+            "amd64",
+            pins,
+        )
     }
 }
 

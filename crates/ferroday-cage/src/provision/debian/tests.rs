@@ -1,6 +1,7 @@
 use ferroday_cage_testkit::scratch::Scratch;
 
 use super::archive::fixture::{data_tar, deb_of};
+use super::repository::fixture::{Asked, PACKAGES, release_of, unsigned_mirror};
 use super::*;
 use crate::provision::digest::{Algorithm, Digest};
 use crate::provision::fetch::fixture::Canned;
@@ -22,41 +23,16 @@ impl DebianObserver for CancelAfter {
 
 /// A release for `trixie` on amd64 whose one index is `index`, served
 /// uncompressed, and the transport answering both from one mirror.
-fn unsigned_archive(index: &[u8]) -> (Debian, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
-    let release = format!(
-        "Suite: trixie\nArchitectures: amd64\nComponents: main\nSHA256:\n {} {} \
-             main/binary-amd64/Packages\n",
-        Algorithm::Sha256.hex_of(index),
-        index.len(),
-    );
-    let asked = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
-    let fetcher = Canned::recording(
-        [
-            (
-                "https://mirror.example/debian/dists/trixie/Release".to_string(),
-                release.into_bytes(),
-            ),
-            (
-                "https://mirror.example/debian/dists/trixie/main/binary-amd64/Packages".to_string(),
-                index.to_vec(),
-            ),
-        ]
-        .into_iter()
-        .collect(),
-        &asked,
+fn unsigned_archive(index: &[u8]) -> (Debian, Asked) {
+    let (debian, asked) = unsigned_mirror(
+        release_of("trixie", "", index),
+        [(PACKAGES.to_string(), index.to_vec())],
     );
     // Extract-only, so a host other than amd64 does not refuse a run at the
     // foreign-architecture preflight, which a full bootstrap meets before
     // anything is fetched. Nothing here runs a package's programs.
-    let debian = Debian::builder("trixie")
-        .architecture("amd64")
-        .mirror("https://mirror.example/debian")
-        .trust_unsigned(true)
-        .extract_only(true)
-        .fetcher(fetcher)
-        .build()
-        .expect("the builder validates");
-    (debian, asked)
+    let debian = debian.extract_only(true).build();
+    (debian.expect("the builder validates"), asked)
 }
 
 #[test]
@@ -224,31 +200,10 @@ fn a_bound_sink_cancels_a_provisioning_run() {
 
 /// A release declaring `Acquire-By-Hash` whose one index is `index`, and a
 /// transport answering the release and whatever `serve` adds.
-fn by_hash_archive(
-    index: &[u8],
-    serve: &[(String, Vec<u8>)],
-) -> (Debian, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
-    let release = format!(
-        "Suite: trixie\nArchitectures: amd64\nComponents: main\nAcquire-By-Hash: yes\n\
-             SHA256:\n {} {} main/binary-amd64/Packages\n",
-        Algorithm::Sha256.hex_of(index),
-        index.len(),
-    );
-    let asked = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
-    let mut bodies: std::collections::HashMap<String, Vec<u8>> = serve.iter().cloned().collect();
-    bodies.insert(
-        "https://mirror.example/debian/dists/trixie/Release".to_string(),
-        release.into_bytes(),
-    );
-    let fetcher = Canned::recording(bodies, &asked);
-    let debian = Debian::builder("trixie")
-        .architecture("amd64")
-        .mirror("https://mirror.example/debian")
-        .trust_unsigned(true)
-        .fetcher(fetcher)
-        .build()
-        .expect("the builder validates");
-    (debian, asked)
+fn by_hash_archive(index: &[u8], serve: &[(String, Vec<u8>)]) -> (Debian, Asked) {
+    let release = release_of("trixie", "Acquire-By-Hash: yes\n", index);
+    let (debian, asked) = unsigned_mirror(release, serve.iter().cloned());
+    (debian.build().expect("the builder validates"), asked)
 }
 
 /// A release whose one index is `index`, listed under `sections` (each
@@ -258,7 +213,7 @@ fn sectioned_archive(
     index: &[u8],
     sections: &[(&str, String)],
     serve: &[(String, Vec<u8>)],
-) -> (Debian, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
+) -> (Debian, Asked) {
     let mut release = "Suite: trixie\nArchitectures: amd64\nComponents: main\n\
                            Acquire-By-Hash: yes\n"
         .to_string();
@@ -268,21 +223,8 @@ fn sectioned_archive(
             index.len()
         ));
     }
-    let asked = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
-    let mut bodies: std::collections::HashMap<String, Vec<u8>> = serve.iter().cloned().collect();
-    bodies.insert(
-        "https://mirror.example/debian/dists/trixie/Release".to_string(),
-        release.into_bytes(),
-    );
-    let fetcher = Canned::recording(bodies, &asked);
-    let debian = Debian::builder("trixie")
-        .architecture("amd64")
-        .mirror("https://mirror.example/debian")
-        .trust_unsigned(true)
-        .fetcher(fetcher)
-        .build()
-        .expect("the builder validates");
-    (debian, asked)
+    let (debian, asked) = unsigned_mirror(release, serve.iter().cloned());
+    (debian.build().expect("the builder validates"), asked)
 }
 
 #[test]
@@ -393,17 +335,6 @@ fn index_stanza(name: &str, version: &str, extra: &str) -> String {
         version,
         &index::fixture::digest_of(&format!("{name}{version}")),
         extra,
-    )
-}
-
-/// The release body of `suite`, offering one uncompressed index `index`,
-/// with `extra` fields.
-fn release_of(suite: &str, extra: &str, index: &str) -> String {
-    format!(
-        "Suite: {suite}\nArchitectures: amd64\nComponents: main\n{extra}SHA256:\n \
-             {} {} main/binary-amd64/Packages\n",
-        Algorithm::Sha256.hex_of(index.as_bytes()),
-        index.len(),
     )
 }
 

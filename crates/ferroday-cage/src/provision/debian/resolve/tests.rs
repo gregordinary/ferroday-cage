@@ -8,6 +8,7 @@ mod pins;
 mod refusals;
 mod releases;
 
+use super::super::index::fixture::{ranked, ranked_under};
 use super::super::index::{Priority, fixture};
 use super::super::pin::Pins;
 use super::refusal::Conflict;
@@ -137,42 +138,6 @@ fn assumed_at(entries: &[(&str, &str)]) -> InstalledSet {
         set.install(name, Some(version), Vec::new());
     }
     set
-}
-
-/// An index over trixie (origin 0), its backports (origin 1), and
-/// experimental (origin 2), each ranked as its release marks it.
-fn ranked(primary: &str, backports: &str, experimental: &str) -> Index<'static> {
-    ranked_under(primary, backports, experimental, &Pins::none())
-}
-
-/// [`ranked`], merged under `pins`.
-fn ranked_under(primary: &str, backports: &str, experimental: &str, pins: &Pins) -> Index<'static> {
-    use super::super::index::Source;
-    use super::super::release::ReleasePriority;
-    Index::merge(
-        [
-            Source {
-                origin: 0,
-                suite: "trixie",
-                priority: ReleasePriority::Default,
-                text: fixture::kept(primary),
-            },
-            Source {
-                origin: 1,
-                suite: "trixie-backports",
-                priority: ReleasePriority::AutomaticUpgrades,
-                text: fixture::kept(backports),
-            },
-            Source {
-                origin: 2,
-                suite: "experimental",
-                priority: ReleasePriority::NotAutomatic,
-                text: fixture::kept(experimental),
-            },
-        ],
-        "amd64",
-        pins,
-    )
 }
 
 /// Each selected package's name, version, and origin.

@@ -691,7 +691,62 @@ pub(crate) fn validate_distinct_entries(repositories: &[Repository]) -> Result<(
 /// Repositories for the layer's unit tests.
 #[cfg(test)]
 pub(super) mod fixture {
+    use std::sync::{Arc, Mutex};
+
     use super::{Repository, Trust};
+    use crate::provision::debian::{Debian, DebianBuilder};
+    use crate::provision::digest::Algorithm;
+    use crate::provision::fetch::fixture::Canned;
+
+    /// Every URL a transport was asked for, in order.
+    pub(in crate::provision::debian) type Asked = Arc<Mutex<Vec<String>>>;
+
+    /// The one index of [`unsigned_mirror`]'s suite, where its release lists it.
+    pub(in crate::provision::debian) const PACKAGES: &str =
+        "https://mirror.example/debian/dists/trixie/main/binary-amd64/Packages";
+
+    /// The release body of `suite`, offering one uncompressed amd64 index,
+    /// `index`, with the `fields` lines beside it.
+    pub(in crate::provision::debian) fn release_of(
+        suite: &str,
+        fields: &str,
+        index: impl AsRef<[u8]>,
+    ) -> String {
+        listing(
+            &format!("Suite: {suite}\nArchitectures: amd64\nComponents: main\n{fields}"),
+            index.as_ref(),
+        )
+    }
+
+    /// The release `fields` begin, listing `index` as its uncompressed amd64
+    /// index of `main`.
+    pub(in crate::provision::debian) fn listing(fields: &str, index: &[u8]) -> String {
+        format!(
+            "{fields}SHA256:\n {} {} main/binary-amd64/Packages\n",
+            Algorithm::Sha256.hex_of(index),
+            index.len(),
+        )
+    }
+
+    /// A bootstrap of `trixie` on amd64 from one mirror trusted unsigned, which
+    /// answers with `release` and what `serve` gives by URL.
+    pub(in crate::provision::debian) fn unsigned_mirror(
+        release: String,
+        serve: impl IntoIterator<Item = (String, Vec<u8>)>,
+    ) -> (DebianBuilder, Asked) {
+        let asked = Asked::default();
+        let release = (
+            "https://mirror.example/debian/dists/trixie/Release".to_string(),
+            release.into_bytes(),
+        );
+        let bodies = serve.into_iter().chain([release]).collect();
+        let debian = Debian::builder("trixie")
+            .architecture("amd64")
+            .mirror("https://mirror.example/debian")
+            .trust_unsigned(true)
+            .fetcher(Canned::recording(bodies, &asked));
+        (debian, asked)
+    }
 
     /// A signed repository over the given mirror, suite, and components, whose
     /// anchor's bytes are `keyring`.

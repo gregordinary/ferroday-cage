@@ -1,8 +1,6 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-use ferroday_cage_testkit::scratch::Scratch;
-
 use super::Alpine;
 use super::builder::AlpineBuilder;
 use super::keyring::KeySet;
@@ -99,16 +97,15 @@ pub(super) fn publish_index(root: &std::path::Path, path: &str, index: &[u8]) {
     std::fs::write(directory.join("APKINDEX.tar.gz"), index).expect("the index is writable");
 }
 
-/// A repository laid out at the paths Alpine publishes, serving the index
-/// and each named fixture, and the `file://` URL of its root.
-pub(super) fn published(scratch: &Scratch, packages: &[(&str, &[u8])]) -> String {
-    let component = scratch.join("v3.23/main/x86_64");
-    std::fs::create_dir_all(&component).expect("the repository tree is creatable");
-    std::fs::write(component.join("APKINDEX.tar.gz"), INDEX).expect("the index is writable");
+/// A repository laid out under `root` at the paths Alpine publishes, serving
+/// the index and each named fixture, and the `file://` URL of `root`.
+pub(super) fn published(root: &Path, packages: &[(&str, &[u8])]) -> String {
+    publish_index(root, "v3.23/main/x86_64", INDEX);
     for (name, body) in packages {
-        std::fs::write(component.join(name), body).expect("the package is writable");
+        std::fs::write(root.join("v3.23/main/x86_64").join(name), body)
+            .expect("the package is writable");
     }
-    crate::provision::file_url(scratch.path()).expect("the path is nameable")
+    crate::provision::file_url(root).expect("the path is nameable")
 }
 
 /// A base root holding `world`, provisioned offline from `mirror`.

@@ -68,14 +68,11 @@ fn a_local_repository_is_read_through_the_built_in_transport() {
     // laying the published index out at the path Alpine publishes it under
     // and reading it back through `file://`.
     let scratch = Scratch::new("alpine-repository");
-    let component = scratch.join("v3.23/main/x86_64");
-    std::fs::create_dir_all(&component).expect("the repository tree is creatable");
-    std::fs::write(component.join("APKINDEX.tar.gz"), fixtures::INDEX)
-        .expect("the index is writable");
+    let mirror = published(&scratch, &[]);
 
     let mut alpine = Alpine::builder("v3.23")
         .architecture("x86_64")
-        .mirror(crate::provision::file_url(scratch.path()).expect("the path is nameable"))
+        .mirror(&mirror)
         .build()
         .expect("the bootstrap configures");
     assert!(
@@ -766,12 +763,10 @@ fn closure_past_the_limit_installs(dir: &Path) {
     // names each package's control identity, which is all that
     // authenticates a package, so none needs an index record.
     let component = dir.join("mirror/v3.23/main/x86_64");
-    std::fs::create_dir_all(&component).expect("the repository tree is creatable");
-    std::fs::write(component.join("APKINDEX.tar.gz"), fixtures::INDEX)
-        .expect("the index is writable");
-    std::fs::write(component.join("musl-1.2.5-r23.apk"), fixtures::MUSL)
-        .expect("the package is writable");
-    let mirror = crate::provision::file_url(&dir.join("mirror")).expect("the path is nameable");
+    let mirror = published(
+        &dir.join("mirror"),
+        &[("musl-1.2.5-r23.apk", fixtures::MUSL)],
+    );
     let mut plan = Alpine::builder("v3.23")
         .architecture("x86_64")
         .mirror(&mirror)
@@ -838,17 +833,12 @@ fn a_local_repository_bootstraps_a_root_that_records_what_it_holds() {
     // container shapes rather than for making a runnable root — there is no
     // `busybox` here to interpret a script.
     let scratch = Scratch::new("alpine-bootstrap");
-    let component = scratch.join("v3.23/main/x86_64");
-    std::fs::create_dir_all(&component).expect("the repository tree is creatable");
-    std::fs::write(component.join("APKINDEX.tar.gz"), fixtures::INDEX)
-        .expect("the index is writable");
-    std::fs::write(component.join("musl-1.2.5-r23.apk"), fixtures::MUSL)
-        .expect("the package is writable");
+    let mirror = published(&scratch, &[("musl-1.2.5-r23.apk", fixtures::MUSL)]);
 
     let root = scratch.join("root");
     let mut alpine = Alpine::builder("v3.23")
         .architecture("x86_64")
-        .mirror(crate::provision::file_url(scratch.path()).expect("the path is nameable"))
+        .mirror(&mirror)
         .include(["musl"])
         .extract_only(true)
         .build()
@@ -1477,12 +1467,7 @@ fn the_rules_a_resolution_follows_are_reported_beside_the_apk_tools_offered() {
 #[test]
 fn a_bootstrap_reports_what_it_is_doing_and_can_be_stopped() {
     let scratch = Scratch::new("alpine-observed");
-    let component = scratch.join("v3.23/main/x86_64");
-    std::fs::create_dir_all(&component).expect("the repository tree is creatable");
-    std::fs::write(component.join("APKINDEX.tar.gz"), fixtures::INDEX)
-        .expect("the index is writable");
-    std::fs::write(component.join("musl-1.2.5-r23.apk"), fixtures::MUSL)
-        .expect("the package is writable");
+    let mirror = published(&scratch, &[("musl-1.2.5-r23.apk", fixtures::MUSL)]);
 
     /// Records the events it sees, and stops once it has seen a download.
     struct Watch {
@@ -1521,7 +1506,6 @@ fn a_bootstrap_reports_what_it_is_doing_and_can_be_stopped() {
         }
     }
 
-    let mirror = crate::provision::file_url(scratch.path()).expect("the path is nameable");
     let mut watch = Watch {
         seen: Vec::new(),
         stop: false,
@@ -1713,13 +1697,7 @@ fn a_plan_installs_without_reading_an_index() {
     // What installing from a plan saves is the resolution, and this is the
     // proof: the repository serves the package and no index at all.
     let scratch = Scratch::new("alpine-planned");
-    let component = scratch.join("v3.23/main/x86_64");
-    std::fs::create_dir_all(&component).expect("the repository tree is creatable");
-    std::fs::write(component.join("APKINDEX.tar.gz"), fixtures::INDEX)
-        .expect("the index is writable");
-    std::fs::write(component.join("musl-1.2.5-r23.apk"), fixtures::MUSL)
-        .expect("the package is writable");
-    let mirror = crate::provision::file_url(scratch.path()).expect("the path is nameable");
+    let mirror = published(&scratch, &[("musl-1.2.5-r23.apk", fixtures::MUSL)]);
 
     let plan = Alpine::builder("v3.23")
         .architecture("x86_64")
@@ -1737,7 +1715,8 @@ fn a_plan_installs_without_reading_an_index() {
     let kept = Plan::parse_document(&document).expect("the document reads back");
     assert_eq!(kept, plan);
 
-    std::fs::remove_file(component.join("APKINDEX.tar.gz")).expect("the index is removable");
+    std::fs::remove_file(scratch.join("v3.23/main/x86_64/APKINDEX.tar.gz"))
+        .expect("the index is removable");
     let root = scratch.join("root");
     let mut alpine = Alpine::builder("v3.23")
         .architecture("x86_64")
@@ -1943,12 +1922,10 @@ fn a_download_that_is_not_the_package_never_reaches_the_cache() {
     // another run sharing the cache, to meet.
     let scratch = Scratch::new("alpine-download-checked");
     let repository = scratch.join("mirror/v3.23/main/x86_64");
-    std::fs::create_dir_all(&repository).expect("the repository tree is creatable");
-    std::fs::write(repository.join("APKINDEX.tar.gz"), fixtures::INDEX)
-        .expect("the index is writable");
-    std::fs::write(repository.join("musl-1.2.5-r23.apk"), fixtures::MUSL)
-        .expect("the package is writable");
-    let mirror = crate::provision::file_url(&scratch.join("mirror")).expect("the path is nameable");
+    let mirror = published(
+        &scratch.join("mirror"),
+        &[("musl-1.2.5-r23.apk", fixtures::MUSL)],
+    );
     let plan = Alpine::builder("v3.23")
         .architecture("x86_64")
         .mirror(&mirror)
@@ -1994,16 +1971,11 @@ fn a_package_missing_from_the_primary_is_served_by_the_backstop() {
     let scratch = Scratch::new("alpine-package-backstop");
     let primary = scratch.join("primary/v3.23/main/x86_64");
     let backstop = scratch.join("backstop/v3.23/main/x86_64");
-    for tree in [&primary, &backstop] {
-        std::fs::create_dir_all(tree).expect("the repository tree is creatable");
-    }
-    std::fs::write(primary.join("APKINDEX.tar.gz"), fixtures::INDEX)
-        .expect("the index is writable");
-    std::fs::write(primary.join("musl-1.2.5-r23.apk"), fixtures::MUSL)
-        .expect("the package is writable");
-
-    let primary_url =
-        crate::provision::file_url(&scratch.join("primary")).expect("the path is nameable");
+    let primary_url = published(
+        &scratch.join("primary"),
+        &[("musl-1.2.5-r23.apk", fixtures::MUSL)],
+    );
+    std::fs::create_dir_all(&backstop).expect("the repository tree is creatable");
     let backstop_url =
         crate::provision::file_url(&scratch.join("backstop")).expect("the path is nameable");
 

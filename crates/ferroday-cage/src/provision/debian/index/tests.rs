@@ -1,4 +1,5 @@
 use super::super::pin::UnheldReason;
+use super::fixture::{ranked, ranked_under};
 use super::*;
 
 #[test]
@@ -771,40 +772,6 @@ fn a_repository_s_indexes_are_read_apart_however_each_ends() {
 fn offer(name: &str, version: &str, extra: &str) -> String {
     let digest = fixture::digest_of(&format!("{name}{version}"));
     fixture::stanza(name, version, &digest, extra)
-}
-
-/// An index over the primary trixie (origin 0) and, at origins 1 and 2, a
-/// backports suite and experimental, ranked as their releases mark them.
-fn ranked(primary: &str, backports: &str, experimental: &str) -> Index<'static> {
-    ranked_under(primary, backports, experimental, &Pins::none())
-}
-
-/// [`ranked`], merged under `pins`.
-fn ranked_under(primary: &str, backports: &str, experimental: &str, pins: &Pins) -> Index<'static> {
-    Index::merge(
-        [
-            Source {
-                origin: 0,
-                suite: "trixie",
-                priority: ReleasePriority::Default,
-                text: fixture::kept(primary),
-            },
-            Source {
-                origin: 1,
-                suite: "trixie-backports",
-                priority: ReleasePriority::AutomaticUpgrades,
-                text: fixture::kept(backports),
-            },
-            Source {
-                origin: 2,
-                suite: "experimental",
-                priority: ReleasePriority::NotAutomatic,
-                text: fixture::kept(experimental),
-            },
-        ],
-        "amd64",
-        pins,
-    )
 }
 
 /// The pin holding `name` at the entry `index` offers it at from `origin`.
