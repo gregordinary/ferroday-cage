@@ -321,7 +321,11 @@ impl Landings {
         // directories on the way to either.
         found.extend(
             self.made()
-                .filter_map(|made| beneath(directory, made))
+                .filter(|made| lies_beneath(made, directory))
+                .filter_map(|made| match directory.is_empty() {
+                    true => Some(made),
+                    false => beneath(directory, made),
+                })
                 .filter_map(|made| names(made.to_bytes()).next()),
         );
         Ok(found)
@@ -514,6 +518,26 @@ mod tests {
         };
         std::fs::create_dir(tree.join(format!("{path}a"))).unwrap();
         assert_eq!(keys(&tree, &[over]).unwrap(), expected);
+    }
+
+    /// A walk from the root's own top sees what a mount brings at a name the
+    /// root does not hold, as one from any other directory does.
+    #[test]
+    fn a_mount_at_the_top_of_the_root_is_walked_from_the_root() {
+        let tree = Scratch::new("matching-top");
+        let source = Scratch::new("matching-top-source");
+        std::fs::write(source.join("key"), b"").unwrap();
+        let bind = MountOp {
+            dirs: Vec::new(),
+            create_file: None,
+            action: MountAction::Bind {
+                source: CString::new(source.as_os_str().as_bytes()).unwrap(),
+                target: c"made".to_owned(),
+                read_only: true,
+                noexec: false,
+            },
+        };
+        assert_eq!(keys(&tree, &[bind]).unwrap(), ["made/key"]);
     }
 
     /// What keeps the walk from a directory names the directory: the one that

@@ -25,6 +25,12 @@ consumer upgrading can skip it.
 
 ## [Unreleased]
 
+### Security
+
+- `hide_matching` over a directory that leads to the root itself hides the names
+  it matches in what the profile mounts at the top of the root. It left them in
+  view where the root held nothing at the mount's own name.
+
 ### Added
 
 - `Cage::resolved_cgroup` and `Restriction::resolved_cgroup` answer the cgroup a
