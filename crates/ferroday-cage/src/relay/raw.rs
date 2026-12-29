@@ -16,6 +16,7 @@ use rustix::process::Pid;
 use rustix::termios::{self, OptionalActions, Termios};
 
 use super::RelayError;
+use crate::lock;
 use crate::mechanism::sys;
 
 /// The raw session in force: its terminal, and the settings it found there.
@@ -60,14 +61,10 @@ static NEXT_SESSION: AtomicU64 = AtomicU64::new(0);
 /// Installs the panic hook once per process.
 static PANIC_HOOK: OnceLock<()> = OnceLock::new();
 
-/// Takes the session record, blocking, for a guard's update.
-///
-/// A poisoned lock is taken anyway. No update can panic while it holds the
-/// lock, and the record is whole whatever another thread did.
+/// Takes the session record, blocking, for a guard's update. No update can panic
+/// while it holds the lock.
 fn session() -> MutexGuard<'static, Option<Saved>> {
-    SESSION
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
+    lock::take(&SESSION)
 }
 
 /// Restores the terminal of the raw session in force, where this process is in
@@ -457,9 +454,7 @@ mod tests {
     /// Takes [`GUARDS`], ignoring a poisoning left by a failed test: the lock
     /// orders the tests and guards no state of its own.
     fn serially() -> MutexGuard<'static, ()> {
-        GUARDS
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
+        lock::take(&GUARDS)
     }
 
     /// The settings `primary`'s terminal carries now.

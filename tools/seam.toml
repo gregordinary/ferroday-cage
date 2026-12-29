@@ -473,6 +473,12 @@ cost = "copy"
 why = "As above."
 
 [[reach]]
+item = "lock::take"
+code = 1
+cost = "copy"
+why = "One line: the lock over the transport's queue of downloads, taken whatever a panic left."
+
+[[reach]]
 item = "number::digits"
 code = 27
 cost = "copy"

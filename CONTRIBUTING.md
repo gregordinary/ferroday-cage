@@ -831,6 +831,7 @@ subjects, so search all of them before concluding that a question is not asked.
 | Stop watching a channel a `poll` loop has finished with | leave it out of the polled slice, as the `poll` module states |
 | Tell a thread that polls in a loop to stop | `poll::Stop`, an eventfd written rather than a descriptor closed, since a fork's copy of a closed descriptor holds the close back; a stop that drops sends as well. The CLI's forwards and stream relays close a pipe, which is as prompt there because every fork `fcage` makes is the library's, as `Forward::stop` states |
 | Wake a thread that polls to take what another queued for it | `poll::Wake`, whose other end, a `poll::Woken`, the thread clears before it takes anything. A `Stop` is one that is never cleared. `fcage`, a crate apart, has the CLI's `netstack::ask::Wake` for the thread that puts the stack's requests to a socket's clients |
+| Take a lock whatever a panic left | `lock::take`, for a value that is whole whatever the thread that held it did. `relay::restore_terminal`, which may not wait, reads a poisoned `try_lock` of its own; `fcage` and the testkit, crates apart, spell it `unwrap_or_else(PoisonError::into_inner)` |
 | Stop watching a channel the running handle's readiness set holds | `running::Readiness::close`, which takes it out of the epoll set before closing it, since a fork's copy of the descriptor would keep the registration |
 
 #### Identity maps and ownership

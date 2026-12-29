@@ -18,7 +18,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{
     Receiver, RecvError, RecvTimeoutError, SyncSender, TryRecvError, TrySendError,
 };
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 /// The most reports a queue holds for its reader before a further one is
@@ -108,7 +108,7 @@ impl<T> Reports<T> {
 
     /// The queue, which nothing that can panic ever holds.
     fn queue(&self) -> MutexGuard<'_, Receiver<Box<T>>> {
-        self.queue.lock().unwrap_or_else(PoisonError::into_inner)
+        crate::lock::take(&self.queue)
     }
 }
 

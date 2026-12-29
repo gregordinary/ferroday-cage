@@ -283,6 +283,7 @@ mod hardening;
 pub mod host;
 mod idmap;
 pub mod limits;
+mod lock;
 mod mechanism;
 #[cfg(feature = "netstack")]
 mod netstack;

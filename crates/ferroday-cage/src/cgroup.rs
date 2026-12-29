@@ -60,6 +60,7 @@ use rustix::fs::{AtFlags, Mode, OFlags};
 use rustix::io::Errno;
 
 use crate::error::Error;
+use crate::lock;
 use crate::mechanism::frame::retry_on_intr;
 use crate::provision::containment::open_child_dir;
 
@@ -1226,11 +1227,9 @@ impl Cgroup {
         *self.paused()
     }
 
-    /// The pause's state. A thread that panicked holding it left it whole.
+    /// The pause's state.
     fn paused(&self) -> MutexGuard<'_, bool> {
-        self.paused
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
+        lock::take(&self.paused)
     }
 
     /// Writes `cgroup.freeze`, and answers whether there was a cgroup to write
@@ -1303,12 +1302,9 @@ impl Cgroup {
         rustix::fs::unlinkat(&self.parent, self.name.as_c_str(), AtFlags::REMOVEDIR).is_ok()
     }
 
-    /// The further commands' cgroups left beneath the leaf. A thread that
-    /// panicked holding them left them whole.
+    /// The further commands' cgroups left beneath the leaf.
     fn left(&self) -> MutexGuard<'_, Vec<CString>> {
-        self.left
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
+        lock::take(&self.left)
     }
 
     /// Waits until the `key` line of `cgroup.events` reads `value`, or `deadline`

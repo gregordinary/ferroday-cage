@@ -12,6 +12,7 @@ use rustix::process::Signal;
 use super::Running;
 use crate::cgroup::Cgroup;
 use crate::error::{ConfigError, Error};
+use crate::lock;
 use crate::mechanism::frame::retry_on_intr;
 use crate::mechanism::{self, CONTROL_KILLED, CONTROL_SIGNAL, CONTROL_TERMINATE};
 
@@ -409,10 +410,7 @@ impl KillRecord {
     /// because a process that has exited and not been reaped still accepts a
     /// signal, and one reaped answers `ESRCH`.
     fn send(&self, pidfd: &OwnedFd, stage: Option<BorrowedFd<'_>>) -> Result<(), Errno> {
-        let mut delivered = self
-            .0
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut delivered = lock::take(&self.0);
         if mechanism::has_exited(pidfd.as_fd()) {
             *delivered |= stage.is_some_and(mechanism::is_running);
             return Ok(());
@@ -429,10 +427,7 @@ impl KillRecord {
 
     /// Whether a kill was delivered, once any kill in flight is recorded.
     pub(super) fn delivered(&self) -> bool {
-        *self
-            .0
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
+        *lock::take(&self.0)
     }
 }
 

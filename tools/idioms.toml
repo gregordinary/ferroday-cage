@@ -995,3 +995,51 @@ why = """\
 A test's stand-in for the caller's delegate, resolving to the caller alone. It \
 builds the extent itself so that a test does not hold the library to its own \
 answer."""
+
+[[idiom]]
+name = "a lock taken whatever a panic left"
+pattern = '\bPoisonError::into_inner\b|\bpoisoned\.into_inner\(\)'
+answer = """\
+`lock::take`. A panic elsewhere says nothing about a value that is replaced or \
+moved on whole, and a library that panicked in its turn would spread the first \
+one."""
+
+[[idiom.site]]
+path = "crates/ferroday-cage/src/lock.rs"
+count = 1
+why = "The answer."
+
+[[idiom.site]]
+path = "crates/ferroday-cage/src/relay/raw.rs"
+count = 1
+why = """\
+`restore_terminal` tries the lock rather than waiting for it, since the thread \
+that holds it is about to restore the terminal itself."""
+
+[[idiom.site]]
+path = "crates/ferroday-cage-cli/src/output.rs"
+count = 1
+why = """\
+`fcage`'s own, since the library's answer is private to it: the lock a \
+session's line is written under."""
+
+[[idiom.site]]
+path = "crates/ferroday-cage-cli/src/session/outbox.rs"
+count = 3
+why = """\
+`fcage`'s own: the outbox's state, taken once and handed back by the two waits \
+on its condition variable, which `lock::take` does not cover."""
+
+[[idiom.site]]
+path = "crates/ferroday-cage-testkit/src/delegate.rs"
+count = 1
+why = """\
+The testkit's own, since the library's answer is private to it: what a \
+scripted delegate was asked, a list each request adds one to."""
+
+[[idiom.site]]
+path = "crates/ferroday-cage-testkit/src/dns.rs"
+count = 2
+why = """\
+The testkit's own: the names a stand-in resolver was asked for, a list each \
+query adds one to."""

@@ -22,7 +22,7 @@ use std::net::SocketAddr;
 use std::sync::mpsc::{
     Receiver, RecvError, RecvTimeoutError, Sender, SyncSender, TryRecvError, TrySendError,
 };
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use super::builder::validate_rules;
@@ -323,7 +323,7 @@ impl NetStackRequests {
 
     /// The queue, which nothing that can panic ever holds.
     fn queue(&self) -> MutexGuard<'_, Receiver<NetStackRequest>> {
-        self.queue.lock().unwrap_or_else(PoisonError::into_inner)
+        crate::lock::take(&self.queue)
     }
 }
 

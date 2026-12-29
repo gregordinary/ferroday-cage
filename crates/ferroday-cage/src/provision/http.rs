@@ -385,10 +385,7 @@ where
     loop {
         // The lock is held only long enough to take the next job, never across
         // a fetch.
-        let next = queue
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .next();
+        let next = crate::lock::take(queue).next();
         let Some((job, outcome)) = next else {
             return;
         };

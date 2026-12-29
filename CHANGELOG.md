@@ -182,6 +182,8 @@ consumer upgrading can skip it.
 - The network stack's tests take a DNS name's wire form from the testkit's
   `dns::wire`, and one test helper, `GuestPeer`, plays the guest's end of a TCP
   connection.
+- `lock::take` takes a lock whatever a panic left, in place of ten spellings of it,
+  and the idiom check holds the rest to it.
 
 ## [0.8.0] - 2026-12-28
 

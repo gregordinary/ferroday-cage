@@ -73,12 +73,9 @@ impl SubidMapper {
         Ok(helpers)
     }
 
-    /// The helpers kept. A thread that panicked holding them left them whole,
-    /// since they are only ever replaced.
+    /// The helpers kept, which are only ever replaced.
     fn held(&self) -> std::sync::MutexGuard<'_, Option<ShadowHelpers>> {
-        self.helpers
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
+        crate::lock::take(&self.helpers)
     }
 }
 
