@@ -76,6 +76,8 @@ consumer upgrading can skip it.
   request to change protocol, once as it arrives, rather than from its first byte
   at each line. `netstack::server_name::HeadLines` reads the lines of a request's
   head and an answer's.
+- The network stack no longer copies each packet it reads from the sandbox before
+  it handles it. The guide's memory table gives the memory these packets take.
 
 ### Fixed
 

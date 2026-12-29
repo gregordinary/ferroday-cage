@@ -243,14 +243,19 @@ impl Engine {
     fn passes(&mut self, sniff: Sniff) -> bool {
         self.consider(sniff) == Fate::Passed
     }
+
+    /// Ingests `frame` as though it had been read off the tap.
+    fn ingest_copy(&mut self, frame: &[u8]) {
+        let frame = self.device.copy_of(frame);
+        self.ingest(frame);
+    }
 }
 
 /// Hands `frame` to the engine's interface as ingestion would once
 /// `consider` let it through, and lets the interface and the flows act on
 /// it.
 fn deliver(engine: &mut Engine, frame: &[u8]) {
-    let mut queued = engine.device.take_buffer();
-    queued.extend_from_slice(frame);
+    let queued = engine.device.copy_of(frame);
     engine.device.enqueue(queued);
     engine.poll_interface();
     engine.service();
@@ -467,8 +472,7 @@ fn queue(engine: &mut Engine, frame: &[u8]) {
         engine.passes(classify(frame)),
         "the stack withheld the guest's frame"
     );
-    let mut queued = engine.device.take_buffer();
-    queued.extend_from_slice(frame);
+    let queued = engine.device.copy_of(frame);
     engine.device.enqueue(queued);
 }
 

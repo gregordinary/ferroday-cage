@@ -56,7 +56,7 @@ impl Asking {
         };
         // The stack learns the guest's hardware address, which what it sends the
         // guest goes to.
-        engine.ingest(&resolve_gateway());
+        engine.ingest_copy(&resolve_gateway());
         engine.poll_interface();
         Asking {
             engine,
@@ -69,7 +69,7 @@ impl Asking {
 
     /// Hands the engine a frame of the guest's as its tap would, and has it act.
     fn send(&mut self, frame: &[u8]) {
-        self.engine.ingest(frame);
+        self.engine.ingest_copy(frame);
         self.turn();
     }
 
@@ -404,8 +404,8 @@ fn a_question_given_up_without_asking_is_dropped() {
     let address = upstream.local_addr().expect("an address");
     let (tap, guest) = tap_pair();
     let (mut engine, _reports) = naming_engine(tap, NetStack::default().plan, address);
-    engine.ingest(&resolve_gateway());
-    engine.ingest(&query_frame(5353, &dns::query(5353, "lost.example", 1)));
+    engine.ingest_copy(&resolve_gateway());
+    engine.ingest_copy(&query_frame(5353, &dns::query(5353, "lost.example", 1)));
     engine.poll_interface();
     engine.service();
     let mut query = [0; 512];
@@ -959,7 +959,7 @@ fn a_flow_past_the_stacks_budget_is_not_asked_about() {
     let mut asking = Asking::new(asking(&["198.51.100.0/24"], &[], WINDOW));
     for index in 0..tcp::MAX_FLOWS {
         let port = 30_000 + u16::try_from(index).unwrap();
-        asking.engine.ingest(&syn_from(port, to(SITE, 443)));
+        asking.engine.ingest_copy(&syn_from(port, to(SITE, 443)));
     }
     asking.turn();
     assert_eq!(asking.engine.flows.len(), tcp::MAX_FLOWS);

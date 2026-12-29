@@ -233,8 +233,6 @@ struct Engine {
     /// The monotonic epoch the interface's clock counts from; wall-clock
     /// jumps must not disturb the stack's timers.
     epoch: std::time::Instant,
-    /// The reusable tap read buffer, one frame large.
-    read_buf: Vec<u8>,
     /// How many datagrams have been queued for the interface since the port
     /// sockets were last drained. At most [`udp::PACKET_SLOTS`], which is what
     /// one port socket holds: ingestion drains them before it queues another
@@ -305,7 +303,6 @@ impl Engine {
         iface.set_any_ip(true);
 
         let published = PublishedPorts::new(listeners, &plan);
-        let frame = device.frame_capacity();
         Ok(Engine {
             device,
             iface,
@@ -319,7 +316,6 @@ impl Engine {
             held_frames: Vec::new(),
             plan,
             epoch: std::time::Instant::now(),
-            read_buf: vec![0; frame],
             undrained: 0,
             owners: Vec::new(),
             events: Vec::new(),
@@ -708,31 +704,25 @@ impl Engine {
     /// from under the attachment — ends the pump; the sandbox itself is
     /// not affected. Returns whether it read any.
     fn ingest_tap(&mut self) -> Result<bool, PumpExit> {
-        // Ingesting a frame takes the whole engine, so the buffer is lent out for
-        // the batch and put back with its allocation.
-        let mut buffer = std::mem::take(&mut self.read_buf);
-        let read = self.ingest_batch(&mut buffer);
-        self.read_buf = buffer;
-        read
-    }
-
-    /// Reads a batch of frames off the tap through `buffer`, which holds one.
-    /// Returns whether it read any.
-    fn ingest_batch(&mut self, buffer: &mut [u8]) -> Result<bool, PumpExit> {
         let mut any = false;
         for _ in 0..READ_BATCH {
-            match retry_on_intr!(self.device.read_frame(buffer)) {
+            // Each frame is read into the buffer the interface takes it from.
+            let mut frame = self.device.take_buffer();
+            match retry_on_intr!(self.device.read_frame(&mut frame)) {
                 Ok(0) => {
                     return Err(PumpExit::Failed {
                         op: "reading the tap device",
                         source: None,
                     });
                 }
-                Ok(read) => {
+                Ok(_) => {
                     any = true;
-                    self.ingest(&buffer[..read]);
+                    self.ingest(frame);
                 }
-                Err(Errno::AGAIN) => break,
+                Err(Errno::AGAIN) => {
+                    self.device.recycle(frame);
+                    break;
+                }
                 Err(errno) => {
                     return Err(PumpExit::Failed {
                         op: "reading the tap device",

@@ -115,7 +115,8 @@ impl Engine {
     /// The guest sends a connection attempt again while it hears nothing, and
     /// the latest is the one kept: a guest that gave up and tries again from the
     /// same port waits for the answer to its new attempt. Of a UDP flow the
-    /// first datagram is kept.
+    /// first datagram is kept. The frame is copied, so that it holds its own
+    /// length and not a buffer of the device's.
     fn hold_frame(&mut self, request: RequestId, flow: GuestFlow, frame: &[u8]) {
         match self.held_frames.iter_mut().find(|held| held.flow == flow) {
             Some(held) => {
@@ -170,7 +171,8 @@ impl Engine {
                 .err()
                 .filter(|refused| refused.ask.is_some());
             let Some(refused) = undecided else {
-                self.ingest(&held.frame);
+                let frame = self.device.copy_of(&held.frame);
+                self.ingest(frame);
                 continue;
             };
             match ended.refusal(held.request, &refused.refusal) {
@@ -178,7 +180,8 @@ impl Engine {
                 Some(refusal) => {
                     self.refuse(held.flow, Refused { refusal, ..refused });
                     // The interface answers it as it does any refused flow's.
-                    self.enqueue(&held.frame);
+                    let frame = self.device.copy_of(&held.frame);
+                    self.device.enqueue(frame);
                 }
             }
         }
@@ -205,29 +208,25 @@ impl Engine {
         }
     }
 
-    /// Acts on one frame of the guest's, as [`consider`](Self::consider) has it.
-    pub(super) fn ingest(&mut self, frame: &[u8]) {
-        let sniff = sniff::classify(frame);
+    /// Acts on one frame of the guest's, in a buffer of the device's, as
+    /// [`consider`](Self::consider) has it. One the interface is to have is
+    /// queued for it, which consumes it once the batch it came in has been read
+    /// rather than during it.
+    pub(super) fn ingest(&mut self, frame: Vec<u8>) {
+        let sniff = sniff::classify(&frame);
         if matches!(sniff, Sniff::Udp { .. }) {
             self.make_room();
         }
         match self.consider(sniff) {
             Fate::Passed => {
                 self.undrained += usize::from(matches!(sniff, Sniff::Udp { .. }));
-                self.enqueue(frame);
+                self.device.enqueue(frame);
             }
-            Fate::Withheld => {}
-            Fate::Held(request, flow) => self.hold_frame(request, flow, frame),
+            Fate::Withheld => self.device.recycle(frame),
+            Fate::Held(request, flow) => {
+                self.hold_frame(request, flow, &frame);
+                self.device.recycle(frame);
+            }
         }
-    }
-
-    /// Queues a copy of `frame` for the interface, which consumes it once the
-    /// batch it came in has been read rather than during it. The copy's buffer
-    /// comes from the device's free list, so a steady stream of traffic
-    /// circulates a handful of buffers instead of allocating one per frame.
-    fn enqueue(&mut self, frame: &[u8]) {
-        let mut queued = self.device.take_buffer();
-        queued.extend_from_slice(frame);
-        self.device.enqueue(queued);
     }
 }

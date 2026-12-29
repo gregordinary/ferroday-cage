@@ -26,10 +26,12 @@ pub(super) struct TapDevice {
     mtu: usize,
     /// Frames read from the tap and not yet consumed by the interface.
     ///
-    /// Bounded by the pump's discipline rather than by a cap here: the pump
-    /// fills the queue with at most `READ_BATCH` frames and then has the
-    /// interface poll, which drains it in full before the next batch. A
-    /// refactor that stopped polling between batches would make this unbounded.
+    /// Bounded by the pump's discipline rather than by a cap here: the frames
+    /// an answer of the caller's releases, at most `asking::MAX_HELD`, and then
+    /// a batch off the tap, at most `READ_BATCH`, are queued before the
+    /// interface polls, which drains the queue in full. A refactor that stopped
+    /// polling between batches would make this unbounded. The guide's memory
+    /// table states what that many frames take.
     queue: VecDeque<Vec<u8>>,
     /// Frame buffers the interface has finished with, kept for reuse.
     ///
@@ -38,7 +40,7 @@ pub(super) struct TapDevice {
     /// instead of being allocated and freed per frame. The population is
     /// self-limiting for the same reason the queue is: a buffer enters
     /// circulation only when [`take_buffer`](Self::take_buffer) finds this list
-    /// empty, and each batch returns what it took.
+    /// empty, and each batch returns what it took. Each holds a whole frame.
     free: Vec<Vec<u8>>,
     /// The frame each transmission is assembled in before it goes to the tap.
     ///
@@ -65,18 +67,38 @@ impl TapDevice {
         &self.tap
     }
 
-    /// Reads one frame from the tap into `buf`. The tap is a packet
-    /// descriptor: each successful read is exactly one frame.
-    pub(super) fn read_frame(&self, buf: &mut [u8]) -> Result<usize, Errno> {
-        rustix::io::read(&self.tap, buf)
+    /// Reads one frame from the tap into `frame`, an empty buffer of
+    /// [`take_buffer`](Self::take_buffer)'s, and answers its length. The tap is
+    /// a packet descriptor: each successful read is exactly one frame.
+    pub(super) fn read_frame(&self, frame: &mut Vec<u8>) -> Result<usize, Errno> {
+        debug_assert!(
+            frame.is_empty() && frame.capacity() >= self.frame_capacity(),
+            "the buffer takes a whole frame",
+        );
+        rustix::io::read(&self.tap, rustix::buffer::spare_capacity(frame))
     }
 
-    /// An empty frame buffer to fill and [`enqueue`](Self::enqueue): a recycled
-    /// one where the interface has returned it, a fresh one otherwise.
+    /// An empty frame buffer to fill and [`enqueue`](Self::enqueue), or to
+    /// [`recycle`](Self::recycle): a recycled one where there is one, a fresh
+    /// one otherwise.
     pub(super) fn take_buffer(&mut self) -> Vec<u8> {
         self.free
             .pop()
             .unwrap_or_else(|| Vec::with_capacity(self.frame_capacity()))
+    }
+
+    /// A buffer of [`take_buffer`](Self::take_buffer)'s that holds a copy of
+    /// `frame`, for one that waited in memory of its own.
+    pub(super) fn copy_of(&mut self, frame: &[u8]) -> Vec<u8> {
+        let mut buffer = self.take_buffer();
+        buffer.extend_from_slice(frame);
+        buffer
+    }
+
+    /// Takes back a buffer of [`take_buffer`](Self::take_buffer)'s whose frame
+    /// the interface is not to have.
+    pub(super) fn recycle(&mut self, frame: Vec<u8>) {
+        recycle(&mut self.free, frame);
     }
 
     /// Queues a frame for the interface's receive path.
@@ -89,8 +111,8 @@ impl TapDevice {
         !self.queue.is_empty()
     }
 
-    /// The size every read buffer needs: the MTU plus the Ethernet header.
-    pub(super) fn frame_capacity(&self) -> usize {
+    /// The size of the largest frame: the MTU plus the Ethernet header.
+    fn frame_capacity(&self) -> usize {
         self.mtu + ETHERNET_HEADER
     }
 }
@@ -138,17 +160,22 @@ pub(super) struct QueueRxToken<'a> {
 }
 
 impl phy::RxToken for QueueRxToken<'_> {
-    fn consume<R, F>(mut self, f: F) -> R
+    fn consume<R, F>(self, f: F) -> R
     where
         F: FnOnce(&[u8]) -> R,
     {
         let result = f(&self.frame);
-        // The interface is done with the frame. Empty the buffer, keeping its
-        // capacity, and hand it back for the next read.
-        self.frame.clear();
-        self.free.push(std::mem::take(&mut self.frame));
+        // The interface is done with the frame.
+        recycle(self.free, self.frame);
         result
     }
+}
+
+/// Empties `frame`, keeping its capacity, and puts it in `free` for the next
+/// read.
+fn recycle(free: &mut Vec<Vec<u8>>, mut frame: Vec<u8>) {
+    frame.clear();
+    free.push(frame);
 }
 
 /// A transmit slot: the closure builds the frame in the device's reusable
@@ -163,9 +190,10 @@ impl phy::TxToken for TapTxToken<'_> {
     where
         F: FnOnce(&mut [u8]) -> R,
     {
-        // The buffer is the device's, kept across transmissions; clearing
-        // before the resize means the resize zeroes rather than preserving a
-        // previous frame's bytes.
+        // The buffer is the device's, kept across transmissions. Clearing it
+        // before the resize has the resize zero it, so that no byte of a
+        // previous frame goes out in this one: smoltcp writes the header of an
+        // ICMP error but for its unused field, which it leaves as it is.
         let frame = self.frame;
         frame.clear();
         frame.resize(len, 0);

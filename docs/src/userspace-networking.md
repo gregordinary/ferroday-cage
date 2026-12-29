@@ -258,7 +258,8 @@ connection. The command still gets the answer.
 | The nameserver's TCP connections | 8.3 MiB |
 | The nameserver's queued answers | About 94 KB at the default MTU, and 4 MiB at the largest |
 | The nameserver's 64 open queries | 8 KiB each |
-| [Asking](asking-before-a-refusal.md), for the waiting packets | About 96 KB at the default MTU, and 4 MiB at the largest |
+| Packets the stack has read from the sandbox and not yet handled | About 48 KB at the default MTU and 2 MiB at the largest, or three times that with [asking](asking-before-a-refusal.md) |
+| Asking, for the waiting packets | About 96 KB at the default MTU, and 4 MiB at the largest |
 | Asking, for 64 questions | 4 KiB each |
 
 #### Several sandboxes in one program
