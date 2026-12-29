@@ -256,6 +256,8 @@ consumer upgrading can skip it.
 - Ranking a virtual package's providers, and ordering the directories an
   extraction gives their modes, work each one's key out once rather than at every
   comparison, which takes 25 KB off a release `fcage`.
+- The launch benchmark has cases for a bind, alone and with a hundred hides
+  beneath it.
 
 ## [0.8.0] - 2026-12-28
 

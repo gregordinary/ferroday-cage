@@ -1,6 +1,6 @@
 //! What a launch costs: how long `Cage::run` takes to run `/bin/true` in the
-//! fixture root, as the default configuration has it and with parts of it left
-//! out.
+//! fixture root, as the default configuration has it, with parts of it left
+//! out, and with [`MANY`] files hidden beneath a bind.
 //!
 //! ```sh
 //! cargo bench -p ferroday-cage --features tarball --bench launch
@@ -44,6 +44,11 @@ const BLOCK: usize = 25;
 /// the case before them left the kernel to do.
 const SETTLE: usize = 10;
 
+/// The files hidden in the case with many mounts, each a mount of its own that
+/// the launch resolves beneath the bind. What one costs must not grow with how
+/// many there are.
+const MANY: usize = 100;
+
 /// How many launches run at once, from a thread each, in the case measured last
 /// and on its own.
 const AT_ONCE: usize = 8;
@@ -59,11 +64,24 @@ fn main() {
     let host_network = cage(rootfs, |builder| builder.network(Network::Host));
     let shared_pids = cage(rootfs, |builder| builder.pid_namespace(false));
 
+    let many_hides = {
+        let tree = common::scratch_dir("launch-many-hides");
+        let hidden: Vec<String> = (0..MANY).map(|at| format!("hidden-{at}")).collect();
+        for name in &hidden {
+            std::fs::write(tree.join(name), b"").expect("the file to hide is written");
+        }
+        cage(rootfs, |builder| {
+            let names = hidden.iter().map(|name| Path::new("/work").join(name));
+            names.fold(builder.bind(&tree, "/work"), CageBuilder::hide)
+        })
+    };
+
     let cases = [
         ("default", &default),
         ("no network filter", &no_filter),
         ("host network", &host_network),
         ("shared PID namespace", &shared_pids),
+        ("100 hides in a bind", &many_hides),
     ];
     let mut took = cases.map(|_| Vec::with_capacity(ROUNDS * BLOCK));
     for _ in 0..ROUNDS {

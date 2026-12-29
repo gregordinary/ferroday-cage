@@ -338,7 +338,8 @@ the limit does not reach them.
 ### The launch benchmark
 
 `crates/ferroday-cage/benches/launch.rs` measures what a launch of `/bin/true`
-costs, by default and with parts of the configuration left out:
+costs: by default, with parts of the configuration left out, and with a hundred
+files hidden beneath a bind:
 
 ```sh
 cargo bench -p ferroday-cage --features tarball --bench launch
