@@ -27,7 +27,7 @@ use super::pin::Pins;
 use super::plan::{PlannedPackage, ResolvedArchive};
 use super::release::{Release, ReleasePriority};
 use super::repository::Repository;
-use super::{DEB_CACHE, index, release};
+use super::{DEB_CACHE, index, release, stop_if_cancelled};
 use crate::provision::compress::{Inflate, inflate_text};
 use crate::provision::digest::{Algorithm, Digest};
 use crate::provision::openpgp::MAX_SIGNED_DOCUMENT_BYTES;
@@ -116,10 +116,7 @@ pub(super) fn fetch_archives<'r>(
                 Some(taken) => release.check_snapshot(taken),
                 None => Ok(()),
             })
-            .map_err(|reason| DebianError::Release {
-                subject: served.url.clone(),
-                reason,
-            })?;
+            .map_err(|reason| DebianError::release(&served.url, reason))?;
         if let Some(cache) = cache_dir
             && repository.holds_series()
         {
@@ -197,10 +194,7 @@ fn fetch_release(
             let mirror = mirror.to_string();
             let sha256 = Digest::of(Algorithm::Sha256, &bytes);
             let Ok(body) = String::from_utf8(bytes) else {
-                return Err(DebianError::Release {
-                    subject: url,
-                    reason: "it is not UTF-8".to_string(),
-                });
+                return Err(DebianError::release(url, "it is not UTF-8"));
             };
             // Nothing verified it, so no key is named. An empty list is the
             // record of that, and is not the same as an omitted repository.
@@ -243,10 +237,8 @@ fn fetch_release(
             )
         }
     };
-    let release = Release::parse(&body).map_err(|reason| DebianError::Release {
-        subject: served.url.clone(),
-        reason,
-    })?;
+    let release =
+        Release::parse(&body).map_err(|reason| DebianError::release(&served.url, reason))?;
     Ok((release, served))
 }
 
@@ -314,10 +306,10 @@ fn fetch_indexes(
             texts.push(text);
         }
         if !listed {
-            return Err(DebianError::Release {
-                subject: served.url.clone(),
-                reason: format!("it lists no index for component {component} on {architecture}"),
-            });
+            return Err(DebianError::release(
+                &served.url,
+                format!("it lists no index for component {component} on {architecture}"),
+            ));
         }
     }
     Ok(texts)
@@ -386,13 +378,13 @@ fn fetch_component_index(
         .iter()
         .find(|(_, size, _)| *size > MAX_INDEX_BYTES)
     {
-        return Err(DebianError::Release {
-            subject: served.url.clone(),
-            reason: format!(
+        return Err(DebianError::release(
+            &served.url,
+            format!(
                 "it states {size} bytes for {rel}, more than the {MAX_INDEX_BYTES} this layer \
                  reads of an index"
             ),
-        });
+        ));
     }
     // The release states the uncompressed index's length too, whether or not a
     // mirror serves that file, and it bounds the decompression the way the
@@ -423,9 +415,7 @@ fn fetch_component_index(
             // A mirror boundary: nothing is half-read, so stopping here costs
             // nothing, and a resolve stops between one mirror and the next
             // rather than only once the whole list has answered.
-            if observer.cancelled() {
-                return Err(DebianError::Cancelled);
-            }
+            stop_if_cancelled(observer)?;
             let answered = walk_mirrors(
                 &candidates,
                 |(rel, size, digests)| {

@@ -11,7 +11,7 @@ use super::super::error::AlpineError;
 use super::super::event::{AlpineEvent, AlpineObserver};
 use super::super::glob::Glob;
 use super::super::installed::Database;
-use super::{ScriptSubject, Site, run};
+use super::{ScriptSubject, Site, run, stop_if_cancelled};
 use crate::provision::rooted::Rooted;
 
 /// The most directories one run of a trigger is handed.
@@ -86,9 +86,7 @@ pub(super) fn fire_triggers(
         let Some(matched) = subject.triggered_by(&directories, installed)? else {
             continue;
         };
-        if observer.cancelled() {
-            return Err(AlpineError::Cancelled);
-        }
+        stop_if_cancelled(observer)?;
         observer.progress(AlpineEvent::Script {
             package: &subject.name,
             script: ScriptKind::Trigger.name(),

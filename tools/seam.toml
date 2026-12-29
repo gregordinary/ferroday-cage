@@ -460,7 +460,7 @@ why = "As above."
 
 [[reach]]
 item = "provision::identity::Ownership"
-code = 12
+code = 13
 cost = "share"
 operation = "identity"
 why = "The identity map and its delegate as one value, made from the public `IdentityMap` and `IdMapper`, which every operation that writes to a tree takes. A layered build asks it whether the map can be established before it does anything else."
@@ -468,7 +468,7 @@ why = "The identity map and its delegate as one value, made from the public `Ide
 [[reach]]
 item = "provision::identity::Ownership::default"
 code = 3
-tests = 16
+tests = 18
 cost = "share"
 operation = "identity"
 why = "As above."
@@ -583,7 +583,7 @@ why = "As above: whether a bootstrap may clear a file."
 
 [[reach]]
 item = "provision::rooted::Rooted::open"
-code = 22
+code = 20
 tests = 14
 cost = "share"
 operation = "rooted"
