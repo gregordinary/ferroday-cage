@@ -19,12 +19,11 @@ use rustix::io::Errno;
 
 use super::super::ProvisionError;
 use super::super::containment;
+use super::super::data::copy_data;
 use super::super::status::EntryId;
 use super::super::walk::read_names;
 use super::super::xattr::{self, Holder};
-use super::entry::{
-    Cursor, carries, climb, copy_data, drop_inherited_lists, open_dir, resolve, split,
-};
+use super::entry::{Cursor, carries, climb, drop_inherited_lists, open_dir, resolve, split};
 use super::git;
 use super::protect::{self, Protected};
 use super::{Change, ChangeKind, ChangeSet, EntryKind, file_type};

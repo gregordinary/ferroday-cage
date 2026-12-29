@@ -87,6 +87,10 @@ consumer upgrading can skip it.
   took two, and read no value they do not keep: on a host that labels every
   file, the label is no longer read. The change set's reader opens a file it
   compares, and a lower's directory it descends into, once.
+- A pre-configure overlay (`DebianBuilder::pre_configure_overlay`,
+  `AlpineBuilder::pre_configure_overlay`) keeps the holes of a sparse file, and
+  copies each file in the kernel rather than through a buffer. A file cut short
+  while the overlay is laid in is refused as `ProvisionError::SourceChanged`.
 
 ### Fixed
 

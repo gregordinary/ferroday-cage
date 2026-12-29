@@ -3,8 +3,6 @@
 
 use std::cell::RefCell;
 use std::ffi::OsStr;
-use std::fs::File;
-use std::io::Write;
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
@@ -12,21 +10,21 @@ use std::path::Path;
 use rustix::fs::{AtFlags, FileType, Mode, OFlags};
 use rustix::io::Errno;
 
-use super::super::compress::read_fully;
 use super::super::containment;
+use super::super::data::copy_data;
 use super::super::error::ProvisionError;
 use super::super::identity::Ownership;
 use super::super::reach::reaching;
 use super::super::reown::Reown;
 use super::super::walk::SourceLevel;
 use super::super::xattr;
+use super::Tree;
 use super::deferred::{DeferredDirs, DirMeta, apply_dir_meta};
 use super::lists::{Held, ListDisagreement, ListIds};
 use super::place::{
     Placed, bytes_to_path, create_replacing, join, open_parent, open_root, own_path, place_dir,
     prepare_dir, refuse_superseding_a_base_directory, split_leaf,
 };
-use super::{DATA_BUFFER, Tree};
 use crate::mechanism::bounds::LINK_BUF;
 
 /// A copy of the directory tree at `source` into the directory at `root`, with
@@ -190,7 +188,6 @@ fn overlay_dir(
 ) -> Result<(), ProvisionError> {
     let mut components: Vec<Vec<u8>> = Vec::new();
     let mut stack = vec![SourceLevel::open(source, source_path.to_path_buf())?];
-    let mut buffer = vec![0; DATA_BUFFER];
     let mut link = [0u8; LINK_BUF];
 
     while let Some(level) = stack.last_mut() {
@@ -240,13 +237,11 @@ fn overlay_dir(
                 continue;
             }
             FileType::RegularFile => {
+                let size = stat.st_size as u64;
                 let file =
                     containment::open_typed_file(level.dir.as_fd(), &leaf, &stat, OFlags::RDONLY)
                         .map_err(|errno| match errno {
-                        Errno::STALE => ProvisionError::SourceChanged {
-                            path: entry.clone(),
-                            recorded: stat.st_size as u64,
-                        },
+                        Errno::STALE => source_changed(&entry, size),
                         errno => {
                             ProvisionError::io("reading the overlay file", &entry, errno.into())
                         }
@@ -254,12 +249,11 @@ fn overlay_dir(
                 let mode = narrowed(file.as_fd())?;
                 overlay_file(
                     tree,
-                    File::from(file),
+                    (file.as_fd(), size),
                     &entry,
                     mode,
                     &components,
                     dir_meta,
-                    &mut buffer,
                 )?;
             }
             _ => {}
@@ -267,6 +261,15 @@ fn overlay_dir(
         components.pop();
     }
     Ok(())
+}
+
+/// The refusal of the source's file at `entry`, whose size was read as `size`
+/// and which is no longer the file it was read of, or no longer as long.
+fn source_changed(entry: &Path, size: u64) -> ProvisionError {
+    ProvisionError::SourceChanged {
+        path: entry.to_path_buf(),
+        recorded: size,
+    }
 }
 
 /// Creates the overlay directory named by `components`, or merges into one
@@ -307,18 +310,17 @@ fn overlay_mkdir(
     Ok(())
 }
 
-/// Copies the overlay file `source` to the name `components` gives, replacing
-/// whatever occupies the name; the leaf is created `O_NOFOLLOW`, so a symlink
-/// in the way is replaced rather than written through. `entry` is the source's
-/// host path, for a failure, and the data is copied through `buf`.
+/// Copies the `size` bytes of the overlay file `source`, its holes kept, to the
+/// name `components` gives, replacing whatever occupies the name; the leaf is
+/// created `O_NOFOLLOW`, so a symlink in the way is replaced rather than written
+/// through. `entry` is the source's host path, for a failure.
 fn overlay_file(
     tree: Tree<'_>,
-    mut source: File,
+    (source, size): (BorrowedFd<'_>, u64),
     entry: &Path,
     mode: u32,
     components: &[Vec<u8>],
     dir_meta: &mut DeferredDirs,
-    buf: &mut [u8],
 ) -> Result<(), ProvisionError> {
     let path = join(components);
     let (leaf, chain) = split_leaf(components, &path)?;
@@ -333,17 +335,15 @@ fn overlay_file(
         )
     })?;
 
-    let mut dest = File::from(fd);
-    loop {
-        let got = read_fully(&mut source, buf)
-            .map_err(ProvisionError::at("reading the overlay file", entry))?;
-        if got == 0 {
-            break;
-        }
-        dest.write_all(&buf[..got])
-            .map_err(ProvisionError::at("writing", bytes_to_path(&path)))?;
-    }
-    rustix::fs::fchmod(&dest, Mode::from_raw_mode(mode)).map_err(ProvisionError::at(
+    copy_data(source, fd.as_fd(), size).map_err(|errno| match errno {
+        Errno::STALE => source_changed(entry, size),
+        errno => ProvisionError::io(
+            "copying the overlay file to",
+            bytes_to_path(&path),
+            errno.into(),
+        ),
+    })?;
+    rustix::fs::fchmod(&fd, Mode::from_raw_mode(mode)).map_err(ProvisionError::at(
         "setting the mode of",
         bytes_to_path(&path),
     ))?;
@@ -682,13 +682,13 @@ mod tests {
 
     #[test]
     fn an_overlays_file_holds_its_own_bytes_and_none_of_those_read_before_it() {
-        // Laid in the order of their names, each through the buffer the one
-        // before it left filled.
+        // Laid in the order of their names, an empty one and one of more than a
+        // buffer among them.
         let base = Scratch::for_test("overlay", "own-bytes");
         let (root, source) = (base.join("root"), base.join("source"));
         fs::create_dir(&root).unwrap();
         fs::create_dir(&source).unwrap();
-        let large = vec![b'l'; 2 * DATA_BUFFER + 7];
+        let large = vec![b'l'; (2 << 20) + 7];
         let files = [("1", &large[..]), ("2", b"a"), ("3", b""), ("4", b"bc")];
         for (name, holds) in files {
             fs::write(source.join(name), holds).unwrap();
@@ -702,6 +702,43 @@ mod tests {
             let found = fs::read(root.join(name)).expect("the file is laid");
             assert!(found == holds, "{name}: {} bytes", found.len());
         }
+    }
+
+    #[test]
+    fn an_overlays_sparse_file_keeps_its_holes() {
+        use std::os::unix::fs::{FileExt, MetadataExt};
+
+        const SIZE: u64 = 1 << 30;
+        let base = Scratch::for_test("overlay", "sparse");
+        let (root, source) = (base.join("root"), base.join("source"));
+        fs::create_dir(&root).unwrap();
+        fs::create_dir(&source).unwrap();
+        let file = fs::File::create(source.join("disk")).unwrap();
+        file.set_len(SIZE).unwrap();
+        file.write_all_at(b"data", 1 << 20).unwrap();
+        let held = file.metadata().unwrap();
+        if held.blocks() * 512 >= 1 << 20 {
+            ferroday_cage_testkit::require::FILESYSTEM
+                .skip("this filesystem keeps no holes in a sparse file");
+            return;
+        }
+
+        TreeOverlay::new(&root, &source)
+            .run()
+            .expect("the overlay applies");
+
+        let laid = fs::File::open(root.join("disk")).unwrap();
+        let meta = laid.metadata().unwrap();
+        assert_eq!(meta.len(), SIZE);
+        assert!(
+            meta.blocks() <= held.blocks() * 2,
+            "the laid file holds {} blocks where the source holds {}",
+            meta.blocks(),
+            held.blocks(),
+        );
+        let mut data = [0; 6];
+        laid.read_exact_at(&mut data, (1 << 20) - 1).unwrap();
+        assert_eq!(&data, b"\0data\0");
     }
 
     #[test]

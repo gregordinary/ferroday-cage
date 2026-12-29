@@ -66,6 +66,7 @@ pub(crate) mod containment;
 #[cfg(any(feature = "debian", feature = "alpine", feature = "gentoo"))]
 mod coordinate;
 mod copyin;
+mod data;
 mod error;
 #[cfg(feature = "tarball")]
 mod export;

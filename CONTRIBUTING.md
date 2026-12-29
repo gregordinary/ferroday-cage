@@ -743,7 +743,7 @@ subjects, so search all of them before concluding that a question is not asked.
 
 | The question | The answer |
 | --- | --- |
-| Copy a file's bytes into another, its holes kept | `provision::changes::entry::copy_data`, where the two are files; `mechanism::frame::stream_exact` where a stream lies between them |
+| Copy a file's bytes into another, its holes kept | `provision::data::copy_data`, where the two are files; `mechanism::frame::stream_exact` where a stream lies between them |
 | Read or write a host-side file in a tree that is not fully trusted | `provision::rooted::Rooted` |
 | What occupies a name in such a tree, without following it? | `Rooted::stat`, as a `Status` |
 | Is this still the entry that was laid down, whatever has happened to its name? | `EntryId`, from `Status::id` |

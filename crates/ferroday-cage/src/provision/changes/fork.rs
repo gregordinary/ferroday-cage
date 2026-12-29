@@ -12,12 +12,13 @@ use rustix::io::Errno;
 
 use super::super::ProvisionError;
 use super::super::containment;
+use super::super::data::copy_data;
 use super::super::overlay;
 use super::super::status::EntryId;
 use super::super::walk::{by_path, read_names};
 use super::super::xattr::{self, Holder};
 use super::entry::{
-    carries, climb, copy_data, drop_inherited_lists, open_dir, refuse_records, resolve, split,
+    carries, climb, drop_inherited_lists, open_dir, refuse_records, resolve, split,
 };
 use super::{ChangeSet, UpperEntry, reference};
 use crate::Overlay;
