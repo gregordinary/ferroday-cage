@@ -874,6 +874,7 @@ subjects, so search all of them before concluding that a question is not asked.
 | Which user runs the process at the other end of a unix socket? | `host::peer_uid`, over `mechanism::sys::socket_peer_uid`, which places the peer only beside `host::peer_in_own_user_namespace` |
 | Which process group is this process in, or none where the group was made outside its PID namespace? | `mechanism::sys::process_group`, or `ferroday_cage_testkit::process::own_group` in a test |
 | Which process is at the other end of a unix socket, for a record of who asked? | `host::peer_pid`, over `mechanism::sys::socket_peer_pid`. It places no peer |
+| Which cgroup does a build place its launches in, or which limits do they run without? | `ResolvedCgroup::project`, which the record a build resolves to holds and `Cage::resolved_cgroup` and `Restriction::resolved_cgroup` answer alone |
 | Which cgroup limit does `NAME=VALUE` spell? | `CgroupLimit`'s `FromStr`, whose names are the keys of a profile's `[cgroup]` table |
 | Where does a mount table mount the cgroup v2 hierarchy? | `host::cgroup2_mounts`, over `host::MountEntry::parse` |
 | Can a restriction's command write its cgroup's files or start a process in another cgroup? | `restrict::ensure_cgroup_held`, which names the `CgroupReach` left open |
@@ -1079,6 +1080,11 @@ report name a package and its version bare.
 | Hand the run's writer a failure `fcage` goes on past, from a thread that must not wait on standard error | the CLI's `output::Reporter::report_failure` |
 | Read a flag's value, or a part of it, by the library type's own `FromStr`, naming the flag in the refusal | the CLI's `args::values::parsed` |
 | Which items does a comma-separated value on `fcage`'s command line hold? | the CLI's `args::values::comma_items`, each trimmed and the empty ones left out |
+| Give a builder what the command line states, and leave the rest as the builder has it | the CLI's `args::set_each!`, which takes each option by its name, and the builder's method where that is another |
+| Refuse a flag beside another, or beside what a profile sets, and say why | the CLI's `args::refused_beside` |
+| Does a run of `fcage` provision its root, and does it launch anything once the root is there? | the CLI's `Options::provisions`, over `args::PROVISIONERS`, and `Options::launches_nothing` |
+| Is one of `fcage`'s streams a terminal? | the CLI's `terminal::is_terminal` |
+| Which file is the `fcage` that is running, whatever stands at its path now? | the CLI's `apparmor::running_identity` |
 | Read a document `fcage`'s command line names, whole and bounded: a profile, a plan, a key | the CLI's `input::read_document` |
 | What does a profile laid over another do to each key? | the CLI's `profile::compose::Composition`, whose `KEYS` classifies every key of the format, and which a test holds to the keys the library and the network stack declare |
 | Which profiles does a run compose, with what each extends, and in what order? | the CLI's `profile::chain::layers` |
