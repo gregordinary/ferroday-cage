@@ -46,6 +46,7 @@
 use std::collections::{HashMap, HashSet};
 use std::io;
 use std::ops::Range;
+use std::sync::Arc;
 
 use ferrata::dependency::Dependency;
 
@@ -353,10 +354,10 @@ impl Record {
         }
     }
 
-    /// The record as the database holds it: the header, then each directory
-    /// and its contents.
-    fn render(&self) -> Vec<u8> {
-        let mut out = self.header.clone();
+    /// Writes the record as the database holds it: the header, then each
+    /// directory and its contents.
+    fn render(&self, out: &mut Vec<u8>) {
+        out.extend_from_slice(&self.header);
         for directory in &self.directories {
             out.extend_from_slice(b"F:");
             out.extend_from_slice(&directory.path);
@@ -381,7 +382,6 @@ impl Record {
                 }
             }
         }
-        out
     }
 }
 
@@ -521,8 +521,9 @@ pub(super) struct CarriedRecord {
     /// `q:`.
     replaces_priority: u32,
     /// The whole record as the database holds it — its fields and the file
-    /// lines among them — through the line feed of its last line.
-    raw: Vec<u8>,
+    /// lines among them — through the line feed of its last line. Shared
+    /// between the base as it was read and each database that carries it.
+    raw: Arc<[u8]>,
     /// The lines of [`raw`](Self::raw) that list a file a package of the
     /// increment has taken over, which the increment's database leaves out.
     taken: Vec<Range<usize>>,
@@ -535,7 +536,7 @@ impl CarriedRecord {
     ///
     /// The reason the record's `r:`, `q:` or file lines do not read, where apk
     /// itself refuses the database that holds them.
-    fn read(record: &ferrata::record::Record, raw: Vec<u8>) -> Result<CarriedRecord, String> {
+    fn read(record: &ferrata::record::Record, raw: Arc<[u8]>) -> Result<CarriedRecord, String> {
         let name = record.name().to_string();
         // Each `r:` adds to the one before it, its entries separated by spaces
         // alone, and the last `q:` is the one that counts, read as far as its
@@ -572,11 +573,11 @@ impl CarriedRecord {
             taken: Vec::new(),
             name,
         };
-        record.listing()?;
+        record.each_listed(|_| {})?;
         Ok(record)
     }
 
-    /// What the record's file lines list, in the order they list it.
+    /// Hands `take` what each of the record's file lines lists, in order.
     ///
     /// ferrata's reader passes over the file lines, which no resolution reads,
     /// so this is where they are read. A path is a directory's, an `F:` line's
@@ -588,8 +589,7 @@ impl CarriedRecord {
     ///
     /// The line apk refuses the database for: an `R:` or an `M:` before any
     /// directory, or an `a:` or a `Z:` before any file of its directory.
-    fn listing(&self) -> Result<Vec<Listed<'_>>, String> {
-        let mut listed = Vec::new();
+    fn each_listed<'r>(&'r self, mut take: impl FnMut(Listed<'r>)) -> Result<(), String> {
         let mut directory: Option<&[u8]> = None;
         let mut file: Option<&[u8]> = None;
         let mut start = 0;
@@ -613,20 +613,20 @@ impl CarriedRecord {
                 b'F' => {
                     directory = Some(value);
                     file = None;
-                    listed.push(Listed::Directory(value));
+                    take(Listed::Directory(value));
                 }
                 b'M' => {
                     directory.ok_or_else(misplaced)?;
                 }
                 b'R' => {
                     file = Some(value);
-                    listed.push(Listed::File {
+                    take(Listed::File {
                         directory: directory.ok_or_else(misplaced)?,
                         name: value,
                         line: at,
                     });
                 }
-                b'a' | b'Z' => listed.push(Listed::File {
+                b'a' | b'Z' => take(Listed::File {
                     directory: directory.ok_or_else(misplaced)?,
                     name: file.ok_or_else(misplaced)?,
                     line: at,
@@ -634,7 +634,7 @@ impl CarriedRecord {
                 _ => {}
             }
         }
-        Ok(listed)
+        Ok(())
     }
 
     /// What the collision policy reads of the package.
@@ -648,21 +648,19 @@ impl CarriedRecord {
         }
     }
 
-    /// The record as the increment's database holds it: the base's bytes, less
-    /// the lines of each file a package of the increment has taken over. The
-    /// `F:` line of the file's directory stays, as apk leaves it: both packages
-    /// ship the directory.
-    pub(super) fn render(&self) -> Vec<u8> {
+    /// Writes the record as the increment's database holds it: the base's
+    /// bytes, less the lines of each file a package of the increment has taken
+    /// over. The `F:` line of the file's directory stays, as apk leaves it: both
+    /// packages ship the directory.
+    pub(super) fn render(&self, out: &mut Vec<u8>) {
         let mut taken = self.taken.clone();
         taken.sort_unstable_by_key(|lines| lines.start);
-        let mut out = Vec::with_capacity(self.raw.len());
         let mut kept = 0;
         for lines in taken {
             out.extend_from_slice(&self.raw[kept..lines.start]);
             kept = lines.end;
         }
         out.extend_from_slice(&self.raw[kept..]);
-        out
     }
 }
 
@@ -716,7 +714,7 @@ pub(super) fn parse(database: &[u8]) -> Result<Vec<Existing>, String> {
     ferrata::index::read_installed(DIALECT, database)
         .map(|located| {
             let located = located.map_err(|err| err.to_string())?;
-            let raw = database[located.span()].to_vec();
+            let raw = Arc::from(&database[located.span()]);
             let record = located.into_record();
             let carried = CarriedRecord::read(&record, raw)?;
             Ok(Existing { record, carried })
@@ -862,27 +860,24 @@ impl Database {
         let mut listing: HashMap<Vec<u8>, Vec<(usize, Range<usize>)>> = HashMap::new();
         let mut directory = HashMap::new();
         for (at, record) in carried.records.iter().enumerate() {
-            // Every line was read as the base's database was, so none is
-            // refused here.
-            for listed in record.listing().unwrap_or_default() {
-                match listed {
-                    Listed::Directory(path) => {
-                        directory.entry(path.to_vec()).or_insert(Holder::Base(at));
-                    }
-                    Listed::File {
-                        directory,
-                        name,
-                        line,
-                    } => {
-                        let mut path = directory.to_vec();
-                        if !path.is_empty() {
-                            path.push(b'/');
-                        }
-                        path.extend_from_slice(name);
-                        listing.entry(path).or_default().push((at, line));
-                    }
+            let read = record.each_listed(|listed| match listed {
+                Listed::Directory(path) => {
+                    directory.entry(path.to_vec()).or_insert(Holder::Base(at));
                 }
-            }
+                Listed::File {
+                    directory,
+                    name,
+                    line,
+                } => {
+                    let mut path = directory.to_vec();
+                    if !path.is_empty() {
+                        path.push(b'/');
+                    }
+                    path.extend_from_slice(name);
+                    listing.entry(path).or_default().push((at, line));
+                }
+            });
+            debug_assert!(read.is_ok(), "read as the base's database was: {read:?}");
         }
         // A path the base's packages ship both as a link and as a directory is
         // the link, which the directory was satisfied by: a root holds one or
@@ -1107,24 +1102,20 @@ impl Database {
     /// A [carried](Self::carrying) base's records sort in among this database's
     /// own, so the merged root's file is in one name order rather than in two.
     pub(super) fn installed(&self) -> Vec<u8> {
-        let carried = self
-            .carried
-            .records
-            .iter()
-            .map(|record| (record.name.as_str(), record.render()));
-        let own = self
-            .records
-            .iter()
-            .map(|record| (record.name.as_str(), record.render()));
-        let mut order: Vec<(&str, Vec<u8>)> = carried.chain(own).collect();
-        order.sort_by(|a, b| a.0.cmp(b.0));
+        let carried = (0..self.carried.records.len()).map(Holder::Base);
+        let own = (0..self.records.len()).map(Holder::Own);
+        let mut order: Vec<Holder> = carried.chain(own).collect();
+        order.sort_by_key(|&holder| self.standing(holder).name);
 
         let mut out = Vec::new();
-        for (_, raw) in order {
+        for holder in order {
             // Each record ends in a line feed: a carried one is the base's
             // bytes through its last, and a base's database that ends without
             // one is refused as it is read ([`parse`]).
-            out.extend_from_slice(&raw);
+            match holder {
+                Holder::Base(at) => self.carried.records[at].render(&mut out),
+                Holder::Own(at) => self.records[at].render(&mut out),
+            }
             out.push(b'\n');
         }
         out
@@ -1246,6 +1237,13 @@ fn replaces(claimant: &Standing<'_>, other: &Standing<'_>) -> bool {
 mod tests {
     use super::*;
 
+    /// `record` as the database holds it.
+    fn rendered(record: &Record) -> String {
+        let mut out = Vec::new();
+        record.render(&mut out);
+        String::from_utf8(out).expect("the record is text")
+    }
+
     /// A package stating `fields` on top of a minimal `.PKGINFO`.
     fn info(name: &str, version: &str, fields: &str) -> PkgInfo {
         let member = format!(
@@ -1337,7 +1335,7 @@ mod tests {
              depend = so:libc.musl-x86_64.so.1\nprovides = cmd:busybox=1.37.0-r30\n\
              replaces = busybox-initscripts\nreplaces_priority = 1000\n",
         );
-        let rendered = String::from_utf8(record(&info).render()).expect("the record is text");
+        let rendered = rendered(&record(&info));
         assert_eq!(
             rendered,
             "C:Q1AAAAAAAAAAAAAAAAAAAAAAAAAAA=\n\
@@ -1370,7 +1368,7 @@ mod tests {
             b"pkgname = bare\npkgver = 1.0-r0\narch = x86_64\nsize = 10\n",
         )
         .expect("the member parses");
-        let rendered = String::from_utf8(record(&info).render()).expect("the record is text");
+        let rendered = rendered(&record(&info));
         assert_eq!(
             rendered,
             "C:Q1AAAAAAAAAAAAAAAAAAAAAAAAAAA=\nP:bare\nV:1.0-r0\nA:x86_64\nS:1024\nI:10\n\
@@ -1386,7 +1384,7 @@ mod tests {
         // index fixtures hold states an architecture, and none states `noarch`.
         let info = info("alpine-base", "3.23.5-r0", "");
         assert!(info.is_noarch());
-        let rendered = String::from_utf8(record(&info).render()).expect("the record is text");
+        let rendered = rendered(&record(&info));
         assert!(rendered.contains("\nA:x86_64\n"), "{rendered}");
         assert!(!rendered.contains("noarch"), "{rendered}");
     }
@@ -1399,7 +1397,7 @@ mod tests {
         record.file(b"etc/plain", 0, 0, 0o644, None);
         record.file(b"etc/script", 0, 0, 0o755, Some([0xab; 20]));
         record.directory(b"root", 0, 0, 0o700);
-        let rendered = String::from_utf8(record.render()).expect("the record is text");
+        let rendered = rendered(&record);
         let (_, files) = rendered
             .split_once("F:etc\n")
             .expect("the directory is there");
@@ -1429,7 +1427,7 @@ mod tests {
         // An entry the record does not hold is not this record's to describe.
         record.own(b"usr/libexec/other", false, 7, 7);
         record.own(b"usr/share", true, 7, 7);
-        let rendered = String::from_utf8(record.render()).expect("the record is text");
+        let rendered = rendered(&record);
         let (_, files) = rendered
             .split_once("F:usr/libexec\n")
             .expect("the directory is there");
@@ -1454,7 +1452,7 @@ mod tests {
         let mut record = record(&info);
         record.file(b"var/empty/keep", 0, 0, 0o644, None);
         record.directory(b"var/empty", 0, 0, 0o555);
-        let rendered = String::from_utf8(record.render()).expect("the record is text");
+        let rendered = rendered(&record);
         assert!(
             rendered.ends_with("F:var/empty\nM:0:0:555\nR:keep\n"),
             "{rendered}",

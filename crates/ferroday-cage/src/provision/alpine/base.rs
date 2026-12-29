@@ -659,11 +659,11 @@ mod tests {
         // And the records are carried byte for byte, so a database written over
         // this base reproduces what the base already said.
         let carried = base.carried();
-        let rejoined: Vec<u8> = carried
-            .records
-            .iter()
-            .flat_map(|record| [record.render().as_slice(), b"\n"].concat())
-            .collect();
+        let mut rejoined = Vec::new();
+        for record in &carried.records {
+            record.render(&mut rejoined);
+            rejoined.push(b'\n');
+        }
         assert_eq!(rejoined, minirootfs());
     }
 
