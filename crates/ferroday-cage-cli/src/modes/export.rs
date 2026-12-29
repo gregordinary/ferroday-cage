@@ -8,7 +8,7 @@ use std::process::ExitCode;
 use ferroday_cage::IdentityMap;
 use ferroday_cage::provision::ProvisionError;
 
-use crate::args::{Invocation, Options};
+use crate::args::{Invocation, Options, selected};
 use crate::events::Fault;
 use crate::exit::{Diagnostic, USAGE, fail};
 use crate::output;
@@ -45,23 +45,20 @@ pub(crate) struct ExportRequest {
 /// removal, every other flag configures a launch that does not happen here, so
 /// naming one is a usage error rather than a setting with no effect, and the
 /// table's `modes` is what keeps that true of a flag added to a launch later.
-pub(crate) fn export_invocation(options: Options) -> Result<Invocation, String> {
+pub(crate) fn export_invocation(options: Options) -> Invocation {
     let ExportArgs {
         source,
         dest,
         clamp_mtime,
     } = options.export;
-    // As for a removal, the walk established that the flag is present, so
-    // this is a guard rather than a live path.
-    let source = source.ok_or_else(|| "--export-rootfs requires a value".to_string())?;
-    Ok(Invocation::Export(ExportRequest {
-        source,
+    Invocation::Export(ExportRequest {
+        source: selected(source),
         dest,
         // The map a bundled-delegate sandbox writes under, as removal defaults
         // to.
         map: options.identity_map.unwrap_or(IdentityMap::Subordinate),
         clamp_mtime,
-    }))
+    })
 }
 
 impl ExportRequest {

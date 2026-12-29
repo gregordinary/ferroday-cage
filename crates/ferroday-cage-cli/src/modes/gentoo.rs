@@ -5,7 +5,7 @@
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use crate::args::{Invocation, Options};
+use crate::args::{Invocation, Options, selected};
 use crate::exit::fail;
 use crate::output;
 use crate::provisioning::gentoo_archive;
@@ -43,24 +43,17 @@ pub(crate) struct GentooVariantsRequest {
 /// and an export, every other flag configures a launch that does not happen
 /// here, and the table's `modes` is what keeps that true of a flag added to a
 /// launch later.
-pub(crate) fn gentoo_variants_invocation(options: Options) -> Result<Invocation, String> {
+pub(crate) fn gentoo_variants_invocation(options: Options) -> Invocation {
     // The primary and its backstops are separate settings here exactly as they
     // are on a provisioning command line: repeating the primary takes the last
     // value, and a backstop given alone backs the default archive rather than
     // replacing it.
-    //
-    // As for a removal, the walk established that the flag is present, so this
-    // is a guard rather than a live path.
-    let architecture = options
-        .listing
-        .architecture
-        .ok_or_else(|| "--gentoo-variants requires a value".to_string())?;
-    Ok(Invocation::GentooVariants(GentooVariantsRequest {
-        architecture,
+    Invocation::GentooVariants(GentooVariantsRequest {
+        architecture: selected(options.listing.architecture),
         mirror: options.gentoo_mirror,
         fallbacks: options.gentoo_mirror_fallback,
         max_pointer_age: options.gentoo_max_pointer_age,
-    }))
+    })
 }
 
 /// What `--gentoo-packages` asks for: the architecture and its
@@ -84,10 +77,7 @@ pub(crate) struct GentooPackagesRequest {
 /// The tree has no default, so a listing without `--gentoo-binhost` is refused
 /// here, as the usage error it is, rather than by the layer once it runs.
 pub(crate) fn gentoo_packages_invocation(options: Options) -> Result<Invocation, String> {
-    let architecture = options
-        .listing
-        .architecture
-        .ok_or_else(|| "--gentoo-packages requires a value".to_string())?;
+    let architecture = selected(options.listing.architecture);
     let binhost = options.gentoo_binhost.ok_or_else(|| {
         "--gentoo-packages requires --gentoo-binhost to name the sub-architecture tree to list; \
          nothing signed enumerates the trees, so there is no default"
@@ -111,11 +101,10 @@ pub(crate) struct GentooInstalledRequest {
 ///
 /// It reads a root's own package database and reaches nothing else, so it takes
 /// a path and no other flag.
-pub(crate) fn gentoo_installed_invocation(options: Options) -> Result<Invocation, String> {
-    match options.listing.installed {
-        Some(root) => Ok(Invocation::GentooInstalled(GentooInstalledRequest { root })),
-        None => Err("--gentoo-installed requires a value".to_string()),
-    }
+pub(crate) fn gentoo_installed_invocation(options: Options) -> Invocation {
+    Invocation::GentooInstalled(GentooInstalledRequest {
+        root: selected(options.listing.installed),
+    })
 }
 
 impl GentooVariantsRequest {

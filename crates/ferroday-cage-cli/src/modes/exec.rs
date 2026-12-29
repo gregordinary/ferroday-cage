@@ -9,7 +9,7 @@ use std::process::ExitCode;
 
 use ferroday_cage::Stdio;
 
-use crate::args::{Invocation, Options};
+use crate::args::{Invocation, Options, selected};
 use crate::launch::open_event_stream;
 use crate::{client, events, session};
 
@@ -33,11 +33,7 @@ pub(crate) struct ExecRequest {
 /// the options a launch reads it from, then written as the session's request
 /// carries it: paths and names as bytes, durations as seconds.
 pub(crate) fn exec_invocation(options: Options) -> Result<Invocation, String> {
-    // The walk established that the flag is present, so this is a guard
-    // rather than a live path.
-    let socket = options
-        .exec_socket
-        .ok_or_else(|| "--exec requires a value".to_string())?;
+    let socket = selected(options.exec_socket);
     let process = options.process;
     // A terminal is all three of the command's streams, as for a launch, and
     // the session refuses a stream stated beside one.

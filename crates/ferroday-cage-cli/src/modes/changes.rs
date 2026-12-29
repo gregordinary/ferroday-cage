@@ -9,7 +9,7 @@ use std::time::SystemTime;
 use ferroday_cage::Overlay;
 use ferroday_cage::provision::{ChangeSet, Protected, ProvisionError};
 
-use crate::args::{Invocation, Options};
+use crate::args::{Invocation, Options, selected};
 use crate::exit::fail;
 use crate::{listing, output};
 
@@ -44,12 +44,7 @@ pub(crate) struct ChangesRequest {
 
 /// A `--changes` invocation, from the options its command line gave.
 pub(crate) fn changes_invocation(options: Options) -> Result<Invocation, String> {
-    // The walk established that the flag is present, so this is a guard
-    // rather than a live path.
-    let upper = options
-        .changes
-        .upper
-        .ok_or_else(|| "--changes requires a value".to_string())?;
+    let upper = selected(options.changes.upper);
     if options.overlay_lowers.is_empty() {
         return Err(
             "--changes requires --overlay-lower, the lowers the run's changes are read against"
@@ -96,7 +91,7 @@ pub(crate) fn apply_changes_invocation(options: Options) -> Result<Invocation, S
         since,
         links_leading_out,
     } = options.changes;
-    let upper = upper.ok_or_else(|| "--apply-changes requires a value".to_string())?;
+    let upper = selected(upper);
     if options.overlay_lowers.is_empty() {
         return Err(
             "--apply-changes requires --overlay-lower, the lowers the run's changes \

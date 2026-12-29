@@ -4,7 +4,7 @@
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use crate::args::{Invocation, Options};
+use crate::args::{Invocation, Options, selected};
 use crate::netstack;
 
 /// What `--approve` asks for: the socket the run asks on.
@@ -13,13 +13,9 @@ pub(crate) struct ApproveRequest {
 }
 
 /// An `--approve` invocation, from the options its command line gave.
-pub(crate) fn approve_invocation(options: Options) -> Result<Invocation, String> {
-    // The walk established that the flag is present, so this is a guard
-    // rather than a live path.
-    let socket = options
-        .approve
-        .ok_or_else(|| "--approve requires a value".to_string())?;
-    Ok(Invocation::Approve(ApproveRequest { socket }))
+pub(crate) fn approve_invocation(options: Options) -> Invocation {
+    let socket = selected(options.approve);
+    Invocation::Approve(ApproveRequest { socket })
 }
 
 impl ApproveRequest {

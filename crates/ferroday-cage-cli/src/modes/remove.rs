@@ -9,7 +9,7 @@ use std::process::ExitCode;
 
 use ferroday_cage::IdentityMap;
 
-use crate::args::{Invocation, Options};
+use crate::args::{Invocation, Options, selected};
 use crate::exit::fail;
 
 /// What a removal deletes, besides the tree it is named.
@@ -71,13 +71,7 @@ pub(crate) struct RemoveRequest {
 /// removal never takes a lock.
 pub(crate) fn removal_invocation(options: Options) -> Result<Invocation, String> {
     let RemovalArgs { target, keep_lock } = options.removal;
-    // The walk established that a removal flag is present, so this is a guard
-    // rather than a live path: the only value-taking flag here would reject a
-    // removal flag as a map spelling before reaching it. It stays a usage
-    // error rather than an `expect` because what upholds it is the shape of
-    // the argument vector, not an invariant of this module.
-    let (flag, removal, dest) =
-        target.ok_or_else(|| "--remove-rootfs requires a value".to_string())?;
+    let (flag, removal, dest) = selected(target);
     // The same default the library's own removal carries: a tree written by a
     // bundled-delegate sandbox is the case that needs the escalation at all.
     let map = options.identity_map.unwrap_or(IdentityMap::Subordinate);

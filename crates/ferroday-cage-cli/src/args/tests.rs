@@ -2043,6 +2043,33 @@ fn landlock_scopes_parse_as_a_list() {
     assert!(parse_error(&["--landlock-scope", "signals", "/bin/true"]).contains("signals"));
 }
 
+/// A mode's invocation is built from what the flag that selects it was given,
+/// which every command line that gets that far holds, wherever another flag
+/// stands beside it and whatever the value looks like.
+#[test]
+fn a_mode_is_built_only_once_the_flag_that_selects_it_was_applied() {
+    let given = |flag: &Flag| match flag.arity() {
+        Arity::Bare => vec![flag.long],
+        Arity::One => vec![flag.long, "/srv/x"],
+        Arity::Two => vec![flag.long, "/srv/x", "/srv/y"],
+    };
+    let mut built = 0;
+    for selecting in FLAGS.iter().filter(|flag| flag.selected().is_some()) {
+        let joined = format!("{}=/srv/x", selecting.long);
+        for selected in [given(selecting), vec![selecting.long], vec![&joined]] {
+            for beside in FLAGS {
+                let alone = vec![beside.long];
+                for beside in [given(beside), alone, vec!["--"], vec!["-"], vec!["x"]] {
+                    // Building it panics where the flag was not applied.
+                    built += usize::from(parse_args(&[&selected[..], &beside].concat()).is_ok());
+                    built += usize::from(parse_args(&[&beside[..], &selected].concat()).is_ok());
+                }
+            }
+        }
+    }
+    assert!(built > 100, "{built} modes were built");
+}
+
 /// Whatever a flag's value is refused for, the refusal says which flag was
 /// given it, so a command line with several is one to correct.
 #[test]

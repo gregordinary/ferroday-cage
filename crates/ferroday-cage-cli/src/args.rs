@@ -425,9 +425,9 @@ pub(crate) fn parse(args: impl Iterator<Item = OsString>) -> Result<Invocation, 
     };
     match mode {
         Mode::Launch => launch_invocation(options, applied),
-        Mode::GentooVariants => gentoo_variants_invocation(options),
+        Mode::GentooVariants => Ok(gentoo_variants_invocation(options)),
         Mode::GentooPackages => gentoo_packages_invocation(options),
-        Mode::GentooInstalled => gentoo_installed_invocation(options),
+        Mode::GentooInstalled => Ok(gentoo_installed_invocation(options)),
         // The keyring's horizon reads the keyring the crate vendors and nothing
         // else, so it takes no settings at all: there is no mirror to name and
         // no network to reach.
@@ -436,15 +436,25 @@ pub(crate) fn parse(args: impl Iterator<Item = OsString>) -> Result<Invocation, 
         Mode::HostReport => host_report_invocation(options),
         Mode::PrintProfile => print_profile_invocation(options),
         Mode::Remove => removal_invocation(options),
-        Mode::Export => export_invocation(options),
+        Mode::Export => Ok(export_invocation(options)),
         Mode::Changes => changes_invocation(options),
         Mode::ApplyChanges => apply_changes_invocation(options),
         Mode::Exec => exec_invocation(options),
-        Mode::Approve => approve_invocation(options),
+        Mode::Approve => Ok(approve_invocation(options)),
         // The profile is the same text wherever it is printed, so the mode
         // takes no settings.
         Mode::AppArmorProfile => Ok(Invocation::AppArmorProfile),
     }
+}
+
+/// What the flag that selected a mode was given, which `setting` holds.
+///
+/// A mode is walked for only where [`selected_mode`] found a flag that selects
+/// it, and it passes over exactly the arguments the walk takes as values. The
+/// walk therefore either refused the command line before that flag or applied
+/// it, and a mode's invocation is built only once it applied it.
+pub(crate) fn selected<T>(setting: Option<T>) -> T {
+    setting.expect("the walk applied the flag that selected its mode")
 }
 
 /// What a walk of a command line came to.
