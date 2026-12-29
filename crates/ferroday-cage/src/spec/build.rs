@@ -819,9 +819,9 @@ struct HostView {
 /// through links and `..`, so it is resolved here for what it names. The others
 /// were resolved when the build took them.
 fn host_views(root: &RootPlan, ops: &[MountOp]) -> Vec<HostView> {
-    use crate::mechanism::{Arrival, MountAction};
+    use crate::mechanism::{Arrival, MountAction, frozen_path};
 
-    let path = |bytes: &std::ffi::CStr| PathBuf::from(OsStr::from_bytes(bytes.to_bytes()));
+    let path = |frozen: &std::ffi::CStr| frozen_path(frozen).to_path_buf();
     let settled = |path: PathBuf| HostView {
         named: path.clone(),
         resolved: Some(path),

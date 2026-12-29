@@ -14,9 +14,7 @@
 //! has exited, and none another sandbox still holds. A whiteout a target
 //! replaced is put back.
 
-use std::ffi::OsStr;
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
-use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
 use rustix::fs::FlockOperation;
@@ -70,7 +68,7 @@ pub(crate) fn created_file_targets(ops: &[MountOp], landings: &Landings) -> Mana
             let file = op.create_file.as_deref()?;
             let (layer, path, whiteout) = landings.created_in(ops, at, file)?;
             Some(ManagedTarget {
-                file: PathBuf::from(OsStr::from_bytes(file.to_bytes())),
+                file: mechanism::frozen_path(file).to_path_buf(),
                 layer: layer.to_path_buf(),
                 path,
                 whiteout,
@@ -166,7 +164,7 @@ impl PlaceholderGuard {
             .iter()
             .filter_map(|target| {
                 let file = ops.get(target.op)?.create_file.as_ref()?;
-                let file = Path::new(OsStr::from_bytes(file.to_bytes()));
+                let file = mechanism::frozen_path(file);
                 let managed = managed
                     .targets
                     .iter()

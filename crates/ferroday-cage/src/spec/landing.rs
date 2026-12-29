@@ -33,7 +33,9 @@ use std::path::{Path, PathBuf};
 pub(super) use matching::{Unmatched, Wanted};
 
 use super::target::{beneath, covers, join_target};
-use crate::mechanism::{Arrival, MountAction, MountOp, OverlayPlan, RootPlan, latest_cover};
+use crate::mechanism::{
+    Arrival, MountAction, MountOp, OverlayPlan, RootPlan, frozen_path, latest_cover,
+};
 use crate::provision::containment::MAX_FOLLOWS;
 use crate::provision::overlay::{AncestorLink, Merged, merged_lookup};
 use crate::provision::rooted::Rooted;
@@ -337,7 +339,7 @@ impl Landings {
             return None;
         };
         let layer = self.tree(found.within)?.writes.as_deref()?;
-        let relative = PathBuf::from(OsStr::from_bytes(found.rest.to_bytes()));
+        let relative = frozen_path(&found.rest).to_path_buf();
         Some((layer, relative, whiteout))
     }
 
@@ -592,7 +594,10 @@ impl Tree {
         match root {
             RootPlan::Empty | RootPlan::Host => Tree::own(),
             RootPlan::HostReadOnly => Tree::directory(PathBuf::from("/"), None),
-            RootPlan::Bind { rootfs, .. } => Tree::directory(host(rootfs), Some(host(rootfs))),
+            RootPlan::Bind { rootfs, .. } => {
+                let rootfs = frozen_path(rootfs).to_path_buf();
+                Tree::directory(rootfs.clone(), Some(rootfs))
+            }
             RootPlan::Overlay { overlay, .. } => Tree::overlay(overlay),
         }
     }
@@ -602,7 +607,7 @@ impl Tree {
         let shows = match &op.action {
             MountAction::Overlay { overlay, .. } => return Tree::overlay(overlay),
             MountAction::Bind { source, .. } => {
-                let source = host(source);
+                let source = frozen_path(source).to_path_buf();
                 if op.create_file.is_none() && source.is_dir() {
                     return Tree::directory(source, None);
                 }
@@ -659,7 +664,7 @@ impl Tree {
         let Some(opened) = self.opened() else {
             return Entry::Unknown;
         };
-        let relative = Path::new(OsStr::from_bytes(path.to_bytes()));
+        let relative = frozen_path(path);
         let holder = if merged {
             let layers: Vec<&Rooted> = opened.layers.iter().collect();
             // No link stands at a directory of the path in the merged view, so
@@ -723,11 +728,6 @@ impl Opened {
 /// read-only, which covers nothing a later path is placed beneath.
 fn shows_what_it_found(op: &MountOp) -> bool {
     matches!(op.action, MountAction::ReadOnly { .. })
-}
-
-/// A host path the plan froze.
-fn host(frozen: &CStr) -> PathBuf {
-    PathBuf::from(OsStr::from_bytes(frozen.to_bytes()))
 }
 
 /// The root-relative path of `names`, the root's top for none.

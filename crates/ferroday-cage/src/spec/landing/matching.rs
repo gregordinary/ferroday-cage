@@ -8,7 +8,7 @@
 //! own, [`Unmatched`], and never an empty one.
 
 use std::collections::{BTreeSet, HashSet};
-use std::ffi::{CStr, CString, OsStr};
+use std::ffi::{CStr, CString};
 use std::io;
 use std::os::fd::{AsFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
@@ -20,7 +20,7 @@ use rustix::io::Errno;
 
 use super::{Entry, Found, Landing, Landings, Leaf, Lost, Opened, Shows, names};
 use crate::glob::NamePattern;
-use crate::mechanism::{MountAction, MountOp};
+use crate::mechanism::{MountAction, MountOp, frozen_path};
 use crate::provision::containment::{dir_entries, open_child_dir};
 use crate::provision::rooted::Rooted;
 use crate::spec::target::{beneath, covers, join_target};
@@ -255,7 +255,7 @@ impl Landings {
             }
             _ => {
                 let layer = tree.opened()?.layers.first()?;
-                layer.open_to_list(as_path(rest)).ok()?
+                layer.open_to_list(frozen_path(rest)).ok()?
             }
         };
         let mut listed = Vec::new();
@@ -310,7 +310,7 @@ impl Landings {
                     return Err(NOT_SEARCHABLE);
                 }
                 for layer in &opened.layers {
-                    let names = layer.names_where(as_path(rest), |name, may_be_directory| {
+                    let names = layer.names_where(frozen_path(rest), |name, may_be_directory| {
                         may_be_directory || wanted.takes(name)
                     });
                     found.extend(names.map_err(|_| NOT_SEARCHABLE)?);
@@ -340,14 +340,14 @@ impl Landings {
     /// not listed is not closed: a name in it can be guessed.
     fn is_closed(&self, ops: &[MountOp], directory: &CStr, wanted: &Wanted<'_>) -> bool {
         let (tree, rest) = self.holder(ops.len(), directory);
-        let closed = |layer: &Rooted| match layer.stat(as_path(rest)) {
+        let closed = |layer: &Rooted| match layer.stat(frozen_path(rest)) {
             Ok(None) => true,
             Ok(Some(stat)) => {
                 let probed = CString::new(rest.to_bytes()).map(|rest| join_target(&rest, c"entry"));
                 stat.stat().st_uid != rustix::process::geteuid().as_raw()
                     && probed.is_ok_and(|probed| {
                         layer
-                            .stat(as_path(&probed))
+                            .stat(frozen_path(&probed))
                             .is_err_and(|err| is_denied(&err))
                     })
             }
@@ -382,18 +382,15 @@ fn lies_beneath(path: &CStr, directory: &CStr) -> bool {
 /// The root-relative path of the directory `path` is in, empty where that is the
 /// root.
 fn above(path: &CStr) -> CString {
-    let above = as_path(path).parent().unwrap_or(Path::new(""));
+    let above = frozen_path(path).parent().unwrap_or(Path::new(""));
     CString::new(above.as_os_str().as_bytes()).expect("a part of a C string holds no NUL")
-}
-
-/// A frozen path as the host's calls take one.
-fn as_path(path: &CStr) -> &Path {
-    Path::new(OsStr::from_bytes(path.to_bytes()))
 }
 
 #[cfg(test)]
 mod tests {
+    use std::os::unix::ffi::OsStrExt;
     use std::os::unix::fs::symlink;
+    use std::path::Path;
 
     use ferroday_cage_testkit::scratch::Scratch;
 

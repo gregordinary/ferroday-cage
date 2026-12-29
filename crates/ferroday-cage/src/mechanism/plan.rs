@@ -222,9 +222,13 @@ impl OverlayPlan {
     }
 }
 
-/// The host path a layer was frozen as.
-fn frozen_path(layer: &CStr) -> &Path {
-    Path::new(OsStr::from_bytes(layer.to_bytes()))
+/// A path the plan froze for a system call, as the caller's own code names one:
+/// a host path as it stands, or a mount target relative to the sandbox's root.
+///
+/// `spec::sandbox_path` answers the absolute path inside the sandbox that such
+/// a target names.
+pub(crate) fn frozen_path(frozen: &CStr) -> &Path {
+    Path::new(OsStr::from_bytes(frozen.to_bytes()))
 }
 
 /// How the command stage wires one standard stream, frozen at build time.

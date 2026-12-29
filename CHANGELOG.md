@@ -298,6 +298,7 @@ consumer upgrading can skip it.
 - The launch's two forking stages share how they hand the command its half of
   the nested identity map's gate, and every child that makes its mounts private
   does it through one function.
+- The plan's frozen paths are read back as paths by `mechanism::frozen_path`.
 
 ## [0.8.0] - 2026-12-28
 

@@ -173,7 +173,7 @@ pub(crate) use plan::{
     Arrival, Confinement, FreshFs, FsParam, IdentityPlan, JoinTarget, LaunchPlan, MS_REMOUNT,
     ManagedPlaceholders, ManagedTarget, MountAction, MountDir, MountOp, MountProfile, NestedMap,
     NestedPlan, OverlayPlan, PresentPlan, RlimitPlan, RootPlan, RunAsPlan, StdioPlan, TmpfsLimits,
-    raw_mount_flags,
+    frozen_path, raw_mount_flags,
 };
 #[cfg(feature = "hardening")]
 pub(crate) use plan::{

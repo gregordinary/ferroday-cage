@@ -18,9 +18,9 @@ use std::ffi::{CStr, CString};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
-use super::{Landings, Shows, host};
+use super::{Landings, Shows};
 use crate::error::ConfigError;
-use crate::mechanism::{MountAction, MountOp};
+use crate::mechanism::{MountAction, MountOp, frozen_path};
 use crate::spec::target::{join_target, sandbox_path};
 
 /// One mount's showing of a host path, with everything beneath it.
@@ -120,7 +120,9 @@ impl Landings {
     fn written<'a>(&'a self, ops: &'a [MountOp]) -> impl Iterator<Item = View<'a>> {
         ops.iter().enumerate().filter_map(|(at, op)| {
             let shows = match &op.action {
-                MountAction::Bind { source, noexec, .. } if *noexec => host(source),
+                MountAction::Bind { source, noexec, .. } if *noexec => {
+                    frozen_path(source).to_path_buf()
+                }
                 MountAction::Overlay { overlay, .. } => overlay.upper_path().to_path_buf(),
                 _ => return None,
             };
@@ -157,7 +159,7 @@ impl Landings {
                         read_only: true,
                         noexec: false,
                         ..
-                    } => Some(self.view(host(source), at, op)),
+                    } => Some(self.view(frozen_path(source).to_path_buf(), at, op)),
                     _ => None,
                 }),
         )

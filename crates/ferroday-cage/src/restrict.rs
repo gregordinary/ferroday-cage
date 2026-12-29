@@ -1213,10 +1213,10 @@ fn freeze_grants(
     resolve: impl Fn(&Path) -> std::io::Result<std::path::PathBuf>,
     own: Option<&Path>,
 ) -> Result<(), ConfigError> {
-    use std::os::unix::ffi::OsStrExt;
+    use crate::mechanism::frozen_path;
 
     for rule in &mut hardening.landlock {
-        let path = Path::new(OsStr::from_bytes(rule.path.to_bytes()));
+        let path = frozen_path(&rule.path);
         let canonical = resolve(path).map_err(|source| ConfigError::LandlockGrantUnresolved {
             path: path.to_path_buf(),
             source,
@@ -1255,8 +1255,7 @@ fn ensure_cgroup_held(
     seccomp: Option<&SeccompPolicy>,
     mounts: Option<&[std::path::PathBuf]>,
 ) -> Result<(), ConfigError> {
-    use std::os::unix::ffi::OsStrExt;
-
+    use crate::mechanism::frozen_path;
     use crate::mechanism::landlock::fs_access::{RESOLVE_UNIX, WRITE_FILE};
 
     let refused = |reach| Err(ConfigError::RestrictionCgroupReachable { reach });
@@ -1270,7 +1269,7 @@ fn ensure_cgroup_held(
         if rule.access & WRITE_FILE == 0 {
             continue;
         }
-        let grant = Path::new(OsStr::from_bytes(rule.path.to_bytes()));
+        let grant = frozen_path(&rule.path);
         if let Some(mount) = crate::cgroup::hierarchy_granted(grant, mounts) {
             return refused(CgroupReach::WriteGranted {
                 grant: grant.to_path_buf(),
@@ -1290,7 +1289,7 @@ fn ensure_cgroup_held(
         .find(|rule| rule.access & RESOLVE_UNIX != 0)
     {
         return refused(CgroupReach::UnixSocketsGranted {
-            grant: Path::new(OsStr::from_bytes(rule.path.to_bytes())).to_path_buf(),
+            grant: frozen_path(&rule.path).to_path_buf(),
         });
     }
     if hardening.landlock_scoped & crate::mechanism::landlock::scope::ABSTRACT_UNIX_SOCKET == 0 {

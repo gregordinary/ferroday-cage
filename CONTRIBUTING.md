@@ -913,6 +913,7 @@ subjects, so search all of them before concluding that a question is not asked.
 | Which entries beneath a directory of the sandbox does a hide by pattern hide? | `spec::landing::Landings::matching`, over the ops before it, which `spec::lowering::Lowering::settle_matching` makes a hide of each for |
 | Could the command write a host directory through one mount and run a program from it through another? | `spec::landing::Landings::executable_alias` |
 | Freeze a sandbox path as a mount target, or name a frozen target as the sandbox path it is | `spec::target::sandbox_target`, and `spec::sandbox_path` back |
+| Name a path the plan froze, a host path or a root-relative target, as a `Path` | `mechanism::frozen_path` |
 | Is the managed `resolv.conf` wanted, or has a mount of the caller's claimed it, or the file its link leads to? | `CageBuilder::get_resolv_conf`, over `spec::lowering::claims_resolv_conf` and `lowering::claims_target` |
 | Give a sandbox a `resolv.conf` naming chosen nameservers, where it reads one | `CageBuilder::nameservers`, lowered by `Lowering::push_nameservers` |
 | Have a sandbox's resolver wait longer than its own default for an answer | `CageBuilder::resolver_wait`, a line of the same file. `NetStack::resolver_wait` gives the wait a stack that asks its caller needs |

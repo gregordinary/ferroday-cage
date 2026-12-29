@@ -2,6 +2,7 @@
 //! slash, read from an absolute sandbox path and named back as one, and
 //! [`covers`], whether a path is at or under a target.
 
+use crate::mechanism::frozen_path;
 pub(crate) use crate::mechanism::postfork::cover::{beneath, covers};
 
 use std::ffi::{CStr, CString, OsStr};
@@ -51,7 +52,7 @@ pub(super) fn sandbox_target(path: &Path) -> Result<CString, Error> {
 /// names, the way [`sandbox_target`] reads it back: how an error or a record
 /// names a target to a reader.
 pub(crate) fn sandbox_path(target: &CStr) -> PathBuf {
-    Path::new("/").join(OsStr::from_bytes(target.to_bytes()))
+    Path::new("/").join(frozen_path(target))
 }
 
 /// Joins rootfs-relative components with `/` into a `CString`.
