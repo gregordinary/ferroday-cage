@@ -717,7 +717,7 @@ impl Relay {
     /// in the budget back before the listener is served.
     fn step(&mut self, now: Instant) {
         self.carried.retain_mut(|carried| {
-            let carries_on = !std::mem::take(&mut carried.ready) || carried.carry(now);
+            let carries_on = !carried.ready() || carried.carry(now);
             carries_on && carried.drained_by().is_none_or(|at| now < at)
         });
         self.advance(now);
@@ -1003,8 +1003,9 @@ struct Carried {
     upstream: Direction,
     /// What the target sends, on its way to the command.
     downstream: Direction,
-    /// Whether the last poll found either side ready.
-    ready: bool,
+    /// What the last poll said of the command's side, and of the target's, until
+    /// the connection is carried.
+    found: [PollFlags; 2],
     /// A side whose end has been passed on has gone, so the connection is over.
     gone: bool,
     /// While the connection holds what a side that has finished sending sent,
@@ -1025,7 +1026,7 @@ impl Carried {
             sides,
             upstream: Direction::new(),
             downstream,
-            ready: false,
+            found: [PollFlags::empty(); 2],
             gone: false,
             still_since: None,
             moved_at: None,
@@ -1050,11 +1051,11 @@ impl Carried {
         if !self.upstream.passed {
             return;
         }
-        let mut dropped = vec![0u8; BUFFER_SIZE];
+        let dropped = &mut self.downstream.buffer[..];
         let mut left = UNREAD_LIMIT;
         while left > 0
             && let Ok((read, _)) =
-                rustix::net::recv(&self.sides.outbound, &mut dropped, RecvFlags::empty())
+                rustix::net::recv(&self.sides.outbound, &mut *dropped, RecvFlags::empty())
             && read > 0
         {
             left = left.saturating_sub(read);
@@ -1092,9 +1093,14 @@ impl Carried {
         (watched || !interest.is_empty()).then_some(interest)
     }
 
+    /// Whether the last poll found either side ready.
+    fn ready(&self) -> bool {
+        self.found.iter().any(|found| !found.is_empty())
+    }
+
     /// Marks what the poll found of `side`.
     fn woken(&mut self, side: Side, revents: PollFlags) {
-        self.ready = true;
+        self.found[side as usize] = revents;
         if !revents.intersects(PollFlags::HUP | PollFlags::ERR | PollFlags::RDHUP) {
             return;
         }
@@ -1111,12 +1117,13 @@ impl Carried {
         }
     }
 
-    /// Moves what each direction can without waiting. Answers whether the
-    /// connection carries on: not once both directions have ended, or one has
-    /// and the side it came from has gone, and dropping it then closes both
-    /// sides, nor once either side has failed, and dropping it then resets
-    /// both.
+    /// Moves what each direction can without waiting, asking a side only for
+    /// what the poll found it ready for. Answers whether the connection carries
+    /// on: not once both directions have ended, or one has and the side it came
+    /// from has gone, and dropping it then closes both sides, nor once either
+    /// side has failed, and dropping it then resets both.
     fn carry(&mut self, now: Instant) -> bool {
+        let [of_inbound, of_outbound] = std::mem::replace(&mut self.found, [PollFlags::empty(); 2]);
         if self.gone {
             self.sides.finished = true;
             return false;
@@ -1124,8 +1131,12 @@ impl Carried {
         let Sides {
             inbound, outbound, ..
         } = &self.sides;
-        let upstream = self.upstream.carry(inbound, outbound);
-        let downstream = self.downstream.carry(outbound, inbound);
+        let upstream = self
+            .upstream
+            .carry((inbound, of_inbound), (outbound, of_outbound));
+        let downstream = self
+            .downstream
+            .carry((outbound, of_outbound), (inbound, of_inbound));
         let (Ok(upstream), Ok(downstream)) = (upstream, downstream) else {
             return false;
         };
@@ -1201,14 +1212,31 @@ impl Direction {
         (self.ended || self.hung_up) && self.holds()
     }
 
-    /// Moves what it can from `from` to `to` without waiting, and passes the
-    /// end of `from`'s input on once everything before it has been written.
-    /// Answers whether a byte moved, or the failure of either side, a reset of
-    /// `from` that ended its input included, once everything before it has been
-    /// written.
-    fn carry(&mut self, from: &OwnedFd, to: &OwnedFd) -> Result<bool, Errno> {
-        let mut moved = self.write(to)?;
-        if self.wants_input() {
+    /// Moves what it can from `from` to `to` without waiting, each with what the
+    /// poll found of it, and passes the end of `from`'s input on once everything
+    /// before it has been written. A side found to have nothing to read, or no
+    /// room, is not asked again. Answers whether a byte moved, or the failure of
+    /// either side, a reset of `from` that ended its input included, once
+    /// everything before it has been written.
+    fn carry(
+        &mut self,
+        (from, of_from): (&OwnedFd, PollFlags),
+        (to, of_to): (&OwnedFd, PollFlags),
+    ) -> Result<bool, Errno> {
+        /// What says that a side has gone or failed, which reading it or writing
+        /// to it then tells.
+        const OVER: PollFlags = PollFlags::HUP.union(PollFlags::ERR);
+        // The poll did not ask after the input of a side there was no room to
+        // read, so whether it has any is not known.
+        let readable =
+            !self.wants_input() || of_from.intersects(PollFlags::IN | PollFlags::RDHUP | OVER);
+        let mut full = self.holds() && !of_to.intersects(PollFlags::OUT | OVER);
+        let mut moved = false;
+        if !full {
+            moved = self.write(to)?;
+            full = self.holds();
+        }
+        if self.wants_input() && readable {
             if self.end == self.buffer.len() {
                 self.buffer.copy_within(self.start..self.end, 0);
                 self.end -= self.start;
@@ -1223,7 +1251,9 @@ impl Direction {
                 Err(Errno::AGAIN | Errno::INTR) => {}
                 Err(errno) => return Err(errno),
             }
-            moved |= self.write(to)?;
+            if !full {
+                moved |= self.write(to)?;
+            }
         }
         if self.ended && !self.holds() && self.reset {
             return Err(Errno::CONNRESET);
@@ -2056,7 +2086,7 @@ mod tests {
         // Seen once: it wakes the relay no more, with nothing to be done of it.
         relay.backoff.sit_out_for(Duration::from_millis(20));
         relay.wait(None).expect("the relay waits");
-        assert!(!only(&relay).ready, "the hangup wakes the relay again");
+        assert!(!only(&relay).ready(), "the hangup wakes the relay again");
 
         let due = only(&relay).drained_by().expect("the connection drains");
         relay.step(due - Duration::from_millis(1));

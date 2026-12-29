@@ -32,6 +32,9 @@ consumer upgrading can skip it.
   about a third of the time. What the command didn't read still goes back to
   the file. If `fcage` itself is killed with `SIGKILL`, the file's offset is
   left up to 128 KiB past what the command read, where it was up to 8 KiB.
+- `--forward-loopback` no longer reads the quiet side of a connection each time
+  the other side wakes it. Round trips and bulk copies each take about a tenth
+  less time.
 
 ### Fixed
 
