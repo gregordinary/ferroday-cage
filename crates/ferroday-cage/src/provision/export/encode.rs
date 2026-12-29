@@ -21,11 +21,16 @@ use super::{EntryPredicate, ExportEntry, ExportKind};
 /// hardlink table the post-fork child could not.
 pub(super) struct TarWriter<'f, W: Write> {
     out: Writer<W>,
-    /// Directory name components from the root to the current directory.
+    /// The archive member name of the current directory, each name in it
+    /// followed by a `/`, so an entry's own name goes on the end of it. Empty
+    /// before the root is entered.
     ///
-    /// A pruned directory is not pushed, so the stack always describes a path
-    /// that is being written and `child_path` is only ever asked for one.
-    stack: Vec<Vec<u8>>,
+    /// A pruned directory is not put on it, so it is always a path that is
+    /// being written and `child_path` is only ever asked for one.
+    dir: Vec<u8>,
+    /// How long `dir` was as each directory on it was entered, which leaving
+    /// the directory cuts it back to.
+    entered: Vec<usize>,
     /// The recorded path of the first link seen for each `(device, inode)` with
     /// more than one link, so a later link coalesces onto it.
     ///
@@ -62,7 +67,8 @@ impl<'f, W: Write> TarWriter<'f, W> {
     ) -> TarWriter<'f, W> {
         TarWriter {
             out: Writer::new(out),
-            stack: Vec::new(),
+            dir: Vec::new(),
+            entered: Vec::new(),
             hardlinks: HashMap::new(),
             epoch,
             filter,
@@ -161,37 +167,32 @@ impl<'f, W: Write> TarWriter<'f, W> {
     /// The archive member name of a child named `name` in the current
     /// directory.
     fn child_path(&self, name: &[u8]) -> Vec<u8> {
-        if self.stack.is_empty() {
-            return name.to_vec();
+        [&self.dir, name].concat()
+    }
+
+    /// Where a child named `name` in the current directory sits below the
+    /// tree's root, and empty for the root itself.
+    ///
+    /// The walk's root frame is named `.` and no entry the walk reaches can be,
+    /// so dropping that component is what turns the archive's `./etc/hostname`
+    /// into `etc/hostname`.
+    fn within_tree(&self, name: &[u8]) -> Vec<u8> {
+        let dir = self.dir.strip_prefix(b"./").unwrap_or(&self.dir);
+        match name {
+            b"." => dir.to_vec(),
+            name => [dir, name].concat(),
         }
-        let mut path = self.stack.join(&b'/');
-        path.push(b'/');
-        path.extend_from_slice(name);
-        path
     }
 
     /// Where a child named `name` in the current directory sits inside the
     /// tree, spelled absolutely: what an [`Export::filter`] is offered.
     ///
-    /// The walk's root frame is named `.` and no entry the walk reaches can be,
-    /// so dropping that component is what turns the archive's `./etc/hostname`
-    /// into the `/etc/hostname` a caller's rule is written against, and the
-    /// tree's own root into `/`.
+    /// `/etc/hostname` for the archive's `./etc/hostname`, and `/` for the
+    /// tree's own root.
     ///
     /// [`Export::filter`]: crate::provision::export::Export::filter
     fn child_tree_path(&self, name: &[u8]) -> Vec<u8> {
-        let mut path = Vec::new();
-        for component in self.stack.iter().map(Vec::as_slice).chain([name]) {
-            if component == b"." {
-                continue;
-            }
-            path.push(b'/');
-            path.extend_from_slice(component);
-        }
-        if path.is_empty() {
-            path.push(b'/');
-        }
-        path
+        [b"/", self.within_tree(name).as_slice()].concat()
     }
 
     /// Emits a directory entry and descends: later frames name its children
@@ -210,19 +211,19 @@ impl<'f, W: Write> TarWriter<'f, W> {
             return Ok(());
         }
         self.check_mapped(meta)?;
-        let mut path = self.child_path(&meta.name);
-        self.stack.push(meta.name.clone());
-        path.push(b'/');
-        self.append(Header::directory(path), meta, io::empty())
+        self.entered.push(self.dir.len());
+        self.dir.extend_from_slice(&meta.name);
+        self.dir.push(b'/');
+        self.append(Header::directory(self.dir.clone()), meta, io::empty())
     }
 
     /// Ascends out of the current directory, or out of one level of an excluded
-    /// subtree — the stack holds only directories that were written.
+    /// subtree: the current path holds only directories that were written.
     pub(super) fn leave_dir(&mut self) {
         if self.pruned > 0 {
             self.pruned -= 1;
-        } else {
-            self.stack.pop();
+        } else if let Some(above) = self.entered.pop() {
+            self.dir.truncate(above);
         }
     }
 
@@ -280,13 +281,10 @@ impl<'f, W: Write> TarWriter<'f, W> {
     /// The host path of a child named `name` in the current directory, for an
     /// error that names the file it is about.
     pub(super) fn host_path(&self, rootfs: &Path, name: &[u8]) -> PathBuf {
-        let mut path = rootfs.to_path_buf();
-        for component in self.stack.iter().map(Vec::as_slice).chain([name]) {
-            if component != b"." {
-                path.push(OsStr::from_bytes(component));
-            }
+        match self.within_tree(name) {
+            within if within.is_empty() => rootfs.to_path_buf(),
+            within => rootfs.join(OsStr::from_bytes(&within)),
         }
-        path
     }
 
     /// Emits a symlink entry.

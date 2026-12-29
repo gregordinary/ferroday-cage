@@ -292,21 +292,23 @@ pub(super) fn kind_at(
 ///
 /// Built a directory at a time: a change's path adds the directories above it
 /// up to the first one already found, since every one above that is found
-/// too, and they are ordered by length, which puts each after those above it
-/// without comparing paths a component at a time. A run's changes nested a
+/// too, and adds them from the shallowest down. A run's changes nested a
 /// thousand deep then cost a thousand directories, and not a thousand for each
-/// change.
+/// change. The changes come in path order, so the directories do too, which is
+/// the order a [`Cursor`] reaches each from the one before in.
 pub(super) fn candidates(changes: &[&Change]) -> Vec<PathBuf> {
     let mut found: HashSet<&Path> = HashSet::new();
+    let mut candidates = Vec::new();
     for change in changes {
-        for path in change.path().ancestors() {
-            if !found.insert(path) {
-                break;
-            }
-        }
+        let first = candidates.len();
+        let above = change.path().ancestors();
+        candidates.extend(
+            above
+                .take_while(|path| found.insert(path))
+                .map(Path::to_path_buf),
+        );
+        candidates[first..].reverse();
     }
-    let mut candidates: Vec<PathBuf> = found.into_iter().map(Path::to_path_buf).collect();
-    candidates.sort_by_key(|path| path.as_os_str().len());
     candidates
 }
 
@@ -361,6 +363,7 @@ mod tests {
         sorted.sort();
         sorted.dedup();
         assert_eq!(sorted.len(), found.len());
+        assert_eq!(sorted, found, "in the order of the changes' own paths");
         let expected: Vec<PathBuf> = [
             "", "a", "a/b", "a/b/c", "a/b/c/f", "a/b/g", "a/h", "z", "z/y",
         ]

@@ -211,6 +211,8 @@ consumer upgrading can skip it.
 - Applying a change set asks which protected path an entry touches of an index
   rather than of each protected path in turn, and reads an entry's status and
   mount in one call.
+- An export builds each entry's name on the path of the directory it is in, and
+  a change set's apply reaches the directories it looks in with fewer lookups.
 
 ## [0.8.0] - 2026-12-28
 

@@ -76,12 +76,10 @@ const KERNEL_PATH_MAX: usize = 4096;
 /// moved, or a mount made, since the last one was walked is found where it is
 /// now.
 pub(super) fn resolve(top: BorrowedFd<'_>, path: &Path) -> Result<OwnedFd, Errno> {
-    let mut dir = fs::openat(
-        top,
-        c".",
-        OFlags::PATH | OFlags::DIRECTORY | OFlags::CLOEXEC,
-        Mode::empty(),
-    )?;
+    let mut dir: Option<OwnedFd> = None;
+    let on = |dir: Option<OwnedFd>, segment: &[u8]| {
+        beneath(dir.as_ref().map_or(top, AsFd::as_fd), segment)
+    };
     let mut segment: Vec<u8> = Vec::new();
     for component in path.components() {
         let Component::Normal(name) = component else {
@@ -89,17 +87,17 @@ pub(super) fn resolve(top: BorrowedFd<'_>, path: &Path) -> Result<OwnedFd, Errno
         };
         let name = name.as_bytes();
         if !segment.is_empty() && segment.len() + 1 + name.len() >= KERNEL_PATH_MAX {
-            dir = beneath(dir.as_fd(), &std::mem::take(&mut segment))?;
+            dir = Some(on(dir.take(), &std::mem::take(&mut segment))?);
         }
         if !segment.is_empty() {
             segment.push(b'/');
         }
         segment.extend_from_slice(name);
     }
-    if !segment.is_empty() {
-        dir = beneath(dir.as_fd(), &segment)?;
+    match segment.is_empty() {
+        true => containment::open_child_dir(top, c".", OFlags::PATH),
+        false => on(dir, &segment),
     }
-    Ok(dir)
 }
 
 /// The directory `path`, shorter than `PATH_MAX`, beneath `dir`, opened as
@@ -123,9 +121,11 @@ fn beneath(dir: BorrowedFd<'_>, path: &[u8]) -> Result<OwnedFd, Errno> {
 /// cursor holds the directory the last path named, with the device and inode
 /// of each directory above it, and reaches the next path by climbing to where
 /// the two part and descending the rest, or from the top where that is the
-/// shorter way. Paths taken in order, as a change set lists them, cost a
-/// lookup or two each. It holds one directory besides the top, so no depth
-/// costs descriptors.
+/// shorter way. Paths taken so that those beneath one directory come together,
+/// as a change set lists them, cost a lookup or two each. Paths taken in no
+/// such order are reached all the same, at a lookup or two for each directory
+/// between one and the next. It holds one directory besides the top, so no
+/// depth costs descriptors.
 ///
 /// Each climb is held to the directory the cursor descended from, as
 /// [`climb`] holds a walk's. Where one was moved meanwhile, the cursor starts
@@ -252,9 +252,13 @@ pub(super) fn open_dir(top: BorrowedFd<'_>, path: &Path, access: OFlags) -> Resu
 /// holds a descriptor a level, and a tree nested deeper than the caller's
 /// descriptor limit cannot be walked. The walks of the change sets hold the
 /// level they are in and climb back by `..`. Resolving the path from the top
-/// again instead would cost a lookup a level at each climb, a time that grows
-/// with the square of the depth, and the tree is one a run nests as deeply as
-/// it likes. A removal walks such a tree without climbing at all:
+/// again instead has the kernel look up a name a level at each climb, a time
+/// that grows with the square of the depth, and the tree is one a run nests as
+/// deeply as it likes. The reader does resolve the lowers it walks beside the
+/// upper that way: a level need not hold every lower the one above it does, so
+/// it has nothing to climb back to those from, and a lower is as deep as the
+/// tree the run began from and no deeper. A removal walks such a tree without
+/// climbing at all:
 /// [`delete_tree`](crate::mechanism::delete_tree) renames a
 /// deeper directory up into its start instead, since a removal must finish
 /// where a writer moves a directory it is in, and a walk here may stop.
