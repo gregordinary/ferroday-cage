@@ -97,10 +97,14 @@ fn exports_a_single_mapped_tree() {
         make_fifo(&root.join("gate")),
         "this filesystem holds no named pipe",
     );
-    let xattr_set = common::require::FILESYSTEM.holds(
-        xattr::set(&root.join("etc/hostname"), "user.test", b"present"),
-        "this filesystem holds no user extended attributes",
-    );
+    let xattr_set = common::require::user_attributes(&dir);
+    if xattr_set {
+        assert!(xattr::set(
+            &root.join("etc/hostname"),
+            "user.test",
+            b"present"
+        ));
+    }
 
     let mut out = Vec::new();
     provision::export_tar(&root, &mut out, IdentityMap::Single).expect("export should succeed");
@@ -340,10 +344,8 @@ fn a_failed_export_leaves_the_previous_archive_at_the_destination() {
     assert!(!published.is_empty());
     // Created at `0o644`, which the umask can only narrow: no user but its
     // owner can write the archive, whatever the umask allows.
-    let mode = std::os::unix::fs::PermissionsExt::mode(
-        &std::fs::metadata(&archive).unwrap().permissions(),
-    );
-    assert_eq!(mode & 0o7777 & !0o644, 0, "the archive is at {mode:o}");
+    let mode = common::mode_of(&archive);
+    assert_eq!(mode & !0o644, 0, "the archive is at {mode:o}");
 
     // A source that is not there is the ordinary typo, and it fails only after
     // the destination has been opened. Opening the destination directly would
@@ -684,7 +686,7 @@ fn refuses_plain_removal(dir: &Path) -> std::path::PathBuf {
     let tree = dir.join("tree");
     std::fs::create_dir_all(&tree).unwrap();
     std::fs::write(tree.join("held"), b"x").unwrap();
-    set_mode(&tree, 0o500);
+    common::set_mode(&tree, 0o500);
     tree
 }
 
@@ -725,7 +727,7 @@ fn a_removal_whose_delegate_cannot_apply_is_typed() {
         !tree.exists(),
         "the removal left part of the tree at its path"
     );
-    set_mode(&dir.join(".tree.removing"), 0o700);
+    common::set_mode(dir.join(".tree.removing"), 0o700);
     provision::remove(&dir).expect("the scratch tree should clean up");
 }
 
@@ -781,7 +783,7 @@ fn a_removal_whose_delegate_cannot_resolve_is_typed() {
         !tree.exists(),
         "the removal left part of the tree at its path"
     );
-    set_mode(&dir.join(".tree.removing"), 0o700);
+    common::set_mode(dir.join(".tree.removing"), 0o700);
     provision::remove(&dir).expect("the scratch tree should clean up");
 }
 
@@ -1020,15 +1022,8 @@ fn build_reproducible_tree(root: &Path, order: &[usize]) {
 
 /// Writes a file with an explicit mode.
 fn write_mode(path: &Path, data: &[u8], mode: u32) {
-    use std::os::unix::fs::PermissionsExt;
     std::fs::write(path, data).unwrap();
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
-}
-
-/// Sets an existing path's mode.
-fn set_mode(path: &Path, mode: u32) {
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+    common::set_mode(path, mode);
 }
 
 /// Creates a FIFO, returning whether it was created.
@@ -1049,12 +1044,13 @@ fn bstr(b: &[u8]) -> String {
 /// caller again.
 #[test]
 fn an_exported_access_control_list_is_applied_where_the_archive_is_extracted() {
-    use std::os::unix::fs::PermissionsExt;
-
     if !common::require::userns() {
         return;
     }
     let dir = scratch("acl-round-trip");
+    if !common::require::acls(&dir) {
+        return;
+    }
     let root = dir.join("root");
     std::fs::create_dir_all(&root).unwrap();
     let shared = root.join("shared");
@@ -1067,10 +1063,7 @@ fn an_exported_access_control_list_is_applied_where_the_archive_is_extracted() {
         (0x10, 6, xattr::NO_ID),
         (0x20, 0, xattr::NO_ID),
     ]);
-    if !xattr::set(&shared, xattr::ACCESS_ACL, &list) {
-        common::require::FILESYSTEM.skip("this filesystem holds no POSIX access control lists");
-        return;
-    }
+    assert!(xattr::set(&shared, xattr::ACCESS_ACL, &list));
 
     let mut out = Vec::new();
     provision::export_tar(&root, &mut out, IdentityMap::Single).expect("the export succeeds");
@@ -1083,14 +1076,7 @@ fn an_exported_access_control_list_is_applied_where_the_archive_is_extracted() {
 
     let landed = dest.join("shared");
     assert_eq!(xattr::get(&landed, xattr::ACCESS_ACL), Some(list));
-    assert_eq!(
-        std::fs::symlink_metadata(&landed)
-            .unwrap()
-            .permissions()
-            .mode()
-            & 0o777,
-        0o660,
-    );
+    assert_eq!(common::mode_of(&landed), 0o660);
 }
 
 /// A shared setgid directory with an access control list is recorded with its
@@ -1099,12 +1085,13 @@ fn an_exported_access_control_list_is_applied_where_the_archive_is_extracted() {
 /// list applied.
 #[test]
 fn an_exported_shared_setgid_directory_with_a_list_provisions_again() {
-    use std::os::unix::fs::PermissionsExt;
-
     if !common::require::userns() {
         return;
     }
     let dir = scratch("acl-setgid-round-trip");
+    if !common::require::acls(&dir) {
+        return;
+    }
     let root = dir.join("root");
     let shared = root.join("shared");
     std::fs::create_dir_all(&shared).unwrap();
@@ -1117,12 +1104,9 @@ fn an_exported_shared_setgid_directory_with_a_list_provisions_again() {
         (0x10, 7, xattr::NO_ID),
         (0x20, 5, xattr::NO_ID),
     ]);
-    if !xattr::set(&shared, xattr::ACCESS_ACL, &list) {
-        common::require::FILESYSTEM.skip("this filesystem holds no POSIX access control lists");
-        return;
-    }
+    assert!(xattr::set(&shared, xattr::ACCESS_ACL, &list));
     assert!(xattr::set(&shared, xattr::DEFAULT_ACL, &list));
-    std::fs::set_permissions(&shared, std::fs::Permissions::from_mode(0o2775)).unwrap();
+    common::set_mode(&shared, 0o2775);
     assert_eq!(xattr::get(&shared, xattr::ACCESS_ACL), Some(list.clone()));
 
     let mut out = Vec::new();
@@ -1153,6 +1137,9 @@ fn an_export_refuses_a_list_naming_a_user_the_map_does_not_hold() {
         return;
     }
     let dir = scratch("acl-unmapped");
+    if !common::require::acls(&dir) {
+        return;
+    }
     let root = dir.join("root");
     std::fs::create_dir_all(&root).unwrap();
     let secret = root.join("secret");
@@ -1166,10 +1153,7 @@ fn an_export_refuses_a_list_naming_a_user_the_map_does_not_hold() {
         (0x10, 6, xattr::NO_ID),
         (0x20, 0, xattr::NO_ID),
     ]);
-    if !xattr::set(&secret, xattr::ACCESS_ACL, &list) {
-        common::require::FILESYSTEM.skip("this filesystem holds no POSIX access control lists");
-        return;
-    }
+    assert!(xattr::set(&secret, xattr::ACCESS_ACL, &list));
 
     match provision::export_tar(&root, &mut Vec::new(), IdentityMap::Single) {
         Err(provision::ProvisionError::EntryRefused { path, reason, .. }) => {
@@ -1191,6 +1175,9 @@ fn gnu_tar_applies_an_exported_access_control_list() {
         return;
     }
     let dir = scratch("acl-gnu-tar");
+    if !common::require::acls(&dir) {
+        return;
+    }
     let root = dir.join("root");
     std::fs::create_dir_all(&root).unwrap();
     let shared = root.join("shared");
@@ -1205,10 +1192,7 @@ fn gnu_tar_applies_an_exported_access_control_list() {
             (0x20, 0, xattr::NO_ID),
         ])
     };
-    if !xattr::set(&shared, xattr::ACCESS_ACL, &list(uid)) {
-        common::require::FILESYSTEM.skip("this filesystem holds no POSIX access control lists");
-        return;
-    }
+    assert!(xattr::set(&shared, xattr::ACCESS_ACL, &list(uid)));
     // Whether this host's tar is GNU's, which alone takes `--show-defaults`, and
     // was built to read lists: one that was not says their support is missing,
     // and goes on. Past both, an archive it does not extract is the export's
@@ -1264,13 +1248,13 @@ fn an_attribute_name_holding_an_equals_sign_refuses_its_entry() {
         return;
     }
     let dir = scratch("xattr-keyword");
+    if !common::require::user_attributes(&dir) {
+        return;
+    }
     let root = dir.join("root");
     std::fs::create_dir_all(&root).unwrap();
     std::fs::write(root.join("file"), b"x").unwrap();
-    if !xattr::set(&root.join("file"), "user.a=b%c", b"the value") {
-        common::require::FILESYSTEM.skip("this filesystem holds no user extended attributes");
-        return;
-    }
+    assert!(xattr::set(&root.join("file"), "user.a=b%c", b"the value"));
     let mut out = Vec::new();
     let err = provision::export_tar(&root, &mut out, IdentityMap::Single)
         .expect_err("the entry is refused");
@@ -1292,13 +1276,13 @@ fn an_attribute_with_an_empty_value_refuses_its_entry() {
         return;
     }
     let dir = scratch("xattr-empty");
+    if !common::require::user_attributes(&dir) {
+        return;
+    }
     let root = dir.join("root");
     std::fs::create_dir_all(&root).unwrap();
     std::fs::write(root.join("file"), b"x").unwrap();
-    if !xattr::set(&root.join("file"), "user.empty", b"") {
-        common::require::FILESYSTEM.skip("this filesystem holds no user extended attributes");
-        return;
-    }
+    assert!(xattr::set(&root.join("file"), "user.empty", b""));
     let mut out = Vec::new();
     let err = provision::export_tar(&root, &mut out, IdentityMap::Single)
         .expect_err("the entry is refused");

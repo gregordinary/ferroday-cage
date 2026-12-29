@@ -974,11 +974,7 @@ mod tests {
                 ),
             )
             .unwrap();
-            std::fs::set_permissions(
-                &program,
-                std::os::unix::fs::PermissionsExt::from_mode(0o755),
-            )
-            .unwrap();
+            ferroday_cage_testkit::scratch::set_mode(&program, 0o755);
             let hooks = outside.join("hooks");
             std::fs::create_dir(&hooks).unwrap();
             for hook in [

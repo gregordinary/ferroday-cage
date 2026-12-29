@@ -12,7 +12,7 @@
 use std::ffi::OsStr;
 use std::fs::File;
 use std::io::Write as _;
-use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _};
+use std::os::unix::fs::OpenOptionsExt as _;
 use std::os::unix::process::ExitStatusExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
@@ -279,8 +279,7 @@ fn a_signal_that_ends_a_session_while_it_provisions_leaves_no_socket() {
     for signal in [Signal::INT, Signal::TERM, Signal::HUP] {
         let name = format!("fcage-provision-session-{}", signal.as_raw());
         let dir = common::scratch_dir(&name);
-        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))
-            .expect("the scratch directory is the owner's alone");
+        common::set_mode(&dir, 0o700);
         let socket = dir.join("s.sock");
         let mut run = Run::start_in(dir, None, &[OsStr::new("--serve"), socket.as_os_str()]);
         run.await_first_entry();

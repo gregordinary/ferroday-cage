@@ -7,7 +7,6 @@
 //! for or work remained, and the outcome's own code where the line only
 //! reported it. Never 101, the code of a panic.
 
-use std::os::unix::fs::PermissionsExt as _;
 use std::process::{Command, Output, Stdio};
 use std::time::Instant;
 
@@ -131,8 +130,7 @@ fn a_session_whose_publication_has_no_reader_never_serves() {
     // says it before its command is released. With nobody to read it the
     // session stops there, and its socket goes with it.
     let directory = common::scratch_dir("fcage-output-session");
-    std::fs::set_permissions(&directory, std::fs::Permissions::from_mode(0o700))
-        .expect("the scratch directory's mode is set");
+    common::set_mode(&directory, 0o700);
     let socket = directory.join("s.sock");
     let output = fcage(
         &[

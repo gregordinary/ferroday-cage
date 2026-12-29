@@ -248,8 +248,6 @@ fn a_path_that_is_not_utf_8_is_listed_as_its_bytes() {
 
 #[test]
 fn a_change_the_reader_cannot_read_is_marked_in_both_forms() {
-    use std::os::unix::fs::PermissionsExt as _;
-
     if !common::require::not_root("root reads a file of mode 000, so nothing is unreadable to it") {
         return;
     }
@@ -259,7 +257,7 @@ fn a_change_the_reader_cannot_read_is_marked_in_both_forms() {
     std::fs::create_dir(&upper).unwrap();
     std::fs::write(lower.join("f"), "same\n").unwrap();
     std::fs::write(upper.join("f"), "same\n").unwrap();
-    std::fs::set_permissions(upper.join("f"), std::fs::Permissions::from_mode(0o000)).unwrap();
+    common::set_mode(upper.join("f"), 0o000);
     let list = |json: bool| {
         let mut args: Vec<&std::ffi::OsStr> = vec![
             "--changes".as_ref(),
@@ -273,7 +271,7 @@ fn a_change_the_reader_cannot_read_is_marked_in_both_forms() {
         fcage(&args)
     };
     let (text, json) = (list(false), list(true));
-    std::fs::set_permissions(upper.join("f"), std::fs::Permissions::from_mode(0o600)).unwrap();
+    common::set_mode(upper.join("f"), 0o600);
     assert!(text.status.success(), "{text:?}");
     assert_eq!(
         String::from_utf8_lossy(&text.stdout),

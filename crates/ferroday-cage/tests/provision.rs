@@ -8,7 +8,7 @@
 mod common;
 
 use std::fs;
-use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
+use std::os::unix::fs::{FileTypeExt, MetadataExt};
 use std::path::{Path, PathBuf};
 
 use common::{Tar, compress};
@@ -92,7 +92,7 @@ fn files_directories_and_modes_extract() {
 
     // Make the read-only directory writable again so the next run's
     // scratch cleanup can remove the tree.
-    fs::set_permissions(rootfs.join("locked"), fs::Permissions::from_mode(0o755)).unwrap();
+    common::set_mode(rootfs.join("locked"), 0o755);
 }
 
 #[test]
@@ -1252,7 +1252,7 @@ fn open_up(root: &Path) {
     for entry in fs::read_dir(root).unwrap() {
         let path = entry.unwrap().path();
         if fs::symlink_metadata(&path).unwrap().is_dir() {
-            fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
+            common::set_mode(&path, 0o700);
             open_up(&path);
         }
     }
@@ -1313,7 +1313,7 @@ fn a_directory_keeps_its_metadata_where_the_link_it_was_named_through_moves() {
     let dest = provision("deferred-link-moved", &tar.finish());
     assert_eq!(fs::read_link(dest.join("s")).unwrap(), Path::new("other"));
     let made = fs::symlink_metadata(dest.join("a/d")).unwrap();
-    assert_eq!(made.permissions().mode() & 0o7777, 0o711);
+    assert_eq!(mode_of(dest.join("a/d")), 0o711);
     assert_eq!(made.mtime(), MTIME as i64);
     common::force_remove_dir_all(dest.parent().unwrap());
 }
@@ -1520,7 +1520,7 @@ fn a_single_mapped_removal_clears_a_directory_its_own_mode_locks() {
     fs::write(locked.join("file"), b"x").expect("the entry is creatable");
     // Readable and searchable but not writable: the entry inside it cannot be
     // unlinked, so the tree cannot be removed by its own owner.
-    fs::set_permissions(&locked, fs::Permissions::from_mode(0o500)).expect("the mode is settable");
+    common::set_mode(&locked, 0o500);
 
     // The plain recursive removal is the baseline: the test is about the case
     // where the caller's own attempt is refused.

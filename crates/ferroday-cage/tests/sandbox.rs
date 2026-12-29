@@ -249,8 +249,6 @@ fn path_lookup_of_an_unresolvable_command_is_a_typed_exec_error() {
 
 #[test]
 fn path_lookup_reports_a_denial_ahead_of_a_later_miss() {
-    use std::os::unix::fs::PermissionsExt;
-
     let Some(rootfs) = common::fixture_rootfs() else {
         return;
     };
@@ -260,7 +258,7 @@ fn path_lookup_reports_a_denial_ahead_of_a_later_miss() {
     for (name, mode) in [("runnable", 0o755), ("blocked", 0o644)] {
         let path = host_dir.join(name);
         std::fs::write(&path, "#!/bin/sh\nexit 0\n").unwrap();
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode)).unwrap();
+        common::set_mode(&path, mode);
     }
 
     let search = |command: &str| {

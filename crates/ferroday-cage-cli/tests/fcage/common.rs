@@ -24,7 +24,9 @@ pub use ferroday_cage_testkit::process::{
 };
 pub use ferroday_cage_testkit::pty;
 pub use ferroday_cage_testkit::require;
-pub use ferroday_cage_testkit::scratch::{FIXTURE_DIR, cache_dir, scratch_dir, through_descriptor};
+pub use ferroday_cage_testkit::scratch::{
+    FIXTURE_DIR, cache_dir, scratch_dir, set_mode, through_descriptor,
+};
 pub use ferroday_cage_testkit::tar::Tar;
 pub use ferroday_cage_testkit::test_name;
 pub use ferroday_cage_testkit::wait;

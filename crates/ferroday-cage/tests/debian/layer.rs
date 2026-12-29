@@ -1,7 +1,6 @@
 //! Resolving and staging a layer over a configured base: what it installs
 //! and leaves to the base, and what a failed stage leaves behind.
 
-use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
 use ferroday_cage::provision::debian::{Debian, DebianError, Plan};
@@ -247,7 +246,7 @@ fn stage_layer_empty_increment_stages_without_configuring() {
     // merged view would show for `/`.
     let upper = dir.join("upper");
     std::fs::create_dir(&upper).unwrap();
-    std::fs::set_permissions(&upper, std::fs::Permissions::from_mode(0o700)).unwrap();
+    common::set_mode(&upper, 0o700);
     let layer = {
         let mut debian = Debian::builder("trixie")
             .architecture(&arch)
@@ -279,7 +278,7 @@ fn stage_layer_empty_increment_stages_without_configuring() {
         "a machine id is emptied as it is after a wave",
     );
     assert_eq!(
-        std::fs::metadata(&upper).unwrap().permissions().mode() & 0o7777,
+        common::mode_of(&upper),
         0o755,
         "the root's own mode is the one any increment leaves",
     );

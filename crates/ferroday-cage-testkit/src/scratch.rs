@@ -172,6 +172,22 @@ pub fn mode_of(path: impl AsRef<Path>) -> u32 {
         & 0o7777
 }
 
+/// Gives the entry at `path` the permission bits `mode`, the set-id and sticky
+/// bits among them, whatever the umask. A link at `path` is followed, since a
+/// link has no mode of its own to give.
+///
+/// # Panics
+///
+/// Where the mode cannot be set.
+#[track_caller]
+pub fn set_mode(path: impl AsRef<Path>, mode: u32) {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let path = path.as_ref();
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode))
+        .unwrap_or_else(|err| panic!("{} takes no mode {mode:04o}: {err}", path.display()));
+}
+
 /// Removes a directory tree the way the library removes one, best effort.
 ///
 /// This is [`Remove`] under the single-identity map, declining the lock, which
@@ -354,6 +370,21 @@ fn unique_hex() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_mode_reads_back_as_it_was_set() {
+        let dir = Scratch::for_test("testkit", "mode");
+        let file = dir.path().join("file");
+        std::fs::write(&file, b"").expect("the file is written");
+        let link = dir.path().join("link");
+        std::os::unix::fs::symlink("file", &link).expect("the link is made");
+        for mode in [0o4711, 0o600] {
+            // Set through the link, which reads as itself.
+            set_mode(&link, mode);
+            assert_eq!(mode_of(&file), mode);
+            assert_eq!(mode_of(&link), 0o777);
+        }
+    }
 
     #[test]
     fn a_dropped_scratch_takes_its_tree_with_it() {

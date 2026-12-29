@@ -55,8 +55,6 @@ fn a_single_map_copy_lands_everything_as_root() {
 /// owner write does not stop the directory's own contents being created.
 #[test]
 fn a_copy_preserves_modes_and_structure() {
-    use std::os::unix::fs::PermissionsExt;
-
     if !common::require::userns() {
         return;
     }
@@ -65,9 +63,9 @@ fn a_copy_preserves_modes_and_structure() {
     std::fs::create_dir_all(source.join("locked")).unwrap();
     std::fs::write(source.join("locked/inside"), b"read-only home\n").unwrap();
     std::fs::write(source.join("script"), b"#!/bin/sh\n").unwrap();
-    std::fs::set_permissions(source.join("script"), PermissionsExt::from_mode(0o755)).unwrap();
+    common::set_mode(source.join("script"), 0o755);
     // Applied on the way out of the directory, after its contents exist.
-    std::fs::set_permissions(source.join("locked"), PermissionsExt::from_mode(0o555)).unwrap();
+    common::set_mode(source.join("locked"), 0o555);
     let rootfs = dir.join("rootfs");
     std::fs::create_dir_all(&rootfs).unwrap();
 
@@ -318,7 +316,7 @@ fn a_copy_the_child_refuses_reports_the_childs_own_step() {
 /// the kernel's account of the entries added rather than the source's.
 #[test]
 fn a_copy_keeps_the_directories_the_root_already_has() {
-    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    use std::os::unix::fs::MetadataExt;
 
     if !common::require::userns() {
         return;
@@ -345,7 +343,7 @@ fn a_copy_keeps_the_directories_the_root_already_has() {
     let rootfs = dir.join("rootfs");
     for (path, mode) in [("etc", 0o755), ("home", 0o755), ("home/alice", 0o750)] {
         std::fs::create_dir_all(rootfs.join(path)).unwrap();
-        std::fs::set_permissions(rootfs.join(path), PermissionsExt::from_mode(mode)).unwrap();
+        common::set_mode(rootfs.join(path), mode);
     }
     let source = dir.join("source");
     std::fs::create_dir_all(source.join("etc")).unwrap();
@@ -353,7 +351,7 @@ fn a_copy_keeps_the_directories_the_root_already_has() {
     std::fs::write(source.join("etc/motd"), b"hello\n").unwrap();
     std::fs::write(source.join("home/alice/.profile"), b"umask 022\n").unwrap();
     for path in ["home/alice", "home", "etc"] {
-        std::fs::set_permissions(source.join(path), PermissionsExt::from_mode(0o700)).unwrap();
+        common::set_mode(source.join(path), 0o700);
         stamp(&source.join(path), SOURCE_TIME);
     }
 
@@ -368,7 +366,11 @@ fn a_copy_keeps_the_directories_the_root_already_has() {
     );
     for (path, mode) in [("etc", 0o755), ("home", 0o755), ("home/alice", 0o750)] {
         let meta = std::fs::metadata(rootfs.join(path)).unwrap();
-        assert_eq!(meta.mode() & 0o7777, mode, "{path}'s mode was rewritten");
+        assert_eq!(
+            common::mode_of(rootfs.join(path)),
+            mode,
+            "{path}'s mode was rewritten"
+        );
         assert_ne!(
             meta.mtime(),
             SOURCE_TIME,
@@ -655,7 +657,7 @@ fn a_copy_keeps_several_names_for_one_file() {
 /// one perfectly well, and the extraction path already does.
 #[test]
 fn a_copy_creates_a_named_pipe() {
-    use std::os::unix::fs::{FileTypeExt, PermissionsExt};
+    use std::os::unix::fs::FileTypeExt;
 
     if !common::require::userns() {
         return;
@@ -670,7 +672,7 @@ fn a_copy_creates_a_named_pipe() {
     }
     // A mode the copy does not create the pipe at, so it is the one the copy
     // applies afterwards that the assertion reads.
-    std::fs::set_permissions(&fifo, PermissionsExt::from_mode(0o640)).unwrap();
+    common::set_mode(&fifo, 0o640);
     let rootfs = dir.join("rootfs");
     std::fs::create_dir_all(&rootfs).unwrap();
 
@@ -681,7 +683,7 @@ fn a_copy_creates_a_named_pipe() {
 
     let meta = std::fs::symlink_metadata(rootfs.join("initctl")).expect("the pipe was created");
     assert!(meta.file_type().is_fifo(), "{meta:?}");
-    assert_eq!(meta.permissions().mode() & 0o7777, 0o640);
+    assert_eq!(common::mode_of(rootfs.join("initctl")), 0o640);
 }
 
 /// A copy gives each entry the attributes it carries, `user.` ones and access
@@ -691,12 +693,13 @@ fn a_copy_creates_a_named_pipe() {
 /// and reads back from the host exactly as the source's does.
 #[test]
 fn a_copy_carries_user_attributes_and_access_control_lists() {
-    use std::os::unix::fs::PermissionsExt;
-
     if !common::require::userns() {
         return;
     }
     let dir = scratch("copyin-attributes");
+    if !common::require::acls(&dir) || !common::require::user_attributes(&dir) {
+        return;
+    }
     let source = dir.join("source");
     let shared = source.join("shared");
     std::fs::create_dir_all(&shared).unwrap();
@@ -712,14 +715,8 @@ fn a_copy_carries_user_attributes_and_access_control_lists() {
         (0x10, 4, xattr::NO_ID),
         (0x20, 0, xattr::NO_ID),
     ]);
-    if !xattr::set(&notes, xattr::ACCESS_ACL, &access) {
-        common::require::FILESYSTEM.skip("this filesystem holds no POSIX access control lists");
-        return;
-    }
-    if !xattr::set(&notes, "user.comment", b"kept") {
-        common::require::FILESYSTEM.skip("this filesystem holds no user extended attributes");
-        return;
-    }
+    assert!(xattr::set(&notes, xattr::ACCESS_ACL, &access));
+    assert!(xattr::set(&notes, "user.comment", b"kept"));
     let default = xattr::acl(&[
         (0x01, 7, xattr::NO_ID),
         (0x02, 5, uid),
@@ -754,14 +751,7 @@ fn a_copy_carries_user_attributes_and_access_control_lists() {
         );
     }
     // The mode shows the mask, as the source's does.
-    assert_eq!(
-        std::fs::symlink_metadata(&copied)
-            .unwrap()
-            .permissions()
-            .mode()
-            & 0o777,
-        0o640,
-    );
+    assert_eq!(common::mode_of(&copied), 0o640);
 }
 
 /// An access control list naming a user the map has no id for cannot be
@@ -770,12 +760,13 @@ fn a_copy_carries_user_attributes_and_access_control_lists() {
 /// nothing the list gave it although the mode's group bits show the mask.
 #[test]
 fn a_copy_names_a_list_naming_an_unmapped_id_and_carries_the_rest() {
-    use std::os::unix::fs::PermissionsExt;
-
     if !common::require::userns() {
         return;
     }
     let dir = scratch("copyin-attributes-unmapped");
+    if !common::require::acls(&dir) {
+        return;
+    }
     let source = dir.join("source");
     std::fs::create_dir_all(&source).unwrap();
     let secret = source.join("secret");
@@ -789,16 +780,9 @@ fn a_copy_names_a_list_naming_an_unmapped_id_and_carries_the_rest() {
         (0x10, 6, xattr::NO_ID),
         (0x20, 0, xattr::NO_ID),
     ]);
-    if !xattr::set(&secret, xattr::ACCESS_ACL, &access) {
-        common::require::FILESYSTEM.skip("this filesystem holds no POSIX access control lists");
-        return;
-    }
+    assert!(xattr::set(&secret, xattr::ACCESS_ACL, &access));
     assert_eq!(
-        std::fs::symlink_metadata(&secret)
-            .unwrap()
-            .permissions()
-            .mode()
-            & 0o777,
+        common::mode_of(&secret),
         0o660,
         "the source's mode shows the mask",
     );
@@ -830,14 +814,7 @@ fn a_copy_names_a_list_naming_an_unmapped_id_and_carries_the_rest() {
             (0x20, 0, xattr::NO_ID),
         ])),
     );
-    assert_eq!(
-        std::fs::symlink_metadata(&copied)
-            .unwrap()
-            .permissions()
-            .mode()
-            & 0o777,
-        0o660,
-    );
+    assert_eq!(common::mode_of(&copied), 0o660);
 }
 
 /// An entry the copy cannot create is named in the report rather than dropped

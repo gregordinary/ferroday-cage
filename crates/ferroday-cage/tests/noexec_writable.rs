@@ -16,7 +16,6 @@ use std::ffi::CString;
 use std::fs::File;
 use std::io::{Error, Write};
 use std::os::fd::{AsRawFd, FromRawFd};
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
@@ -151,7 +150,7 @@ fn mount(flags: libc::c_int) -> Outcome {
 /// Every way of running the program written at `place`, by name.
 fn at_place(place: &Path) -> Vec<(&'static str, Outcome)> {
     let runnable = |path: &Path| {
-        std::fs::set_permissions(path, PermissionsExt::from_mode(0o755)).expect("a mode is set");
+        common::set_mode(path, 0o755);
     };
     let program = place.join("program");
     std::fs::copy(PROGRAM, &program).expect("the place takes a program");

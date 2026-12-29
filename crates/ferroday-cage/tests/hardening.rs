@@ -876,16 +876,13 @@ fn keeping_a_capability_retains_only_it() {
 /// the file is reached, and that the refusal is the drop's.
 #[test]
 fn dropping_capabilities_holds_the_command_to_a_files_mode() {
-    use std::os::unix::fs::PermissionsExt;
-
     let Some(rootfs) = common::fixture_rootfs() else {
         return;
     };
     let scratch = common::scratch_dir("caps-file-mode");
     let file = scratch.join("execute-only");
     std::fs::write(&file, "contents").expect("the scratch directory is writable");
-    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o4111))
-        .expect("the file is the caller's own");
+    common::set_mode(&file, 0o4111);
     let read = |drop: bool| {
         let mut builder = Cage::builder()
             .rootfs(rootfs)

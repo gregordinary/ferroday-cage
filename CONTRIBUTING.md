@@ -1106,6 +1106,7 @@ report name a package and its version bare.
 | Hold an error to leaving its cause to `source()` in a test, its message and the rendered chain alike | `ferroday_cage_testkit::causes::assert_layered`, over an error whose chain ends in `causes::os_error`, in the tests of the module that defines the error |
 | Lay an overlay whiteout into an upper by hand in a test, or read one a run left, or mark a directory opaque, or wait out the margin an apply holds a lower's changes to before making the upper | `ferroday_cage_testkit::overlay::whiteout`, `overlay::is_whiteout`, `overlay::opaque`, `overlay::settle` |
 | What did a run leave in a directory, and with which permission bits, in a test? | `ferroday_cage_testkit::scratch::entries`, the names it holds, sorted, and `scratch::mode_of`, an entry's permission bits without following a link at it |
+| Give an entry a mode in a test, whatever the umask | `ferroday_cage_testkit::scratch::set_mode` |
 | Write a tar archive for a test to read, a pax extended header among its members | `ferroday_cage_testkit::tar::Tar`, with `Tar::pax` for the header and `tar::pax_record` for each record it holds |
 | Compress a document whole with gzip, xz, LZMA or zstd in a test, or state the CRC-32 a fixture carries | `ferroday_cage_testkit::compress`, or `compress::gzip_at` where a test asserts the size, and `compress::crc32` for the checksum |
 | Hold a text a test renders of what the code does to the file that records it, or rewrite the file | `ferroday_cage_testkit::record::as_recorded`, which rewrites it under `FERRODAY_CAGE_BLESS` |
@@ -1116,6 +1117,7 @@ report name a package and its version bare.
 | --- | --- |
 | Which IPv4 address of the host's own does a test reach a server on through the network stack? | the testkit's `require::routable_v4` |
 | Skip a test the host cannot run, or fail it where a `REQUIRE` variable says it must run | `ferroday_cage_testkit::require` |
+| Does the filesystem a test's scratch tree is on hold access control lists, or `user.` attributes? | `ferroday_cage_testkit::require::acls` and `require::user_attributes`, which report the skip where it does not, or `xattr::holds_acls` and `xattr::holds_user_attributes` for a test that goes on either way |
 | A sandbox running a shell script in a test, with nothing else set, or one that keeps running, an observer that keeps what it writes or the milestones of its launch, and its outcome within a patience, killed past it | `ferroday_cage_testkit::sandbox::shell`, `sandbox::sleeper`, `sandbox::Collect`, `sandbox::Milestones`, `sandbox::outcome_within` |
 | Play the user at a pseudoterminal in a test | `ferroday_cage_testkit::pty` |
 | Wait in a test until a descriptor is readable or a deadline passes | `ferroday_cage_testkit::fd::readable_by`, which answers whether it became readable, for the caller to assert |

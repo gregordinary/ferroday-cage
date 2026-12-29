@@ -14,7 +14,6 @@ use std::fs::File;
 use std::io::{BufRead as _, BufReader, IoSlice, IoSliceMut, Read as _, Write as _};
 use std::os::fd::{AsFd, AsRawFd as _, BorrowedFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt as _;
-use std::os::unix::fs::PermissionsExt as _;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
@@ -115,8 +114,7 @@ pub(super) struct Server {
 /// A directory for a test's socket, empty, writable by its owner alone.
 pub(super) fn socket_directory(test: &str) -> PathBuf {
     let directory = common::scratch_dir(test);
-    std::fs::set_permissions(&directory, std::fs::Permissions::from_mode(0o700))
-        .expect("the scratch directory's mode is set");
+    common::set_mode(&directory, 0o700);
     directory
 }
 
@@ -1523,8 +1521,7 @@ fn a_dead_socket_is_replaced_and_a_live_one_is_refused() {
 #[test]
 fn an_unsafe_directory_and_an_existing_path_are_refused() {
     let directory = socket_directory("fcage-session-placement");
-    std::fs::set_permissions(&directory, std::fs::Permissions::from_mode(0o777))
-        .expect("the directory is opened to everyone");
+    common::set_mode(&directory, 0o777);
     let socket = directory.join("s.sock");
     let output = common::run_bounded(
         Command::new(fcage_path())
@@ -1543,8 +1540,7 @@ fn an_unsafe_directory_and_an_existing_path_are_refused() {
     );
     assert!(!socket.exists(), "nothing is left behind");
 
-    std::fs::set_permissions(&directory, std::fs::Permissions::from_mode(0o700))
-        .expect("the directory is the owner's again");
+    common::set_mode(&directory, 0o700);
     std::fs::write(&socket, b"").expect("something holds the path");
     let output = common::run_bounded(
         Command::new(fcage_path())
@@ -2274,8 +2270,7 @@ fn probe_session_impostor() {
         return;
     };
     let listener = std::os::unix::net::UnixListener::bind(&path).expect("the impostor binds");
-    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o777))
-        .expect("the socket is opened to everyone");
+    common::set_mode(&path, 0o777);
     probe::report("impostor", "listens");
     let (mut stream, _) = listener.accept().expect("a client connects");
     let mut sent = Vec::new();
@@ -2372,8 +2367,7 @@ fn a_client_passes_nothing_to_another_users_server() {
     // Run as another identity of the caller's subordinate allocation, the
     // impostor's uid is not the caller's.
     let directory = socket_directory("fcage-session-other-user");
-    std::fs::set_permissions(&directory, std::fs::Permissions::from_mode(0o777))
-        .expect("the directory is opened to everyone");
+    common::set_mode(&directory, 0o777);
     let (code, stderr) = exec_at_an_impostor(
         &directory,
         &["--identity-map", "subordinate", "--run-as", "1000:1000"],

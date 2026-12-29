@@ -4,7 +4,6 @@
 
 mod common;
 
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
 use ferroday_cage::provision::{ChangeKind, ChangeSet, EntryKind};
@@ -51,7 +50,7 @@ fn tree(dir: &Path) -> PathBuf {
         ("chmod-dir", 0o755),
         ("replace-dir", 0o755),
     ] {
-        std::fs::set_permissions(tree.join(path), std::fs::Permissions::from_mode(mode)).unwrap();
+        common::set_mode(tree.join(path), mode);
     }
     tree
 }

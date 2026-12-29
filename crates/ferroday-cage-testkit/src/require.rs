@@ -337,6 +337,32 @@ pub fn overlay(scratch: &Path) -> bool {
     )
 }
 
+/// Whether the filesystem the directory `scratch` is on holds POSIX access
+/// control lists; the skip says it holds none.
+///
+/// [`xattr::holds_acls`](crate::xattr::holds_acls) asks without reporting a
+/// skip.
+#[track_caller]
+pub fn acls(scratch: &Path) -> bool {
+    FILESYSTEM.holds(
+        crate::xattr::holds_acls(scratch),
+        "the scratch filesystem holds no access control lists",
+    )
+}
+
+/// Whether the filesystem the directory `scratch` is on holds `user.`
+/// attributes; the skip says it holds none.
+///
+/// [`xattr::holds_user_attributes`](crate::xattr::holds_user_attributes) asks
+/// without reporting a skip.
+#[track_caller]
+pub fn user_attributes(scratch: &Path) -> bool {
+    FILESYSTEM.holds(
+        crate::xattr::holds_user_attributes(scratch),
+        "the scratch filesystem holds no user. attributes",
+    )
+}
+
 /// Whether `/dev/net/tun` is present and openable, the additional host
 /// requirement of the native network stack.
 #[track_caller]

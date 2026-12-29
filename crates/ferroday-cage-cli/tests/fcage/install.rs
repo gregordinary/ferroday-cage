@@ -15,7 +15,6 @@ mod node;
 use std::ffi::OsString;
 use std::io::{Read, Write};
 use std::net::{Shutdown, TcpListener, TcpStream};
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -208,7 +207,7 @@ impl Project {
     fn beside(&self, name: &str, text: &str) -> PathBuf {
         let path = self.dir.join(name);
         std::fs::write(&path, text).expect("the file is written");
-        std::fs::set_permissions(&path, PermissionsExt::from_mode(0o600)).expect("its mode is set");
+        common::set_mode(&path, 0o600);
         path
     }
 

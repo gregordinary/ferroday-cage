@@ -2,7 +2,6 @@
 //! launch as its header gives it reads the input and writes the output, and
 //! executes the root's programs and nothing put where the command can write.
 
-use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
 use crate::common::{self, fcage};
@@ -64,8 +63,7 @@ fn the_profile_runs_the_root_s_programs_and_none_from_the_job() {
     std::fs::write(job.join("input"), "report\n").expect("the input is written");
     let planted = job.join("planted");
     std::fs::write(&planted, "#!/bin/sh\nexit 0\n").expect("a program with the job");
-    std::fs::set_permissions(&planted, std::fs::Permissions::from_mode(0o755))
-        .expect("it is executable");
+    common::set_mode(&planted, 0o755);
 
     let held = work(&["--profile", PROFILE], rootfs, &job);
     assert_eq!(held, ["converted", "done"]);

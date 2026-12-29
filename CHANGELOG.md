@@ -88,6 +88,10 @@ consumer upgrading can skip it.
 - `ferroday_cage_testkit::process::idle_over` holds a process to sleeping rather
   than spinning over a window, and the library suites' `common::await_listener`
   waits in a sandbox's script until a listener is up.
+- `ferroday_cage_testkit::require::acls` and `require::user_attributes` answer
+  whether a test's scratch filesystem holds what it needs, reporting the skip
+  where it does not, and `scratch::set_mode` gives an entry a mode, beside
+  `scratch::mode_of`.
 
 ## [0.8.0] - 2026-12-28
 
