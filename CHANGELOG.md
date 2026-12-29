@@ -135,6 +135,9 @@ consumer upgrading can skip it.
 - The channels a `CopyIn`, an `Export` and a removal share with their helper
   process are kept off the numbers of the standard streams, as a launch's are,
   where the caller has closed one of those.
+- A process the library forks closes the descriptors it inherited with
+  `close_range`, in a call or two where it made one for each descriptor the
+  caller had open. Below Linux 5.9 it closes them one at a time, as before.
 
 ### Fixed
 

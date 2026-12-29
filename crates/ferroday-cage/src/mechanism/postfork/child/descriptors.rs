@@ -12,7 +12,9 @@ use std::os::fd::{AsFd, AsRawFd, BorrowedFd, IntoRawFd, RawFd};
 
 use rustix::fs::{Mode, OFlags, RawDir};
 use rustix::io::Errno;
+use syscalls::Sysno;
 
+use super::super::sys;
 use super::Context;
 use crate::mechanism::STDERR_FILENO;
 
@@ -94,9 +96,10 @@ pub(super) fn sweep_fds(context: &Context<'_>) -> Result<(), Errno> {
 /// Closes every descriptor this process does not own: the standard streams and
 /// the entries of `keep` survive, everything else is closed.
 ///
-/// Iterates `/proc/self/fd`. Entries arrive in ascending numeric order and
-/// procfs positions are keyed by descriptor number, so closing the entry just
-/// returned never perturbs the iteration.
+/// [`close_between`] closes them a range at a time, which takes no more calls
+/// however many descriptors the caller holds. [`close_listed`] closes them one
+/// at a time where the kernel has no such call, or a filter this process runs
+/// under refuses it.
 ///
 /// Every forked child sweeps, not only the launch stage. A copied descriptor
 /// table is not inert: an inherited copy of a live sandbox's control socket
@@ -105,9 +108,49 @@ pub(super) fn sweep_fds(context: &Context<'_>) -> Result<(), Errno> {
 /// last copy closing. A child that swept nothing would defer that for as long
 /// as it runs.
 ///
-/// Post-fork safe: no allocation, no locking, and no syscall but the directory
-/// read and `close`.
+/// Post-fork safe: no allocation, no locking, and raw syscalls only.
 pub(in crate::mechanism::postfork) fn sweep_fds_keeping(keep: &[RawFd]) -> Result<(), Errno> {
+    close_between(keep).or_else(|_| close_listed(keep))
+}
+
+/// Closes every descriptor above the standard streams that `keep` does not
+/// list, by closing the range below each kept one in turn and then every number
+/// past the last.
+///
+/// `keep` is in no order, and a number that names no descriptor, such as a
+/// negative one, keeps nothing.
+fn close_between(keep: &[RawFd]) -> Result<(), Errno> {
+    let mut from = STDERR_FILENO + 1;
+    while let Some(&kept) = keep.iter().filter(|fd| **fd >= from).min() {
+        if let Some(last) = kept.checked_sub(1).filter(|last| *last >= from) {
+            close_range(from, last)?;
+        }
+        let Some(next) = kept.checked_add(1) else {
+            return Ok(());
+        };
+        from = next;
+    }
+    close_range(from, RawFd::MAX)
+}
+
+/// `close_range` over the descriptors `first` to `last`, both included.
+fn close_range(first: RawFd, last: RawFd) -> Result<(), Errno> {
+    // SAFETY: the call takes numbers alone. What it closes, nothing in this
+    // freshly forked process references: the sweep is the first thing a child
+    // does with its copy of the descriptor table, and what it goes on to use is
+    // in the list the sweep keeps.
+    unsafe { syscalls::syscall!(Sysno::close_range, first, last, 0usize) }
+        .map(drop)
+        .map_err(sys::errno)
+}
+
+/// Closes every descriptor `/proc/self/fd` lists above the standard streams that
+/// `keep` does not.
+///
+/// Entries arrive in ascending numeric order and procfs positions are keyed by
+/// descriptor number, so closing the entry just returned never perturbs the
+/// iteration.
+fn close_listed(keep: &[RawFd]) -> Result<(), Errno> {
     let dir = rustix::fs::open(
         c"/proc/self/fd",
         OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
@@ -142,7 +185,6 @@ mod tests {
     use rustix::fs;
 
     use super::*;
-    use crate::mechanism::sys;
 
     #[test]
     fn a_descriptor_entry_is_a_number_of_digits_alone() {
@@ -162,6 +204,55 @@ mod tests {
             (c"2147483648", None),
         ] {
             assert_eq!(parse_fd(name), fd, "{name:?}");
+        }
+    }
+
+    /// Both ways of sweeping close every descriptor but the standard streams
+    /// and the kept ones, whatever order those are listed in, whether or not
+    /// they are next to each other, and past an absent one.
+    #[test]
+    fn a_sweep_closes_everything_it_was_not_told_to_keep() {
+        let null = fs::open(c"/dev/null", OFlags::RDWR | OFlags::CLOEXEC, Mode::empty())
+            .expect("/dev/null opens");
+        for (index, sweep) in [close_between, close_listed].into_iter().enumerate() {
+            // SAFETY: the child makes raw syscalls only, and ends in
+            // `exit_group`.
+            match unsafe { sys::fork_with_pidfd() }.expect("the fork succeeds") {
+                sys::PidfdFork::Child => sys::in_child(|| {
+                    // A run of twelve descriptors far above what the test
+                    // binary holds, and what is kept of it.
+                    let opened = 500..512;
+                    for _ in opened.clone() {
+                        match rustix::io::fcntl_dupfd_cloexec(null.as_fd(), 500) {
+                            Ok(copy) => drop(copy.into_raw_fd()),
+                            Err(_) => sys::exit_group(1),
+                        }
+                    }
+                    let keep = [505, -1, 510, 500, 504];
+                    if sweep(&keep).is_err() {
+                        sys::exit_group(2)
+                    }
+                    // Whether a number names a descriptor, asked of the raw
+                    // number since most of them name none.
+                    let open = |fd: RawFd| {
+                        // SAFETY: `F_GETFD` takes numbers alone.
+                        unsafe { syscalls::syscall!(Sysno::fcntl, fd, 1usize) }.is_ok()
+                    };
+                    for fd in 0..600 {
+                        let kept = fd <= STDERR_FILENO || keep.contains(&fd);
+                        if open(fd) != kept {
+                            sys::exit_group(3)
+                        }
+                    }
+                    sys::exit_group(0)
+                }),
+                sys::PidfdFork::ParentOf(child) => assert_eq!(
+                    child.reap(),
+                    Ok(Some(0)),
+                    "sweep {index}. 1: no descriptor could be made; 2: the sweep failed; 3: it \
+                     closed a kept one, or left another open",
+                ),
+            }
         }
     }
 
