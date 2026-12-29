@@ -4,8 +4,8 @@
 //! own binaries — `dpkg` and its maintainer scripts, `busybox` and its install
 //! scripts — through a `qemu-user` handler the kernel dispatches to. Whether
 //! that works is a property of `/proc/sys/fs/binfmt_misc` rather than of any
-//! distribution, so it is asked once here and each layer maps its own
-//! architecture names onto the interpreter names below.
+//! distribution, so it is asked once here, of a table each layer states its own
+//! architecture names in ([`Architectures`]).
 //!
 //! The handler must carry the fix-binary (`F`) flag. That flag makes the kernel
 //! open and hold the interpreter when the handler is registered, so it keeps
@@ -73,23 +73,113 @@ enum Interface {
     Unmounted,
 }
 
-/// Why a full bootstrap for `target` cannot run on a `host` host, as the
-/// message a caller is shown, or nothing where it can.
+/// One architecture a layer's archive publishes, by the archive's own name for
+/// it: a row of its [`Architectures`].
+pub(crate) struct Architecture {
+    name: &'static str,
+    machines: &'static [&'static str],
+    qemu: &'static str,
+}
+
+impl Architecture {
+    /// The architecture the archive publishes under `name`: native to a host
+    /// `uname` gives one of `machines`, and run elsewhere by the `qemu-user`
+    /// interpreter for `qemu`, qemu's name for the target.
+    pub(crate) const fn new(
+        name: &'static str,
+        machines: &'static [&'static str],
+        qemu: &'static str,
+    ) -> Architecture {
+        Architecture {
+            name,
+            machines,
+            qemu,
+        }
+    }
+}
+
+/// The architectures a layer's archive publishes, which its layer states as a
+/// table: the names are each archive's own, and what is asked of them is not.
+pub(crate) struct Architectures(pub(crate) &'static [Architecture]);
+
+impl Architectures {
+    /// The host's architecture, by the archive's name for it.
+    ///
+    /// It comes from `uname` rather than from `std::env::consts::ARCH`, which
+    /// is the architecture the calling binary was compiled for.
+    pub(crate) fn host(&self) -> String {
+        let uname = rustix::system::uname();
+        self.of_machine(&uname.machine().to_string_lossy())
+            .to_string()
+    }
+
+    /// The architecture a `uname` machine name names, or the machine name
+    /// itself where the table has none for it.
+    ///
+    /// Separate from [`host`](Self::host) so the mapping can be stated for a
+    /// machine this one is not: what a name maps to is a fact about the
+    /// architecture rather than about the host reading it.
+    pub(crate) fn of_machine<'a>(&self, machine: &'a str) -> &'a str {
+        self.0
+            .iter()
+            .find(|row| row.machines.contains(&machine))
+            .map_or(machine, |row| row.name)
+    }
+
+    /// The `qemu-user` interpreter that runs `architecture`'s binaries, or
+    /// `None` where the table has no such architecture.
+    pub(crate) fn interpreter(&self, architecture: &str) -> Option<&'static str> {
+        self.0
+            .iter()
+            .find(|row| row.name == architecture)
+            .map(|row| row.qemu)
+    }
+
+    /// Whether a `host` CPU executes `target` binaries with no emulation.
+    ///
+    /// Identical architectures always do. Beyond that, an x86-64 host runs
+    /// 32-bit x86 binaries through the near-universal IA-32 compatibility mode
+    /// (`CONFIG_IA32_EMULATION`), so a full 32-bit bootstrap on it needs no
+    /// qemu. The relation is directional: a 32-bit host cannot run x86-64.
+    /// Other nominally-compatible pairs, a 64-bit ARM host running 32-bit ARM,
+    /// say, depend on optional kernel support (AArch32 at EL0) that is absent
+    /// on many hosts, so they are treated as foreign and left to require an
+    /// explicit binfmt handler.
+    pub(crate) fn runs_natively(&self, host: &str, target: &str) -> bool {
+        host == target
+            || (self.interpreter(host) == Some("x86_64")
+                && self.interpreter(target) == Some("i386"))
+    }
+
+    /// Why a full bootstrap for `target` cannot run on a `host` host, as the
+    /// message a caller is shown, or nothing where it can.
+    ///
+    /// A bootstrap the host runs natively needs nothing. A foreign one runs the
+    /// target's own binaries through a `qemu-user` handler, which is what
+    /// [`preflight`] asks after.
+    pub(crate) fn preflight(&self, host: &str, target: &str) -> Result<(), String> {
+        if self.runs_natively(host, target) {
+            return Ok(());
+        }
+        preflight(host, target, self.interpreter(target))
+    }
+}
+
+/// Why a full bootstrap for a foreign `target` cannot run on a `host` host, as
+/// the message a caller is shown, or nothing where it can.
 ///
-/// The caller has decided already that the host does not run `target` natively,
-/// which is a question asked in its own architecture names. `interpreter` is
-/// the `qemu-user` interpreter it maps `target` onto, or `None` where no qemu
-/// target covers it. What follows is the same for every layer: `binfmt_misc`
-/// must be enabled, and a handler for the target's executables registered,
-/// enabled, and carrying the fix-binary flag. A refusal names the remedy and
-/// the builder's `extract_only` as the alternative.
+/// `interpreter` is the `qemu-user` interpreter that runs `target`, or `None`
+/// where no qemu target covers it. `binfmt_misc` must be enabled, and a handler
+/// for the target's executables registered, enabled, and carrying the
+/// fix-binary flag. A refusal names the remedy and the builder's `extract_only`
+/// as the alternative.
 ///
 /// Where `binfmt_misc` is not mounted, or a registration that may be the
 /// target's cannot be read or judged, the run proceeds. A handler the host
 /// lacks then fails the first foreign binary the bootstrap runs, with
 /// `ENOEXEC`, rather than this check refusing a run the host's registrations
 /// would carry.
-pub(crate) fn preflight(host: &str, target: &str, interpreter: Option<&str>) -> Result<(), String> {
+fn preflight(host: &str, target: &str, interpreter: Option<&str>) -> Result<(), String> {
     let Some(interpreter) = interpreter else {
         return Err(format!(
             "a full bootstrap for {target} on a {host} host needs a qemu-user binfmt handler, and \

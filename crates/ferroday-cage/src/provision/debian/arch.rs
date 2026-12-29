@@ -4,7 +4,7 @@
 use std::path::{Path, PathBuf};
 
 use super::error::DebianError;
-use crate::provision::binfmt;
+use crate::provision::binfmt::{self, Architecture, Architectures};
 
 /// The Debian architecture name for the host.
 ///
@@ -40,34 +40,27 @@ use crate::provision::binfmt;
 /// [`DebianBuilder::architecture`]: super::DebianBuilder::architecture
 /// [`Pool::architecture`]: super::Pool::architecture
 pub fn host_architecture() -> String {
-    let uname = rustix::system::uname();
-    debian_architecture(&uname.machine().to_string_lossy()).to_string()
+    ARCHITECTURES.host()
 }
 
-/// The Debian architecture a `uname` machine name names.
-///
-/// Separate from [`host_architecture`] so the mapping can be stated for a
-/// machine this one is not: what a name maps to is a fact about the port rather
-/// than about the host reading it.
-fn debian_architecture(machine: &str) -> &str {
-    match machine {
-        "x86_64" => "amd64",
-        "aarch64" => "arm64",
-        // armhf's baseline is ARMv7-A with VFPv3-D16, so an ARMv6 machine does
-        // not run it: reported as armhf, its own binaries are foreign to it and
-        // the bootstrap that would have asked for a qemu handler runs them
-        // natively into a SIGILL. armel is the port an ARMv6 machine executes,
-        // its ARMv5TE baseline being a subset of ARMv6.
-        "armv7l" => "armhf",
-        "armv6l" => "armel",
-        "i686" | "i586" | "i386" => "i386",
-        "ppc64le" => "ppc64el",
-        "s390x" => "s390x",
-        "riscv64" => "riscv64",
-        "loongarch64" => "loong64",
-        other => other,
-    }
-}
+/// Debian's architectures: each name, the machine names of a host it is native
+/// to, and qemu's name for it.
+const ARCHITECTURES: Architectures = Architectures(&[
+    Architecture::new("amd64", &["x86_64"], "x86_64"),
+    Architecture::new("arm64", &["aarch64"], "aarch64"),
+    // armhf's baseline is ARMv7-A with VFPv3-D16, so an ARMv6 machine does not
+    // run it: reported as armhf, its own binaries are foreign to it and the
+    // bootstrap that would have asked for a qemu handler runs them natively
+    // into a SIGILL. armel is the port an ARMv6 machine executes, its ARMv5TE
+    // baseline being a subset of ARMv6.
+    Architecture::new("armhf", &["armv7l"], "arm"),
+    Architecture::new("armel", &["armv6l"], "arm"),
+    Architecture::new("i386", &["i686", "i586", "i386"], "i386"),
+    Architecture::new("ppc64el", &["ppc64le"], "ppc64le"),
+    Architecture::new("s390x", &["s390x"], "s390x"),
+    Architecture::new("riscv64", &["riscv64"], "riscv64"),
+    Architecture::new("loong64", &["loongarch64"], "loongarch64"),
+]);
 
 /// The merged-usr top-level directories for `architecture`: `bin`, `sbin`,
 /// and `lib` on every architecture, plus that architecture's multilib
@@ -93,52 +86,22 @@ pub(crate) fn merged_usr_dirs(architecture: &str) -> Vec<&'static str> {
     dirs
 }
 
-/// The `qemu-user` interpreter name for `architecture`, or `None` when it is
-/// not one that a qemu binfmt handler covers.
-fn qemu_interpreter(architecture: &str) -> Option<&'static str> {
-    Some(match architecture {
-        "amd64" => "x86_64",
-        "arm64" => "aarch64",
-        "armhf" | "armel" => "arm",
-        "i386" => "i386",
-        "ppc64el" => "ppc64le",
-        "s390x" => "s390x",
-        "riscv64" => "riscv64",
-        "loong64" => "loongarch64",
-        _ => return None,
-    })
-}
-
-/// Whether a `host` CPU executes `target` binaries with no emulation.
-///
-/// Identical architectures always do. Beyond that, an amd64 host runs i386
-/// binaries through the near-universal IA-32 compatibility mode
-/// (`CONFIG_IA32_EMULATION`), so a full i386 bootstrap on amd64 needs no qemu.
-/// The relation is directional: a 32-bit i386 host cannot run amd64. Other
-/// nominally-compatible pairs — arm64 running armhf, say — depend on optional
-/// kernel support (AArch32 at EL0) that is absent on many hosts, so they are
-/// treated as foreign and left to require an explicit binfmt handler.
-fn runs_natively(host: &str, target: &str) -> bool {
-    host == target || matches!((host, target), ("amd64", "i386"))
-}
-
 /// Checks that a full bootstrap for `target` can execute on `host`.
 ///
-/// A bootstrap the host runs natively needs nothing (see [`runs_natively`]). A
-/// foreign one runs the target's `dpkg` and maintainer scripts through a
-/// `qemu-user` binfmt handler, which must be registered with the fix-binary
-/// (`F`) flag so the interpreter is preloaded and no binary is copied into the
-/// root filesystem. The `F` flag makes the kernel open and hold the interpreter
+/// A bootstrap the host runs natively needs nothing (see
+/// [`Architectures::runs_natively`]). A foreign one runs the target's `dpkg`
+/// and maintainer scripts through a `qemu-user` binfmt handler, which must be
+/// registered with the fix-binary (`F`) flag so the interpreter is preloaded
+/// and no binary is copied into the root filesystem. The `F` flag makes the kernel open and hold the interpreter
 /// at registration time, so it keeps working after the cage pivots into the
 /// target root, where the interpreter's own path no longer resolves; the launch
 /// path never touches the binfmt registration. The question and its message are
-/// [`binfmt::preflight`]'s, which the Alpine layer asks too; the architecture
+/// [`Architectures::preflight`]'s, which the Alpine layer asks too; the architecture
 /// names are this layer's.
 pub(crate) fn preflight_foreign(host: &str, target: &str) -> Result<(), DebianError> {
-    if runs_natively(host, target) {
-        return Ok(());
-    }
-    binfmt::preflight(host, target, qemu_interpreter(target)).map_err(DebianError::config)
+    ARCHITECTURES
+        .preflight(host, target)
+        .map_err(DebianError::config)
 }
 
 /// The `qemu-user` interpreter the kernel will execute `architecture` binaries
@@ -200,10 +163,10 @@ pub(crate) fn preflight_foreign(host: &str, target: &str) -> Result<(), DebianEr
 /// }
 /// ```
 pub fn foreign_interpreter(architecture: &str) -> Option<Interpreter> {
-    if runs_natively(&host_architecture(), architecture) {
+    if ARCHITECTURES.runs_natively(&host_architecture(), architecture) {
         return None;
     }
-    let name = qemu_interpreter(architecture)?;
+    let name = ARCHITECTURES.interpreter(architecture)?;
     // A registration that cannot be read is not one to describe: an
     // `Interpreter` reporting its absent fields would say the handler names no
     // interpreter, where what is true is that nothing here could look.
@@ -288,8 +251,8 @@ mod tests {
         // A Debian release architecture from forky on. The kernel calls the
         // machine loongarch64, as qemu names its handler, and the port is
         // loong64; its loader lives under /lib64.
-        assert_eq!(debian_architecture("loongarch64"), "loong64");
-        assert_eq!(qemu_interpreter("loong64"), Some("loongarch64"));
+        assert_eq!(ARCHITECTURES.of_machine("loongarch64"), "loong64");
+        assert_eq!(ARCHITECTURES.interpreter("loong64"), Some("loongarch64"));
         assert_eq!(merged_usr_dirs("loong64"), ["bin", "sbin", "lib", "lib64"]);
     }
 
@@ -305,8 +268,8 @@ mod tests {
         assert!(preflight_foreign("amd64", "i386").is_ok());
         // The relation is directional: a 32-bit i386 host cannot run amd64,
         // and an unrelated pair stays foreign.
-        assert!(!runs_natively("i386", "amd64"));
-        assert!(!runs_natively("arm64", "armhf"));
+        assert!(!ARCHITECTURES.runs_natively("i386", "amd64"));
+        assert!(!ARCHITECTURES.runs_natively("arm64", "armhf"));
     }
 
     #[test]
@@ -316,11 +279,11 @@ mod tests {
         // native -- the preflight that exists to demand a qemu handler passing
         // silently -- and the target's own dpkg would SIGILL. armel is what
         // such a machine executes.
-        assert_eq!(debian_architecture("armv6l"), "armel");
-        assert_eq!(debian_architecture("armv7l"), "armhf");
+        assert_eq!(ARCHITECTURES.of_machine("armv6l"), "armel");
+        assert_eq!(ARCHITECTURES.of_machine("armv7l"), "armhf");
         // And armel is a target qemu covers, through the same interpreter
         // armhf uses, so a cross bootstrap for it is possible at all.
-        assert_eq!(qemu_interpreter("armel"), Some("arm"));
+        assert_eq!(ARCHITECTURES.interpreter("armel"), Some("arm"));
     }
 
     #[test]
@@ -334,7 +297,7 @@ mod tests {
 
     #[test]
     fn an_architecture_qemu_does_not_cover_has_no_interpreter() {
-        assert!(qemu_interpreter("m68k").is_none());
+        assert!(ARCHITECTURES.interpreter("m68k").is_none());
         assert!(foreign_interpreter("m68k").is_none());
     }
 

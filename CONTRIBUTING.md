@@ -870,7 +870,8 @@ subjects, so search all of them before concluding that a question is not asked.
 
 | The question | The answer |
 | --- | --- |
-| Why can a bootstrap for a foreign architecture not run on this host? | `provision::binfmt::preflight` |
+| Why can a bootstrap for a foreign architecture not run on this host? | `provision::binfmt::Architectures::preflight` |
+| What does an archive call the host's architecture, what does qemu call one of the archive's, and does the host run it without emulation? | `provision::binfmt::Architectures`, which each layer fills in with its archive's names |
 | What Debian architecture is the host? | `provision::debian::host_architecture` |
 | What Alpine architecture is the host? | `provision::alpine::host_architecture` |
 | Read this process's mount table, and the mounts it lists | `host::mount_table`, read as bytes, each line read by `host::MountEntry` |

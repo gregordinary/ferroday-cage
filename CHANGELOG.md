@@ -345,6 +345,9 @@ consumer upgrading can skip it.
   `Inflate::refusal` words the refusal of a document that does not decompress or
   expands past its bound. The Gentoo index and an Alpine base's `scripts.tar.gz`
   are refused in the words the Debian index is.
+- `provision::binfmt::Architectures` maps a host to its architecture and an
+  architecture to its `qemu-user` interpreter, and holds the rule for what a
+  host runs without emulation, over a table of names each layer states.
 
 ## [0.8.0] - 2026-12-28
 

@@ -2,7 +2,7 @@
 //! name among them ([`host_architecture`]), and whether a bootstrap for another
 //! can run here.
 
-use super::super::binfmt;
+use super::super::binfmt::{Architecture, Architectures};
 use super::error::AlpineError;
 
 /// The Alpine architecture name for the host.
@@ -34,48 +34,55 @@ use super::error::AlpineError;
 ///
 /// [`AlpineBuilder::architecture`]: crate::provision::alpine::AlpineBuilder::architecture
 pub fn host_architecture() -> String {
-    let uname = rustix::system::uname();
-    let machine = uname.machine().to_string_lossy();
-    match machine.as_ref() {
-        "armv7l" => "armv7",
-        "armv6l" => "armhf",
-        "i686" | "i586" | "i386" => "x86",
-        other => other,
-    }
-    .to_string()
+    ARCHITECTURES.host()
 }
+
+/// Alpine's architectures: each name, the machine names of a host it is native
+/// to, and qemu's name for it.
+const ARCHITECTURES: Architectures = Architectures(&[
+    Architecture::new("x86_64", &["x86_64"], "x86_64"),
+    Architecture::new("x86", &["i686", "i586", "i386"], "i386"),
+    Architecture::new("aarch64", &["aarch64"], "aarch64"),
+    Architecture::new("armv7", &["armv7l"], "arm"),
+    Architecture::new("armhf", &["armv6l"], "arm"),
+    Architecture::new("ppc64le", &["ppc64le"], "ppc64le"),
+    Architecture::new("s390x", &["s390x"], "s390x"),
+    Architecture::new("riscv64", &["riscv64"], "riscv64"),
+    Architecture::new("loongarch64", &["loongarch64"], "loongarch64"),
+]);
 
 /// Checks that a full bootstrap for `target` can execute on `host`.
 ///
 /// A bootstrap the host runs natively needs nothing. A foreign one runs the
 /// target's `busybox` and install scripts through a `qemu-user` binfmt handler,
-/// which is the kernel-side question [`binfmt::preflight`] answers and words for
-/// every layer. The names here are Alpine's, and the mapping onto qemu's is this
-/// layer's own because each distribution spells its architectures differently.
+/// which is the kernel-side question [`Architectures::preflight`] answers and
+/// words for every layer. The names are this layer's own, because each
+/// distribution spells its architectures differently.
 pub(super) fn preflight_foreign(host: &str, target: &str) -> Result<(), AlpineError> {
-    // Identical architectures always run. Beyond that, an x86_64 host runs x86
-    // binaries through the near-universal IA-32 compatibility mode, and the
-    // relation is directional. Other nominally-compatible pairs — aarch64
-    // running armv7 — depend on optional kernel support that is absent on many
-    // hosts, so they are treated as foreign.
-    if host == target || (host == "x86_64" && target == "x86") {
-        return Ok(());
-    }
-    binfmt::preflight(host, target, qemu_interpreter(target)).map_err(AlpineError::config)
+    ARCHITECTURES
+        .preflight(host, target)
+        .map_err(AlpineError::config)
 }
 
-/// The `qemu-user` interpreter that runs `architecture`'s binaries, by qemu's
-/// name for the target, or `None` where qemu has none.
-fn qemu_interpreter(architecture: &str) -> Option<&'static str> {
-    Some(match architecture {
-        "x86_64" => "x86_64",
-        "x86" => "i386",
-        "aarch64" => "aarch64",
-        "armv7" | "armhf" => "arm",
-        "ppc64le" => "ppc64le",
-        "s390x" => "s390x",
-        "riscv64" => "riscv64",
-        "loongarch64" => "loongarch64",
-        _ => return None,
-    })
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_32_bit_arm_machine_and_qemu_go_by_the_archives_names() {
+        // Alpine's armhf is ARMv6 where Debian's is ARMv7, and one interpreter
+        // runs either.
+        assert_eq!(ARCHITECTURES.of_machine("armv7l"), "armv7");
+        assert_eq!(ARCHITECTURES.of_machine("armv6l"), "armhf");
+        assert_eq!(ARCHITECTURES.interpreter("armhf"), Some("arm"));
+        assert_eq!(ARCHITECTURES.of_machine("sparc64"), "sparc64");
+        assert_eq!(ARCHITECTURES.interpreter("sparc64"), None);
+    }
+
+    #[test]
+    fn an_x86_64_host_runs_x86_and_not_the_other_way() {
+        assert!(preflight_foreign("x86_64", "x86").is_ok());
+        assert!(!ARCHITECTURES.runs_natively("x86", "x86_64"));
+        assert!(!ARCHITECTURES.runs_natively("aarch64", "armv7"));
+    }
 }
