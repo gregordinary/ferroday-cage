@@ -14,8 +14,8 @@ use super::copyin::{cut_short, failure, put, put_header};
 use super::error::ProvisionError;
 use super::identity::{Ownership, Translation};
 use super::status::EntryId;
-use crate::mechanism::bounds::LINK_BUF;
-use crate::mechanism::frame::{self, OWN_LEN, OwnFrame};
+use crate::mechanism::bounds::{DATA_BUF, LINK_BUF};
+use crate::mechanism::frame::{self, Gathered, OWN_LEN, OwnFrame};
 use crate::mechanism::{COPY_END, COPY_OWN, start_copy_in};
 
 /// An entry a tree already holds, and the owner it is owed: what [`Reown`]
@@ -169,7 +169,8 @@ impl<'a> Reown<'a> {
         let root_c = CString::new(root.as_os_str().as_bytes())
             .map_err(ProvisionError::at("re-owning in", root))?;
         let child = start_copy_in(&root_c, child_map).map_err(|err| failure(err, root))?;
-        let stream = child.stream();
+        let mut buffer = vec![0; DATA_BUF];
+        let stream = Gathered::new(child.stream(), &mut buffer);
         let mut header = [0u8; frame::header_len(LINK_BUF, OWN_LEN)];
         let sent = owing
             .iter()
@@ -181,9 +182,21 @@ impl<'a> Reown<'a> {
                     ino: record.entry.inode(),
                 }
                 .encode();
-                put_header(stream, &mut header, COPY_OWN, &record.path, &[&owner], root)
+                put_header(
+                    &stream,
+                    &mut header,
+                    COPY_OWN,
+                    &record.path,
+                    &[&owner],
+                    root,
+                )
             })
-            .and_then(|()| put(stream, &[COPY_END], root));
+            .and_then(|()| put(&stream, &[COPY_END], root))
+            .and_then(|()| {
+                stream
+                    .flush()
+                    .map_err(ProvisionError::at("re-owning in", root))
+            });
         if let Err(err) = sent {
             return Err(cut_short(child, err, root));
         }
