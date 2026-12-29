@@ -798,6 +798,8 @@ subjects, so search all of them before concluding that a question is not asked.
 | Name a filesystem entry no concurrent caller can collide with | `host::unique_hex` |
 | Fill a buffer from the kernel's randomness | `host::fill_random` |
 | Declare an enum together with the roster of its own variants | `roster::roster_enum!` |
+| Write such an enum as its name, read it back, and refuse a name none of its variants has | `roster::roster_text!`, over `roster::kebab` where a name is read in either case |
+| Declare the error from parsing a type's text | `roster::parse_error!`, which `roster_text!` declares its own with. One that also holds why it refused the text is written out where it is |
 | List the names a parse error accepts | `roster::write_names` |
 | Write a value a profile holds as its text, and read it back, refusing a value of another type by naming its grammar | `serde_text::serde_text!`, over the type's `Display` and `FromStr`: `DestinationRule`, `GuestSubnetV4` and `GuestSubnetV6`, `PresentedIdentity`, and the access sets through `letter_set_text!`. A type the crate does not own takes a `#[serde(with = ..)]` module instead |
 

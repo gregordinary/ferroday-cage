@@ -3,6 +3,7 @@
 
 use std::fmt;
 
+use crate::roster::parse_error;
 use crate::serde_text::serde_text;
 
 /// The identity the single-identity map presents the caller to the command as.
@@ -125,34 +126,17 @@ const PRESENTED_OWN: &str = "own";
 
 serde_text!(PresentedIdentity, "{PRESENTED_OWN:?} or UID:GID");
 
-/// The error from parsing a [`PresentedIdentity`] that is neither `own` nor
-/// `UID:GID`.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ParsePresentedIdentityError {
-    text: String,
-}
-
-impl ParsePresentedIdentityError {
+parse_error! {
+    /// The error from parsing a [`PresentedIdentity`] that is neither `own` nor
+    /// `UID:GID`.
+    pub struct ParsePresentedIdentityError;
     /// The unparsed text, as it was given.
-    ///
-    /// Named `text` on every parse error in this crate, so a caller moving
-    /// between them does not have to check.
-    pub fn text(&self) -> &str {
-        &self.text
-    }
+    fn text;
+    |text, f| write!(
+        f,
+        "expected {PRESENTED_OWN:?} or UID:GID for a presented identity, not {text:?}",
+    )
 }
-
-impl fmt::Display for ParsePresentedIdentityError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(
-            f,
-            "expected {PRESENTED_OWN:?} or UID:GID for a presented identity, not {:?}",
-            self.text
-        )
-    }
-}
-
-impl std::error::Error for ParsePresentedIdentityError {}
 
 #[cfg(test)]
 mod tests {

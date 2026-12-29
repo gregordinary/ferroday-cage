@@ -68,6 +68,7 @@ consumer upgrading can skip it.
   the build's preflight did.
 - `hide_matching` walks a tree through the directories it holds open, not from
   the root again at each directory.
+- The error for an unknown Debian priority lists the names that are accepted.
 
 ### Fixed
 
@@ -142,6 +143,9 @@ consumer upgrading can skip it.
 - `command::setting!` writes the methods `CageBuilder`, `RestrictionBuilder` and
   `Exec` share, one arm for each. A test names every method the two builders do
   not share, so one added to either alone is a choice.
+- `roster::roster_text!` gives an enum with a roster its `Display`, its `FromStr`
+  and its parse error, and `roster::parse_error!` an error that holds the text it
+  refused.
 
 ## [0.8.0] - 2026-12-28
 

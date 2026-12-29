@@ -13,7 +13,7 @@ use std::str::FromStr;
 use crate::error::ConfigError;
 use crate::mechanism::SockFilter;
 use crate::mechanism::seccomp::EPERM;
-use crate::roster::write_names;
+use crate::roster::{parse_error, write_names};
 use curated::{curated_errnos, curated_rules};
 
 /// The action a seccomp filter takes for a syscall.
@@ -154,33 +154,13 @@ impl FromStr for SeccompArgLen {
     }
 }
 
-/// The error from parsing an unrecognized [`SeccompArgLen`] name.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ParseSeccompArgLenError {
-    text: String,
-}
-
-impl ParseSeccompArgLenError {
+parse_error! {
+    /// The error from parsing an unrecognized [`SeccompArgLen`] name.
+    pub struct ParseSeccompArgLenError;
     /// The unrecognized name, as it was given.
-    ///
-    /// Named `text` on every parse error in this crate, so a caller moving
-    /// between them does not have to check.
-    pub fn text(&self) -> &str {
-        &self.text
-    }
+    fn text;
+    |text, f| write!(f, "unknown argument width {text:?}, expected one of dword, qword")
 }
-
-impl fmt::Display for ParseSeccompArgLenError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(
-            f,
-            "unknown argument width {:?}, expected one of dword, qword",
-            self.text
-        )
-    }
-}
-
-impl std::error::Error for ParseSeccompArgLenError {}
 
 /// The comparison a [`SeccompArg`] applies between a syscall argument and a
 /// reference value.

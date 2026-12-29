@@ -44,7 +44,7 @@ The restriction fallback carries the same knob as
 use std::fmt;
 use std::str::FromStr;
 
-use crate::roster::{roster_enum, write_names};
+use crate::roster::{parse_error, roster_enum, roster_text};
 
 /// The spelling both the profile format and the command line use for
 /// [`Limit::UNLIMITED`].
@@ -151,37 +151,17 @@ impl FromStr for Limit {
     }
 }
 
-/// The error from parsing text that is neither an amount nor `unlimited` as a
-/// [`Limit`].
-///
-/// A profile's string that is not `unlimited` is refused with its message
-/// too.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ParseLimitError {
-    text: String,
-}
-
-impl ParseLimitError {
-    /// The unparsed text, as it was given.
+parse_error! {
+    /// The error from parsing text that is neither an amount nor `unlimited` as a
+    /// [`Limit`].
     ///
-    /// Named `text` on every parse error in this crate, so a caller moving
-    /// between them does not have to check.
-    pub fn text(&self) -> &str {
-        &self.text
-    }
+    /// A profile's string that is not `unlimited` is refused with its message
+    /// too.
+    pub struct ParseLimitError;
+    /// The unparsed text, as it was given.
+    fn text;
+    |text, f| write!(f, "expected an amount or {UNLIMITED_NAME:?}, not {text:?}")
 }
-
-impl fmt::Display for ParseLimitError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(
-            f,
-            "expected an amount or {UNLIMITED_NAME:?}, not {:?}",
-            self.text
-        )
-    }
-}
-
-impl std::error::Error for ParseLimitError {}
 
 /// A limit renders as its bare amount, or as the string `"unlimited"`.
 #[cfg(feature = "serde")]
@@ -341,52 +321,15 @@ impl Resource {
     }
 }
 
-impl fmt::Display for Resource {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.kernel_name())
-    }
-}
-
-impl FromStr for Resource {
-    type Err = ParseResourceError;
-
+roster_text! {
+    Resource;
+    fn fmt = kernel_name;
     /// Reads a resource by its [`spelling`](Resource::spelling), exactly: the
     /// name a profile's `[rlimit]` table reads, in its letter case.
-    fn from_str(name: &str) -> Result<Resource, ParseResourceError> {
-        Resource::ALL
-            .iter()
-            .copied()
-            .find(|resource| resource.spelling() == name)
-            .ok_or_else(|| ParseResourceError {
-                text: name.to_string(),
-            })
-    }
+    fn from_str(name) = spelling, |spelling| spelling == name;
+    /// The error from parsing an unrecognized [`Resource`] name.
+    pub struct ParseResourceError = "resource", listing spelling;
 }
-
-/// The error from parsing an unrecognized [`Resource`] name.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ParseResourceError {
-    text: String,
-}
-
-impl ParseResourceError {
-    /// The unrecognized name, as it was given.
-    ///
-    /// Named `text` on every parse error in this crate, so a caller moving
-    /// between them does not have to check.
-    pub fn text(&self) -> &str {
-        &self.text
-    }
-}
-
-impl fmt::Display for ParseResourceError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "unknown resource {:?}, expected one of ", self.text)?;
-        write_names(f, Resource::ALL.iter().map(|resource| resource.spelling()))
-    }
-}
-
-impl std::error::Error for ParseResourceError {}
 
 /// Serde adapter for a builder's resource-limit map, as the profile's
 /// `[rlimit]` table.

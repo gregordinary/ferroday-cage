@@ -595,7 +595,7 @@ fn priority_parses_case_insensitively() {
     assert_eq!(err.text(), "bogus");
     assert_eq!(
         err.to_string(),
-        "unknown priority \"bogus\": expected one of required, important, standard, optional, \
+        "unknown priority \"bogus\", expected one of required, important, standard, optional, \
          extra"
     );
     // The ordering is most-essential-first, so a lower band compares

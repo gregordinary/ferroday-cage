@@ -1,11 +1,8 @@
 //! The capabilities a request can keep, each by the kernel's name for it.
 
-use std::fmt;
-use std::str::FromStr;
-
 use rustix::thread::CapabilitySet;
 
-use crate::roster::roster_enum;
+use crate::roster::{kebab, roster_enum, roster_text};
 
 roster_enum! {
     /// A named capability, for [`CageBuilder::keep_capabilities`].
@@ -24,6 +21,7 @@ roster_enum! {
     /// [`ALL`](Self::ALL) lists every variant.
     ///
     /// [`CageBuilder::keep_capabilities`]: crate::CageBuilder::keep_capabilities
+    /// [`FromStr`]: std::str::FromStr
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
     #[non_exhaustive]
     pub enum Capability {
@@ -117,54 +115,19 @@ roster_enum! {
     }
 }
 
-impl fmt::Display for Capability {
+roster_text! {
+    Capability;
     /// Writes the canonical kebab-case name, such as `net-bind-service`.
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.as_str())
-    }
-}
-
-impl FromStr for Capability {
-    type Err = ParseCapabilityError;
-
+    fn fmt = as_str;
     /// Parses a capability name, accepting the kebab or snake form, an
     /// optional `cap-`/`cap_` prefix, and any letter case.
-    fn from_str(s: &str) -> Result<Capability, ParseCapabilityError> {
-        let lowered = s.to_ascii_lowercase().replace('_', "-");
-        let normalized = lowered.strip_prefix("cap-").unwrap_or(&lowered);
-        Capability::ALL
-            .iter()
-            .copied()
-            .find(|cap| cap.as_str() == normalized)
-            .ok_or_else(|| ParseCapabilityError {
-                text: s.to_string(),
-            })
-    }
+    fn from_str(s) = as_str, {
+        let given = kebab(s);
+        move |name| name == given.strip_prefix("cap-").unwrap_or(&given)
+    };
+    /// The error from parsing an unrecognized [`Capability`] name.
+    pub struct ParseCapabilityError = "capability";
 }
-
-/// The error from parsing an unrecognized [`Capability`] name.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ParseCapabilityError {
-    text: String,
-}
-
-impl ParseCapabilityError {
-    /// The unrecognized name, as it was given.
-    ///
-    /// Named `text` on every parse error in this crate, so a caller moving
-    /// between them does not have to check.
-    pub fn text(&self) -> &str {
-        &self.text
-    }
-}
-
-impl fmt::Display for ParseCapabilityError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "unknown capability {:?}", self.text)
-    }
-}
-
-impl std::error::Error for ParseCapabilityError {}
 
 #[cfg(test)]
 mod tests {

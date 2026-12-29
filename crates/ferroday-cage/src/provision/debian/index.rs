@@ -21,7 +21,7 @@ use super::version::{self, Constraint};
 use crate::provision::Available;
 use crate::provision::document::{self, Stanza};
 use crate::provision::fetch::percent_decode;
-use crate::roster::{roster_enum, write_names};
+use crate::roster::{roster_enum, roster_text};
 
 /// One package's metadata from a `Packages` index.
 #[derive(Debug, Clone)]
@@ -262,57 +262,20 @@ roster_enum! {
     }
 }
 
-impl fmt::Display for Priority {
+roster_text! {
+    Priority;
     /// Writes the archive's own spelling, which is what
     /// [`FromStr`](std::str::FromStr) reads back.
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.as_str())
-    }
-}
-
-impl std::str::FromStr for Priority {
-    type Err = ParsePriorityError;
-
+    fn fmt = as_str;
     /// Parses a Debian `Priority:` field value case-insensitively.
     ///
     /// The archive writes the field in lower case, but a caller naming a
     /// priority on a command line or in a profile writes whatever it likes, and
     /// one name means one band whichever way it is spelled.
-    fn from_str(value: &str) -> Result<Priority, ParsePriorityError> {
-        Priority::ALL
-            .iter()
-            .copied()
-            .find(|priority| value.eq_ignore_ascii_case(priority.as_str()))
-            .ok_or_else(|| ParsePriorityError {
-                text: value.to_string(),
-            })
-    }
+    fn from_str(value) = as_str, |name| value.eq_ignore_ascii_case(name);
+    /// The error from parsing an unrecognized [`Priority`] name.
+    pub struct ParsePriorityError = "priority", listing as_str;
 }
-
-/// The error from parsing an unrecognized [`Priority`] name.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ParsePriorityError {
-    text: String,
-}
-
-impl ParsePriorityError {
-    /// The unrecognized name, as it was given.
-    ///
-    /// Named `text` on every parse error in this crate, so a caller moving
-    /// between them does not have to check.
-    pub fn text(&self) -> &str {
-        &self.text
-    }
-}
-
-impl fmt::Display for ParsePriorityError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "unknown priority {:?}: expected one of ", self.text)?;
-        write_names(f, Priority::ALL.iter().map(|priority| priority.as_str()))
-    }
-}
-
-impl std::error::Error for ParsePriorityError {}
 
 impl Package {
     /// Builds a package from a `Packages` stanza, or `None` when a required

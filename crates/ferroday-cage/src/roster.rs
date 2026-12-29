@@ -13,7 +13,10 @@
 //! where a help text renders it. [`roster_enum`] declares the list once and
 //! derives `ALL` from it, so the omission cannot be written.
 //!
-//! A parse error that lists the names a roster accepts writes them with
+//! [`roster_text`] gives such an enum its text: the name it writes, the name it
+//! is read by, and the error for a name none of its variants has.
+//! [`parse_error`] declares that error, and the error of any other type read
+//! from text. One that lists the names it accepts writes them with
 //! [`write_names`].
 
 use std::fmt;
@@ -152,6 +155,148 @@ macro_rules! roster_enum {
 }
 
 pub(crate) use roster_enum;
+
+/// Declares the error from parsing a type's text: the struct, which holds the
+/// text it was given, and what it says.
+///
+/// ```ignore
+/// parse_error! {
+///     /// The error from parsing an unrecognized [`Widget`] name.
+///     pub struct ParseWidgetError;
+///     /// The unrecognized name, as it was given.
+///     fn text;
+///     |text, f| write!(f, "unknown widget {text:?}")
+/// }
+/// ```
+///
+/// An error that also holds why it refused the text is written out where it is.
+macro_rules! parse_error {
+    (
+        $(#[$error_meta:meta])*
+        pub struct $error:ident;
+        $(#[$text_meta:meta])*
+        fn text;
+        |$text:ident, $f:ident| $says:expr
+    ) => {
+        $(#[$error_meta])*
+        #[derive(Debug, Clone, PartialEq, Eq)]
+        pub struct $error {
+            text: String,
+        }
+
+        impl $error {
+            $(#[$text_meta])*
+            ///
+            /// Named `text` on every parse error in this crate, so a caller moving
+            /// between them does not have to check.
+            pub fn text(&self) -> &str {
+                &self.text
+            }
+        }
+
+        impl std::fmt::Display for $error {
+            fn fmt(&self, $f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                let $text = &self.text;
+                $says
+            }
+        }
+
+        impl std::error::Error for $error {}
+    };
+}
+
+pub(crate) use parse_error;
+
+/// Gives a [`roster_enum`] its text: `Display`, `FromStr`, and the error of a
+/// name it does not have.
+///
+/// `fmt` names the accessor whose name is written, and `from_str` the one whose
+/// name is read, with what tells a variant's name from the text: an equality
+/// where a name is read exactly, or one with what [`kebab`] makes of the text.
+/// The error calls the text an unknown one of what the string after it says, and
+/// lists the names there are where `listing` names their accessor.
+///
+/// ```ignore
+/// roster_text! {
+///     Widget;
+///     /// Writes the canonical kebab-case name.
+///     fn fmt = as_str;
+///     /// Parses a widget's name, in the kebab or snake form.
+///     fn from_str(s) = as_str, {
+///         let given = kebab(s);
+///         move |name| name == given
+///     };
+///     /// The error from parsing an unrecognized [`Widget`] name.
+///     pub struct ParseWidgetError = "widget", listing as_str;
+/// }
+/// ```
+macro_rules! roster_text {
+    (
+        $name:ident;
+        $(#[$fmt_meta:meta])*
+        fn fmt = $written:ident;
+        $(#[$parse_meta:meta])*
+        fn from_str($given:ident) = $read:ident, $is_named:expr;
+        $(#[$error_meta:meta])*
+        pub struct $error:ident = $noun:literal $(, listing $listed:ident)?;
+    ) => {
+        impl std::fmt::Display for $name {
+            $(#[$fmt_meta])*
+            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str(self.$written())
+            }
+        }
+
+        impl std::str::FromStr for $name {
+            type Err = $error;
+
+            $(#[$parse_meta])*
+            fn from_str($given: &str) -> Result<$name, $error> {
+                $crate::roster::named($name::ALL, $name::$read, $is_named).ok_or_else(|| $error {
+                    text: $given.to_string(),
+                })
+            }
+        }
+
+        $crate::roster::parse_error! {
+            $(#[$error_meta])*
+            pub struct $error;
+            /// The unrecognized name, as it was given.
+            fn text;
+            |text, f| {
+                write!(f, concat!("unknown ", $noun, " {:?}"), text)?;
+                $(
+                    f.write_str(", expected one of ")?;
+                    $crate::roster::write_names(
+                        f,
+                        $name::ALL.iter().map(|variant| variant.$listed()),
+                    )?;
+                )?
+                Ok(())
+            }
+        }
+    };
+}
+
+pub(crate) use roster_text;
+
+/// The first of `all` whose name, as `name_of` gives it, `is_named` takes.
+pub(crate) fn named<T: Copy>(
+    all: &[T],
+    name_of: impl Fn(T) -> &'static str,
+    is_named: impl Fn(&str) -> bool,
+) -> Option<T> {
+    all.iter()
+        .copied()
+        .find(|variant| is_named(name_of(*variant)))
+}
+
+/// The kebab-case form of a name given in the kebab or the snake form, in any
+/// letter case.
+#[cfg(feature = "hardening")]
+pub(crate) fn kebab(name: &str) -> String {
+    name.to_ascii_lowercase().replace('_', "-")
+}
 
 /// Writes `names` separated by commas: the list a parse error gives of the
 /// names it accepts.

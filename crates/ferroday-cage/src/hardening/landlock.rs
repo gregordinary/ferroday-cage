@@ -11,7 +11,7 @@ use std::ops::{BitAnd, BitAndAssign, BitOr, BitOrAssign, Not};
 use std::str::FromStr;
 
 use crate::mechanism::landlock::{fs_access, net_access, scope};
-use crate::roster::{roster_enum, write_names};
+use crate::roster::{kebab, parse_error, roster_enum, roster_text};
 use crate::serde_text::serde_text;
 
 /// Declares the text side of a letter-set access type: its
@@ -71,33 +71,17 @@ macro_rules! letter_set_text {
             }
         }
 
-        $(#[$error_meta])*
-        #[derive(Debug, Clone, PartialEq, Eq)]
-        pub struct $error {
-            text: String,
-        }
-
-        impl $error {
+        parse_error! {
+            $(#[$error_meta])*
+            pub struct $error;
             /// The access string that failed to parse, as it was given.
-            ///
-            /// Named `text` on every parse error in this crate, so a caller
-            /// moving between them does not have to check.
-            pub fn text(&self) -> &str {
-                &self.text
-            }
+            fn text;
+            |text, f| write!(
+                f,
+                concat!("invalid access set {:?}: expected some combination of the letters ", $expected),
+                text,
+            )
         }
-
-        impl fmt::Display for $error {
-            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-                write!(
-                    f,
-                    concat!("invalid access set {:?}: expected some combination of the letters ", $expected),
-                    self.text,
-                )
-            }
-        }
-
-        impl std::error::Error for $error {}
 
         serde_text!(
             $set,
@@ -441,58 +425,19 @@ impl LandlockScope {
     }
 }
 
-impl fmt::Display for LandlockScope {
+roster_text! {
+    LandlockScope;
     /// Writes the canonical kebab-case name, such as `abstract-unix-socket`.
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.as_str())
-    }
-}
-
-impl FromStr for LandlockScope {
-    type Err = ParseLandlockScopeError;
-
+    fn fmt = as_str;
     /// Parses a scope name, accepting the kebab or snake form in any letter
     /// case.
-    fn from_str(s: &str) -> Result<LandlockScope, ParseLandlockScopeError> {
-        let normalized = s.to_ascii_lowercase().replace('_', "-");
-        LandlockScope::ALL
-            .iter()
-            .copied()
-            .find(|scope| scope.as_str() == normalized)
-            .ok_or_else(|| ParseLandlockScopeError {
-                text: s.to_string(),
-            })
-    }
+    fn from_str(s) = as_str, {
+        let given = kebab(s);
+        move |name| name == given
+    };
+    /// The error from parsing an unrecognized [`LandlockScope`] name.
+    pub struct ParseLandlockScopeError = "Landlock scope", listing as_str;
 }
-
-/// The error from parsing an unrecognized [`LandlockScope`] name.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ParseLandlockScopeError {
-    text: String,
-}
-
-impl ParseLandlockScopeError {
-    /// The unrecognized name, as it was given.
-    ///
-    /// Named `text` on every parse error in this crate, so a caller moving
-    /// between them does not have to check.
-    pub fn text(&self) -> &str {
-        &self.text
-    }
-}
-
-impl fmt::Display for ParseLandlockScopeError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(
-            f,
-            "unknown Landlock scope {:?}, expected one of ",
-            self.text
-        )?;
-        write_names(f, LandlockScope::ALL.iter().map(|scope| scope.as_str()))
-    }
-}
-
-impl std::error::Error for ParseLandlockScopeError {}
 
 #[cfg(test)]
 mod tests {
