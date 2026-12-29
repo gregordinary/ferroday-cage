@@ -12,11 +12,11 @@ wire_enum! {
     ///
     /// The explicit discriminants are the wire encoding of the setup-error
     /// pipe, which both ends of a single build write and read. They are an
-    /// implementation detail: a step inserted in a later release renumbers the
-    /// ones after it, and no discriminant is guaranteed to denote the same step
-    /// across versions. Do not persist, transmit, or compare them — match on
-    /// the variant, and use [`Display`](std::fmt::Display) for a human-readable
-    /// name.
+    /// implementation detail: a step added in a later release takes the next
+    /// free value wherever it is declared, and no discriminant is guaranteed to
+    /// denote the same step across versions. Do not persist, transmit, or
+    /// compare them — match on the variant, and use
+    /// [`Display`](std::fmt::Display) for a human-readable name.
     ///
     /// [`Error::Setup`]: crate::error::Error::Setup
     #[non_exhaustive]
