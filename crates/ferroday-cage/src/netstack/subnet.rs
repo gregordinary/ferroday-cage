@@ -31,195 +31,146 @@ const MAX_PREFIX_V6: u8 = 120;
 /// give a prefix past them.
 const _: () = assert!(MAX_PREFIX_V4 == 27 && MAX_PREFIX_V6 == 120);
 
-/// The IPv4 network the guest's link is on.
-///
-/// Written `ADDRESS/LENGTH`, as `10.0.2.0/24`, which is the default. The
-/// prefix length is 1 to 27, which leaves room for the gateway at host 2, the
-/// nameserver at host 3 and the guest at host 15, below the broadcast address.
-/// The address is the network's own, with no bit set past the prefix, and the
-/// network is an ordinary unicast range: not the zero network, loopback,
-/// link-local, multicast or the broadcast address.
-///
-/// ```
-/// use ferroday_cage::GuestSubnetV4;
-///
-/// let subnet: GuestSubnetV4 = "192.168.100.0/24".parse()?;
-/// assert_eq!(subnet.to_string(), "192.168.100.0/24");
-/// assert!("10.0.2.0/28".parse::<GuestSubnetV4>().is_err());
-/// # Ok::<(), ferroday_cage::ParseGuestSubnetError>(())
-/// ```
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct GuestSubnetV4 {
-    /// The network address.
-    network: Ipv4Addr,
-    /// The prefix length.
-    prefix_len: u8,
+/// Declares the subnet type of one family: the struct over its address type, its
+/// `new`, its accessors, its `Default`, and its text and serde forms, which are
+/// alike in both. The invocation gives the type's documentation, its name, the
+/// address type, the family's name as the messages write it, what refuses a
+/// pair ([`refusal_v4`] or [`refusal_v6`]), and the default as its text and its
+/// two parts.
+macro_rules! guest_subnet {
+    (
+        $(#[$doc:meta])*
+        $name:ident($address:ident), $family:literal, $refusal:ident,
+        $default_text:literal = $default:expr, $default_len:literal
+    ) => {
+        $(#[$doc])*
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+        pub struct $name {
+            /// The network address.
+            network: $address,
+            /// The prefix length.
+            prefix_len: u8,
+        }
+
+        impl $name {
+            /// The subnet `network/prefix_len`.
+            ///
+            /// # Errors
+            ///
+            /// [`NetStackError::PrefixInvalid`], saying why, where the pair is not a
+            /// subnet the address plan can take.
+            pub fn new(network: $address, prefix_len: u8) -> Result<$name, NetStackError> {
+                match $refusal(network, prefix_len) {
+                    None => Ok($name {
+                        network,
+                        prefix_len,
+                    }),
+                    Some(reason) => Err(NetStackError::PrefixInvalid {
+                        network: IpAddr::from(network),
+                        prefix_len,
+                        reason,
+                    }),
+                }
+            }
+
+            /// The network address.
+            pub fn network(&self) -> $address {
+                self.network
+            }
+
+            /// The prefix length.
+            pub fn prefix_len(&self) -> u8 {
+                self.prefix_len
+            }
+        }
+
+        impl Default for $name {
+            #[doc = concat!("`", $default_text, "`.")]
+            fn default() -> $name {
+                $name {
+                    network: $default,
+                    prefix_len: $default_len,
+                }
+            }
+        }
+
+        impl fmt::Display for $name {
+            /// Writes `ADDRESS/LENGTH`.
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                write!(f, "{}/{}", self.network, self.prefix_len)
+            }
+        }
+
+        impl FromStr for $name {
+            type Err = ParseGuestSubnetError;
+
+            /// Reads `ADDRESS/LENGTH`, the length in ASCII digits.
+            fn from_str(text: &str) -> Result<$name, ParseGuestSubnetError> {
+                let (address, prefix_len) = split(text)?;
+                let network = address.parse::<$address>().map_err(|_| {
+                    let reason = concat!("the text before `/` is not an ", $family, " address");
+                    ParseGuestSubnetError::of(text, reason)
+                })?;
+                match $refusal(network, prefix_len) {
+                    None => Ok($name {
+                        network,
+                        prefix_len,
+                    }),
+                    Some(reason) => Err(ParseGuestSubnetError::of(text, reason)),
+                }
+            }
+        }
+
+        serde_text!(
+            $name,
+            concat!("an ", $family, " network written ADDRESS/LENGTH")
+        );
+    };
 }
 
-impl GuestSubnetV4 {
-    /// The subnet `network/prefix_len`.
+guest_subnet! {
+    /// The IPv4 network the guest's link is on.
     ///
-    /// # Errors
+    /// Written `ADDRESS/LENGTH`, as `10.0.2.0/24`, which is the default. The
+    /// prefix length is 1 to 27, which leaves room for the gateway at host 2, the
+    /// nameserver at host 3 and the guest at host 15, below the broadcast address.
+    /// The address is the network's own, with no bit set past the prefix, and the
+    /// network is an ordinary unicast range: not the zero network, loopback,
+    /// link-local, multicast or the broadcast address.
     ///
-    /// [`NetStackError::PrefixInvalid`], saying why, where the pair is not a
-    /// subnet the address plan can take.
-    pub fn new(network: Ipv4Addr, prefix_len: u8) -> Result<GuestSubnetV4, NetStackError> {
-        match refusal_v4(network, prefix_len) {
-            None => Ok(GuestSubnetV4 {
-                network,
-                prefix_len,
-            }),
-            Some(reason) => Err(NetStackError::PrefixInvalid {
-                network: IpAddr::V4(network),
-                prefix_len,
-                reason,
-            }),
-        }
-    }
-
-    /// The network address.
-    pub fn network(&self) -> Ipv4Addr {
-        self.network
-    }
-
-    /// The prefix length.
-    pub fn prefix_len(&self) -> u8 {
-        self.prefix_len
-    }
-}
-
-impl Default for GuestSubnetV4 {
-    /// `10.0.2.0/24`.
-    fn default() -> GuestSubnetV4 {
-        GuestSubnetV4 {
-            network: Ipv4Addr::new(10, 0, 2, 0),
-            prefix_len: 24,
-        }
-    }
-}
-
-impl fmt::Display for GuestSubnetV4 {
-    /// Writes `ADDRESS/LENGTH`.
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}/{}", self.network, self.prefix_len)
-    }
-}
-
-impl FromStr for GuestSubnetV4 {
-    type Err = ParseGuestSubnetError;
-
-    /// Reads `ADDRESS/LENGTH`, the length in ASCII digits.
-    fn from_str(text: &str) -> Result<GuestSubnetV4, ParseGuestSubnetError> {
-        let (address, prefix_len) = split(text)?;
-        let network = address.parse::<Ipv4Addr>().map_err(|_| {
-            ParseGuestSubnetError::of(text, "the text before `/` is not an IPv4 address")
-        })?;
-        match refusal_v4(network, prefix_len) {
-            None => Ok(GuestSubnetV4 {
-                network,
-                prefix_len,
-            }),
-            Some(reason) => Err(ParseGuestSubnetError::of(text, reason)),
-        }
-    }
-}
-
-serde_text!(GuestSubnetV4, "an IPv4 network written ADDRESS/LENGTH");
-
-/// The IPv6 network the guest's link is on.
-///
-/// Written `ADDRESS/LENGTH`, as `fd00::/64`, which is the default. The prefix
-/// length is 1 to 120, which leaves the address plan the final byte: the
-/// gateway at `::2`, the nameserver at `::3` and the guest at `::15`. The
-/// address is the network's own, with no bit set past the prefix, and the
-/// network is an ordinary unicast range: not the unspecified network,
-/// multicast or link-local.
-///
-/// ```
-/// use ferroday_cage::GuestSubnetV6;
-///
-/// let subnet: GuestSubnetV6 = "fdab:cd::/64".parse()?;
-/// assert_eq!(subnet.to_string(), "fdab:cd::/64");
-/// assert!("fd00::/121".parse::<GuestSubnetV6>().is_err());
-/// # Ok::<(), ferroday_cage::ParseGuestSubnetError>(())
-/// ```
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct GuestSubnetV6 {
-    /// The network address.
-    network: Ipv6Addr,
-    /// The prefix length.
-    prefix_len: u8,
-}
-
-impl GuestSubnetV6 {
-    /// The subnet `network/prefix_len`.
+    /// ```
+    /// use ferroday_cage::GuestSubnetV4;
     ///
-    /// # Errors
+    /// let subnet: GuestSubnetV4 = "192.168.100.0/24".parse()?;
+    /// assert_eq!(subnet.to_string(), "192.168.100.0/24");
+    /// assert!("10.0.2.0/28".parse::<GuestSubnetV4>().is_err());
+    /// # Ok::<(), ferroday_cage::ParseGuestSubnetError>(())
+    /// ```
+    GuestSubnetV4(Ipv4Addr), "IPv4", refusal_v4,
+    "10.0.2.0/24" = Ipv4Addr::new(10, 0, 2, 0), 24
+}
+
+guest_subnet! {
+    /// The IPv6 network the guest's link is on.
     ///
-    /// [`NetStackError::PrefixInvalid`], saying why, where the pair is not a
-    /// subnet the address plan can take.
-    pub fn new(network: Ipv6Addr, prefix_len: u8) -> Result<GuestSubnetV6, NetStackError> {
-        match refusal_v6(network, prefix_len) {
-            None => Ok(GuestSubnetV6 {
-                network,
-                prefix_len,
-            }),
-            Some(reason) => Err(NetStackError::PrefixInvalid {
-                network: IpAddr::V6(network),
-                prefix_len,
-                reason,
-            }),
-        }
-    }
-
-    /// The network address.
-    pub fn network(&self) -> Ipv6Addr {
-        self.network
-    }
-
-    /// The prefix length.
-    pub fn prefix_len(&self) -> u8 {
-        self.prefix_len
-    }
+    /// Written `ADDRESS/LENGTH`, as `fd00::/64`, which is the default. The prefix
+    /// length is 1 to 120, which leaves the address plan the final byte: the
+    /// gateway at `::2`, the nameserver at `::3` and the guest at `::15`. The
+    /// address is the network's own, with no bit set past the prefix, and the
+    /// network is an ordinary unicast range: not the unspecified network,
+    /// multicast or link-local.
+    ///
+    /// ```
+    /// use ferroday_cage::GuestSubnetV6;
+    ///
+    /// let subnet: GuestSubnetV6 = "fdab:cd::/64".parse()?;
+    /// assert_eq!(subnet.to_string(), "fdab:cd::/64");
+    /// assert!("fd00::/121".parse::<GuestSubnetV6>().is_err());
+    /// # Ok::<(), ferroday_cage::ParseGuestSubnetError>(())
+    /// ```
+    GuestSubnetV6(Ipv6Addr), "IPv6", refusal_v6,
+    "fd00::/64" = Ipv6Addr::new(0xfd00, 0, 0, 0, 0, 0, 0, 0), 64
 }
-
-impl Default for GuestSubnetV6 {
-    /// `fd00::/64`.
-    fn default() -> GuestSubnetV6 {
-        GuestSubnetV6 {
-            network: Ipv6Addr::new(0xfd00, 0, 0, 0, 0, 0, 0, 0),
-            prefix_len: 64,
-        }
-    }
-}
-
-impl fmt::Display for GuestSubnetV6 {
-    /// Writes `ADDRESS/LENGTH`.
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}/{}", self.network, self.prefix_len)
-    }
-}
-
-impl FromStr for GuestSubnetV6 {
-    type Err = ParseGuestSubnetError;
-
-    /// Reads `ADDRESS/LENGTH`, the length in ASCII digits.
-    fn from_str(text: &str) -> Result<GuestSubnetV6, ParseGuestSubnetError> {
-        let (address, prefix_len) = split(text)?;
-        let network = address.parse::<Ipv6Addr>().map_err(|_| {
-            ParseGuestSubnetError::of(text, "the text before `/` is not an IPv6 address")
-        })?;
-        match refusal_v6(network, prefix_len) {
-            None => Ok(GuestSubnetV6 {
-                network,
-                prefix_len,
-            }),
-            Some(reason) => Err(ParseGuestSubnetError::of(text, reason)),
-        }
-    }
-}
-
-serde_text!(GuestSubnetV6, "an IPv6 network written ADDRESS/LENGTH");
 
 /// Why `network/prefix_len` is not an IPv4 subnet the address plan can take,
 /// or `None` where it is one.
