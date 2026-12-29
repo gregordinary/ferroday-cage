@@ -80,6 +80,8 @@ consumer upgrading can skip it.
   it handles it. The guide's memory table gives the memory these packets take.
 - The network stack makes about half as many empty reads of a TCP flow's host
   socket while the host is slower than the command.
+- The guide says what `--netstack-mtu 9000` gains a large transfer, and what it
+  means for UDP. The default stays 1500.
 
 ### Fixed
 

@@ -419,6 +419,25 @@ smaller EDNS buffer in the resolver's options.
 
 TCP isn't affected.
 
+### A larger MTU
+
+The stack reads and writes one packet at a time, so a command that moves a lot
+of data over TCP is faster with larger packets. A large download from a server
+on the same host takes about a third of the time with an MTU of 9000. With
+`fcage`, that's `--netstack-mtu 9000`. An even larger MTU gains little more.
+
+This doesn't change your TCP packets on the real network. The stack opens its
+own connection to the server, and the host picks the packet size there.
+
+For UDP it does make a difference, which is why the default is 1500. The stack
+passes each datagram on whole, and the command believes that the whole path can
+carry what the sandbox's interface can. So it can send datagrams that are too
+large for the real network. The host splits those into fragments, which some
+networks drop, and the command isn't told. If your command uses UDP beyond the
+host, QUIC included, keep the default unless you know that the path carries more.
+
+A larger MTU also takes more [memory](#memory) for UDP: up to 35 MiB at 9000.
+
 ### DNS
 
 The stack has a nameserver for the sandbox, at `10.0.2.3` and `fd00::3` by

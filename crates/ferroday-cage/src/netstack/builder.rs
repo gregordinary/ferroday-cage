@@ -127,6 +127,11 @@ impl NetStackBuilder {
 
     /// Sets the tap interface's MTU. The default is 1500.
     ///
+    /// A larger one makes a bulk TCP transfer faster, since the stack handles
+    /// the guest's traffic a packet at a time. It also has the guest take the
+    /// whole path to carry as much, so a UDP datagram it sends can be one the
+    /// host has to fragment.
+    ///
     /// The minimum is 576, or 1280 while IPv6 is enabled, and the maximum is
     /// 65,521, the most a tap takes. Validated by [`build`](Self::build).
     pub fn mtu(mut self, mtu: u16) -> Self {
