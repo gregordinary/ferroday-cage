@@ -294,7 +294,7 @@ fn an_increment_with_nothing_in_it_is_staged_as_any_other_is() {
                 .permissions()
                 .mode()
                 & 0o7777,
-            ROOTFS_ROOT_MODE,
+            0o755,
             "{tag}",
         );
         // An extract-only run runs no script, and takes no id a script wrote

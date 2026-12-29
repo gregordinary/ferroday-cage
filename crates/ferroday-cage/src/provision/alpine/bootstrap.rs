@@ -63,6 +63,7 @@ use super::error::AlpineError;
 use super::event::{AlpineEvent, AlpineObserver};
 use super::installed::{DB_DIR, Database, EXEC_DIR};
 use super::repository::Repository;
+use super::stop_if_cancelled;
 use crate::number;
 use crate::provision::identity::Ownership;
 use crate::provision::layer::{Forward, Rooting};
@@ -214,9 +215,7 @@ fn run_script(
     let Some(body) = subject.script(kind) else {
         return Ok(());
     };
-    if observer.cancelled() {
-        return Err(AlpineError::Cancelled);
-    }
+    stop_if_cancelled(observer)?;
     observer.progress(AlpineEvent::Script {
         package: &subject.name,
         script: kind.name(),

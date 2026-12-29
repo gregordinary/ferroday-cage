@@ -16,7 +16,8 @@
 /// `Fetching { url }` variant. The layer must have a
 /// `provision_reporting(&mut self, &ProvisionRequest<'_>, &mut dyn Observer)`
 /// method, which is the body of its [`Provisioner`](super::Provisioner)
-/// implementation with the observer chosen.
+/// implementation with the observer chosen. The error must have a `Cancelled`
+/// variant.
 ///
 /// Declared, in the invoking module:
 ///
@@ -28,6 +29,8 @@
 ///   run, for a run with no sink bound;
 /// - `ObservedRun`, which reports to a bound sink and stops when either the
 ///   sink or the run asks;
+/// - `stop_if_cancelled`, which ends the work at a boundary where the observer
+///   asks for it;
 /// - the public `Observed`, the layer with a sink bound, its `Debug`, and its
 ///   `Provisioner` implementation. Its read entry points are the layer's, in an
 ///   `impl Observed<'_>` block of its own.
@@ -38,6 +41,7 @@
 ///     event: ToolEvent,
 ///     layer: Tool,
 ///     field: tool,
+///     error: ToolError,
 /// }
 /// ```
 macro_rules! layer_observer {
@@ -45,7 +49,8 @@ macro_rules! layer_observer {
         observer: $Observer:ident,
         event: $Event:ident,
         layer: $Layer:ident,
-        field: $field:ident $(,)?
+        field: $field:ident,
+        error: $Error:ident $(,)?
     ) => {
         /// A download's view of the observer: the layer's own fetch event, and
         /// its answer to whether the run should stop.
@@ -108,6 +113,19 @@ macro_rules! layer_observer {
 
             fn cancelled(&mut self) -> bool {
                 self.sink.cancelled() || self.request.cancelled()
+            }
+        }
+
+        /// Stops where the observer has cancelled the work.
+        ///
+        /// Consulted at the boundaries where stopping is clean: nothing has been
+        /// published, and the staging tree
+        /// [`provision::ensure`]($crate::provision::ensure) removes on any
+        /// failure is what a partial bootstrap amounts to.
+        fn stop_if_cancelled(observer: &mut dyn $Observer) -> Result<(), $Error> {
+            match observer.cancelled() {
+                true => Err($Error::Cancelled),
+                false => Ok(()),
             }
         }
 

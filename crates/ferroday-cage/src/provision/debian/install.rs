@@ -9,8 +9,9 @@ use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 
 use super::super::error::ProvisionError;
-use super::super::extract::{Extraction, Placement};
+use super::super::extract::Placement;
 use super::super::identity::Ownership;
+use super::super::layer::Laying;
 use super::super::rooted::Rooted;
 use super::super::stated::{Stated, StatedOwner, StatedOwners};
 use super::super::{PackageCache, PlanKind, cache};
@@ -21,14 +22,7 @@ use super::error::DebianError;
 use super::event::{DebianEvent, DebianObserver};
 use super::index::Package;
 use super::plan::Plan;
-use super::{DEB_CACHE, Debian, arch, bootstrap, deb, resolve};
-
-/// The mode a bootstrapped rootfs's own root directory takes.
-///
-/// The mode `base-files` ships `/` as, applied to the tree being assembled
-/// rather than read off whichever package was extracted last; see
-/// [`extract_packages`].
-const ROOTFS_ROOT_MODE: u32 = 0o755;
+use super::{DEB_CACHE, Debian, arch, bootstrap, deb, resolve, stop_if_cancelled};
 
 /// The checks a call that runs the target's binaries makes before anything is
 /// fetched, the same fail-early posture for a whole root and an increment: the
@@ -352,10 +346,9 @@ struct LaidDown {
 /// An increment is extracted into an overlay upper, where the base's own dpkg
 /// database, seen through the overlay, is left untouched, so no empty database
 /// is written over it. `over` is that base, and the base decides the layout:
-/// every entry is placed through it
-/// ([`Extraction::over`]), so a package shipping a legacy top-level path lands
-/// in `usr` exactly where the base's merged-usr links send it, and no farm is
-/// laid into the upper. A farm there would shadow whatever the base holds at
+/// every entry is placed through it ([`Laying`]), so a package shipping a legacy
+/// top-level path lands in `usr` exactly where the base's merged-usr links send
+/// it, and no farm is laid into the upper. A farm there would shadow whatever the base holds at
 /// those names, a base that keeps `/bin` a directory included. The base comes
 /// with the identity map the upper is owned through, which a directory the
 /// extraction carries up from it is given the base's ownership through.
@@ -371,20 +364,11 @@ fn extract_packages(
     if whole {
         create_merged_usr(staging, architecture)?;
     }
-    let (over, ownership) = over.unzip();
-
-    // Every `.deb` ships a `./` entry, so the tree being assembled would
-    // otherwise take the mode and modification time of whichever package
-    // happened to be extracted last. A rootfs root is `0755`, the mode
-    // `base-files` itself ships, and stating it keeps the published directory
-    // independent of both the package set and the caller's umask.
-    let mut extraction = Extraction::new(staging)?
-        .root_mode(ROOTFS_ROOT_MODE)
-        .over(over)?
-        .owned_through(ownership.unwrap_or_default());
-    let beneath = over
-        .map(|base| Rooted::open(base).map_err(ProvisionError::at("opening the base", base)))
-        .transpose()?;
+    let Laying {
+        mut extraction,
+        tree,
+        beneath,
+    } = Laying::begin(staging, over)?;
     let mut statoverride = StatOverride::default();
     let mut stated = StatedOwners::new();
     // A statoverride record is one newline-terminated line; a path component
@@ -395,12 +379,7 @@ fn extract_packages(
     // rather than emit a line the framing cannot be trusted to contain.
     let mut malformed: Option<(&str, Vec<Vec<u8>>)> = None;
     for installable in installables {
-        // A package boundary again. A whole root's staging tree is removed when
-        // this returns an error, and an increment's upper, which its caller may
-        // keep, has its directories settled as the extraction is dropped.
-        if observer.cancelled() {
-            return Err(ProvisionError::Cancelled);
-        }
+        stop_if_cancelled(observer)?;
         observer.progress(DebianEvent::Extracting {
             package: &installable.name,
         });
@@ -479,9 +458,6 @@ fn extract_packages(
     }
     // Asked before the directories are given their modes, one of which may deny
     // its owner the way to what is in it.
-    let tree = Rooted::open(staging)
-        .map(Rooted::building)
-        .map_err(ProvisionError::at("opening the tree", staging))?;
     let stated = stated
         .laid(&tree, beneath.as_ref())
         .map_err(DebianError::from)
@@ -898,7 +874,7 @@ mod tests {
             .expect("the package extracts");
 
         let mode = std::fs::metadata(&staging).unwrap().permissions().mode() & 0o7777;
-        assert_eq!(mode, ROOTFS_ROOT_MODE, "the package chose the root's mode");
+        assert_eq!(mode, 0o755, "the package chose the root's mode");
     }
 
     #[test]

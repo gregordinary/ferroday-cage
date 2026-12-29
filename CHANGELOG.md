@@ -335,6 +335,9 @@ consumer upgrading can skip it.
 - The provisioners, their builders, a build layer and a removal hold a
   `provision::identity::Ownership`, which applies itself to a sandbox and
   renders its two fields, where each held the map and the delegate apart.
+- `provision::layer::Increment::stage` holds the order every layer stages an
+  increment in, and `layer::Laying` opens the tree a run's packages are laid
+  down in. `layer_observer!` declares `stop_if_cancelled` in each layer.
 
 ## [0.8.0] - 2026-12-28
 

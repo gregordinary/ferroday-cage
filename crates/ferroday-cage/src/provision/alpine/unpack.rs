@@ -15,6 +15,7 @@ use ferrotape::{Entry, EntryKind};
 use super::super::error::ProvisionError;
 use super::super::extract::{Cancelled, Extraction, Placement};
 use super::super::identity::Ownership;
+use super::super::layer::Laying;
 use super::super::overlay::{AncestorLink, Merged, merged_lookup};
 use super::super::rooted::Rooted;
 use super::super::stated::{Stated, StatedOwner, StatedOwners};
@@ -29,16 +30,8 @@ use super::event::{AlpineEvent, AlpineObserver};
 use super::fixtures;
 use super::installed::{Carried, Claim, Database, Shape};
 use super::protected::{ProtectedPaths, RuleFiles};
-use super::{apk, installed, sign};
+use super::{apk, installed, sign, stop_if_cancelled};
 use crate::path::{LeadingSlash, tree_components};
-
-/// The mode a bootstrapped rootfs's own root directory takes.
-///
-/// Alpine's packages ship no entry for the root, so nothing in the closure
-/// states it; `0755` is what `alpine-baselayout` gives every top-level directory
-/// and what the published minirootfs unpacks to. Stating it keeps the published
-/// directory independent of the caller's umask.
-const ROOTFS_ROOT_MODE: u32 = 0o755;
 
 /// Lays every package's file tree into the staging tree, building the installed
 /// database as it goes.
@@ -87,14 +80,11 @@ pub(super) fn lay_down(
     order: &[usize],
     observer: &mut dyn AlpineObserver,
 ) -> Result<(Database, Vec<ScriptSubject<'static>>), ProvisionError> {
-    let (over, ownership) = over.unzip();
-    let below = over
-        .map(|base| Rooted::open(base).map_err(ProvisionError::at("opening the base", base)))
-        .transpose()?;
-    let mut extraction = Extraction::new(staging)?
-        .root_mode(ROOTFS_ROOT_MODE)
-        .over(over)?
-        .owned_through(ownership.unwrap_or_default());
+    let Laying {
+        mut extraction,
+        tree,
+        beneath: below,
+    } = Laying::begin(staging, over)?;
     let mut database = Database::carrying(carried);
     let mut subjects = Vec::with_capacity(order.len());
     // The entries that state an owner other than root, each with the record of
@@ -102,9 +92,6 @@ pub(super) fn lay_down(
     let mut stated: StatedOwners<(usize, bool)> = StatedOwners::new();
     // The directories a package states an owner for and another describes.
     let mut unapplied: Vec<Declared> = Vec::new();
-    let tree = Rooted::open(staging)
-        .map(Rooted::building)
-        .map_err(ProvisionError::at("opening", staging))?;
     // Before anything is laid down: a rule file a package ships is for the next
     // install, as it is for `apk`.
     let rules = match &below {
@@ -118,12 +105,7 @@ pub(super) fn lay_down(
     };
 
     for at in order {
-        // A package boundary again. A whole root's staging tree is removed when
-        // this returns an error, and an increment's upper, which its caller may
-        // keep, has its directories settled as the extraction is dropped.
-        if observer.cancelled() {
-            return Err(ProvisionError::Cancelled);
-        }
+        stop_if_cancelled(observer)?;
         let found = &mut acquired[*at];
         let file = cache::open_own_entry(&found.path)
             .map_err(AlpineError::at("reading a package", &found.path))

@@ -24,6 +24,7 @@ use std::path::{Path, PathBuf};
 use super::containment;
 use super::document::{Refused, Stanza};
 use super::error::ProvisionError;
+use super::extract::Extraction;
 use super::identity::Ownership;
 use super::rooted::Rooted;
 
@@ -251,7 +252,7 @@ fn dispose(upper: &Path, ownership: &Ownership) {
 /// to state as its own configuration failure.
 ///
 /// [`containment::lies_within`]: crate::provision::containment::lies_within
-pub(crate) fn refuse_overlap(
+fn refuse_overlap(
     base: &Path,
     upper: &Path,
     refusal: impl FnOnce(String) -> ProvisionError,
@@ -306,7 +307,7 @@ pub(crate) fn refuse_overlap(
 /// Returns [`ProvisionError::Io`] where the upper cannot be inspected, and what
 /// `refusal` makes of the reason where it holds the database, for the layer to
 /// state as its own configuration failure.
-pub(crate) fn refuse_staged(
+fn refuse_staged(
     upper: &Path,
     database: &str,
     manager: &str,
@@ -355,7 +356,7 @@ fn deepest_directory(path: &Path) -> std::io::Result<(OwnedFd, bool)> {
 ///
 /// [`finish`](Self::finish) hands the upper to the [`BuildLayer`] a staging
 /// returns, which owns it whichever way it arrived.
-pub(crate) struct Staging {
+struct Staging {
     /// The upper the increment is installed into.
     upper: PathBuf,
     /// The identity map the increment is configured under, and the delegate it
@@ -435,6 +436,119 @@ impl Drop for Staging {
         }
     }
 }
+
+/// An increment a layer is asked to stage over a base, into an overlay upper.
+///
+/// [`stage`](Self::stage) is the order every layer stages one in, around the
+/// layer's own reading of the base and its own install. The layer refuses a plan
+/// of the other kind and reads the base first, so a base that is no root of its
+/// kind is refused before anything is made.
+pub(crate) struct Increment<'a> {
+    /// The root the increment is staged over, which is never written to.
+    pub(crate) base: &'a Path,
+    /// The overlay upper it is staged into.
+    pub(crate) upper: &'a Path,
+    /// What the upper is owned through, and removed through.
+    pub(crate) ownership: Ownership,
+    /// The package database a staging leaves in the upper, as a tree-relative
+    /// path, and the package manager's name, for a layer that refuses a second
+    /// staging ([`refuse_staged`]). `None` for one whose resolution reads what an
+    /// earlier increment left in the upper.
+    pub(crate) database: Option<(&'a str, &'a str)>,
+    /// Whether the install roots a cage on the overlay, which the host must then
+    /// be able to establish.
+    pub(crate) caged: bool,
+}
+
+impl Increment<'_> {
+    /// Stages the increment `install` writes into the upper, and returns the
+    /// layer that owns it. `refusal` states a reason as the layer's own
+    /// configuration failure.
+    ///
+    /// Everything that can refuse the call is asked before `install`, which is
+    /// what downloads. The [`Staging`] is begun as the upper is created rather
+    /// than on the way out, so a failure after it disposes of a partly installed
+    /// increment instead of orphaning it: there is no handle in an `Err` for the
+    /// caller to drop. It disposes only of an upper this call created, since one
+    /// that was already there is the caller's.
+    ///
+    /// # Errors
+    ///
+    /// Returns what `refusal` makes of a base and an upper that are not apart
+    /// ([`refuse_overlap`]), of an upper that holds an increment already, and of
+    /// a host that cannot establish the overlay; [`ProvisionError::Io`] where the
+    /// upper cannot be made ([`Staging::begin`]); and `install`'s own failure.
+    pub(crate) fn stage(
+        self,
+        refusal: impl Fn(String) -> ProvisionError,
+        install: impl FnOnce() -> Result<(), ProvisionError>,
+    ) -> Result<BuildLayer, ProvisionError> {
+        refuse_overlap(self.base, self.upper, &refusal)?;
+        if let Some((database, manager)) = self.database {
+            refuse_staged(self.upper, database, manager, &refusal)?;
+        }
+        let staging = Staging::begin(self.upper, self.ownership)?;
+        if self.caged {
+            super::preflight::overlay_preflight(self.upper).map_err(&refusal)?;
+        }
+        install()?;
+        Ok(staging.finish())
+    }
+}
+
+/// A tree the packages of a run are laid down in: the extraction that places
+/// their entries, and the tree and a layered build's base, held open.
+///
+/// A layer that stops part way, for a cancelled run or a failure, drops this. A
+/// whole root's staging tree is then removed, and an increment's upper, which
+/// its caller may keep, has its directories settled as the extraction is
+/// dropped.
+pub(crate) struct Laying {
+    /// Places the packages' entries. The caller finishes it.
+    pub(crate) extraction: Extraction,
+    /// The tree being laid down.
+    pub(crate) tree: Rooted,
+    /// The base beneath it, for an increment.
+    pub(crate) beneath: Option<Rooted>,
+}
+
+impl Laying {
+    /// Begins laying packages down in `staging`: a whole root, or an upper
+    /// `over` a base, with the identity map a directory carried up from the base
+    /// is given the base's ownership through.
+    ///
+    /// The tree's own root takes [`ROOTFS_ROOT_MODE`].
+    pub(crate) fn begin(
+        staging: &Path,
+        over: Option<(&Path, Ownership)>,
+    ) -> Result<Laying, ProvisionError> {
+        let (over, ownership) = over.unzip();
+        let beneath = over
+            .map(|base| Rooted::open(base).map_err(ProvisionError::at("opening the base", base)))
+            .transpose()?;
+        let extraction = Extraction::new(staging)?
+            .root_mode(ROOTFS_ROOT_MODE)
+            .over(over)?
+            .owned_through(ownership.unwrap_or_default());
+        let tree = Rooted::open(staging)
+            .map(Rooted::building)
+            .map_err(ProvisionError::at("opening the tree", staging))?;
+        Ok(Laying {
+            extraction,
+            tree,
+            beneath,
+        })
+    }
+}
+
+/// The mode a bootstrapped rootfs's own root directory takes.
+///
+/// Stated, rather than read off whichever package was extracted last or left to
+/// the caller's umask: the packages of one format all ship an entry for the root
+/// and those of another ship none, and the published directory depends on
+/// neither. It is the mode Debian's `base-files` ships and Alpine's published
+/// minirootfs unpacks to.
+const ROOTFS_ROOT_MODE: u32 = 0o755;
 
 /// What a plan installs: a whole root, or an increment over a base.
 ///

@@ -39,6 +39,7 @@ use super::error::DebianError;
 use super::event::{DebianEvent, DebianObserver};
 use super::installed::{MAX_STATUS, STATUS, is_configured};
 use super::repository::Repository;
+use super::stop_if_cancelled;
 use crate::provision::extract::overlay::TreeOverlay;
 use crate::provision::identity::Ownership;
 use crate::provision::layer::{Forward, Rooting};
@@ -698,9 +699,7 @@ fn run_dpkg(
     wave: &Configure<'_>,
     observer: &mut dyn DebianObserver,
 ) -> Result<(), DebianError> {
-    if observer.cancelled() {
-        return Err(DebianError::Cancelled);
-    }
+    stop_if_cancelled(observer)?;
     let &Configure {
         archives_host,
         ownership,

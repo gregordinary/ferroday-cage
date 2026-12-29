@@ -76,7 +76,7 @@ use std::path::{Path, PathBuf};
 
 use super::error::ProvisionError;
 use super::identity::Ownership;
-use super::layer::{Staging, refuse_overlap, refuse_staged};
+use super::layer::Increment;
 use super::observe::layer_observer;
 use super::{Available, BuildLayer, Delegate, Fetch, PlanKind, ProvisionRequest, Provisioner};
 use archive::fetch_archives;
@@ -403,30 +403,19 @@ impl Debian {
         let ownership = preflight(self)?;
 
         // The base's configured set seeds the resolver, and reading it refuses a
-        // base that is not a configured bootstrap. One that is also where the
-        // increment would be written is refused before anything is made.
-        let base = {
-            let read = Base::read(base, &self.architecture).map_err(ProvisionError::from)?;
-            refuse_overlap(base, upper, |reason| DebianError::config(reason).into())?;
-            read
-        };
-        refuse_staged(upper, installed::STATUS, "dpkg", |reason| {
-            DebianError::config(reason).into()
-        })?;
-
-        // Create the upper and refuse a host that cannot establish an
-        // unprivileged overlay on its filesystem, before any download. The
-        // guard is taken as the upper is created, not on the way out, so a
-        // failure below disposes of a partly-installed increment instead of
-        // orphaning it: there is no handle in an `Err` for the caller to drop.
-        // It disposes only of an upper this call created; one that was already
-        // there is the caller's.
-        let staging = Staging::begin(upper, self.ownership.clone())?;
-        super::preflight::overlay_preflight(upper)
-            .map_err(|reason| ProvisionError::from(DebianError::config(reason)))?;
-
-        install(self, upper, Some(&base), &ownership, observer)?;
-        Ok(staging.finish())
+        // base that is not a configured bootstrap.
+        let configured = Base::read(base, &self.architecture).map_err(ProvisionError::from)?;
+        Increment {
+            base,
+            upper,
+            ownership: self.ownership.clone(),
+            database: Some((installed::STATUS, "dpkg")),
+            caged: true,
+        }
+        .stage(
+            |reason| DebianError::config(reason).into(),
+            || install(self, upper, Some(&configured), &ownership, observer),
+        )
     }
 }
 
@@ -548,6 +537,7 @@ layer_observer! {
     event: DebianEvent,
     layer: Debian,
     field: debian,
+    error: DebianError,
 }
 
 /// Reads `text` as a `Release` and as a `Packages` index, for a fuzz target:

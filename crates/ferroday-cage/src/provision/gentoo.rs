@@ -106,7 +106,7 @@ use std::time::Duration;
 use super::digest::{self, Digest};
 use super::error::ProvisionError;
 use super::identity::Ownership;
-use super::layer::{BuildLayer, Staging, refuse_overlap};
+use super::layer::{BuildLayer, Increment};
 use super::observe::layer_observer;
 use super::openpgp::Keyring;
 use super::{Delegate, Fetch, PackageCache, ProvisionRequest, Provisioner, Tarball, cache};
@@ -623,15 +623,6 @@ impl Gentoo {
         upper: &Path,
         observer: &mut dyn GentooObserver,
     ) -> Result<BuildLayer, ProvisionError> {
-        // The guard is taken as the upper is created, not on the way out, so a
-        // failure below disposes of a partly-installed increment instead of
-        // orphaning it: there is no handle in an `Err` for the caller to drop.
-        // It disposes only of an upper this call created. One that was already
-        // there is the caller's, and may hold an earlier increment.
-        //
-        // Nothing here runs in a sandbox, so the increment was written by the
-        // caller under no map but its own, and no delegate established one.
-        //
         // The base is a root a bootstrap published, which holds what an
         // increment is resolved against. A directory holding no package is not
         // one, and is what an upper given in the base's place usually is; the
@@ -645,10 +636,21 @@ impl Gentoo {
             ))
             .into());
         }
-        refuse_overlap(base, upper, |reason| GentooError::config(reason).into())?;
-        let staging = Staging::begin(upper, Ownership::default())?;
-        self.install_wave(upper, Some(base), observer)?;
-        Ok(staging.finish())
+        Increment {
+            base,
+            upper,
+            // Nothing here runs in a sandbox, so the increment is written by the
+            // caller under no map but its own, and no delegate establishes one.
+            ownership: Ownership::default(),
+            // An increment is resolved against the merged view, so an upper may
+            // hold an earlier one.
+            database: None,
+            caged: false,
+        }
+        .stage(
+            |reason| GentooError::config(reason).into(),
+            || self.install_wave(upper, Some(base), observer),
+        )
     }
 }
 
@@ -677,6 +679,7 @@ layer_observer! {
     event: GentooEvent,
     layer: Gentoo,
     field: gentoo,
+    error: GentooError,
 }
 
 impl Observed<'_> {
@@ -715,18 +718,6 @@ impl Observed<'_> {
         self.gentoo
             .stage_layer_reporting(base.as_ref(), upper.as_ref(), self.sink)
     }
-}
-
-/// Stops where the observer has cancelled the work.
-///
-/// Consulted at the boundaries where stopping is clean: nothing has been
-/// published, and the staging tree [`provision::ensure`](super::ensure) removes
-/// on any failure is what a partial bootstrap amounts to.
-fn stop_if_cancelled(observer: &mut dyn GentooObserver) -> Result<(), GentooError> {
-    if observer.cancelled() {
-        return Err(GentooError::Cancelled);
-    }
-    Ok(())
 }
 
 /// Reads `bytes` as a gpkg container, for a fuzz target.

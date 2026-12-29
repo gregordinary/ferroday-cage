@@ -78,7 +78,7 @@ use ferrata::record::Record;
 
 use super::error::ProvisionError;
 use super::identity::Ownership;
-use super::layer::{Staging, refuse_overlap, refuse_staged};
+use super::layer::Increment;
 use super::observe::layer_observer;
 use super::{Available, BuildLayer, Delegate, Fetch, PlanKind, ProvisionRequest, Provisioner};
 #[cfg(any(test, fuzzing))]
@@ -497,42 +497,25 @@ impl Alpine {
     ) -> Result<BuildLayer, ProvisionError> {
         // The same fail-early posture the full bootstrap takes, and then the
         // base itself: reading it refuses a tree that is not a provisioned root
-        // before anything is created or downloaded, and one that is also where
-        // the increment would be written is refused there too.
+        // before anything is created or downloaded.
         self.refuse_plan_of_another_kind(PlanKind::Increment)?;
         let ownership = preflight(self).map_err(ProvisionError::from)?;
-        let base = {
-            let read = Base::read(base, &self.architecture).map_err(ProvisionError::from)?;
-            refuse_overlap(base, upper, |reason| AlpineError::config(reason).into())?;
-            read
-        };
-        refuse_staged(
+        let provisioned = Base::read(base, &self.architecture).map_err(ProvisionError::from)?;
+        Increment {
+            base,
             upper,
-            &format!("{}/{}", installed::DB_DIR, base::INSTALLED),
-            "apk",
-            |reason| AlpineError::config(reason).into(),
-        )?;
-
-        // The guard is taken as the upper is created, not on the way out, so a
-        // failure below disposes of a partly-installed increment instead of
-        // orphaning it: there is no handle in an `Err` for the caller to drop.
-        // It disposes only of an upper this call created; one that was already
-        // there is the caller's.
-        let staging = Staging::begin(upper, self.ownership.clone())?;
-        // Refuse a host that cannot establish an unprivileged overlay on the
-        // upper's filesystem before any download.
-        //
-        // Not for an extract-only staging, which runs nothing and so roots no
-        // cage of its own, for the same reason `preflight` skips the identity
-        // map and the interpreter there. A caller who goes on to root a build
-        // cage on the result meets the primitive's own check.
-        if !self.extract_only {
-            super::preflight::overlay_preflight(upper)
-                .map_err(|reason| ProvisionError::from(AlpineError::config(reason)))?;
+            ownership: self.ownership.clone(),
+            database: Some((&format!("{}/{}", installed::DB_DIR, base::INSTALLED), "apk")),
+            // An extract-only staging runs nothing and so roots no cage of its
+            // own, for the same reason `preflight` skips the identity map and
+            // the interpreter there. A caller who goes on to root a build cage
+            // on the result meets the primitive's own check.
+            caged: !self.extract_only,
         }
-
-        install(self, upper, Some(&base), &ownership, observer)?;
-        Ok(staging.finish())
+        .stage(
+            |reason| AlpineError::config(reason).into(),
+            || install(self, upper, Some(&provisioned), &ownership, observer),
+        )
     }
 }
 
@@ -541,6 +524,7 @@ layer_observer! {
     event: AlpineEvent,
     layer: Alpine,
     field: alpine,
+    error: AlpineError,
 }
 
 impl Provisioner for Alpine {

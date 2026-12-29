@@ -756,7 +756,9 @@ subjects, so search all of them before concluding that a question is not asked.
 | Rewrite a file in place, keeping the owner and mode a script gave it | `Rooted::overwrite` |
 | Lay a host tree into a root | `provision::CopyIn`, or `extract::overlay::TreeOverlay` between configure waves. An overlay's upper into a new upper, its records kept, is `provision::ChangeSet::fork` |
 | Walk a host tree to lay it into a root, one directory at a time | `provision::walk::descend`, with what each entry is laid by as its `Lay`, for a `CopyIn` and the pre-configure overlay both |
-| Stage a layer into an overlay upper, removing the upper on failure only where this call created it | `provision::layer::Staging` |
+| Stage a layer into an overlay upper, removing the upper on failure only where this call created it | `provision::layer::Increment::stage`, over `layer::Staging` |
+| Open a tree to lay a run's packages down in, over a layered build's base or on its own | `provision::layer::Laying` |
+| Stop a run at a boundary where its observer has asked for that | the `stop_if_cancelled` that `layer_observer!` declares in each layer |
 | Create the top directory of a tree the library builds on the host, holding no list a default above it would give, or say what holds its name | `provision::staging::create_tree_top`, which a publication's staging tree, a layered build's upper and a launch's overlay layers are all made by, and whose `Occupant` says whether a directory already there is one to adopt |
 | Remove a tree a sandbox wrote, however deep | `provision::remove_tree`, which `provision::Remove` reaches from outside the crate, over the walk in `mechanism::delete_tree` |
 | Take a lock file | `provision::staging::lock_exclusive`, or `provision::staging::lock_exclusive_unless` where the wait for it can be called off. The CLI's `session::Place` locks the directory it binds a socket in instead, which leaves no file there, and the `agent-tools` example's `Placeholder` takes a shared lock on the directory it holds a name by |

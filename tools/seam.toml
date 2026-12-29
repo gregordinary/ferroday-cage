@@ -409,7 +409,7 @@ why = "The confined tree writer `Tarball` uses: each layer's package members, an
 
 [[reach]]
 item = "provision::extract::Extraction::new"
-code = 3
+code = 2
 tests = 5
 cost = "share"
 operation = "extraction"
@@ -584,7 +584,7 @@ why = "As above."
 
 [[reach]]
 item = "provision::rooted::Rooted::building"
-code = 5
+code = 4
 tests = 1
 cost = "share"
 operation = "rooted"
