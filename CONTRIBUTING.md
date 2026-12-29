@@ -958,6 +958,7 @@ subjects, so search all of them before concluding that a question is not asked.
 | What are the guest's, the gateway's and the nameserver's addresses in the family of this one, or in each family that is on? | `netstack::plan::Plan::side` and `Plan::sides`, as a `Side` |
 | A prefix length's mask, whether a network holds an address, and the IPv4 address NAT64's well-known prefix embeds | `netstack::prefix` |
 | Read a DNS message a guest sent, or write the reply the stack's nameserver gives in place of an answer | `netstack::dns`: `read_query`, `refusal`, `failure`, `blocked`, `no_records`, `truncated` |
+| Read a field of a DNS message's header | `netstack::dns::Header` |
 | Which addresses does an answer give the name its question asked about, and which aliases does it pass through? | `netstack::dns::read_answer` |
 | What spelling is a DNS name compared and reported in? | `netstack::dns::Query::name`, over the module's one name walk, and `dns::host_name_text` for a name a TLS server name or an HTTP host writes |
 | What can a host name contain, as a destination rule, a TLS server name or an HTTP host writes one? | `netstack::dns::host_name_flaw` |

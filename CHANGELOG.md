@@ -165,6 +165,7 @@ consumer upgrading can skip it.
   socket the network stack connects to a host destination, the nameserver's
   among them, and `tcp::lost_its_guest` says whether a guest-facing socket is
   still bound to the guest endpoint it was opened for.
+- `netstack::dns::Header` reads the fields of a DNS message's header.
 
 ## [0.8.0] - 2026-12-28
 

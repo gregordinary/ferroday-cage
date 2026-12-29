@@ -140,6 +140,69 @@ pub(super) enum Refusal {
     Answer(Rcode),
 }
 
+/// The header a message begins with, read by its fields (RFC 1035, section
+/// 4.1.1).
+#[derive(Debug, Clone, Copy)]
+struct Header<'a>(&'a [u8; HEADER]);
+
+impl<'a> Header<'a> {
+    /// The header of `message`, or `None` where it is too short to hold one.
+    fn of(message: &'a [u8]) -> Option<Header<'a>> {
+        message.first_chunk().map(Header)
+    }
+
+    /// The transaction id.
+    fn id(self) -> u16 {
+        be16(self.0, 0)
+    }
+
+    /// Whether the message is a response.
+    fn is_response(self) -> bool {
+        self.0[2] & QR != 0
+    }
+
+    /// Whether the operation is a standard query.
+    fn is_standard_query(self) -> bool {
+        self.0[2] & OPCODE == 0
+    }
+
+    /// Whether the message was cut to fit its transport.
+    fn is_truncated(self) -> bool {
+        self.0[2] & TC != 0
+    }
+
+    /// The response code's lower four bits.
+    fn rcode(self) -> u8 {
+        self.0[3] & RCODE
+    }
+
+    /// How many questions the message states it holds.
+    fn questions(self) -> u16 {
+        be16(self.0, 4)
+    }
+
+    /// How many records it states its answer section holds.
+    fn answers(self) -> u16 {
+        be16(self.0, 6)
+    }
+
+    /// How many records it states its authority section holds.
+    fn authorities(self) -> u16 {
+        be16(self.0, 8)
+    }
+
+    /// How many records it states its additional section holds.
+    fn additionals(self) -> u16 {
+        be16(self.0, 10)
+    }
+}
+
+/// The 16-bit number at `at` in `bytes`, in network order, where the caller has
+/// found room for it.
+fn be16(bytes: &[u8], at: usize) -> u16 {
+    u16::from_be_bytes([bytes[at], bytes[at + 1]])
+}
+
 /// A query the nameserver relays: a standard query with exactly one question,
 /// read as far as the question's end.
 #[derive(Debug, Clone, Copy)]
@@ -154,12 +217,17 @@ pub(super) struct Query<'a> {
 impl<'a> Query<'a> {
     /// The query's transaction id.
     pub(super) fn id(&self) -> u16 {
-        u16::from_be_bytes([self.message[0], self.message[1]])
+        self.header().id()
     }
 
     /// The whole message.
     pub(super) fn message(&self) -> &'a [u8] {
         self.message
+    }
+
+    /// The query's header.
+    fn header(&self) -> Header<'a> {
+        Header::of(self.message).expect("a query's header read when the query did")
     }
 
     /// The text of the name the question asks about, in the spelling the
@@ -172,8 +240,7 @@ impl<'a> Query<'a> {
 
     /// The record type the question asks for.
     pub(super) fn record_type(&self) -> u16 {
-        let at = self.question_end - 4;
-        u16::from_be_bytes([self.message[at], self.message[at + 1]])
+        be16(self.message, self.question_end - 4)
     }
 
     /// The question's type and class, as they sit in the message.
@@ -188,8 +255,8 @@ impl<'a> Query<'a> {
     /// ([`read_query`]), and it follows the question. A record there that does
     /// not read ends the search, and the query is taken to carry none.
     pub(super) fn has_opt(&self) -> bool {
-        let additional = u16::from_be_bytes([self.message[10], self.message[11]]);
-        opt_record(self.message, self.question_end, additional.into()).is_some()
+        let additional = self.header().additionals().into();
+        opt_record(self.message, self.question_end, additional).is_some()
     }
 }
 
@@ -248,18 +315,17 @@ pub(super) fn type_mnemonic(record_type: u16) -> Option<&'static str> {
 /// gives it up. Everything after the question, the OPT record among it, is
 /// relayed as it stands.
 pub(super) fn read_query(message: &[u8]) -> Result<Query<'_>, Refusal> {
-    let header = message.get(..HEADER).ok_or(Refusal::Unanswerable)?;
-    if header[2] & QR != 0 {
+    let header = Header::of(message).ok_or(Refusal::Unanswerable)?;
+    if header.is_response() {
         return Err(Refusal::Unanswerable);
     }
-    if header[2] & OPCODE != 0 {
+    if !header.is_standard_query() {
         return Err(Refusal::Answer(Rcode::NotImplemented));
     }
-    if message.len() > MAX_QUERY || u16::from_be_bytes([header[4], header[5]]) != 1 {
+    if message.len() > MAX_QUERY || header.questions() != 1 {
         return Err(Refusal::Answer(Rcode::FormatError));
     }
-    // The answer and authority counts, and the TC bit.
-    if header[6..10] != [0; 4] || header[2] & TC != 0 {
+    if (header.answers(), header.authorities()) != (0, 0) || header.is_truncated() {
         return Err(Refusal::Answer(Rcode::FormatError));
     }
     let name_end =
@@ -455,14 +521,14 @@ fn read_record(message: &[u8], at: usize) -> Option<Record> {
     let fields = skip_name(message, at)?;
     let fixed = message.get(fields..fields + RECORD_FIELDS)?;
     let start = fields + RECORD_FIELDS;
-    let end = start + usize::from(u16::from_be_bytes([fixed[8], fixed[9]]));
+    let end = start + usize::from(be16(fixed, 8));
     if end > message.len() {
         return None;
     }
     Some(Record {
         owner: at,
-        kind: u16::from_be_bytes([fixed[0], fixed[1]]),
-        class: u16::from_be_bytes([fixed[2], fixed[3]]),
+        kind: be16(fixed, 0),
+        class: be16(fixed, 2),
         ttl: u32::from_be_bytes([fixed[4], fixed[5], fixed[6], fixed[7]]),
         data: start..end,
         end,
@@ -554,8 +620,8 @@ pub(super) struct Answer {
 ///
 /// That `answer` is a response, and to this query, is [`answers`]'s to settle.
 pub(super) fn read_answer(query: &Query<'_>, answer: &[u8]) -> Option<Answer> {
-    let header = answer.get(..HEADER)?;
-    if header[2] & OPCODE != 0 || u16::from_be_bytes([header[4], header[5]]) != 1 {
+    let header = Header::of(answer)?;
+    if !header.is_standard_query() || header.questions() != 1 {
         return None;
     }
     let asked = query.name();
@@ -570,7 +636,7 @@ pub(super) fn read_answer(query: &Query<'_>, answer: &[u8]) -> Option<Answer> {
     // Whether every record of the answer section read, so that `at` is where
     // the section ends and the records that can hold the OPT record begin.
     let mut read_through = true;
-    for _ in 0..u16::from_be_bytes([header[6], header[7]]) {
+    for _ in 0..header.answers() {
         let Some(record) = read_record(answer, at) else {
             cut_short = true;
             read_through = false;
@@ -608,13 +674,12 @@ pub(super) fn read_answer(query: &Query<'_>, answer: &[u8]) -> Option<Answer> {
             _ => {}
         }
     }
-    let after = usize::from(u16::from_be_bytes([header[8], header[9]]))
-        + usize::from(u16::from_be_bytes([header[10], header[11]]));
+    let after = usize::from(header.authorities()) + usize::from(header.additionals());
     let upper_rcode = read_through
         .then(|| opt_record(answer, at, after))
         .flatten()
         .map_or(0, |opt| opt.ttl >> 24);
-    if header[3] & RCODE != Rcode::NoError as u8 || upper_rcode != 0 {
+    if header.rcode() != Rcode::NoError as u8 || upper_rcode != 0 {
         addresses.clear();
     }
     let mut chain = vec![asked];
@@ -772,7 +837,7 @@ pub(super) fn truncated(query: &Query<'_>, answer: &[u8]) -> Vec<u8> {
 /// Whether `answer`, a response [`answers`] took, says it was truncated to fit
 /// the datagram it came in.
 pub(super) fn is_truncated(answer: &[u8]) -> bool {
-    answer.get(2).is_some_and(|flags| flags & TC != 0)
+    Header::of(answer).is_some_and(Header::is_truncated)
 }
 
 /// Sets a reply's counts to its one question and no records.
@@ -823,9 +888,7 @@ pub(super) fn restore_header(query: &Query<'_>, answer: &mut [u8]) {
 /// resolver's address under another id is a stray or a forgery, and stands in
 /// for no answer.
 pub(super) fn answers(message: &[u8], id: u16) -> bool {
-    message.get(..HEADER).is_some_and(|header| {
-        header[2] & QR != 0 && u16::from_be_bytes([header[0], header[1]]) == id
-    })
+    Header::of(message).is_some_and(|header| header.is_response() && header.id() == id)
 }
 
 /// Runs every reader and writer here over `message`, for a fuzz target: none
