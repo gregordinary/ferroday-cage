@@ -233,7 +233,7 @@ fn run_script(
         subject,
         kind,
         body,
-        &[subject.version.as_str()],
+        &[OsStr::new(&subject.version)],
         observer,
     )
 }
@@ -359,7 +359,7 @@ fn run(
     subject: &ScriptSubject<'_>,
     kind: ScriptKind,
     body: &[u8],
-    args: &[&str],
+    args: &[&OsStr],
     observer: &mut dyn AlpineObserver,
 ) -> Result<(), AlpineError> {
     // The name apk gives it, so a script that inspects `$0` sees what it would
@@ -386,7 +386,7 @@ fn launch(
     script: &str,
     subject: &ScriptSubject<'_>,
     kind: ScriptKind,
-    args: &[&str],
+    args: &[&OsStr],
     observer: &mut dyn AlpineObserver,
 ) -> Result<(), AlpineError> {
     let Site {

@@ -3,6 +3,9 @@
 //! of an install they match, and the run of each trigger over its matches once
 //! every package is laid down ([`fire_triggers`]).
 
+use std::ffi::{OsStr, OsString};
+use std::os::unix::ffi::{OsStrExt as _, OsStringExt as _};
+
 use super::super::apk::ScriptKind;
 use super::super::error::AlpineError;
 use super::super::event::{AlpineEvent, AlpineObserver};
@@ -23,8 +26,9 @@ const MAX_TRIGGER_MATCHES: usize = 16 * 1024;
 
 /// A directory a root's packages hold, as a trigger is told of it.
 struct Watched {
-    /// Its path, rooted.
-    path: String,
+    /// Its path, rooted, as the bytes the database holds: a name need not be
+    /// text, and the trigger is handed one that is there.
+    path: OsString,
     /// Whether a package this run installed describes it, where one only a
     /// layered build's base describes is as the base left it.
     changed: bool,
@@ -72,14 +76,7 @@ pub(super) fn fire_triggers(
     carried: &[ScriptSubject<'_>],
     observer: &mut dyn AlpineObserver,
 ) -> Result<(), AlpineError> {
-    let mut directories: Vec<Watched> = database
-        .directories()
-        .map(|(path, changed)| Watched {
-            path: format!("/{}", String::from_utf8_lossy(path)),
-            changed,
-        })
-        .collect();
-    directories.sort_unstable_by(|a, b| a.path.cmp(&b.path));
+    let directories = watched(database);
     let carried = carried.iter().map(|subject| (subject, false));
     let installed = order.iter().map(|subject| (subject, true));
     for (subject, installed) in carried.chain(installed) {
@@ -109,6 +106,19 @@ pub(super) fn fire_triggers(
     Ok(())
 }
 
+/// Every directory `database` holds, as a trigger is told of it, in path order.
+fn watched(database: &Database) -> Vec<Watched> {
+    let mut directories: Vec<Watched> = database
+        .directories()
+        .map(|(path, changed)| Watched {
+            path: OsString::from_vec([b"/", path].concat()),
+            changed,
+        })
+        .collect();
+    directories.sort_unstable_by(|a, b| a.path.cmp(&b.path));
+    directories
+}
+
 impl ScriptSubject<'_> {
     /// The `directories` this package's trigger is run for, each once and in the
     /// order given, which [`fire_triggers`] makes path order, or `None` where it
@@ -130,7 +140,7 @@ impl ScriptSubject<'_> {
         &self,
         directories: &'d [Watched],
         installed: bool,
-    ) -> Result<Option<Vec<&'d str>>, AlpineError> {
+    ) -> Result<Option<Vec<&'d OsStr>>, AlpineError> {
         let patterns: Vec<(bool, Glob<'_>)> = self
             .triggers
             .iter()
@@ -155,7 +165,7 @@ impl ScriptSubject<'_> {
             };
             runs = true;
             if directory.changed || !only_changed {
-                matched.push(directory.path.as_str());
+                matched.push(directory.path.as_os_str());
             }
         }
         if matched.len() > MAX_TRIGGER_MATCHES {
@@ -192,7 +202,7 @@ mod tests {
     /// do.
     fn rooted(changed: &[&str], held: &[&str]) -> Vec<Watched> {
         let watched = |path: &&str, changed| Watched {
-            path: format!("/{path}"),
+            path: format!("/{path}").into(),
             changed,
         };
         let mut rooted: Vec<Watched> = changed
@@ -204,14 +214,58 @@ mod tests {
         rooted
     }
 
+    /// What `subject`'s trigger is run for of `directories`, each of which is
+    /// text.
+    fn matched<'d>(
+        subject: &ScriptSubject<'_>,
+        directories: &'d [Watched],
+        installed: bool,
+    ) -> Option<Vec<&'d str>> {
+        let matched = subject
+            .triggered_by(directories, installed)
+            .expect("the matches are within the ceiling")?;
+        Some(
+            matched
+                .into_iter()
+                .map(|path| path.to_str().expect("the directory is text"))
+                .collect(),
+        )
+    }
+
+    #[test]
+    fn a_directory_whose_name_is_not_text_is_matched_and_handed_on_as_its_bytes() {
+        let mut database = Database::default();
+        let info = super::super::super::pkginfo::PkgInfo::parse(
+            "the package",
+            b"pkgname = fonts\npkgver = 1-r0\narch = x86_64\nsize = 1\n",
+        )
+        .expect("the member parses");
+        let identity = super::super::super::sign::sha1(b"fonts");
+        let at = database.add(super::super::super::installed::Record::open(
+            &info,
+            "x86_64",
+            1024,
+            super::super::super::sign::identity(&identity),
+            super::super::super::sign::identity_hex(&identity),
+        ));
+        database
+            .record(at)
+            .directory(b"usr/share/caf\xe9", 0, 0, 0o755);
+        let directories = watched(&database);
+        assert_eq!(
+            watching(&["/usr/share/caf?"])
+                .triggered_by(&directories, true)
+                .expect("one matches"),
+            Some(vec![OsStr::from_bytes(b"/usr/share/caf\xe9")]),
+        );
+    }
+
     #[test]
     fn a_trigger_matches_the_directories_the_install_created() {
         let subject = watching(&["/bin", "/usr/bin", "/lib/modules/*", "relative/path"]);
         let directories = rooted(&["bin", "usr/bin", "usr/lib", "lib/modules/6.12.0"], &[]);
         assert_eq!(
-            subject
-                .triggered_by(&directories, true)
-                .expect("a handful match"),
+            matched(&subject, &directories, true),
             Some(vec!["/bin", "/lib/modules/6.12.0", "/usr/bin"]),
             "in path order, and a relative pattern matches nothing",
         );
@@ -246,9 +300,7 @@ mod tests {
             (&[plain, changed], &quiet, true, Some(vec![man1, man5])),
         ] {
             assert_eq!(
-                watching(patterns)
-                    .triggered_by(directories, installed)
-                    .expect("two match at most"),
+                matched(&watching(patterns), directories, installed),
                 expected,
                 "{patterns:?}, installed by the run: {installed}",
             );
@@ -265,9 +317,7 @@ mod tests {
         let subject = watching(&patterns);
         let directories = rooted(&["bin", "usr", "usr/bin", "etc"], &[]);
         assert_eq!(
-            subject
-                .triggered_by(&directories, true)
-                .expect("four match"),
+            matched(&subject, &directories, true),
             Some(vec!["/bin", "/etc", "/usr", "/usr/bin"]),
         );
     }

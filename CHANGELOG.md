@@ -134,6 +134,9 @@ consumer upgrading can skip it.
 - The network stack holds the head of a host's answer to 16 KiB however it is
   split among reads. A longer one that arrived whole was read, and the same one in
   pieces was not.
+- An Alpine package's trigger is matched against, and handed, a directory whose
+  name is not UTF-8 as the bytes the name is. It was given the name with those
+  bytes replaced, which names no directory in the root.
 
 ### Internal
 
