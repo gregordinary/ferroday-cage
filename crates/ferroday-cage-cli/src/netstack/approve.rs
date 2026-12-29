@@ -750,8 +750,8 @@ mod tests {
         let mut peer = Peer::over(stream);
         peer.answer("ask-1", Verdict { allow: true })
             .expect("it is sent");
-        let last = session::line(&asks("ask-2", "b.example"));
-        session::send_message(&run, &last, &[]).expect("the run's last words are sent");
+        let last = format!("{}\n", asks("ask-2", "b.example"));
+        session::send_message(&run, last.as_bytes(), &[]).expect("the run's last words are sent");
         drop(run);
         let mut approval = Approval::default();
         // A test beside this one that forks holds a copy of the run's end until

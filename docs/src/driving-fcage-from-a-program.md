@@ -647,8 +647,8 @@ The server answers in three parts:
    event. A connection has no `exited` event itself.
 
 ```json
-{"event":"started","exec":1,"pid":222291}
-{"id":1,"result":{"code":3,"core-dumped":false,"shell-code":3,"timed-out":false,"usage":{"peak-rss-bytes":7311360,"system-time-us":1455,"user-time-us":0}}}
+{"event":"started","pid":222291,"exec":1}
+{"id":1,"result":{"code":3,"core-dumped":false,"timed-out":false,"shell-code":3,"usage":{"user-time-us":0,"system-time-us":1455,"peak-rss-bytes":7311360}}}
 ```
 
 If the command can't start, the response is an error. Its `code` is the `error`
@@ -832,7 +832,7 @@ requests to you, and you send the responses:
 ```json
 {"id":1,"method":"watch"}
 {"id":1,"result":{}}
-{"id":"ask-1","method":"allow-destination","params":{"expires-in":120,"name":"example.com","rule":"example.com","text":"fcage: ask-1: the sandbox asks for example.com; allowing it adds the rule example.com"}}
+{"id":"ask-1","method":"allow-destination","params":{"name":"example.com","rule":"example.com","expires-in":120,"text":"fcage: ask-1: the sandbox asks for example.com; allowing it adds the rule example.com"}}
 {"id":"ask-1","result":{"allow":true}}
 {"event":"answered","id":"ask-1","rule":"example.com","outcome":"allowed","pid":41877,"text":"fcage: ask-1: example.com is allowed by process 41877"}
 ```

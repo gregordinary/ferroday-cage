@@ -127,7 +127,7 @@ pub(crate) use clients::{Clients, Kept};
 pub(crate) use connect::{Caller, Peer, connect};
 pub(crate) use connection::{BATCH, Heard};
 pub(crate) use protocol::{
-    Disposition, ExecParams, Message, Refusal, Request, Response, Sent, TerminalParams, line,
+    Disposition, ExecParams, Message, Refusal, Request, Response, Sent, TerminalParams, request,
     result,
 };
 pub(crate) use socket::{Place, Socket, open_directory, open_until_closed, place, socket_in};
@@ -734,10 +734,7 @@ impl<'a> Session<'a> {
                 let status = flight.escalation.outcome(status);
                 let code = status.map_or(crate::exit::TIMED_OUT, |status| status.shell_code());
                 let exited = events::Exited::of(status, flight.running.usage().as_ref(), code);
-                result(
-                    &flight.id,
-                    serde_json::to_value(exited).unwrap_or(Value::Null),
-                )
+                result(&flight.id, exited)
             }
             Err(error) => {
                 let refusal = Refusal::of_fault(Fault::of_cage(&error))

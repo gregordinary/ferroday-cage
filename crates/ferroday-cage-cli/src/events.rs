@@ -56,8 +56,11 @@ pub const PROTOCOL: u32 = 1;
 
 /// What a socket's server answers `hello` with: the vocabulary's version, and
 /// the release that speaks it.
-pub fn release() -> serde_json::Value {
-    serde_json::json!({"protocol": PROTOCOL, "fcage": env!("CARGO_PKG_VERSION")})
+pub fn release() -> Hello {
+    Hello {
+        protocol: PROTOCOL,
+        fcage: env!("CARGO_PKG_VERSION"),
+    }
 }
 
 /// Something `fcage` says of its own, as a program reads it.
@@ -766,10 +769,7 @@ impl Exited {
 impl Event {
     /// `hello`, for the start of a stream.
     pub fn hello() -> Event {
-        Event::Hello(Hello {
-            protocol: PROTOCOL,
-            fcage: env!("CARGO_PKG_VERSION"),
-        })
+        Event::Hello(release())
     }
 
     /// `started`, for a command released with `pid` the handle's process.

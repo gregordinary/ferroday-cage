@@ -48,6 +48,13 @@ consumer upgrading can skip it.
   --approve` does and as the protocol asks of a reader. It used to end, and the
   command with it.
 
+### Internal
+
+- A session's messages are written without building a tree of JSON values
+  first, and an exec's params are read without a copy. A message's members come
+  in the order that the event stream writes them, where they were sorted by
+  name.
+
 ## [0.8.0] - 2026-12-28
 
 `fcage` 0.9.0, which requires this release of the library. The network stack can

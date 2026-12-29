@@ -9,7 +9,7 @@
 //!
 //! # The protocol
 //!
-//! It is a session's ([`session`](crate::session)): one JSON object on each
+//! It is a session's ([`session`]): one JSON object on each
 //! line, taken from a process of `fcage`'s own user namespace alone, so no
 //! process of the sandbox answers for itself. A client has two methods.
 //!
@@ -63,7 +63,7 @@ use crate::events::{Event, Outcome, Requested};
 use crate::output::Reporter;
 use crate::poll::PollSet;
 use crate::session::{
-    BATCH, Clients, Heard, Kept, Message, Refusal, Request, Response, Socket, line, result,
+    self, BATCH, Clients, Heard, Kept, Message, Refusal, Request, Response, Socket, result,
 };
 
 /// The most clients the socket serves at once.
@@ -195,11 +195,8 @@ impl Held {
 
     /// The request as a client that watches is sent it.
     fn line(&self) -> Vec<u8> {
-        line(&json!({
-            "id": self.id,
-            "method": "allow-destination",
-            "params": Requested::of(&self.id, &self.request),
-        }))
+        let params = Requested::of(&self.id, &self.request);
+        session::request(&self.id, "allow-destination", Some(params))
     }
 }
 

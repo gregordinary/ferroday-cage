@@ -224,8 +224,8 @@ impl Request {
 
     /// The parameters, read as `T`.
     pub(super) fn params_as<T: for<'de> Deserialize<'de>>(&self) -> Result<T, Refusal> {
-        let params = Value::Object(self.params.clone().unwrap_or_default());
-        serde_json::from_value(params).map_err(|error| {
+        let none = serde_json::Map::new();
+        T::deserialize(self.params.as_ref().unwrap_or(&none)).map_err(|error| {
             Refusal::new(
                 "invalid-params",
                 format!("{}'s params: {error}", self.method),
@@ -475,7 +475,17 @@ impl Refusal {
 
     /// The response refusing the request `id` names.
     pub(crate) fn response(self, id: &Value) -> Vec<u8> {
-        line(&json!({"id": id, "error": Value::Object(self.members)}))
+        /// The response, as it is written.
+        #[derive(Serialize)]
+        struct Refused<'a> {
+            id: &'a Value,
+            error: &'a serde_json::Map<String, Value>,
+        }
+
+        line(&Refused {
+            id,
+            error: &self.members,
+        })
     }
 }
 
@@ -519,22 +529,48 @@ impl Sent {
     }
 }
 
-/// The response answering the request `id` names with `value`.
-pub(crate) fn result(id: &Value, value: Value) -> Vec<u8> {
-    line(&json!({"id": id, "result": value}))
+/// The request for `method` under `id`, as either end writes one.
+pub(crate) fn request(id: impl Serialize, method: &str, params: Option<impl Serialize>) -> Vec<u8> {
+    /// The request, as it is written.
+    #[derive(Serialize)]
+    struct Asked<'a, I, P> {
+        id: I,
+        method: &'a str,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        params: Option<P>,
+    }
+
+    line(&Asked { id, method, params })
+}
+
+/// The response answering the request `id` names with `result`, as either end
+/// writes one.
+pub(crate) fn result(id: impl Serialize, result: impl Serialize) -> Vec<u8> {
+    /// The response, as it is written.
+    #[derive(Serialize)]
+    struct Answered<I, R> {
+        id: I,
+        result: R,
+    }
+
+    line(&Answered { id, result })
 }
 
 /// `event` as a line of the connection, naming the exec `id` started.
 pub(super) fn exec_event(event: &Event, id: &Value) -> Vec<u8> {
-    let mut value = serde_json::to_value(event).unwrap_or(Value::Null);
-    if let Value::Object(members) = &mut value {
-        members.insert("exec".to_string(), id.clone());
+    /// The event, as it is written.
+    #[derive(Serialize)]
+    struct OfAnExec<'a> {
+        #[serde(flatten)]
+        event: &'a Event,
+        exec: &'a Value,
     }
-    line(&value)
+
+    line(&OfAnExec { event, exec: id })
 }
 
 /// `value` as one line of a connection: its JSON and a newline.
-pub(crate) fn line(value: &impl Serialize) -> Vec<u8> {
+fn line(value: &impl Serialize) -> Vec<u8> {
     // What the protocol writes has string keys alone, and so always writes.
     let mut line = serde_json::to_vec(value).unwrap_or_default();
     line.push(b'\n');
@@ -700,6 +736,19 @@ mod tests {
             "{text}"
         );
         assert!(text.ends_with("\u{e9}..."), "{text}");
+    }
+
+    #[test]
+    fn an_execs_event_carries_the_events_members_and_its_exec() {
+        for event in [Event::started(7), Event::warning("fcage: a line")] {
+            let mut expected: Value =
+                serde_json::from_slice(&event.line()).expect("the event is JSON");
+            expected["exec"] = json!("a");
+            let line = exec_event(&event, &json!("a"));
+            assert_eq!(line.last(), Some(&b'\n'));
+            let read: Value = serde_json::from_slice(&line).expect("the line is JSON");
+            assert_eq!(read, expected);
+        }
     }
 
     #[test]

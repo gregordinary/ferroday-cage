@@ -17,7 +17,7 @@ use rustix::io::Errno;
 use rustix::net::{AddressFamily, SocketFlags, SocketType};
 use serde::Serialize;
 
-use super::protocol::line;
+use super::protocol;
 use super::socket::{open_directory, place, socket_in};
 use super::wire::{Framed, Reader, send_message};
 use crate::events::Fault;
@@ -145,22 +145,6 @@ pub(crate) struct Ready {
     pub(crate) sent: bool,
 }
 
-/// A client's request.
-#[derive(Serialize)]
-struct Asking<'a, P> {
-    id: u64,
-    method: &'a str,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    params: Option<P>,
-}
-
-/// A client's response to a request of the server's.
-#[derive(Serialize)]
-struct Answering<'a, R> {
-    id: &'a str,
-    result: R,
-}
-
 impl Peer {
     /// The server at the other end of `stream`.
     pub(crate) fn over(stream: UnixStream) -> Peer {
@@ -200,13 +184,12 @@ impl Peer {
         params: Option<impl Serialize>,
         fds: &[BorrowedFd<'_>],
     ) -> io::Result<()> {
-        let request = Asking { id, method, params };
-        send_to_server(&self.stream, &line(&request), fds)
+        send_to_server(&self.stream, &protocol::request(id, method, params), fds)
     }
 
     /// Answers the request of the server's that `id` names with `result`.
     pub(crate) fn answer(&self, id: &str, result: impl Serialize) -> io::Result<()> {
-        send_to_server(&self.stream, &line(&Answering { id, result }), &[])
+        send_to_server(&self.stream, &protocol::result(id, result), &[])
     }
 }
 
