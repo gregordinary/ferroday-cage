@@ -150,6 +150,10 @@ consumer upgrading can skip it.
 - `Debian::stage_layer` and `Debian::resolve_layer` refuse a base whose own
   `dpkg` is another architecture's than the one the increment is resolved for,
   with `DebianError::Config`, as the Alpine layer refuses such a base.
+- `Alpine`'s `Observed::resolve` and `Observed::resolve_layer` report their plan
+  as `AlpineEvent::Resolved`, as the Debian and Gentoo layers do. An observer of
+  any layer now sees the event once for every call that returns a plan or
+  installs one.
 
 ### Fixed
 

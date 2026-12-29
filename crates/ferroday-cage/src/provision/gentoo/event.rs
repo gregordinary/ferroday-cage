@@ -27,14 +27,16 @@ pub enum GentooEvent<'a> {
     /// wave will merge, or a replayed plan has been held to what the root
     /// already has.
     ///
-    /// Emitted once the resolution has produced an answer and before the first
-    /// package is downloaded, so a consumer sees exactly what a run installs
-    /// without a separate [`Gentoo::resolve_packages`] pass, as the other
-    /// layers report theirs. The plan holds what the root is missing rather
+    /// Emitted by every call that answers with a plan or installs one, once:
+    /// [`resolve_packages`], [`stage_layer`] and a bootstrap with packages to
+    /// install. An install emits it before the first package is downloaded, so a
+    /// consumer sees exactly what a run installs without a separate pass, as the
+    /// other layers report theirs. The plan holds what the root is missing rather
     /// than what the request names, since a stage3 already answers most of a
     /// closure, and [`Plan::size`] is what its packages weigh on the wire.
     ///
-    /// [`Gentoo::resolve_packages`]: crate::provision::gentoo::Gentoo::resolve_packages
+    /// [`resolve_packages`]: crate::provision::gentoo::Observed::resolve_packages
+    /// [`stage_layer`]: crate::provision::gentoo::Observed::stage_layer
     #[non_exhaustive]
     Resolved {
         /// The plan the install wave will merge.

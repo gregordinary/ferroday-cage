@@ -100,18 +100,22 @@ pub enum AlpineEvent<'a> {
         /// included.
         measured: bool,
     },
-    /// The closure has been resolved, carrying the plan the bootstrap will
-    /// install.
+    /// The closure has been resolved, carrying the plan that installs it, or a
+    /// [`plan`](crate::provision::alpine::AlpineBuilder::plan) the run was given
+    /// stands in for a resolution.
     ///
-    /// Emitted mid-bootstrap, once every index has been verified and before the
-    /// first package is downloaded, so a consumer sees the exact manifest a
-    /// [`provision::ensure`](crate::provision::ensure) installs without a
-    /// separate [`Alpine::resolve`] pass.
+    /// Emitted by every call that answers with a plan or installs one, once:
+    /// [`resolve`], [`resolve_layer`], [`stage_layer`] and a bootstrap. An
+    /// install emits it before the first package is downloaded, so a consumer
+    /// sees the exact manifest a [`provision::ensure`](crate::provision::ensure)
+    /// installs without a separate pass.
     ///
-    /// [`Alpine::resolve`]: crate::provision::alpine::Alpine::resolve
+    /// [`resolve`]: crate::provision::alpine::Observed::resolve
+    /// [`resolve_layer`]: crate::provision::alpine::Observed::resolve_layer
+    /// [`stage_layer`]: crate::provision::alpine::Observed::stage_layer
     #[non_exhaustive]
     Resolved {
-        /// The plan the bootstrap will install.
+        /// The plan a bootstrap or a layered build installs.
         plan: &'a Plan,
     },
     /// A package is being downloaded.

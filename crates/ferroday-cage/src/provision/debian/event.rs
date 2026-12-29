@@ -133,21 +133,24 @@ pub enum DebianEvent<'a> {
         /// upgrade that replaced what satisfied it.
         reason: &'a str,
     },
-    /// The dependency closure has been resolved, carrying the plan the
-    /// bootstrap will install.
+    /// The dependency closure has been resolved, carrying the plan that
+    /// installs it, or a [`plan`](crate::provision::debian::DebianBuilder::plan)
+    /// the run was given stands in for a resolution.
     ///
-    /// Emitted mid-bootstrap once resolution completes and before the first
-    /// download, so a consumer observes the exact, archive-verified manifest a
-    /// full [`provision`](crate::provision::ensure) installs without a separate
-    /// [`Debian::resolve`] pass. Every digest in a plan the run resolved chains
-    /// back to the release signature. A run given a
-    /// [`plan`](crate::provision::debian::DebianBuilder::plan) reports that one,
-    /// whose digests are the caller's word.
+    /// Emitted by every call that answers with a plan or installs one, once:
+    /// [`resolve`], [`resolve_layer`], [`stage_layer`] and a bootstrap. An
+    /// install emits it before the first download, so a consumer observes the
+    /// exact, archive-verified manifest a full
+    /// [`provision`](crate::provision::ensure) installs without a separate pass.
+    /// Every digest in a plan the run resolved chains back to the release
+    /// signature. Those of a plan it was given are the caller's word.
     ///
-    /// [`Debian::resolve`]: crate::provision::debian::Debian::resolve
+    /// [`resolve`]: crate::provision::debian::Observed::resolve
+    /// [`resolve_layer`]: crate::provision::debian::Observed::resolve_layer
+    /// [`stage_layer`]: crate::provision::debian::Observed::stage_layer
     #[non_exhaustive]
     Resolved {
-        /// The plan the bootstrap will install.
+        /// The plan a bootstrap or a layered build installs.
         plan: &'a Plan,
     },
     /// A package is being downloaded.

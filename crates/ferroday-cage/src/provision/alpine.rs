@@ -87,7 +87,7 @@ use archive::MAX_CONTROL_SEGMENT;
 use archive::read_index;
 use base::Base;
 use index::Index;
-use install::{Resolved, bootstrap_release, install, preflight, refuse_carried};
+use install::{Resolution, bootstrap_release, install, preflight, resolution};
 use pin::Pins;
 
 /// The apk series whose rules answer every question this layer asks in apk's
@@ -249,7 +249,7 @@ impl Alpine {
         &mut self,
         base: Option<&Base>,
         observer: &mut dyn AlpineObserver,
-    ) -> Result<Resolved, AlpineError> {
+    ) -> Result<Resolution, AlpineError> {
         if self.world.is_empty() {
             return Err(AlpineError::config(
                 "a resolution installs the packages named with include(), and none were \
@@ -270,7 +270,7 @@ impl Alpine {
         // refuses it rather than quietly resolving to something else.
         self.pins.check(&index)?;
         let installs = resolve::resolve(&index, &self.world, &self.excludes, &self.pins, base)?;
-        Ok(Resolved {
+        Ok(Resolution {
             plan: Plan::project(
                 PlanKind::over(base.is_some()),
                 self.release(),
@@ -280,10 +280,12 @@ impl Alpine {
             ),
             // Each an index's record, whose name `index::unusable` admitted as
             // text.
-            order: installs
-                .iter()
-                .map(|(_, record)| record.name().to_string())
-                .collect(),
+            order: Some(
+                installs
+                    .iter()
+                    .map(|(_, record)| record.name().to_string())
+                    .collect(),
+            ),
         })
     }
 
@@ -588,14 +590,7 @@ impl Observed<'_> {
     pub fn resolve(&mut self) -> Result<Plan, AlpineError> {
         self.alpine
             .refuse_plan_of_another_kind(PlanKind::WholeRoot)?;
-        // A plan set with `plan()` is the resolution: a bootstrap installs it
-        // verbatim and reads no index. Resolving here would ask for an answer
-        // no configuration has both of, since a plan takes the place of the
-        // packages a resolution is asked for.
-        if let Some(plan) = &self.alpine.plan {
-            return Ok(plan.clone());
-        }
-        Ok(self.alpine.resolve_over(None, self.sink)?.plan)
+        Ok(resolution(self.alpine, None, self.sink)?.plan)
     }
 
     /// [`Alpine::available`], reporting to the attached sink.
@@ -615,12 +610,7 @@ impl Observed<'_> {
         self.alpine
             .refuse_plan_of_another_kind(PlanKind::Increment)?;
         let base = Base::read(base.as_ref(), &self.alpine.architecture)?;
-        // As for a whole root, and held to the base staging would hold it to.
-        if let Some(plan) = &self.alpine.plan {
-            refuse_carried(plan, &base)?;
-            return Ok(plan.clone());
-        }
-        Ok(self.alpine.resolve_over(Some(&base), self.sink)?.plan)
+        Ok(resolution(self.alpine, Some(&base), self.sink)?.plan)
     }
 
     /// [`Alpine::stage_layer`], reporting to the attached sink.

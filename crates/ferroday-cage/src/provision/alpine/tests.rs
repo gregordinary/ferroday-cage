@@ -1825,6 +1825,46 @@ fn a_plan_is_what_a_resolve_of_it_answers() {
     );
 }
 
+#[test]
+fn every_call_that_answers_with_a_plan_reports_it() {
+    // An observer sees one `Resolved` event for a plan, whether the call
+    // installs it or only answers with it, and whether it was resolved or
+    // given.
+    let scratch = Scratch::new("alpine-plan-reported");
+    let mirror = published(
+        &scratch,
+        &[("alpine-keys-2.6-r0.apk", fixtures::ALPINE_KEYS)],
+    );
+    let over = provisioned_base(&mirror, &scratch.join("base"), &["alpine-keys"]);
+    let builder = || {
+        Alpine::builder("v3.23")
+            .architecture("x86_64")
+            .mirror(&mirror)
+            .extract_only(true)
+    };
+    let reported = |builder: AlpineBuilder, base: Option<&Path>| {
+        let mut reported: Vec<Plan> = Vec::new();
+        let mut sink = |event: AlpineEvent<'_>| {
+            if let AlpineEvent::Resolved { plan } = event {
+                reported.push(plan.clone());
+            }
+        };
+        let mut alpine = builder.build().expect("the bootstrap configures");
+        let mut observed = alpine.observe(&mut sink);
+        let answered = match base {
+            None => observed.resolve(),
+            Some(base) => observed.resolve_layer(base),
+        }
+        .expect("musl resolves");
+        assert_eq!(reported, std::slice::from_ref(&answered));
+        answered
+    };
+    for base in [None, Some(over.as_path())] {
+        let plan = reported(builder().include(["musl"]), base);
+        reported(builder().plan(plan), base);
+    }
+}
+
 /// A plan is installed only by the calls that install its kind, and a
 /// resolution records the kind it made: a whole root from `resolve`, an
 /// increment from `resolve_layer`. A plan of the other kind is refused before

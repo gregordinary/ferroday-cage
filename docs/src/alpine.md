@@ -323,7 +323,8 @@ You have three ways to work with a plan:
 
 - [`resolve`] tells you what a bootstrap would install, without installing it. A
   bootstrap also reports its plan before the first download, as
-  `AlpineEvent::Resolved`.
+  `AlpineEvent::Resolved`. Every call that returns a plan or installs one
+  reports it that way.
 - [`plan`] installs exactly what a plan records, and doesn't read an index.
 - [`pin`] chooses the packages again, but keeps each package in the plan at its
   recorded version. Other packages are chosen as usual.

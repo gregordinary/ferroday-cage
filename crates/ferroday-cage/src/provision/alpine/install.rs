@@ -80,21 +80,10 @@ pub(super) fn install(
     ownership: &Ownership,
     observer: &mut dyn AlpineObserver,
 ) -> Result<(), ProvisionError> {
-    // A plan is the resolution: no index is fetched, which is the whole of what
-    // installing from one saves. It is reported as it stands rather than
-    // re-projected, so an observer sees the same event either way. A resolution
-    // also says the order apk installs its packages in; a plan is ordered once
-    // its packages are in hand.
-    let (plan, resolved_order) = match alpine.plan.clone() {
-        Some(plan) => (plan, None),
-        None => {
-            let resolved = alpine
-                .resolve_over(base, observer)
-                .map_err(ProvisionError::from)?;
-            (resolved.plan, Some(resolved.order))
-        }
-    };
-    observer.progress(AlpineEvent::Resolved { plan: &plan });
+    let Resolution {
+        plan,
+        order: resolved_order,
+    } = resolution(alpine, base, observer).map_err(ProvisionError::from)?;
 
     // An increment with nothing in it takes every step below over no package.
     // It downloads nothing and runs nothing, and what a caller reads back from
@@ -116,10 +105,6 @@ pub(super) fn install(
         beneath: beneath.as_ref(),
         ownership,
     };
-
-    if let Some(base) = base {
-        refuse_carried(&plan, base).map_err(ProvisionError::from)?;
-    }
 
     // The cache disposes of itself when this frame ends, on the failure paths
     // below as on the success path.
@@ -227,13 +212,50 @@ fn recorded(alpine: &Alpine, base: Option<&Base>) -> (Vec<Vec<u8>>, Vec<String>)
     (world, sources)
 }
 
+/// The resolution a call works from: the plan the builder was given, or the
+/// configured packages resolved over `base`, a layered build's base layer.
+///
+/// A plan set with [`AlpineBuilder::plan`] *is* the resolution: no index is
+/// fetched, which is the whole of what installing from one saves, and resolving
+/// here would ask for an answer no configuration has both of, since a plan takes
+/// the place of the packages a resolution is asked for. It is reported through
+/// the [`Resolved`](AlpineEvent::Resolved) event as it stands rather than
+/// re-projected, so an observer sees the same event either way. Beside a base
+/// it is held to what the base carries ([`refuse_carried`]).
+///
+/// One function for every call that resolves, the read halves and the
+/// installs, whole-root and layered, so the plan a caller previews and the
+/// plan a call installs come from one code path and cannot drift apart.
+///
+/// [`AlpineBuilder::plan`]: crate::provision::alpine::AlpineBuilder::plan
+pub(super) fn resolution(
+    alpine: &mut Alpine,
+    base: Option<&Base>,
+    observer: &mut dyn AlpineObserver,
+) -> Result<Resolution, AlpineError> {
+    let resolution = match &alpine.plan {
+        Some(plan) => Resolution {
+            plan: plan.clone(),
+            order: None,
+        },
+        None => alpine.resolve_over(base, observer)?,
+    };
+    observer.progress(AlpineEvent::Resolved {
+        plan: &resolution.plan,
+    });
+    if let Some(base) = base {
+        refuse_carried(&resolution.plan, base)?;
+    }
+    Ok(resolution)
+}
+
 /// Refuses an increment that names a package the base already carries.
 ///
 /// The resolver reports this as the upgrade it is, with the dependency that
 /// forced it; a plan reaches here without having been resolved against this
 /// base at all, so the check is made against the plan rather than only inside
 /// the resolution.
-pub(super) fn refuse_carried(plan: &Plan, base: &Base) -> Result<(), AlpineError> {
+fn refuse_carried(plan: &Plan, base: &Base) -> Result<(), AlpineError> {
     let carried: HashSet<&[u8]> = base
         .records()
         .map(|record| record.name().as_bytes())
@@ -268,15 +290,16 @@ fn joined<T: Clone + PartialEq>(carried: &[T], mine: impl IntoIterator<Item = T>
     all
 }
 
-/// A resolution: the plan it projects to, and the order apk installs its
-/// packages in.
-pub(super) struct Resolved {
+/// What a call installs: the plan, and the order apk installs its packages in.
+pub(super) struct Resolution {
     /// The packages to install, in name order, and what they were resolved
     /// against.
     pub(super) plan: Plan,
     /// The same packages' names, in the order apk installs them, which is the
-    /// order they are laid down and configured in.
-    pub(super) order: Vec<String>,
+    /// order they are laid down and configured in. `None` for a plan the
+    /// builder was given, whose packages are ordered once they are in hand
+    /// ([`install_order`]).
+    pub(super) order: Option<Vec<String>>,
 }
 
 /// The acquired packages' positions in the order a resolution installs them in.
