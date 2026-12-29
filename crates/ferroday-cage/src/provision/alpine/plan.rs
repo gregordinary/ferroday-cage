@@ -19,6 +19,7 @@ use ferrata::record::Record;
 use super::DIALECT;
 use super::error::AlpineError;
 use super::index::{self, NOARCH};
+use super::repository::directory;
 use crate::provision::PlanKind;
 use crate::provision::digest::{Algorithm, Digest};
 use crate::provision::document::{self, Carried, Draft, Numbered};
@@ -261,10 +262,7 @@ impl ResolvedIndex {
     /// because a download walks the mirrors its repository is configured with
     /// and the recorded one names only where the index came from.
     pub(super) fn directory_under(&self, mirror: &str) -> String {
-        match &self.component {
-            Some(component) => mirror_url(mirror, &format!("{}/{component}", self.release)),
-            None => mirror_url(mirror, &self.release),
-        }
+        mirror_url(mirror, &directory(&self.release, self.component.as_deref()))
     }
 }
 

@@ -15,7 +15,7 @@ use super::fixtures;
 use super::keyring::KeySet;
 use super::pin::Pins;
 use super::plan::Plan;
-use super::repository::{Repository, RepositoryBuilder};
+use super::repository::{Repository, RepositoryBuilder, directory};
 use super::{Alpine, DIALECT};
 use crate::{IdMapper, IdentityMap};
 
@@ -660,16 +660,12 @@ fn validate_plan(
     // carried to a different configuration fetches from that configuration's
     // mirrors, which is what makes it portable.
     for (at, (index, slot)) in plan.indexes.iter().zip(slots).enumerate() {
-        let describe = |release: &str, component: Option<&str>| match component {
-            Some(component) => format!("{release}/{component}"),
-            None => release.to_string(),
-        };
         if index.release != slot.release || index.component.as_deref() != slot.component {
             return contradiction(format!(
                 "the plan's index {at} is {:?} and the configured repository publishes {} there, \
                  so its packages would be fetched from a directory that repository does not serve",
-                describe(&index.release, index.component.as_deref()),
-                describe(slot.release, slot.component),
+                directory(&index.release, index.component.as_deref()),
+                directory(slot.release, slot.component),
             ));
         }
     }

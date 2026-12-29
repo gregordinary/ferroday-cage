@@ -56,6 +56,16 @@ pub struct Repository {
     pub(super) keys: KeySet,
 }
 
+/// The mirror-relative directory `release` publishes `component` in, or the
+/// release's own where it has no components: the one an architecture's
+/// directory, holding its index and its packages, sits in.
+pub(super) fn directory(release: &str, component: Option<&str>) -> String {
+    match component {
+        Some(component) => format!("{release}/{component}"),
+        None => release.to_string(),
+    }
+}
+
 impl Repository {
     /// Returns a builder for a repository publishing `release`.
     ///
@@ -82,19 +92,24 @@ impl Repository {
     /// relative to the directory its own index sits in, so a resolution has to
     /// remember which component answered rather than only what it said.
     pub(super) fn indexes(&self, architecture: &str) -> Vec<(Option<&str>, String)> {
-        let release = &self.release;
-        if self.components.is_empty() {
-            return vec![(None, format!("{release}/{architecture}/{INDEX_NAME}"))];
-        }
-        self.components
-            .iter()
-            .map(|component| {
-                (
-                    Some(component.as_str()),
-                    format!("{release}/{component}/{architecture}/{INDEX_NAME}"),
-                )
+        self.published()
+            .map(|(component, directory)| {
+                let path = format!("{directory}/{architecture}/{INDEX_NAME}");
+                (component, path)
             })
             .collect()
+    }
+
+    /// The directories this repository publishes in, each with its component:
+    /// one per component in the order they were given, or the release's own,
+    /// with none.
+    fn published(&self) -> impl Iterator<Item = (Option<&str>, String)> {
+        let whole = self.components.is_empty().then_some(None);
+        self.components
+            .iter()
+            .map(|component| Some(component.as_str()))
+            .chain(whole)
+            .map(|component| (component, directory(&self.release, component)))
     }
 
     /// The release this repository publishes, for the plan's record of it.
@@ -121,13 +136,8 @@ impl Repository {
         let Some(mirror) = self.mirrors.first() else {
             return Vec::new();
         };
-        let release = &self.release;
-        if self.components.is_empty() {
-            return vec![mirror_url(mirror, release)];
-        }
-        self.components
-            .iter()
-            .map(|component| mirror_url(mirror, &format!("{release}/{component}")))
+        self.published()
+            .map(|(_, directory)| mirror_url(mirror, &directory))
             .collect()
     }
 
