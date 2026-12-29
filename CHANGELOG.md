@@ -146,6 +146,10 @@ consumer upgrading can skip it.
 - `roster::roster_text!` gives an enum with a roster its `Display`, its `FromStr`
   and its parse error, and `roster::parse_error!` an error that holds the text it
   refused.
+- A question about the curated seccomp roster no longer builds it, a cgroup's
+  handle is made in one place, and `hardening::seccomp::errno_name` and
+  `hardening::seccomp::syscall_name` name an errno and a syscall from their
+  numbers.
 
 ## [0.8.0] - 2026-12-28
 

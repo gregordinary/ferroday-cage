@@ -1043,7 +1043,7 @@ impl Cgroup {
     pub(crate) fn create(plan: &CgroupPlan, tied: bool) -> Result<Cgroup, Error> {
         let parent = prepare_parent(plan)?;
         let name = unique_name("fcage");
-        let (dir, (procs, kill)) = make_child(
+        let made = make_child(
             &parent,
             &plan.parent,
             OsStr::from_bytes(name.as_bytes()),
@@ -1056,21 +1056,8 @@ impl Cgroup {
             "opening the sandbox's cgroup",
             |dir, path| finish_sandbox_cgroup(plan, dir, path),
         )?;
-        Ok(Cgroup {
-            parent,
-            parent_path: plan.parent.clone(),
-            name,
-            dir,
-            leaf: true,
-            procs,
-            kill,
-            killed: AtomicBool::new(false),
-            tied,
-            removed: AtomicBool::new(false),
-            paused: Mutex::default(),
-            sandbox: None,
-            left: Mutex::default(),
-        })
+        let parent_path = plan.parent.clone();
+        Ok(Cgroup::made(parent, parent_path, name, made, tied, None))
     }
 
     /// A cgroup of a further command's own beneath this sandbox's [`LEAF`],
@@ -1108,7 +1095,7 @@ impl Cgroup {
                 &leaf_path,
             ))?;
         let name = unique_name("exec");
-        let (dir, (procs, kill)) = make_child(
+        let made = make_child(
             &leaf,
             &leaf_path,
             OsStr::from_bytes(name.as_bytes()),
@@ -1129,21 +1116,38 @@ impl Cgroup {
                 Ok((procs, kill))
             },
         )?;
-        Ok(Cgroup {
-            parent: leaf,
-            parent_path: leaf_path,
+        let sandbox = Some(Arc::clone(self));
+        Ok(Cgroup::made(leaf, leaf_path, name, made, tied, sandbox))
+    }
+
+    /// The handle on a cgroup [`make_child`] has just made as `name` beneath
+    /// `parent`: its directory, with the `cgroup.procs` its processes join
+    /// through and its `cgroup.kill`. `sandbox` is the sandbox's cgroup for a
+    /// further command's, and `None` for a sandbox's own, which is the one with
+    /// a [`LEAF`].
+    fn made(
+        parent: OwnedFd,
+        parent_path: PathBuf,
+        name: CString,
+        (dir, (procs, kill)): (OwnedFd, (OwnedFd, Option<OwnedFd>)),
+        tied: bool,
+        sandbox: Option<Arc<Cgroup>>,
+    ) -> Cgroup {
+        Cgroup {
+            parent,
+            parent_path,
             name,
             dir,
-            leaf: false,
+            leaf: sandbox.is_none(),
             procs,
             kill,
             killed: AtomicBool::new(false),
             tied,
             removed: AtomicBool::new(false),
             paused: Mutex::default(),
-            sandbox: Some(Arc::clone(self)),
+            sandbox,
             left: Mutex::default(),
-        })
+        }
     }
 
     /// The `cgroup.procs` the launch's processes join through: the leaf's,
@@ -1233,10 +1237,9 @@ impl Cgroup {
     /// it for: a removed one refuses the open or the write as
     /// [`kill`](Self::kill) says.
     fn freeze(&self, frozen: bool) -> Result<bool, Errno> {
-        let written = open_write(&self.dir, "cgroup.freeze")
-            .and_then(|file| rustix::io::write(&file, if frozen { b"1" } else { b"0" }));
-        match written {
-            Ok(_) => Ok(true),
+        let state: &[u8] = if frozen { b"1" } else { b"0" };
+        match write_file(&self.dir, "cgroup.freeze", state) {
+            Ok(()) => Ok(true),
             // A kernel without the file still has the cgroup's others.
             Err(Errno::NOENT)
                 if rustix::fs::accessat(
@@ -1674,8 +1677,18 @@ fn kept(mut fd: OwnedFd) -> Result<OwnedFd, Errno> {
 
 /// Writes `+controller` to `parent`'s `cgroup.subtree_control`.
 fn enable(parent: &OwnedFd, controller: &str) -> Result<(), Errno> {
-    let file = open_write(parent, "cgroup.subtree_control")?;
-    rustix::io::write(&file, format!("+{controller}").as_bytes()).map(drop)
+    write_file(
+        parent,
+        "cgroup.subtree_control",
+        format!("+{controller}").as_bytes(),
+    )
+}
+
+/// Writes `value` to a file of a cgroup's interface, for a caller to
+/// which a refused open and a refused write are one failure.
+fn write_file(dir: &OwnedFd, file: &str, value: &[u8]) -> Result<(), Errno> {
+    let file = open_write(dir, file)?;
+    rustix::io::write(&file, value).map(drop)
 }
 
 /// Opens a file of a cgroup's interface for writing.
