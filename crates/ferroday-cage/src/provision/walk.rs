@@ -3,8 +3,9 @@
 //! directory below it ([`open_dir_below`]), and the path that names an entry of
 //! it where a call takes only a path ([`by_path`]).
 //!
-//! [`SourceLevel`] is one directory of a walk over a host tree to lay it into a
-//! root, on a stack of the walk's own.
+//! [`descend`] is the walk over a host tree to lay it into a root, a
+//! [`SourceLevel`] for each directory it is inside; what is done with each entry
+//! is its caller's ([`Lay`]).
 
 use std::ffi::{CStr, CString};
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
@@ -14,6 +15,7 @@ use rustix::fs::OFlags;
 
 use super::containment;
 use super::error::ProvisionError;
+use crate::mechanism::bounds::MAX_DEPTH;
 
 /// One directory a walk of a host tree to lay into a root is inside: this
 /// copy's, and the pre-configure overlay's.
@@ -24,7 +26,7 @@ pub(super) struct SourceLevel {
     /// resolves nothing.
     pub(super) path: PathBuf,
     /// The names still to visit, in name order.
-    pub(super) names: std::vec::IntoIter<CString>,
+    names: std::vec::IntoIter<CString>,
 }
 
 impl SourceLevel {
@@ -37,7 +39,7 @@ impl SourceLevel {
     /// own walk. For a copy, sorting also fixes which name of a
     /// multiply-linked file carries the data and which become links, so two
     /// copies of one tree produce the same frames.
-    pub(super) fn open(dir: OwnedFd, path: PathBuf) -> Result<SourceLevel, ProvisionError> {
+    fn open(dir: OwnedFd, path: PathBuf) -> Result<SourceLevel, ProvisionError> {
         let mut names = read_names(dir.as_fd(), &path)?;
         names.sort();
         Ok(SourceLevel {
@@ -46,6 +48,77 @@ impl SourceLevel {
             names: names.into_iter(),
         })
     }
+}
+
+/// What a walk of a host tree does with what it comes to.
+pub(super) trait Lay {
+    /// What is owed for a directory once everything in it has been laid.
+    type Owed;
+
+    /// Lays the entry `name` of `level`, without what it holds where it is a
+    /// directory, which is answered to be gone into.
+    fn entry(
+        &mut self,
+        level: &SourceLevel,
+        name: CString,
+    ) -> Result<Option<Below<Self::Owed>>, ProvisionError>;
+
+    /// Settles what is `owed` for the directory `level`, now that everything in
+    /// it is laid. Not asked for the source itself.
+    fn leave(&mut self, level: &SourceLevel, owed: Self::Owed) -> Result<(), ProvisionError>;
+}
+
+/// A directory a walk is to go into.
+pub(super) struct Below<T> {
+    /// The directory, open for reading.
+    pub(super) dir: OwnedFd,
+    /// Its host path.
+    pub(super) path: PathBuf,
+    /// What is owed for it as the walk leaves it.
+    pub(super) owed: T,
+}
+
+/// Walks the tree of the directory `root`, which `source` names, laying each
+/// entry through `lay`: a directory before what it holds, and its names in
+/// order.
+///
+/// The walk carries its own stack rather than recursing, so a source as deep as
+/// it goes costs heap rather than call frames, on a thread whose stack may be
+/// small. It holds a descriptor for each directory it is inside, and goes
+/// [`MAX_DEPTH`] directories deep, the source itself among them.
+///
+/// # Errors
+///
+/// Returns [`ProvisionError::EntryRefused`], naming the directory, where the
+/// tree is deeper; the failure to list a directory; and whatever `lay` answers.
+pub(super) fn descend<L: Lay>(
+    root: OwnedFd,
+    source: &Path,
+    lay: &mut L,
+) -> Result<(), ProvisionError> {
+    // Nothing is owed for the source.
+    let mut stack = vec![(SourceLevel::open(root, source.to_path_buf())?, None)];
+    while let Some((level, owed)) = stack.last_mut() {
+        if let Some(name) = level.names.next() {
+            if let Some(below) = lay.entry(level, name)? {
+                // The directory above it is the last of the stack, so it is as
+                // deep as the stack is long.
+                if stack.len() >= MAX_DEPTH {
+                    return Err(ProvisionError::entry_refused(
+                        below.path,
+                        format!("the source tree is deeper than {MAX_DEPTH} levels"),
+                    ));
+                }
+                stack.push((SourceLevel::open(below.dir, below.path)?, Some(below.owed)));
+            }
+            continue;
+        }
+        if let Some(owed) = owed.take() {
+            lay.leave(level, owed)?;
+        }
+        stack.pop();
+    }
+    Ok(())
 }
 
 /// The path that names the entry `name` of `dir` without following a link at

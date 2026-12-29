@@ -1684,6 +1684,7 @@ the package's copy at the same path, so you can use this to override a conffile.
 Configuring keeps your file, and `dpkg` leaves the package's version beside it
 as `<path>.dpkg-dist`. The files are copied with the same kernel-enforced
 containment as the packages, so nothing can be written outside the destination.
+The directory can be at most 128 levels deep, including its top.
 
 Some scripts run before the overlay is copied. Unpacking a package runs its
 `preinst`, so none of those see your files. A full bootstrap also installs and

@@ -752,7 +752,7 @@ subjects, so search all of them before concluding that a question is not asked.
 | Remove or empty a file in such a tree only where what holds the name is approved | `Rooted::remove_if`, `Rooted::truncate_if`, judged by `Status::is_file_with_content` or `Status::is_whiteout` |
 | Rewrite a file in place, keeping the owner and mode a script gave it | `Rooted::overwrite` |
 | Lay a host tree into a root | `provision::CopyIn`, or `extract::overlay::TreeOverlay` between configure waves. An overlay's upper into a new upper, its records kept, is `provision::ChangeSet::fork` |
-| Walk a host tree to lay it into a root, one directory at a time | `provision::walk::SourceLevel`, on a stack of the walk's own, which a `CopyIn` and the pre-configure overlay both walk by |
+| Walk a host tree to lay it into a root, one directory at a time | `provision::walk::descend`, with what each entry is laid by as its `Lay`, for a `CopyIn` and the pre-configure overlay both |
 | Stage a layer into an overlay upper, removing the upper on failure only where this call created it | `provision::layer::Staging` |
 | Create the top directory of a tree the library builds on the host, holding no list a default above it would give, or say what holds its name | `provision::staging::create_tree_top`, which a publication's staging tree, a layered build's upper and a launch's overlay layers are all made by, and whose `Occupant` says whether a directory already there is one to adopt |
 | Remove a tree a sandbox wrote, however deep | `provision::remove_tree`, which `provision::Remove` reaches from outside the crate, over the walk in `mechanism::delete_tree` |

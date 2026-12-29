@@ -30,12 +30,12 @@ use rustix::fs::{self, AtFlags, OFlags};
 use super::error::ProvisionError;
 use super::identity::{Translation, compose_child_map};
 use super::status::EntryId;
-use super::walk::{SourceLevel, by_path, open_dir_below};
+use super::walk::{self, Below, Lay, SourceLevel, by_path, open_dir_below};
 use super::xattr::{self, Holder, Named, Restated};
 use super::{Delegate, containment};
 use crate::failure::ErrorChain;
 use crate::idmap::IdMapper;
-use crate::mechanism::bounds::{LINK_BUF, MAX_DEPTH, NAME_MAX, XATTR_NAME_MAX, XATTR_SIZE_MAX};
+use crate::mechanism::bounds::{LINK_BUF, NAME_MAX, XATTR_NAME_MAX, XATTR_SIZE_MAX};
 use crate::mechanism::frame::{self, Holes, META_LEN, Meta, Sink, StreamFailure};
 use crate::mechanism::{
     COPY_DIR, COPY_END, COPY_FIFO, COPY_FILE, COPY_LEAVE, COPY_LINK, COPY_SYMLINK, CopyFailure,
@@ -536,6 +536,32 @@ struct Walk<'a> {
     report: CopyReport,
 }
 
+/// A copy's walk, and the stream it emits what it comes to into.
+struct Laid<'w, 'a, S> {
+    /// The walk.
+    walk: &'w mut Walk<'a>,
+    /// Where its frames go.
+    stream: S,
+}
+
+impl<S: Sink> Lay for Laid<'_, '_, S> {
+    type Owed = Leaving;
+
+    fn entry(
+        &mut self,
+        level: &SourceLevel,
+        name: CString,
+    ) -> Result<Option<Below<Leaving>>, ProvisionError> {
+        self.walk.entry(self.stream, level, name)
+    }
+
+    fn leave(&mut self, level: &SourceLevel, owed: Leaving) -> Result<(), ProvisionError> {
+        self.walk.prefix.truncate(owed.prefix);
+        put(self.stream, &[COPY_LEAVE], &level.path)?;
+        put_attributes(self.stream, &owed.attributes, &level.path)
+    }
+}
+
 /// What a copy's walk does as it leaves a directory it emitted.
 struct Leaving {
     /// The attributes the directory is given, its contents in place.
@@ -561,51 +587,23 @@ impl Walk<'_> {
     /// traversed, whatever it points at. The child holds its own side to the
     /// same rule: the one link it follows is a destination alias of a
     /// directory, resolved from the destination's root.
-    ///
-    /// The walk carries its own stack rather than recursing, as the overlay's
-    /// walk of a source does, so a source as deep as the walk goes costs heap
-    /// rather than call frames, on a thread whose stack may be small.
     fn tree(
         &mut self,
         stream: impl Sink,
         root: OwnedFd,
         source: &Path,
     ) -> Result<(), ProvisionError> {
-        // The source itself is not emitted, so nothing is owed as it is left.
-        let mut stack = vec![(SourceLevel::open(root, source.to_path_buf())?, None)];
-        while let Some((level, leaving)) = stack.last_mut() {
-            if let Some(name) = level.names.next() {
-                if let Some((child, leaving)) = self.entry(stream, level, name)? {
-                    // The directory above it is the last of the stack, so it is
-                    // as deep as the stack is long.
-                    if stack.len() >= MAX_DEPTH {
-                        return Err(ProvisionError::entry_refused(
-                            child.path,
-                            format!("the source tree is deeper than {MAX_DEPTH} levels"),
-                        ));
-                    }
-                    stack.push((child, Some(leaving)));
-                }
-                continue;
-            }
-            if let Some(Leaving { attributes, prefix }) = leaving {
-                self.prefix.truncate(*prefix);
-                put(stream, &[COPY_LEAVE], &level.path)?;
-                put_attributes(stream, attributes, &level.path)?;
-            }
-            stack.pop();
-        }
-        Ok(())
+        walk::descend(root, source, &mut Laid { walk: self, stream })
     }
 
-    /// Emits the entry `leaf` of `level`, and answers the level to descend into
-    /// where it is a directory, with what is owed as the walk leaves it.
+    /// Emits the entry `leaf` of `level`, and answers it where it is a directory,
+    /// with what is owed as the walk leaves it.
     fn entry(
         &mut self,
         stream: impl Sink,
         level: &SourceLevel,
         leaf: CString,
-    ) -> Result<Option<(SourceLevel, Leaving)>, ProvisionError> {
+    ) -> Result<Option<Below<Leaving>>, ProvisionError> {
         let dir = level.dir.as_fd();
         let name = leaf.to_bytes();
         let entry = level.path.join(OsStr::from_bytes(name));
@@ -638,13 +636,17 @@ impl Walk<'_> {
             let child = open_dir_below(dir, &leaf, &entry)?;
             let attributes = self.attributes(Holder::Fd(child.as_fd()), kind, &meta, &entry)?;
             self.emit_named(stream, COPY_DIR, name, &meta, attributes.mode, &entry)?;
-            let leaving = Leaving {
+            let owed = Leaving {
                 attributes: attributes.carried,
                 prefix: self.prefix.len(),
             };
             self.prefix.extend_from_slice(name);
             self.prefix.push(b'/');
-            return Ok(Some((SourceLevel::open(child, entry)?, leaving)));
+            return Ok(Some(Below {
+                dir: child,
+                path: entry,
+                owed,
+            }));
         }
         if kind == fs::FileType::RegularFile {
             if self.emit_link(stream, name, &meta, &entry)? {
@@ -1038,6 +1040,7 @@ mod tests {
 
     use super::*;
     use crate::idmap::IdRange;
+    use crate::mechanism::bounds::MAX_DEPTH;
     use crate::provision::walk::read_names;
 
     /// Streams `path` at a declared `size` into a throwaway pipe and reports

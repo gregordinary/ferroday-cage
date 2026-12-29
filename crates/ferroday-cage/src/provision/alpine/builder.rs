@@ -438,7 +438,10 @@ impl AlpineBuilder {
     /// A root that is the source, or lies inside it, fails the run with
     /// [`ProvisionError::CopyDestInside`](crate::provision::ProvisionError::CopyDestInside)
     /// before the overlay lays anything, since the copy would reach what it
-    /// writes.
+    /// writes. A source nested more than 128 directories deep, itself among
+    /// them, fails it with
+    /// [`ProvisionError::EntryRefused`](crate::provision::ProvisionError::EntryRefused),
+    /// as it fails a [`CopyIn`](crate::provision::CopyIn).
     pub fn pre_configure_overlay(mut self, source: impl AsRef<Path>) -> Self {
         self.overlay = Some(source.as_ref().to_path_buf());
         self

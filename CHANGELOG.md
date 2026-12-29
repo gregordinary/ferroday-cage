@@ -91,6 +91,9 @@ consumer upgrading can skip it.
   `AlpineBuilder::pre_configure_overlay`) keeps the holes of a sparse file, and
   copies each file in the kernel rather than through a buffer. A file cut short
   while the overlay is laid in is refused as `ProvisionError::SourceChanged`.
+- A pre-configure overlay nested more than 128 directories deep is refused as
+  `ProvisionError::EntryRefused`, naming the directory, as `CopyIn` refuses such
+  a source. It ran out of descriptors where it was deeper than their limit.
 
 ### Fixed
 

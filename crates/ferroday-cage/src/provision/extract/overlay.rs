@@ -2,8 +2,8 @@
 //! the rules an archive's entries are laid down by.
 
 use std::cell::RefCell;
-use std::ffi::OsStr;
-use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
+use std::ffi::{CString, OsStr};
+use std::os::fd::{AsFd, BorrowedFd};
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 
@@ -16,7 +16,7 @@ use super::super::error::ProvisionError;
 use super::super::identity::Ownership;
 use super::super::reach::reaching;
 use super::super::reown::Reown;
-use super::super::walk::SourceLevel;
+use super::super::walk::{self, Below, Lay, SourceLevel};
 use super::super::xattr;
 use super::Tree;
 use super::deferred::{DeferredDirs, DirMeta, apply_dir_meta};
@@ -146,7 +146,15 @@ impl<'a> TreeOverlay<'a> {
             last_parent: &LastParent::default(),
         };
         let mut dir_meta = DeferredDirs::default();
-        let laid = overlay_dir(tree, source_fd, source, &mut dir_meta);
+        let laid = walk::descend(
+            source_fd,
+            source,
+            &mut Laying {
+                tree,
+                components: Vec::new(),
+                dir_meta: &mut dir_meta,
+            },
+        );
         // Whether or not the walk finished, as an extraction's are: an upper its
         // caller keeps would otherwise hold the directories the walk carried up
         // from the base at the mode they were made with.
@@ -159,45 +167,45 @@ impl<'a> TreeOverlay<'a> {
     }
 }
 
-/// Copies the entries of the source directory `source` into the tree.
+/// What an overlay's walk of its source lays each entry with.
 ///
-/// The walk is [`CopyIn`](crate::provision::CopyIn)'s: each source directory is
-/// held open, each name is typed with `fstatat` against it without following a
+/// The walk is [`CopyIn`](crate::provision::CopyIn)'s ([`walk::descend`]), which
+/// refuses a source of more levels than it goes: each source directory is held
+/// open, each name is typed with `fstatat` against it without following a
 /// link, and what was typed is then read through the same descriptor, a
 /// directory opened `O_NOFOLLOW`, a file through
 /// [`containment::open_typed_file`], which neither waits on a named pipe that
 /// took the name nor reads anything but the file typed. A source entry swapped
-/// for a link mid-walk is refused rather than followed. `source_path` names the
-/// source in a failure.
+/// for a link mid-walk is refused rather than followed.
 ///
 /// A directory is created before it is descended into, so a parent is always
-/// in place when a child beneath it is written. Its mode is recorded in
-/// `dir_meta` rather than applied, for the caller's pass once the walk is
-/// done: a mode denying its owner write or search would refuse the children.
-///
-/// The walk carries its own stack rather than recursing, so an arbitrarily
-/// deep source tree costs heap rather than call frames. `components` names the
-/// destination entry relative to the root; each directory's name stays on it
-/// while its children are visited. Names are visited in sorted order, since
-/// a directory's own order is the filesystem's and the walk must be
-/// deterministic.
-fn overlay_dir(
-    tree: Tree<'_>,
-    source: OwnedFd,
-    source_path: &Path,
-    dir_meta: &mut DeferredDirs,
-) -> Result<(), ProvisionError> {
-    let mut components: Vec<Vec<u8>> = Vec::new();
-    let mut stack = vec![SourceLevel::open(source, source_path.to_path_buf())?];
-    let mut link = [0u8; LINK_BUF];
+/// in place when a child beneath it is written. Its mode is recorded rather than
+/// applied, for the caller's pass once the walk is done: a mode denying its
+/// owner write or search would refuse the children.
+struct Laying<'a> {
+    /// The tree the source is laid into.
+    tree: Tree<'a>,
+    /// The names from the root to the directory the walk is inside, and to the
+    /// entry it is at while it is there.
+    components: Vec<Vec<u8>>,
+    /// The metadata each directory is given once the walk is done.
+    dir_meta: &'a mut DeferredDirs,
+}
 
-    while let Some(level) = stack.last_mut() {
-        let Some(leaf) = level.names.next() else {
-            stack.pop();
-            // The source's own level has no component of its own.
-            components.pop();
-            continue;
-        };
+impl Lay for Laying<'_> {
+    type Owed = ();
+
+    fn entry(
+        &mut self,
+        level: &SourceLevel,
+        leaf: CString,
+    ) -> Result<Option<Below<()>>, ProvisionError> {
+        let Laying {
+            tree,
+            components,
+            dir_meta,
+        } = self;
+        let tree = *tree;
         let entry = level.path.join(OsStr::from_bytes(leaf.to_bytes()));
         let stat = rustix::fs::statat(&level.dir, &leaf, AtFlags::SYMLINK_NOFOLLOW)
             .map_err(ProvisionError::at("inspecting the overlay entry", &entry))?;
@@ -216,6 +224,7 @@ fn overlay_dir(
         components.push(leaf.to_bytes().to_vec());
         match FileType::from_raw_mode(stat.st_mode) {
             FileType::Symlink => {
+                let mut link = [0u8; LINK_BUF];
                 let Some(target) = containment::read_link(level.dir.as_fd(), &leaf, &mut link)
                     .map_err(ProvisionError::at("reading the overlay symlink", &entry))?
                 else {
@@ -224,7 +233,7 @@ fn overlay_dir(
                         "the symlink target is longer than a link in the root can hold",
                     ));
                 };
-                overlay_symlink(tree, target, &components, dir_meta)?;
+                overlay_symlink(tree, target, components, dir_meta)?;
             }
             FileType::Directory => {
                 let dir = crate::provision::containment::open_child_dir(
@@ -233,9 +242,12 @@ fn overlay_dir(
                     OFlags::RDONLY,
                 )
                 .map_err(ProvisionError::at("reading the overlay directory", &entry))?;
-                overlay_mkdir(tree, narrowed(dir.as_fd())?, &components, dir_meta)?;
-                stack.push(SourceLevel::open(dir, entry)?);
-                continue;
+                overlay_mkdir(tree, narrowed(dir.as_fd())?, components, dir_meta)?;
+                return Ok(Some(Below {
+                    dir,
+                    path: entry,
+                    owed: (),
+                }));
             }
             FileType::RegularFile => {
                 let size = stat.st_size as u64;
@@ -253,15 +265,20 @@ fn overlay_dir(
                     (file.as_fd(), size),
                     &entry,
                     mode,
-                    &components,
+                    components,
                     dir_meta,
                 )?;
             }
             _ => {}
         }
         components.pop();
+        Ok(None)
     }
-    Ok(())
+
+    fn leave(&mut self, _: &SourceLevel, (): ()) -> Result<(), ProvisionError> {
+        self.components.pop();
+        Ok(())
+    }
 }
 
 /// The refusal of the source's file at `entry`, whose size was read as `size`
@@ -383,6 +400,7 @@ mod tests {
     use std::os::unix::fs::PermissionsExt;
 
     use super::*;
+    use crate::mechanism::bounds::MAX_DEPTH;
     use ferroday_cage_testkit::scratch::Scratch;
     use ferroday_cage_testkit::scratch::mode_of;
 
@@ -706,6 +724,33 @@ mod tests {
         for (name, holds) in files {
             let found = fs::read(root.join(name)).expect("the file is laid");
             assert!(found == holds, "{name}: {} bytes", found.len());
+        }
+    }
+
+    #[test]
+    fn an_overlay_deeper_than_the_walk_goes_is_refused_naming_the_directory() {
+        let base = Scratch::for_test("overlay", "deep");
+        let (root, source) = (base.join("root"), base.join("source"));
+        fs::create_dir(&root).unwrap();
+        let below: std::path::PathBuf = vec!["d"; MAX_DEPTH - 1].iter().collect();
+        fs::create_dir_all(source.join(&below)).unwrap();
+        fs::write(source.join(&below).join("file"), b"contents").unwrap();
+        TreeOverlay::new(&root, &source)
+            .run()
+            .expect("the overlay is as deep as the walk goes");
+        assert_eq!(
+            fs::read(root.join(&below).join("file")).unwrap(),
+            b"contents"
+        );
+
+        let deepest = source.join(&below).join("d");
+        fs::create_dir(&deepest).unwrap();
+        match TreeOverlay::new(&root, &source).run() {
+            Err(ProvisionError::EntryRefused { path, reason }) => {
+                assert_eq!(path, deepest);
+                assert!(reason.contains("deeper"), "{reason}");
+            }
+            other => panic!("expected the overlay refused, got {other:?}"),
         }
     }
 
