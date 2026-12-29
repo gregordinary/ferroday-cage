@@ -1410,21 +1410,21 @@ fn probe_name(prefix: &str) -> String {
     format!("{prefix}{}", unique_hex())
 }
 
-/// Sixteen hex digits distinguishing one call from every other, for naming a
-/// filesystem entry no concurrent caller may collide with.
+/// Sixteen hex digits that no two calls are likely to share, for naming a
+/// filesystem entry apart from every concurrent caller's.
 ///
-/// The kernel's randomness is combined with, rather than substituted for, a seed
-/// that is already unique per call: the process id in the high half distinguishes
-/// concurrent processes, and a process-wide counter in the low half distinguishes
-/// calls within one process, which threads sharing a pid would not be. Combining
-/// the two by exclusive-or keeps the claim in the first sentence true on a host
-/// where `getrandom` fails: the outcome is then the seed combined with whatever
-/// [`fill_random`] managed, still unique.
+/// They are 64 random bits combined by exclusive-or with a seed: the process id
+/// in the high half, which tells concurrent processes apart, and a process-wide
+/// counter in the low half, which tells apart the calls of one process. With the
+/// kernel's randomness, two calls share a name as often as two random numbers of
+/// 64 bits are equal, and the seed adds nothing. The seed is for a host where
+/// `getrandom` fails and leaves nothing behind: the name is then the seed
+/// itself, which is no other call's, though a neighbour could guess it.
 ///
-/// Uniqueness is not what makes the naming safe in any case: every caller
-/// creates its entry with `O_EXCL` or `mkdirat` and treats a collision as a
-/// failure. What it buys is that a neighbour cannot park a squatter at a name
-/// this is bound to choose.
+/// Neither is what makes the naming safe: every caller creates its entry with
+/// `O_EXCL` or `mkdirat` and treats a collision as a failure. What the
+/// randomness buys is that a neighbour cannot park a squatter at a name this is
+/// bound to choose.
 pub(crate) fn unique_hex() -> String {
     use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -1432,8 +1432,7 @@ pub(crate) fn unique_hex() -> String {
     static COUNTER: AtomicU64 = AtomicU64::new(0);
 
     let mut random = [0u8; 8];
-    // A failure is tolerated: the seed alone keeps the name unique, and the
-    // randomness only makes it unpredictable.
+    // A failure is tolerated: the seed then names the entry, predictably.
     let _ = fill_random(&mut random);
     let seed = (u64::from(std::process::id()) << 32)
         | (COUNTER.fetch_add(1, Ordering::Relaxed) & u64::from(u32::MAX));
@@ -1452,8 +1451,8 @@ pub(crate) const UNIQUE_HEX_DIGITS: usize = 16;
 /// failure leaves filled stays in `buf`.
 ///
 /// What a failure means is the caller's to decide. [`unique_hex`] carries on
-/// without the randomness, since its seed is unique already, while the network
-/// stack refuses to start without the entropy its TCP sequence numbers need.
+/// without the randomness, on its seed, while the network stack refuses to start
+/// without the entropy its TCP sequence numbers need.
 pub(crate) fn fill_random(buf: &mut [u8]) -> Result<(), Errno> {
     fill_from(buf, |rest| {
         // The call `clippy.toml` sends every other site here for: this is that
