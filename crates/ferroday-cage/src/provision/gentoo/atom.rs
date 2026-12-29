@@ -13,8 +13,9 @@
 //! ```
 //!
 //! Matching runs version, then slot, then USE, and a candidate that fails any
-//! of the three does not answer the atom. The order is the cheapest test first;
-//! the outcome does not depend on it.
+//! of the three does not answer the atom. Whether it answers does not depend on
+//! the order. What a refusal says of it does: the first test the candidate
+//! fails is the wall [`Unmet`] names.
 //!
 //! # The USE-dependency defaults decide the outcome
 //!
@@ -222,7 +223,7 @@ impl Atom {
     /// [`matches`](Self::matches) or [`unmet_by`](Self::unmet_by).
     ///
     /// The two versions, where the atom states an operator, since both are
-    /// parsed to be compared. The candidate's slot, where the atom states a slot
+    /// read to be compared. The candidate's slot, where the atom states a slot
     /// dependency. And for each USE dependency the candidate's two flag lists,
     /// since [`use_flag`] scans them. That last is the large term: up to
     /// [`MAX_USE_DEPS`] times the length of the candidate's lists, which for an

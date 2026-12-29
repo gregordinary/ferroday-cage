@@ -265,8 +265,10 @@ const MAX_COMPARISONS: usize = 4 * 1024 * 1024;
 ///
 /// Asking for every package name the live index publishes at once, over an
 /// empty root, reads 38,361,578 bytes. This is three and a half times that, and a
-/// fraction of a second of reading even the costliest bytes there are to read:
-/// versions as long as a `CPV` allows, each parsed again for every comparison.
+/// few seconds of the costliest bytes there are to read: the dependency classes
+/// of the builds a refusal could be avoided by, each parsed into its atoms.
+/// Versions as long as a `CPV` allows, read again for every comparison, take
+/// about a third as long.
 const MAX_COMPARED_BYTES: usize = 128 * 1024 * 1024;
 
 /// The most refusals one resolution records.
