@@ -74,6 +74,7 @@ consumer upgrading can skip it.
   does not know, a stray argument, an empty command after `--` and a missing
   option are each refused in one wording, and `fetch-sandbox` and `overlay-race`
   take `--name=value` too.
+- The `agent-tools` example says "1 seccomp report" where one was dropped.
 
 ## [0.8.0] - 2026-12-28
 

@@ -423,9 +423,13 @@ impl Refusals {
     fn finish(self) {
         match self.printer.join() {
             Ok(0) | Err(_) => {}
-            Ok(dropped) => eprintln!(
-                "agent-tools: the seccomp filter dropped {dropped} reports its queue had no room for"
-            ),
+            Ok(dropped) => {
+                let plural = if dropped == 1 { "" } else { "s" };
+                eprintln!(
+                    "agent-tools: the seccomp filter dropped {dropped} report{plural} its queue \
+                     had no room for"
+                );
+            }
         }
     }
 }
