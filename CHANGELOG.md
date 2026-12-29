@@ -184,6 +184,10 @@ consumer upgrading can skip it.
   connection.
 - `lock::take` takes a lock whatever a panic left, in place of ten spellings of it,
   and the idiom check holds the rest to it.
+- The xz, gzip and LZMA decoders are compiled once rather than once for each
+  kind of source a layer reads an archive from, which takes 152 KB off a
+  release `fcage`. An `.apk`'s data segment is read through a 32 KiB buffer in
+  place of an 8 KiB one.
 
 ## [0.8.0] - 2026-12-28
 

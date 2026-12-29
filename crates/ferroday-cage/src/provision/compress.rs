@@ -210,18 +210,22 @@ impl Codec {
 /// Everything a decoder finds wrong with what follows, the frame or the block
 /// it refuses, arrives through the stream's own reads.
 pub(crate) fn decoder<'r>(source: impl Read + 'r) -> io::Result<(Codec, Box<dyn Read + 'r>)> {
-    decoder_within(MAX_UNPRODUCTIVE, source)
+    decoder_within(MAX_UNPRODUCTIVE, Box::new(source))
 }
 
 /// [`decoder`], with `unproductive` in place of [`MAX_UNPRODUCTIVE`].
+///
+/// The source is boxed here and in every [`Watched`], so each decoder is
+/// compiled once rather than once for each type of source. What that costs is
+/// a call through a pointer for each refill of a decoder's buffer.
 fn decoder_within<'r>(
     unproductive: u64,
-    mut source: impl Read + 'r,
+    mut source: Box<dyn Read + 'r>,
 ) -> io::Result<(Codec, Box<dyn Read + 'r>)> {
     let mut head = [0u8; MAGIC_LEN];
     let filled = read_fully(&mut source, &mut head)?;
     let codec = Codec::of(&head[..filled]);
-    let stream = io::Cursor::new(head[..filled].to_vec()).chain(source);
+    let stream = Box::new(io::Cursor::new(head[..filled].to_vec()).chain(source));
     let decoded: Box<dyn Read + 'r> = match codec {
         // Several concatenated gzip members are one legal gzip file, and a
         // single-member decoder stops silently at the first member's end. A tar
@@ -254,7 +258,7 @@ fn decoder_within<'r>(
             stream,
             |source| ZstdReader::new(Box::new(source)),
         )),
-        Codec::Plain => Box::new(stream),
+        Codec::Plain => stream,
     };
     Ok((codec, decoded))
 }
@@ -373,20 +377,20 @@ impl std::error::Error for Refusal {
 /// Every decoder [`decoder`] selects is one of these, and so are the ones a
 /// caller asks for by name, [`gzip_member`] and [`lzma`], so the same two
 /// failures arrive the same way whoever chose the decoder.
-fn guard<R: Read, D: Read>(
+fn guard<'r, D: Read>(
     what: &'static str,
-    source: R,
-    build: impl FnOnce(Watched<R>) -> D,
+    source: Box<dyn Read + 'r>,
+    build: impl FnOnce(Watched<'r>) -> D,
 ) -> Guarded<D> {
     guard_within(MAX_UNPRODUCTIVE, what, source, build)
 }
 
 /// [`guard`], with `unproductive` in place of [`MAX_UNPRODUCTIVE`].
-fn guard_within<R: Read, D: Read>(
+fn guard_within<'r, D: Read>(
     unproductive: u64,
     what: &'static str,
-    source: R,
-    build: impl FnOnce(Watched<R>) -> D,
+    source: Box<dyn Read + 'r>,
+    build: impl FnOnce(Watched<'r>) -> D,
 ) -> Guarded<D> {
     let watch = Rc::new(Watch {
         what,
@@ -454,12 +458,12 @@ impl<D: Read> Read for Guarded<D> {
 
 /// The source of a [`Guarded`] decoder, holding aside a failure to read it and
 /// counting what is read.
-struct Watched<R> {
-    source: R,
+struct Watched<'r> {
+    source: Box<dyn Read + 'r>,
     watch: Rc<Watch>,
 }
 
-impl<R: Read> Read for Watched<R> {
+impl Read for Watched<'_> {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         let watch = &self.watch;
         // The decoder is told what kind of failure it met, and the failure
@@ -1011,10 +1015,10 @@ const MAX_LZMA_LC_LP: u8 = 4;
 ///
 /// For a container that lays members end to end and means something else by
 /// each, where [`decoder`] reads every member as one stream.
-pub(crate) fn gzip_member(what: &'static str, source: impl Read) -> impl Read {
-    guard(what, source, |source| {
-        gzip::Member::new(io::BufReader::new(source))
-    })
+pub(crate) fn gzip_member<'r>(what: &'static str, source: impl Read + 'r) -> Box<dyn Read + 'r> {
+    Box::new(guard(what, Box::new(source), |source| {
+        gzip::Member::new(io::BufReader::with_capacity(GZIP_BUFFER, source))
+    }))
 }
 
 /// An LZMA stream's decoder over `source`, the stream its container names as
@@ -1028,11 +1032,13 @@ pub(crate) fn gzip_member(what: &'static str, source: impl Read) -> impl Read {
 ///
 /// A `.deb` is the one container here that names an LZMA member.
 pub(crate) fn lzma<'r>(source: impl Read + 'r) -> Box<dyn Read + 'r> {
-    Box::new(guard("the lzma stream does not decode", source, |source| {
-        LzmaReader {
+    Box::new(guard(
+        "the lzma stream does not decode",
+        Box::new(source),
+        |source| LzmaReader {
             state: Lzma::Header(source),
-        }
-    }))
+        },
+    ))
 }
 
 /// An LZMA decoder bounded by [`MAX_LZMA_DICTIONARY`], holding the stream to

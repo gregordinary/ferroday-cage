@@ -833,7 +833,7 @@ fn what_decodes_to_nothing_is_bounded_in_every_format() {
             total: 16 * BOUND as usize,
             served: Rc::clone(&served),
         };
-        let (_, mut reader) = decoder_within(BOUND, source).expect("the head reads");
+        let (_, mut reader) = decoder_within(BOUND, Box::new(source)).expect("the head reads");
         let err = reader
             .read_to_end(&mut Vec::new())
             .expect_err("the stream is refused");
@@ -872,7 +872,7 @@ fn what_a_stream_decodes_to_accounts_for_what_is_read_of_it() {
         ("zstd", frames),
     ] {
         assert!(stream.len() >= payload.len(), "{what} did not compress it");
-        let (_, mut reader) = decoder_within(BOUND, &stream[..]).expect("the head reads");
+        let (_, mut reader) = decoder_within(BOUND, Box::new(&stream[..])).expect("the head reads");
         let mut decoded = Vec::new();
         reader
             .read_to_end(&mut decoded)

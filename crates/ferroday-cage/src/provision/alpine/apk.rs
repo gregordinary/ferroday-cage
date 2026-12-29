@@ -628,7 +628,7 @@ pub(super) fn read_package<R: Read>(
 /// *one* member rather than however many follow it. A refusal of the segment
 /// and a failure to read the file reach the tar reader as the two different
 /// failures they are.
-pub(super) fn data_reader<R: Read>(inner: R) -> impl Read {
+pub(super) fn data_reader<'r>(inner: impl Read + 'r) -> Box<dyn Read + 'r> {
     compress::gzip_member("the data segment does not decode", inner)
 }
 

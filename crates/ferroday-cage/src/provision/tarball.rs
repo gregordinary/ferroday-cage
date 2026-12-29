@@ -321,8 +321,10 @@ impl Provisioner for Tarball {
         // file name.
         let (codec, decoded) = tar::decoded(source, &subject)?;
 
-        let mut archive = TarReader::new(BufReader::with_capacity(64 * 1024, decoded), &subject)
-            .with_level(self.level);
+        // Boxed, as every archive an extraction reads is, so the extractor is
+        // compiled once.
+        let decoded: Box<dyn Read + '_> = Box::new(BufReader::with_capacity(64 * 1024, decoded));
+        let mut archive = TarReader::new(decoded, &subject).with_level(self.level);
         // A cancellation stops the extraction part way through an entry as
         // well as between two, and `ensure` discards the staging tree
         // wholesale, so stopping leaves nothing half-extracted behind.
