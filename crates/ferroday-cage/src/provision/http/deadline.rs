@@ -21,12 +21,35 @@ pub(super) struct DeadlineReader {
     pub(super) inner: TcpStream,
     pub(super) deadline: Option<Instant>,
     pub(super) io_timeout: Option<Duration>,
+    /// The timeout the socket was last given, or `None` before the first read.
+    /// A read whose own timeout is the nearer waits as long as the one before
+    /// it, so most reads of a body have nothing to set.
+    set: Option<Option<Duration>>,
+}
+
+impl DeadlineReader {
+    /// A reader of `inner`, whose timeouts nothing else sets.
+    pub(super) fn new(
+        inner: TcpStream,
+        deadline: Option<Instant>,
+        io_timeout: Option<Duration>,
+    ) -> DeadlineReader {
+        DeadlineReader {
+            inner,
+            deadline,
+            io_timeout,
+            set: None,
+        }
+    }
 }
 
 impl Read for DeadlineReader {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         let timeout = step_timeout(self.io_timeout, self.deadline)?;
-        self.inner.set_read_timeout(timeout)?;
+        if self.set != Some(timeout) {
+            self.inner.set_read_timeout(timeout)?;
+            self.set = Some(timeout);
+        }
         match self.inner.read(buf) {
             // A read the deadline cut short reports the deadline, in the words
             // every other step it bounds uses, and one its own timeout ended
@@ -114,11 +137,8 @@ mod tests {
             .expect("a loopback listener binds");
         let stream = TcpStream::connect(listener.local_addr().expect("the listener is bound"))
             .expect("the loopback connection is made");
-        let mut reader = DeadlineReader {
-            inner: stream,
-            deadline: Some(Instant::now() - Duration::from_secs(1)),
-            io_timeout: None,
-        };
+        let passed = Instant::now() - Duration::from_secs(1);
+        let mut reader = DeadlineReader::new(stream, Some(passed), None);
         let mut buf = [0u8; 8];
         let err = reader.read(&mut buf).unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::TimedOut);

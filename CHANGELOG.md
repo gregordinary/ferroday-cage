@@ -196,6 +196,9 @@ consumer upgrading can skip it.
 - A Gentoo merge takes the MD5 of the files it records through one buffer
   rather than one a file, and a digest is written as hex without a formatter
   call for each byte.
+- The bundled HTTP transport reads a body through a 64 KiB buffer in place of
+  an 8 KiB one, and sets the socket's timeout only when it changes, so a
+  download takes far fewer system calls.
 
 ## [0.8.0] - 2026-12-28
 

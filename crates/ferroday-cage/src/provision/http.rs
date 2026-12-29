@@ -44,6 +44,11 @@ use wire::{Headers, Status, read_body, read_headers, read_status, set_aside};
 /// [`Fetch`].
 const MAX_BODY: u64 = 2 * 1024 * 1024 * 1024;
 
+/// The buffer a response is read through: 64 KiB, so that a body arriving
+/// faster than it is written takes few calls, each of which can carry a socket
+/// timeout of its own ([`DeadlineReader`]).
+const READ_BUFFER: usize = 64 * 1024;
+
 /// How many interim (`1xx`) responses are read past before the peer is treated
 /// as never intending to send a final one. A server sends at most a handful,
 /// and each costs a round trip's worth of parsing.
@@ -719,11 +724,10 @@ impl HttpFetch {
                     .to_socket_addrs()
                     .map_err(io("resolving the address"))?;
                 let stream = self.connect(url, addrs, deadline)?;
-                BufReader::new(DeadlineReader {
-                    inner: stream,
-                    deadline,
-                    io_timeout: self.io_timeout,
-                })
+                BufReader::with_capacity(
+                    READ_BUFFER,
+                    DeadlineReader::new(stream, deadline, self.io_timeout),
+                )
             }
         };
         // Each read sets its own timeout; the request's write is the one write.
