@@ -75,7 +75,6 @@
 //! two builds can share it. Only what is written to `/out` is kept.
 
 use std::ffi::{OsStr, OsString};
-use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -85,7 +84,10 @@ use ferroday_cage::{Cage, ConfigError, Error, ErrorChain, Network};
 
 mod common;
 
-use common::{RunUpper, failure, flag_value, into_string, string_value, usage_error, value_for};
+use common::{
+    Invocation, RunUpper, command_after_separator, dispatch, failure, path_option, string_option,
+    unrecognized_before_command, usage_error,
+};
 
 /// The suite bootstrapped when `--suite` is not given.
 const DEFAULT_SUITE: &str = "trixie";
@@ -160,13 +162,6 @@ sandbox that could not be provisioned, built, or launched, 126 a command that
 cannot be executed, 127 a command that does not exist, and 2 a usage error.
 ";
 
-/// A parsed command line.
-enum Invocation {
-    Help,
-    Version,
-    Run(Config),
-}
-
 /// A resolved `run` configuration.
 struct Config {
     suite: String,
@@ -188,22 +183,12 @@ enum Task {
 }
 
 fn main() -> ExitCode {
-    match parse(std::env::args_os().skip(1)) {
-        Ok(Invocation::Help) => {
-            print!("{USAGE}");
-            ExitCode::SUCCESS
-        }
-        Ok(Invocation::Version) => {
-            println!("deb-build {}", env!("CARGO_PKG_VERSION"));
-            ExitCode::SUCCESS
-        }
-        Ok(Invocation::Run(config)) => run(config),
-        Err(message) => usage_error("deb-build", &message),
-    }
+    let parsed = parse(std::env::args_os().skip(1));
+    dispatch("deb-build", USAGE, parsed, run)
 }
 
 /// Parses the command line, excluding the program name.
-fn parse(mut args: impl Iterator<Item = OsString>) -> Result<Invocation, String> {
+fn parse(mut args: impl Iterator<Item = OsString>) -> Result<Invocation<Config>, String> {
     let mut suite = None;
     let mut rootfs = None;
     let mut cache = None;
@@ -219,41 +204,24 @@ fn parse(mut args: impl Iterator<Item = OsString>) -> Result<Invocation, String>
         } else if arg == "-V" || arg == "--version" {
             return Ok(Invocation::Version);
         } else if arg == "--" {
-            command_line = Some(args.by_ref().collect::<Vec<_>>());
+            command_line = Some(command_after_separator(&mut args)?);
             break;
-        } else if arg == "--suite" {
-            suite = Some(string_value("--suite", &mut args)?);
-        } else if let Some(value) = flag_value(&arg, b"--suite=") {
-            suite = Some(into_string("--suite", value)?);
-        } else if arg == "--rootfs" {
-            rootfs = Some(PathBuf::from(value_for("--rootfs", &mut args)?));
-        } else if let Some(value) = flag_value(&arg, b"--rootfs=") {
-            rootfs = Some(PathBuf::from(value));
-        } else if arg == "--cache" {
-            cache = Some(PathBuf::from(value_for("--cache", &mut args)?));
-        } else if let Some(value) = flag_value(&arg, b"--cache=") {
-            cache = Some(PathBuf::from(value));
-        } else if arg == "--source" {
-            source = Some(PathBuf::from(value_for("--source", &mut args)?));
-        } else if let Some(value) = flag_value(&arg, b"--source=") {
-            source = Some(PathBuf::from(value));
-        } else if arg == "--output" {
-            output = Some(PathBuf::from(value_for("--output", &mut args)?));
-        } else if let Some(value) = flag_value(&arg, b"--output=") {
-            output = Some(PathBuf::from(value));
-        } else if arg == "--build-dep" {
-            build_deps.push(string_value("--build-dep", &mut args)?);
-        } else if let Some(value) = flag_value(&arg, b"--build-dep=") {
-            build_deps.push(into_string("--build-dep", value)?);
+        } else if let Some(value) = string_option(&arg, "--suite", &mut args)? {
+            suite = Some(value);
+        } else if let Some(path) = path_option(&arg, "--rootfs", &mut args)? {
+            rootfs = Some(path);
+        } else if let Some(path) = path_option(&arg, "--cache", &mut args)? {
+            cache = Some(path);
+        } else if let Some(path) = path_option(&arg, "--source", &mut args)? {
+            source = Some(path);
+        } else if let Some(path) = path_option(&arg, "--output", &mut args)? {
+            output = Some(path);
+        } else if let Some(value) = string_option(&arg, "--build-dep", &mut args)? {
+            build_deps.push(value);
         } else if arg == "--network" {
             network = true;
-        } else if arg.as_bytes().starts_with(b"-") && arg != "-" {
-            return Err(format!("unrecognized option {}", arg.to_string_lossy()));
         } else {
-            return Err(format!(
-                "unexpected argument {}; a command goes after --",
-                arg.to_string_lossy()
-            ));
+            return Err(unrecognized_before_command(&arg));
         }
     }
 
@@ -261,7 +229,6 @@ fn parse(mut args: impl Iterator<Item = OsString>) -> Result<Invocation, String>
     let source = source.ok_or("--source DIR is required")?;
     let output = output.ok_or("--output DIR is required")?;
     let task = match command_line {
-        Some(argv) if argv.is_empty() => return Err("-- requires a command".to_string()),
         Some(argv) => Task::Command(argv),
         None => Task::Build,
     };
@@ -480,23 +447,7 @@ fn report_build_error(error: &Error) {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// Parses `line` as a run invocation.
-    fn parse_run(line: &[&str]) -> Config {
-        match parse(line.iter().map(OsString::from)) {
-            Ok(Invocation::Run(config)) => config,
-            Ok(_) => panic!("{line:?} is a run invocation"),
-            Err(message) => panic!("{line:?}: {message}"),
-        }
-    }
-
-    /// What `line` is refused with.
-    fn refusal(line: &[&str]) -> String {
-        match parse(line.iter().map(OsString::from)) {
-            Err(message) => message,
-            Ok(_) => panic!("{line:?} parses"),
-        }
-    }
+    use crate::common::testing::{assert_answers_help, assert_answers_version, parse_run, refusal};
 
     /// What a run writes into the root goes with the run: the root is as it was,
     /// for another run beside this one and for the next, and so is the directory
@@ -553,16 +504,19 @@ mod tests {
 
     #[test]
     fn the_documented_invocations_parse() {
-        let config = parse_run(&[
-            "--rootfs",
-            "./trixie-build",
-            "--cache",
-            "./deb-cache",
-            "--source",
-            "./hello-2.10",
-            "--output",
-            "./out",
-        ]);
+        let config = parse_run(
+            parse,
+            &[
+                "--rootfs",
+                "./trixie-build",
+                "--cache",
+                "./deb-cache",
+                "--source",
+                "./hello-2.10",
+                "--output",
+                "./out",
+            ],
+        );
         assert_eq!(config.suite, DEFAULT_SUITE);
         assert_eq!(config.rootfs, Path::new("./trixie-build"));
         assert_eq!(config.cache.as_deref(), Some(Path::new("./deb-cache")));
@@ -573,16 +527,19 @@ mod tests {
         assert!(matches!(config.task, Task::Build));
 
         // A shell in the same posture.
-        let config = parse_run(&[
-            "--rootfs",
-            "./trixie-build",
-            "--source",
-            "./hello-2.10",
-            "--output",
-            "./out",
-            "--",
-            "/bin/bash",
-        ]);
+        let config = parse_run(
+            parse,
+            &[
+                "--rootfs",
+                "./trixie-build",
+                "--source",
+                "./hello-2.10",
+                "--output",
+                "./out",
+                "--",
+                "/bin/bash",
+            ],
+        );
         assert_eq!(config.cache, None);
         let Task::Command(command) = &config.task else {
             panic!("a command after -- is what runs");
@@ -592,23 +549,26 @@ mod tests {
 
     #[test]
     fn the_options_the_usage_lists_parse() {
-        let config = parse_run(&[
-            "--suite",
-            "bookworm",
-            "--rootfs=/r",
-            "--source",
-            "/s",
-            "--output",
-            "/o",
-            "--build-dep",
-            "libssl-dev",
-            "--build-dep=zlib1g-dev",
-            "--network",
-            "--",
-            "/bin/sh",
-            "-c",
-            "exit 3",
-        ]);
+        let config = parse_run(
+            parse,
+            &[
+                "--suite",
+                "bookworm",
+                "--rootfs=/r",
+                "--source",
+                "/s",
+                "--output",
+                "/o",
+                "--build-dep",
+                "libssl-dev",
+                "--build-dep=zlib1g-dev",
+                "--network",
+                "--",
+                "/bin/sh",
+                "-c",
+                "exit 3",
+            ],
+        );
         assert_eq!(config.suite, "bookworm");
         assert_eq!(config.rootfs, Path::new("/r"));
         assert_eq!(config.build_deps, ["libssl-dev", "zlib1g-dev"]);
@@ -619,21 +579,8 @@ mod tests {
         };
         assert_eq!(command, &["/bin/sh", "-c", "exit 3"]);
 
-        for line in [&["--help"][..], &["-h"], &["--rootfs", "/r", "--help"]] {
-            assert!(
-                matches!(parse(line.iter().map(OsString::from)), Ok(Invocation::Help)),
-                "{line:?}"
-            );
-        }
-        for line in [&["--version"][..], &["-V"]] {
-            assert!(
-                matches!(
-                    parse(line.iter().map(OsString::from)),
-                    Ok(Invocation::Version)
-                ),
-                "{line:?}"
-            );
-        }
+        assert_answers_help(parse, &["--rootfs", "/r"]);
+        assert_answers_version(parse);
     }
 
     #[test]
@@ -655,7 +602,7 @@ mod tests {
             ),
             (&["--rootfs"], "--rootfs requires a value"),
         ] {
-            assert_eq!(refusal(line), said, "{line:?}");
+            assert_eq!(refusal(parse, line), said, "{line:?}");
         }
         for (rest, said) in [
             (
@@ -668,7 +615,7 @@ mod tests {
             (&["--build-dep"], "--build-dep requires a value"),
         ] {
             let line = [&REQUIRED[..], rest].concat();
-            let message = refusal(&line);
+            let message = refusal(parse, &line);
             assert!(message.contains(said), "{line:?}: {message}");
         }
     }

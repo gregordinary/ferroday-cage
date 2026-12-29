@@ -2,13 +2,14 @@
 //! parses, with the run's configuration and what the run asks of its sandbox.
 
 use std::ffi::OsString;
-use std::os::unix::ffi::OsStrExt;
 use std::path::PathBuf;
 use std::time::Duration;
 
 use ferroday_cage::{DestinationRule, SeccompRules};
 
-use super::common::{flag_value, into_string, string_value, value_for};
+use super::common::{
+    Invocation, is_option, name_and_value, path_option, string_option, unrecognized,
+};
 use crate::changes::Settle;
 use crate::git;
 use crate::posture::Posture;
@@ -110,14 +111,6 @@ executed, 127 a command that does not exist, 1 an --apply refused, and 2 a
 usage error.
 ";
 
-/// A parsed command line.
-pub(crate) enum Invocation {
-    Help,
-    Version,
-    /// Boxed because a run's configuration is much the largest of the three.
-    Run(Box<Config>),
-}
-
 /// A resolved run configuration.
 pub(crate) struct Config {
     /// The working tree as given; `run` resolves it.
@@ -180,7 +173,12 @@ impl Config {
 }
 
 /// Parses the command line, excluding the program name.
-pub(crate) fn parse(mut args: impl Iterator<Item = OsString>) -> Result<Invocation, String> {
+///
+/// A run's configuration is boxed because it is large, and an invocation is
+/// otherwise its size everywhere one is returned.
+pub(crate) fn parse(
+    mut args: impl Iterator<Item = OsString>,
+) -> Result<Invocation<Box<Config>>, String> {
     let mut config = Config {
         worktree: None,
         hide: Vec::new(),
@@ -211,50 +209,26 @@ pub(crate) fn parse(mut args: impl Iterator<Item = OsString>) -> Result<Invocati
         } else if arg == "--" {
             config.command.extend(args.by_ref());
             break;
-        } else if arg == "--worktree" {
-            config.worktree = Some(PathBuf::from(value_for("--worktree", &mut args)?));
-        } else if let Some(value) = flag_value(&arg, b"--worktree=") {
-            config.worktree = Some(PathBuf::from(value));
-        } else if arg == "--hide" {
-            config
-                .hide
-                .push(PathBuf::from(value_for("--hide", &mut args)?));
-        } else if let Some(value) = flag_value(&arg, b"--hide=") {
-            config.hide.push(PathBuf::from(value));
-        } else if arg == "--read-only" {
-            config
-                .read_only
-                .push(PathBuf::from(value_for("--read-only", &mut args)?));
-        } else if let Some(value) = flag_value(&arg, b"--read-only=") {
-            config.read_only.push(PathBuf::from(value));
-        } else if arg == "--expose" {
-            config
-                .expose
-                .push(PathBuf::from(value_for("--expose", &mut args)?));
-        } else if let Some(value) = flag_value(&arg, b"--expose=") {
-            config.expose.push(PathBuf::from(value));
-        } else if arg == "--git" {
-            config.git = git::Mode::parse(&string_value("--git", &mut args)?)?;
-        } else if let Some(value) = flag_value(&arg, b"--git=") {
-            config.git = git::Mode::parse(&into_string("--git", value)?)?;
-        } else if arg == "--session" {
-            config.session = Some(PathBuf::from(value_for("--session", &mut args)?));
-        } else if let Some(value) = flag_value(&arg, b"--session=") {
-            config.session = Some(PathBuf::from(value));
+        } else if let Some(path) = path_option(&arg, "--worktree", &mut args)? {
+            config.worktree = Some(path);
+        } else if let Some(path) = path_option(&arg, "--hide", &mut args)? {
+            config.hide.push(path);
+        } else if let Some(path) = path_option(&arg, "--read-only", &mut args)? {
+            config.read_only.push(path);
+        } else if let Some(path) = path_option(&arg, "--expose", &mut args)? {
+            config.expose.push(path);
+        } else if let Some(value) = string_option(&arg, "--git", &mut args)? {
+            config.git = git::Mode::parse(&value)?;
+        } else if let Some(path) = path_option(&arg, "--session", &mut args)? {
+            config.session = Some(path);
         } else if arg == "--no-repository-report" {
             config.report = false;
         } else if arg == "--protected" {
             config.print_protected = true;
-        } else if arg == "--overlay" {
-            config.overlay = Some(PathBuf::from(value_for("--overlay", &mut args)?));
-        } else if let Some(value) = flag_value(&arg, b"--overlay=") {
-            config.overlay = Some(PathBuf::from(value));
-        } else if arg == "--skip" {
-            config
-                .skip
-                .push(PathBuf::from(value_for("--skip", &mut args)?));
-        } else if let Some(value) = flag_value(&arg, b"--skip=") {
-            config.skip.push(PathBuf::from(value));
+        } else if let Some(path) = path_option(&arg, "--overlay", &mut args)? {
+            config.overlay = Some(path);
+        } else if let Some(path) = path_option(&arg, "--skip", &mut args)? {
+            config.skip.push(path);
         } else if arg == "--apply" || arg == "--discard" {
             let settle = if arg == "--apply" {
                 Settle::Apply
@@ -267,40 +241,22 @@ pub(crate) fn parse(mut args: impl Iterator<Item = OsString>) -> Result<Invocati
             config.settle = settle;
         } else if arg == "--empty-root" {
             config.empty_root = true;
-        } else if arg == "--port" {
-            config.port = port(string_value("--port", &mut args)?)?;
-        } else if let Some(value) = flag_value(&arg, b"--port=") {
-            config.port = port(into_string("--port", value)?)?;
+        } else if let Some(value) = string_option(&arg, "--port", &mut args)? {
+            config.port = port(value)?;
         } else if arg == "--registries" {
             config.registries = true;
-        } else if arg == "--allow" {
-            config
-                .allow
-                .push(rule(string_value("--allow", &mut args)?)?);
-        } else if let Some(value) = flag_value(&arg, b"--allow=") {
-            config.allow.push(rule(into_string("--allow", value)?)?);
-        } else if arg == "--ask" {
-            config.ask = Some(PathBuf::from(value_for("--ask", &mut args)?));
-        } else if let Some(value) = flag_value(&arg, b"--ask=") {
-            config.ask = Some(PathBuf::from(value));
-        } else if arg == "--relax" {
-            config
-                .relax
-                .push(syscall(string_value("--relax", &mut args)?)?);
-        } else if let Some(value) = flag_value(&arg, b"--relax=") {
-            config.relax.push(syscall(into_string("--relax", value)?)?);
-        } else if arg == "--timeout" {
-            config.timeout = Some(seconds(string_value("--timeout", &mut args)?)?);
-        } else if let Some(value) = flag_value(&arg, b"--timeout=") {
-            config.timeout = Some(seconds(into_string("--timeout", value)?)?);
+        } else if let Some(value) = string_option(&arg, "--allow", &mut args)? {
+            config.allow.push(rule(value)?);
+        } else if let Some(path) = path_option(&arg, "--ask", &mut args)? {
+            config.ask = Some(path);
+        } else if let Some(value) = string_option(&arg, "--relax", &mut args)? {
+            config.relax.push(syscall(value)?);
+        } else if let Some(value) = string_option(&arg, "--timeout", &mut args)? {
+            config.timeout = Some(seconds(value)?);
         } else if arg == "--env" {
-            let name = value_for("--env", &mut args)?;
-            let value = args
-                .next()
-                .ok_or_else(|| "--env requires a name and a value".to_string())?;
-            config.env.push((name, value));
-        } else if arg.as_bytes().starts_with(b"-") && arg != "-" {
-            return Err(format!("unrecognized option {}", arg.to_string_lossy()));
+            config.env.push(name_and_value("--env", &mut args)?);
+        } else if is_option(&arg) {
+            return Err(unrecognized(&arg));
         } else {
             // The first positional is the command; the rest are its arguments.
             config.command.push(arg);
@@ -378,6 +334,7 @@ mod tests {
     use std::path::Path;
 
     use super::*;
+    use crate::common::testing::refusal;
     use crate::fixture::parse_run;
 
     #[test]
@@ -474,10 +431,8 @@ mod tests {
             ),
             (&["--overlay", "/u"][..], "a command to run is required"),
         ] {
-            match parse(line.iter().map(OsString::from)) {
-                Err(message) => assert!(message.contains(said), "{line:?}: {message}"),
-                Ok(_) => panic!("{line:?} parses"),
-            }
+            let message = refusal(parse, line);
+            assert!(message.contains(said), "{line:?}: {message}");
         }
     }
 
@@ -500,10 +455,7 @@ mod tests {
             // A relaxation names a syscall.
             &["--relax", "nosuchcall", "true"],
         ] {
-            assert!(
-                parse(line.iter().map(OsString::from)).is_err(),
-                "{line:?} parses"
-            );
+            refusal(parse, line);
         }
     }
 }

@@ -36,7 +36,6 @@
 //! ```
 
 use std::ffi::OsString;
-use std::os::unix::ffi::OsStrExt;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
@@ -45,7 +44,7 @@ use ferroday_cage::{Cage, Error, ErrorChain, NetStack, NetStackError};
 
 mod common;
 
-use common::{failure, string_value, usage_error, value_for};
+use common::{Invocation, dispatch, failure, is_option, path_option, string_option, unrecognized};
 
 /// The fetch tool, addressed by absolute path: the cage does not resolve the
 /// command against `PATH`.
@@ -80,15 +79,12 @@ struct Options {
 }
 
 fn main() -> ExitCode {
-    let options = match parse(std::env::args_os().skip(1)) {
-        Ok(Some(options)) => options,
-        Ok(None) => {
-            print!("{USAGE}");
-            return ExitCode::SUCCESS;
-        }
-        Err(message) => return usage_error("fetch-sandbox", &message),
-    };
+    let parsed = parse(std::env::args_os().skip(1));
+    dispatch("fetch-sandbox", USAGE, parsed, run)
+}
 
+/// Provisions the root and runs the fetch in it.
+fn run(options: Options) -> ExitCode {
     // Provision the Alpine root from the tarball if it is not already there.
     if let Err(error) = provision::ensure(&options.rootfs, &mut Tarball::new(&options.tarball)) {
         return failure(
@@ -190,7 +186,7 @@ fn fetch(options: &Options) -> Result<ExitCode, FetchFailure> {
 }
 
 /// Parses the command line, returning `None` when help was requested.
-fn parse(mut args: impl Iterator<Item = OsString>) -> Result<Option<Options>, String> {
+fn parse(mut args: impl Iterator<Item = OsString>) -> Result<Invocation<Options>, String> {
     let mut rootfs = None;
     let mut tarball = None;
     let mut cidr = None;
@@ -199,21 +195,17 @@ fn parse(mut args: impl Iterator<Item = OsString>) -> Result<Option<Options>, St
 
     while let Some(arg) = args.next() {
         if arg == "-h" || arg == "--help" {
-            return Ok(None);
-        } else if arg == "--rootfs" {
-            rootfs = Some(PathBuf::from(value_for("--rootfs", &mut args)?));
-        } else if arg == "--tarball" {
-            tarball = Some(PathBuf::from(value_for("--tarball", &mut args)?));
-        } else if arg == "--cidr" {
-            cidr = Some(
-                string_value("--cidr", &mut args)?
-                    .parse()
-                    .map_err(|err| format!("--cidr: {err}"))?,
-            );
+            return Ok(Invocation::Help);
+        } else if let Some(path) = path_option(&arg, "--rootfs", &mut args)? {
+            rootfs = Some(path);
+        } else if let Some(path) = path_option(&arg, "--tarball", &mut args)? {
+            tarball = Some(path);
+        } else if let Some(value) = string_option(&arg, "--cidr", &mut args)? {
+            cidr = Some(value.parse().map_err(|err| format!("--cidr: {err}"))?);
         } else if arg == "--host-loopback" {
             host_loopback = true;
-        } else if arg.as_bytes().starts_with(b"-") && arg != "-" {
-            return Err(format!("unrecognized option {}", arg.to_string_lossy()));
+        } else if is_option(&arg) {
+            return Err(unrecognized(&arg));
         } else if url.is_none() {
             url = Some(arg);
         } else {
@@ -221,9 +213,9 @@ fn parse(mut args: impl Iterator<Item = OsString>) -> Result<Option<Options>, St
         }
     }
 
-    Ok(Some(Options {
-        rootfs: rootfs.ok_or("--rootfs is required")?,
-        tarball: tarball.ok_or("--tarball is required")?,
+    Ok(Invocation::Run(Options {
+        rootfs: rootfs.ok_or("--rootfs DIR is required")?,
+        tarball: tarball.ok_or("--tarball FILE is required")?,
         cidr,
         host_loopback,
         url: url.ok_or("a URL is required")?,
@@ -237,24 +229,22 @@ mod tests {
     use std::path::Path;
 
     use super::*;
+    use crate::common::testing::parse_run;
 
     #[test]
     fn parse_requires_a_rootfs_tarball_and_url() {
         assert!(parse(["http://x".into()].into_iter()).is_err());
-        let options = parse(
-            [
+        let options = parse_run(
+            parse,
+            &[
                 "--rootfs",
                 "/r",
                 "--tarball",
                 "a.tar.gz",
                 "--host-loopback",
                 "http://10.0.0.1",
-            ]
-            .into_iter()
-            .map(OsString::from),
-        )
-        .expect("a valid command line")
-        .expect("not a help request");
+            ],
+        );
         assert_eq!(options.rootfs, Path::new("/r"));
         assert!(options.host_loopback);
         assert_eq!(options.url, OsString::from("http://10.0.0.1"));

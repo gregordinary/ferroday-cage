@@ -68,7 +68,6 @@
 //! interpreted inside the sandbox and must be absolute.
 
 use std::ffi::OsString;
-use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -78,7 +77,10 @@ use ferroday_cage::{Cage, ConfigError, Error, ErrorChain};
 
 mod common;
 
-use common::{failure, flag_value, into_string, string_value, usage_error, value_for};
+use common::{
+    Invocation, command_after_separator, dispatch, failure, path_option, string_option,
+    unrecognized_before_command,
+};
 
 /// The suite bootstrapped when `--suite` is not given.
 const DEFAULT_SUITE: &str = "trixie";
@@ -123,13 +125,6 @@ provisioned or launched, 126 a command that cannot be executed, 127 a command
 that does not exist, and 2 a usage error.
 ";
 
-/// A parsed command line.
-enum Invocation {
-    Help,
-    Version,
-    Run(Config),
-}
-
 /// A resolved `run` configuration.
 struct Config {
     suite: String,
@@ -144,22 +139,12 @@ struct Config {
 }
 
 fn main() -> ExitCode {
-    match parse(std::env::args_os().skip(1)) {
-        Ok(Invocation::Help) => {
-            print!("{USAGE}");
-            ExitCode::SUCCESS
-        }
-        Ok(Invocation::Version) => {
-            println!("deb-multirepo {}", env!("CARGO_PKG_VERSION"));
-            ExitCode::SUCCESS
-        }
-        Ok(Invocation::Run(config)) => run(config),
-        Err(message) => usage_error("deb-multirepo", &message),
-    }
+    let parsed = parse(std::env::args_os().skip(1));
+    dispatch("deb-multirepo", USAGE, parsed, run)
 }
 
 /// Parses the command line, excluding the program name.
-fn parse(mut args: impl Iterator<Item = OsString>) -> Result<Invocation, String> {
+fn parse(mut args: impl Iterator<Item = OsString>) -> Result<Invocation<Config>, String> {
     let mut suite = None;
     let mut rootfs = None;
     let mut cache = None;
@@ -176,53 +161,30 @@ fn parse(mut args: impl Iterator<Item = OsString>) -> Result<Invocation, String>
         } else if arg == "-V" || arg == "--version" {
             return Ok(Invocation::Version);
         } else if arg == "--" {
-            command = Some(args.by_ref().collect::<Vec<_>>());
+            command = Some(command_after_separator(&mut args)?);
             break;
-        } else if arg == "--suite" {
-            suite = Some(string_value("--suite", &mut args)?);
-        } else if let Some(value) = flag_value(&arg, b"--suite=") {
-            suite = Some(into_string("--suite", value)?);
-        } else if arg == "--rootfs" {
-            rootfs = Some(PathBuf::from(value_for("--rootfs", &mut args)?));
-        } else if let Some(value) = flag_value(&arg, b"--rootfs=") {
-            rootfs = Some(PathBuf::from(value));
-        } else if arg == "--cache" {
-            cache = Some(PathBuf::from(value_for("--cache", &mut args)?));
-        } else if let Some(value) = flag_value(&arg, b"--cache=") {
-            cache = Some(PathBuf::from(value));
-        } else if arg == "--mirror" {
-            mirror = Some(string_value("--mirror", &mut args)?);
-        } else if let Some(value) = flag_value(&arg, b"--mirror=") {
-            mirror = Some(into_string("--mirror", value)?);
-        } else if arg == "--snapshot" {
-            snapshot = Some(string_value("--snapshot", &mut args)?);
-        } else if let Some(value) = flag_value(&arg, b"--snapshot=") {
-            snapshot = Some(into_string("--snapshot", value)?);
-        } else if arg == "--local-repo" {
-            local_repos.push(PathBuf::from(value_for("--local-repo", &mut args)?));
-        } else if let Some(value) = flag_value(&arg, b"--local-repo=") {
-            local_repos.push(PathBuf::from(value));
-        } else if arg == "--include" {
-            includes.push(string_value("--include", &mut args)?);
-        } else if let Some(value) = flag_value(&arg, b"--include=") {
-            includes.push(into_string("--include", value)?);
+        } else if let Some(value) = string_option(&arg, "--suite", &mut args)? {
+            suite = Some(value);
+        } else if let Some(path) = path_option(&arg, "--rootfs", &mut args)? {
+            rootfs = Some(path);
+        } else if let Some(path) = path_option(&arg, "--cache", &mut args)? {
+            cache = Some(path);
+        } else if let Some(value) = string_option(&arg, "--mirror", &mut args)? {
+            mirror = Some(value);
+        } else if let Some(value) = string_option(&arg, "--snapshot", &mut args)? {
+            snapshot = Some(value);
+        } else if let Some(path) = path_option(&arg, "--local-repo", &mut args)? {
+            local_repos.push(path);
+        } else if let Some(value) = string_option(&arg, "--include", &mut args)? {
+            includes.push(value);
         } else if arg == "--plan" {
             plan_only = true;
-        } else if arg.as_bytes().starts_with(b"-") && arg != "-" {
-            return Err(format!("unrecognized option {}", arg.to_string_lossy()));
         } else {
-            return Err(format!(
-                "unexpected argument {}; a command goes after --",
-                arg.to_string_lossy()
-            ));
+            return Err(unrecognized_before_command(&arg));
         }
     }
 
     let rootfs = rootfs.ok_or("--rootfs DIR is required")?;
-    let command = match command {
-        Some(argv) if argv.is_empty() => return Err("-- requires a command".to_string()),
-        other => other,
-    };
 
     Ok(Invocation::Run(Config {
         suite: suite.unwrap_or_else(|| DEFAULT_SUITE.to_string()),
@@ -472,36 +434,23 @@ fn report_launch_error(error: &Error) {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// Parses `line` as a run invocation.
-    fn parse_run(line: &[&str]) -> Config {
-        match parse(line.iter().map(OsString::from)) {
-            Ok(Invocation::Run(config)) => config,
-            Ok(_) => panic!("{line:?} is a run invocation"),
-            Err(message) => panic!("{line:?}: {message}"),
-        }
-    }
-
-    /// What `line` is refused with.
-    fn refusal(line: &[&str]) -> String {
-        match parse(line.iter().map(OsString::from)) {
-            Err(message) => message,
-            Ok(_) => panic!("{line:?} parses"),
-        }
-    }
+    use crate::common::testing::{assert_answers_help, assert_answers_version, parse_run, refusal};
 
     #[test]
     fn the_documented_invocation_parses() {
-        let config = parse_run(&[
-            "--rootfs",
-            "./trixie",
-            "--cache",
-            "./deb-cache",
-            "--local-repo",
-            "./my-debs",
-            "--include",
-            "my-package",
-        ]);
+        let config = parse_run(
+            parse,
+            &[
+                "--rootfs",
+                "./trixie",
+                "--cache",
+                "./deb-cache",
+                "--local-repo",
+                "./my-debs",
+                "--include",
+                "my-package",
+            ],
+        );
         assert_eq!(config.suite, DEFAULT_SUITE);
         assert_eq!(config.rootfs, Path::new("./trixie"));
         assert_eq!(config.cache.as_deref(), Some(Path::new("./deb-cache")));
@@ -520,12 +469,15 @@ mod tests {
     fn a_snapshot_backstop_leaves_the_live_mirror_held_to_its_freshness() {
         // `allow_stale` is the repository's own waiver, which would cover the
         // live mirror, and which the finished root's apt source would carry.
-        let config = parse_run(&[
-            "--rootfs",
-            "./trixie",
-            "--snapshot",
-            "http://snapshot.debian.org/archive/debian/20260101T000000Z",
-        ]);
+        let config = parse_run(
+            parse,
+            &[
+                "--rootfs",
+                "./trixie",
+                "--snapshot",
+                "http://snapshot.debian.org/archive/debian/20260101T000000Z",
+            ],
+        );
         let debian = compose(&config).expect("the bootstrap configures");
         let primary = format!("{:?}", debian.repositories()[0]);
         assert!(primary.contains("20260101T000000Z"), "{primary}");
@@ -534,21 +486,24 @@ mod tests {
 
     #[test]
     fn the_options_the_usage_lists_parse() {
-        let config = parse_run(&[
-            "--suite",
-            "bookworm",
-            "--rootfs=/r",
-            "--mirror",
-            "https://deb.example/debian",
-            "--snapshot=https://snapshot.example/archive/debian/20250101T000000Z",
-            "--local-repo",
-            "/a",
-            "--local-repo=/b",
-            "--include",
-            "one",
-            "--include=two",
-            "--plan",
-        ]);
+        let config = parse_run(
+            parse,
+            &[
+                "--suite",
+                "bookworm",
+                "--rootfs=/r",
+                "--mirror",
+                "https://deb.example/debian",
+                "--snapshot=https://snapshot.example/archive/debian/20250101T000000Z",
+                "--local-repo",
+                "/a",
+                "--local-repo=/b",
+                "--include",
+                "one",
+                "--include=two",
+                "--plan",
+            ],
+        );
         assert_eq!(config.suite, "bookworm");
         assert_eq!(config.rootfs, Path::new("/r"));
         assert_eq!(config.mirror.as_deref(), Some("https://deb.example/debian"));
@@ -562,27 +517,17 @@ mod tests {
         assert!(config.plan_only);
 
         // Everything after `--` is the command's, flags included.
-        let config = parse_run(&["--rootfs", "/r", "--", "/usr/bin/apt-get", "--version"]);
+        let config = parse_run(
+            parse,
+            &["--rootfs", "/r", "--", "/usr/bin/apt-get", "--version"],
+        );
         assert_eq!(
             config.command,
             Some(vec!["/usr/bin/apt-get".into(), "--version".into()])
         );
 
-        for line in [&["--help"][..], &["-h"], &["--rootfs", "/r", "--help"]] {
-            assert!(
-                matches!(parse(line.iter().map(OsString::from)), Ok(Invocation::Help)),
-                "{line:?}"
-            );
-        }
-        for line in [&["--version"][..], &["-V"]] {
-            assert!(
-                matches!(
-                    parse(line.iter().map(OsString::from)),
-                    Ok(Invocation::Version)
-                ),
-                "{line:?}"
-            );
-        }
+        assert_answers_help(parse, &["--rootfs", "/r"]);
+        assert_answers_version(parse);
     }
 
     #[test]
@@ -601,10 +546,10 @@ mod tests {
                 "--local-repo requires a value",
             ),
         ] {
-            assert_eq!(refusal(line), said, "{line:?}");
+            assert_eq!(refusal(parse, line), said, "{line:?}");
         }
         // A command is named after `--`, never as a bare word.
-        let message = refusal(&["--rootfs", "/r", "/bin/bash"]);
+        let message = refusal(parse, &["--rootfs", "/r", "/bin/bash"]);
         assert!(message.contains("a command goes after --"), "{message}");
     }
 }

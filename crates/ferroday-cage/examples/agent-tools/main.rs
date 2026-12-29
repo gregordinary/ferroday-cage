@@ -84,10 +84,10 @@ mod posture;
 mod service;
 
 use crate::changes::settle_overlay;
-use crate::cli::{Config, Invocation, USAGE, parse};
+use crate::cli::{Config, USAGE, parse};
 use crate::posture::{delegated_cgroup, import_posture, posture, registries};
 use crate::service::serve_until_exit;
-use common::{failure, usage_error};
+use common::{dispatch, failure};
 
 /// The grace a command that outlived its timeout has between the request to
 /// stop and the kill.
@@ -152,29 +152,19 @@ impl From<NetStackError> for Launch {
 }
 
 fn main() -> ExitCode {
-    match parse(std::env::args_os().skip(1)) {
-        Ok(Invocation::Help) => {
-            print!("{USAGE}");
-            ExitCode::SUCCESS
+    let parsed = parse(std::env::args_os().skip(1));
+    dispatch("agent-tools", USAGE, parsed, |config| match run(*config) {
+        Ok(code) => code,
+        Err(Failure::Sandbox(error)) => {
+            eprintln!("agent-tools: {}", ErrorChain::new(&error));
+            ExitCode::from(error.shell_code())
         }
-        Ok(Invocation::Version) => {
-            println!("agent-tools {}", env!("CARGO_PKG_VERSION"));
-            ExitCode::SUCCESS
-        }
-        Ok(Invocation::Run(config)) => match run(*config) {
-            Ok(code) => code,
-            Err(Failure::Sandbox(error)) => {
-                eprintln!("agent-tools: {}", ErrorChain::new(&error));
-                ExitCode::from(error.shell_code())
-            }
-            Err(Failure::Stack(error)) => failure(
-                "agent-tools",
-                &format!("the network stack: {}", ErrorChain::new(&error)),
-            ),
-            Err(Failure::Own(message)) => failure("agent-tools", &message),
-        },
-        Err(message) => usage_error("agent-tools", &message),
-    }
+        Err(Failure::Stack(error)) => failure(
+            "agent-tools",
+            &format!("the network stack: {}", ErrorChain::new(&error)),
+        ),
+        Err(Failure::Own(message)) => failure("agent-tools", &message),
+    })
 }
 
 /// Confines the command, serves its one way out until it exits, and reports
@@ -1214,18 +1204,13 @@ mod tests {
 /// parsed, and a git repository made for a test.
 #[cfg(test)]
 mod fixture {
-    use std::ffi::OsString;
     use std::path::{Path, PathBuf};
 
-    use super::cli::{Config, Invocation, parse};
+    use super::cli::{Config, parse};
 
     /// Parses `line` as a run invocation.
     pub(crate) fn parse_run(line: &[&str]) -> Config {
-        match parse(line.iter().map(OsString::from)) {
-            Ok(Invocation::Run(config)) => *config,
-            Ok(_) => panic!("{line:?} is a run invocation"),
-            Err(message) => panic!("{line:?}: {message}"),
-        }
+        *super::common::testing::parse_run(parse, line)
     }
 
     /// A git repository with one commit on `main`, made fresh for the test.

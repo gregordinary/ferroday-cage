@@ -71,7 +71,7 @@ use ferroday_cage::{Cage, ErrorChain, IdentityMap, Network};
 
 mod common;
 
-use common::{failure, flag_value, into_string, string_value, usage_error, value_for};
+use common::{Invocation, dispatch, failure, path_option, string_option, unrecognized};
 
 /// The suite bootstrapped when `--suite` is not given.
 const DEFAULT_SUITE: &str = "trixie";
@@ -145,13 +145,6 @@ source. The process exits 0 when every component builds, 125 when the pipeline
 stops short (the base, a layer, a build, or the pool), and 2 on a usage error.
 ";
 
-/// A parsed command line.
-enum Invocation {
-    Help,
-    Version,
-    Run(Config),
-}
-
 /// A resolved `run` configuration.
 struct Config {
     suite: String,
@@ -165,21 +158,13 @@ struct Config {
 }
 
 fn main() -> ExitCode {
-    match parse(std::env::args_os().skip(1)) {
-        Ok(Invocation::Help) => {
-            print!("{USAGE}");
-            ExitCode::SUCCESS
-        }
-        Ok(Invocation::Version) => {
-            println!("deb-layer-pipeline {}", env!("CARGO_PKG_VERSION"));
-            ExitCode::SUCCESS
-        }
-        Ok(Invocation::Run(config)) => match run(config) {
+    let parsed = parse(std::env::args_os().skip(1));
+    dispatch("deb-layer-pipeline", USAGE, parsed, |config| {
+        match run(config) {
             Ok(()) => ExitCode::SUCCESS,
             Err(message) => failure("deb-layer-pipeline", &message),
-        },
-        Err(message) => usage_error("deb-layer-pipeline", &message),
-    }
+        }
+    })
 }
 
 /// Provisions the base, seeds the pool, and builds each component in order.
@@ -455,7 +440,7 @@ fn print_progress(event: DebianEvent<'_>) {
 }
 
 /// Parses the command line, excluding the program name.
-fn parse(mut args: impl Iterator<Item = OsString>) -> Result<Invocation, String> {
+fn parse(mut args: impl Iterator<Item = OsString>) -> Result<Invocation<Config>, String> {
     let mut suite = None;
     let mut base = None;
     let mut pool = None;
@@ -470,38 +455,24 @@ fn parse(mut args: impl Iterator<Item = OsString>) -> Result<Invocation, String>
             return Ok(Invocation::Help);
         } else if arg == "-V" || arg == "--version" {
             return Ok(Invocation::Version);
-        } else if arg == "--suite" {
-            suite = Some(string_value("--suite", &mut args)?);
-        } else if let Some(value) = flag_value(&arg, b"--suite=") {
-            suite = Some(into_string("--suite", value)?);
-        } else if arg == "--base" {
-            base = Some(PathBuf::from(value_for("--base", &mut args)?));
-        } else if let Some(value) = flag_value(&arg, b"--base=") {
-            base = Some(PathBuf::from(value));
-        } else if arg == "--pool" {
-            pool = Some(PathBuf::from(value_for("--pool", &mut args)?));
-        } else if let Some(value) = flag_value(&arg, b"--pool=") {
-            pool = Some(PathBuf::from(value));
-        } else if arg == "--cache" {
-            cache = Some(PathBuf::from(value_for("--cache", &mut args)?));
-        } else if let Some(value) = flag_value(&arg, b"--cache=") {
-            cache = Some(PathBuf::from(value));
-        } else if arg == "--arch" {
-            arch = Some(string_value("--arch", &mut args)?);
-        } else if let Some(value) = flag_value(&arg, b"--arch=") {
-            arch = Some(into_string("--arch", value)?);
-        } else if arg == "--component" {
-            components.push(PathBuf::from(value_for("--component", &mut args)?));
-        } else if let Some(value) = flag_value(&arg, b"--component=") {
-            components.push(PathBuf::from(value));
-        } else if arg == "--output" {
-            output = Some(PathBuf::from(value_for("--output", &mut args)?));
-        } else if let Some(value) = flag_value(&arg, b"--output=") {
-            output = Some(PathBuf::from(value));
+        } else if let Some(value) = string_option(&arg, "--suite", &mut args)? {
+            suite = Some(value);
+        } else if let Some(path) = path_option(&arg, "--base", &mut args)? {
+            base = Some(path);
+        } else if let Some(path) = path_option(&arg, "--pool", &mut args)? {
+            pool = Some(path);
+        } else if let Some(path) = path_option(&arg, "--cache", &mut args)? {
+            cache = Some(path);
+        } else if let Some(value) = string_option(&arg, "--arch", &mut args)? {
+            arch = Some(value);
+        } else if let Some(path) = path_option(&arg, "--component", &mut args)? {
+            components.push(path);
+        } else if let Some(path) = path_option(&arg, "--output", &mut args)? {
+            output = Some(path);
         } else if arg == "--network" {
             network = true;
         } else {
-            return Err(format!("unrecognized argument {}", arg.to_string_lossy()));
+            return Err(unrecognized(&arg));
         }
     }
 
@@ -531,23 +502,7 @@ fn parse(mut args: impl Iterator<Item = OsString>) -> Result<Invocation, String>
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// Parses `line` as a run invocation.
-    fn parse_run(line: &[&str]) -> Config {
-        match parse(line.iter().map(OsString::from)) {
-            Ok(Invocation::Run(config)) => config,
-            Ok(_) => panic!("{line:?} is a run invocation"),
-            Err(message) => panic!("{line:?}: {message}"),
-        }
-    }
-
-    /// What `line` is refused with.
-    fn refusal(line: &[&str]) -> String {
-        match parse(line.iter().map(OsString::from)) {
-            Err(message) => message,
-            Ok(_) => panic!("{line:?} parses"),
-        }
-    }
+    use crate::common::testing::{assert_answers_help, assert_answers_version, parse_run, refusal};
 
     /// What a build left is taken by type and name: a link, a pipe or another
     /// file named like a package, or a package's name on a directory, is none.
@@ -568,20 +523,23 @@ mod tests {
 
     #[test]
     fn the_documented_invocation_parses() {
-        let config = parse_run(&[
-            "--base",
-            "./base-trixie",
-            "--cache",
-            "./deb-cache",
-            "--pool",
-            "./pool",
-            "--output",
-            "./out",
-            "--component",
-            "./libgreet-1.0",
-            "--component",
-            "./greeter-1.0",
-        ]);
+        let config = parse_run(
+            parse,
+            &[
+                "--base",
+                "./base-trixie",
+                "--cache",
+                "./deb-cache",
+                "--pool",
+                "./pool",
+                "--output",
+                "./out",
+                "--component",
+                "./libgreet-1.0",
+                "--component",
+                "./greeter-1.0",
+            ],
+        );
         assert_eq!(config.suite, DEFAULT_SUITE);
         assert_eq!(config.base, Path::new("./base-trixie"));
         assert_eq!(config.cache.as_deref(), Some(Path::new("./deb-cache")));
@@ -598,17 +556,20 @@ mod tests {
 
     #[test]
     fn the_options_the_usage_lists_parse() {
-        let config = parse_run(&[
-            "--suite",
-            "bookworm",
-            "--base=/b",
-            "--pool=/p",
-            "--arch",
-            "arm64",
-            "--component=/c",
-            "--output=/o",
-            "--network",
-        ]);
+        let config = parse_run(
+            parse,
+            &[
+                "--suite",
+                "bookworm",
+                "--base=/b",
+                "--pool=/p",
+                "--arch",
+                "arm64",
+                "--component=/c",
+                "--output=/o",
+                "--network",
+            ],
+        );
         assert_eq!(config.suite, "bookworm");
         assert_eq!(config.base, Path::new("/b"));
         assert_eq!(config.pool, Path::new("/p"));
@@ -618,21 +579,8 @@ mod tests {
         assert_eq!(config.output, Path::new("/o"));
         assert!(config.network);
 
-        for line in [&["--help"][..], &["-h"], &["--base", "/b", "--help"]] {
-            assert!(
-                matches!(parse(line.iter().map(OsString::from)), Ok(Invocation::Help)),
-                "{line:?}"
-            );
-        }
-        for line in [&["--version"][..], &["-V"]] {
-            assert!(
-                matches!(
-                    parse(line.iter().map(OsString::from)),
-                    Ok(Invocation::Version)
-                ),
-                "{line:?}"
-            );
-        }
+        assert_answers_help(parse, &["--base", "/b"]);
+        assert_answers_version(parse);
     }
 
     #[test]
@@ -656,11 +604,11 @@ mod tests {
                 "at least one --component DIR is required",
             ),
             (&["--component"], "--component requires a value"),
-            (&["--no-such-flag"], "unrecognized argument --no-such-flag"),
+            (&["--no-such-flag"], "unrecognized option --no-such-flag"),
             // The pipeline runs its own build, and takes no command.
-            (&["--", "/bin/bash"], "unrecognized argument --"),
+            (&["--", "/bin/bash"], "unrecognized option --"),
         ] {
-            assert_eq!(refusal(line), said, "{line:?}");
+            assert_eq!(refusal(parse, line), said, "{line:?}");
         }
     }
 }

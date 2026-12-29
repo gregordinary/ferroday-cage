@@ -68,6 +68,12 @@ consumer upgrading can skip it.
 - `ferroday_cage_testkit::process::finish_bounded`, and `run_bounded` over it,
   wait for the child on its pidfd rather than asking every 20 milliseconds, so a
   run is collected as it ends.
+- Every example reads its command line through `examples/common`: `option`,
+  `path_option` and `string_option` for both spellings of an option, `dispatch`
+  as its `main`, and `testing` for the tests of its `parse`. An option an example
+  does not know, a stray argument, an empty command after `--` and a missing
+  option are each refused in one wording, and `fetch-sandbox` and `overlay-race`
+  take `--name=value` too.
 
 ## [0.8.0] - 2026-12-28
 

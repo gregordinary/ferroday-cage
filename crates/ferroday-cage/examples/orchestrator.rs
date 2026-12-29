@@ -48,7 +48,6 @@
 //! ```
 
 use std::ffi::{OsStr, OsString};
-use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -56,7 +55,10 @@ use ferroday_cage::{Cage, CageBuilder, ConfigError, Error, ErrorChain, Network};
 
 mod common;
 
-use common::{failure, flag_value, into_string, usage_error, value_for};
+use common::{
+    Invocation, dispatch, failure, into_string, is_option, name_and_value, path_option,
+    unrecognized, usage_error, value_for,
+};
 
 const USAGE: &str = "\
 Run commands inside named, group-based sandbox profiles.
@@ -99,14 +101,10 @@ launched, 126 a command that cannot be executed, 127 a command that does not
 exist, and 2 a usage error.
 ";
 
-/// A parsed command line.
-enum Invocation {
-    Help,
-    Version,
+/// What the orchestrator does with its groups.
+enum Action {
     /// List the group profiles in the profile directory.
-    List {
-        profiles: Option<PathBuf>,
-    },
+    List { profiles: Option<PathBuf> },
     /// Run a command in a named group's sandbox.
     Run {
         profiles: Option<PathBuf>,
@@ -127,37 +125,29 @@ struct Overrides {
 }
 
 fn main() -> ExitCode {
-    match parse(std::env::args_os().skip(1)) {
-        Ok(Invocation::Help) => {
-            print!("{USAGE}");
-            ExitCode::SUCCESS
-        }
-        Ok(Invocation::Version) => {
-            println!("orchestrator {}", env!("CARGO_PKG_VERSION"));
-            ExitCode::SUCCESS
-        }
-        Ok(Invocation::List { profiles }) => match profile_dir(profiles) {
+    let parsed = parse(std::env::args_os().skip(1));
+    dispatch("orchestrator", USAGE, parsed, |action| match action {
+        Action::List { profiles } => match profile_dir(profiles) {
             Ok(dir) => run_list(&dir),
             Err(message) => usage_error("orchestrator", &message),
         },
-        Ok(Invocation::Run {
+        Action::Run {
             profiles,
             group,
             overrides,
             command_line,
-        }) => match profile_dir(profiles) {
+        } => match profile_dir(profiles) {
             Ok(dir) => run_group(&dir, &group, overrides, command_line),
             Err(message) => usage_error("orchestrator", &message),
         },
-        Err(message) => usage_error("orchestrator", &message),
-    }
+    })
 }
 
 /// Parses the command line, excluding the program name.
 ///
 /// Global options (`--profiles`, `--help`, `--version`) precede the
 /// subcommand; `run` then takes a group name, its overrides, and the command.
-fn parse(mut args: impl Iterator<Item = OsString>) -> Result<Invocation, String> {
+fn parse(mut args: impl Iterator<Item = OsString>) -> Result<Invocation<Action>, String> {
     let mut profiles = None;
 
     let subcommand = loop {
@@ -168,12 +158,10 @@ fn parse(mut args: impl Iterator<Item = OsString>) -> Result<Invocation, String>
             return Ok(Invocation::Help);
         } else if arg == "-V" || arg == "--version" {
             return Ok(Invocation::Version);
-        } else if arg == "--profiles" {
-            profiles = Some(PathBuf::from(value_for("--profiles", &mut args)?));
-        } else if let Some(value) = flag_value(&arg, b"--profiles=") {
-            profiles = Some(PathBuf::from(value));
-        } else if arg.as_bytes().starts_with(b"-") && arg != "-" {
-            return Err(format!("unrecognized option {}", arg.to_string_lossy()));
+        } else if let Some(path) = path_option(&arg, "--profiles", &mut args)? {
+            profiles = Some(path);
+        } else if is_option(&arg) {
+            return Err(unrecognized(&arg));
         } else {
             break arg;
         }
@@ -182,15 +170,13 @@ fn parse(mut args: impl Iterator<Item = OsString>) -> Result<Invocation, String>
     if subcommand == "list" {
         // The only option `list` accepts is a late --profiles.
         while let Some(arg) = args.next() {
-            if arg == "--profiles" {
-                profiles = Some(PathBuf::from(value_for("--profiles", &mut args)?));
-            } else if let Some(value) = flag_value(&arg, b"--profiles=") {
-                profiles = Some(PathBuf::from(value));
+            if let Some(path) = path_option(&arg, "--profiles", &mut args)? {
+                profiles = Some(path);
             } else {
                 return Err(format!("list takes no argument {}", arg.to_string_lossy()));
             }
         }
-        return Ok(Invocation::List { profiles });
+        return Ok(Invocation::Run(Action::List { profiles }));
     }
 
     if subcommand == "run" {
@@ -207,7 +193,7 @@ fn parse(mut args: impl Iterator<Item = OsString>) -> Result<Invocation, String>
 fn parse_run(
     mut profiles: Option<PathBuf>,
     mut args: impl Iterator<Item = OsString>,
-) -> Result<Invocation, String> {
+) -> Result<Invocation<Action>, String> {
     // The group name comes first, after any late --profiles.
     let group = loop {
         let Some(arg) = args.next() else {
@@ -215,12 +201,10 @@ fn parse_run(
         };
         if arg == "-h" || arg == "--help" {
             return Ok(Invocation::Help);
-        } else if arg == "--profiles" {
-            profiles = Some(PathBuf::from(value_for("--profiles", &mut args)?));
-        } else if let Some(value) = flag_value(&arg, b"--profiles=") {
-            profiles = Some(PathBuf::from(value));
-        } else if arg.as_bytes().starts_with(b"-") && arg != "-" {
-            return Err(format!("unrecognized option {}", arg.to_string_lossy()));
+        } else if let Some(path) = path_option(&arg, "--profiles", &mut args)? {
+            profiles = Some(path);
+        } else if is_option(&arg) {
+            return Err(unrecognized(&arg));
         } else {
             break into_string("the group name", arg)?;
         }
@@ -232,10 +216,8 @@ fn parse_run(
         if arg == "--" {
             command_line.extend(args);
             break;
-        } else if arg == "--rootfs" {
-            overrides.rootfs = Some(PathBuf::from(value_for("--rootfs", &mut args)?));
-        } else if let Some(value) = flag_value(&arg, b"--rootfs=") {
-            overrides.rootfs = Some(PathBuf::from(value));
+        } else if let Some(path) = path_option(&arg, "--rootfs", &mut args)? {
+            overrides.rootfs = Some(path);
         } else if arg == "--bind" || arg == "--ro-bind" {
             let read_only = arg == "--ro-bind";
             let name = if read_only { "--ro-bind" } else { "--bind" };
@@ -247,23 +229,17 @@ fn parse_run(
                 .binds
                 .push((PathBuf::from(source), PathBuf::from(target), read_only));
         } else if arg == "--setenv" {
-            let name = value_for("--setenv", &mut args)?;
-            let value = args
-                .next()
-                .ok_or_else(|| "--setenv requires a name and a value".to_string())?;
-            overrides.env.push((name, value));
-        } else if arg == "--chdir" {
-            overrides.chdir = Some(PathBuf::from(value_for("--chdir", &mut args)?));
-        } else if let Some(value) = flag_value(&arg, b"--chdir=") {
-            overrides.chdir = Some(PathBuf::from(value));
+            overrides.env.push(name_and_value("--setenv", &mut args)?);
+        } else if let Some(path) = path_option(&arg, "--chdir", &mut args)? {
+            overrides.chdir = Some(path);
         } else if arg == "--share-net" {
             overrides.network = Some(Network::Host);
         } else if arg == "--isolate-net" {
             overrides.network = Some(Network::Isolated);
         } else if arg == "--deny-net" {
             overrides.network = Some(Network::None);
-        } else if arg.as_bytes().starts_with(b"-") && arg != "-" {
-            return Err(format!("unrecognized option {}", arg.to_string_lossy()));
+        } else if is_option(&arg) {
+            return Err(unrecognized(&arg));
         } else {
             // The first positional is the command; the rest belong to it.
             command_line.push(arg);
@@ -272,12 +248,12 @@ fn parse_run(
         }
     }
 
-    Ok(Invocation::Run {
+    Ok(Invocation::Run(Action::Run {
         profiles,
         group,
         overrides,
         command_line,
-    })
+    }))
 }
 
 /// Resolves the profile directory: `--profiles` if given, otherwise the
@@ -462,6 +438,7 @@ fn report_error(group: &str, error: &Error) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::common::testing::parse_run;
 
     /// The sample group profiles beside this file.
     const PROFILES: &str = concat!(
@@ -472,16 +449,12 @@ mod tests {
     /// Parses `line`, a `run` invocation, against the sample groups, and builds
     /// its sandbox over a root filesystem that exists.
     fn build(line: &[&str]) -> Result<Cage, Error> {
-        let args = ["--profiles", PROFILES]
-            .iter()
-            .chain(line)
-            .map(OsString::from);
-        let Ok(Invocation::Run {
+        let Action::Run {
             profiles,
             group,
             mut overrides,
             command_line,
-        }) = parse(args)
+        } = parse_run(parse, &[&["--profiles", PROFILES], line].concat())
         else {
             panic!("{line:?} is a run invocation");
         };

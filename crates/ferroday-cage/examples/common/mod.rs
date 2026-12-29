@@ -2,9 +2,12 @@
 //!
 //! Each example is a worked consumer of the library, so what it *shows* is the
 //! library's API. Argument parsing is not that: it is the same few functions
-//! every time, down to handing the command line it collected to the builder,
-//! and a reader who meets them once has met them all. They live here so each
-//! example's own file is about the sandbox it builds.
+//! every time, from answering `--help` and reading an option in either spelling
+//! to refusing what the example does not know and handing the command line it
+//! collected to the builder, and a reader who meets them once has met them all.
+//! They live here so each example's own file is about the sandbox it builds:
+//! its `parse` names the options it takes, and its `main` is [`dispatch`].
+//! `testing` holds what the examples' own tests drive a `parse` with.
 //!
 //! What reads the library's events, reports its errors and provisions a root is
 //! the library's API in use, so it stays in each example, alike as it is from
@@ -29,11 +32,11 @@
 //! for a command line it cannot understand and for a failure that is not a
 //! launch's.
 //!
-//! The `fcage` binary keeps helpers of its own that answer the same three
-//! questions, and that is where the sharing stops. A crate's examples are not
-//! reachable from another crate, so the two could only meet in a crate
-//! published for the purpose — a dependency on every consumer's build for four
-//! functions that parse arguments. The boundary is therefore deliberate: each
+//! The `fcage` binary keeps helpers of its own that answer the same questions,
+//! and that is where the sharing stops. A crate's examples are not reachable
+//! from another crate, so the two could only meet in a crate published for the
+//! purpose — a dependency on every consumer's build for a few functions that
+//! parse arguments. The boundary is therefore deliberate: each
 //! side owns the wording of its own diagnostics, and neither is the reference
 //! for the other.
 
@@ -44,6 +47,42 @@ use std::process::ExitCode;
 
 use ferroday_cage::provision::Remove;
 use ferroday_cage::{CageBuilder, ErrorChain, IdentityMap};
+
+/// A parsed command line: what an example was asked for.
+#[allow(dead_code)]
+pub enum Invocation<T> {
+    /// The usage text.
+    Help,
+    /// The version.
+    Version,
+    /// A run, as `T` configures it.
+    Run(T),
+}
+
+/// Answers the command line `parsed` came from, and returns the example's exit
+/// code: prints `usage` or the version for the invocations that ask for them,
+/// refuses a command line that did not parse, and hands any other's
+/// configuration to `run`.
+#[allow(dead_code)]
+pub fn dispatch<T>(
+    program: &str,
+    usage: &str,
+    parsed: Result<Invocation<T>, String>,
+    run: impl FnOnce(T) -> ExitCode,
+) -> ExitCode {
+    match parsed {
+        Ok(Invocation::Help) => {
+            print!("{usage}");
+            ExitCode::SUCCESS
+        }
+        Ok(Invocation::Version) => {
+            println!("{program} {}", env!("CARGO_PKG_VERSION"));
+            ExitCode::SUCCESS
+        }
+        Ok(Invocation::Run(config)) => run(config),
+        Err(message) => usage_error(program, &message),
+    }
+}
 
 /// Consumes the next argument as a required value.
 #[allow(dead_code)]
@@ -68,21 +107,114 @@ pub fn into_string(name: &str, value: OsString) -> Result<String, String> {
     })
 }
 
-/// Consumes the next argument as a required UTF-8 value.
+/// The value of the option `name` where `arg` is that option, in either
+/// spelling: `--name value`, whose value is the next of `args`, or
+/// `--name=value`. A value that is not UTF-8 is preserved. `None` where `arg` is
+/// anything else.
+///
+/// # Errors
+///
+/// That the option requires a value, where `arg` is the last argument.
 #[allow(dead_code)]
-pub fn string_value(
+pub fn option(
+    arg: &OsStr,
     name: &str,
     args: &mut dyn Iterator<Item = OsString>,
-) -> Result<String, String> {
-    into_string(name, value_for(name, args)?)
+) -> Result<Option<OsString>, String> {
+    if arg == name {
+        return value_for(name, args).map(Some);
+    }
+    let value = arg
+        .as_bytes()
+        .strip_prefix(name.as_bytes())
+        .and_then(|rest| rest.strip_prefix(b"="));
+    Ok(value.map(|value| OsString::from_vec(value.to_vec())))
 }
 
-/// Splits `--flag=value` syntax, preserving a non-UTF-8 value.
+/// [`option`], for an option whose value is a path.
 #[allow(dead_code)]
-pub fn flag_value(arg: &OsStr, prefix: &[u8]) -> Option<OsString> {
-    arg.as_bytes()
-        .strip_prefix(prefix)
-        .map(|value| OsString::from_vec(value.to_vec()))
+pub fn path_option(
+    arg: &OsStr,
+    name: &str,
+    args: &mut dyn Iterator<Item = OsString>,
+) -> Result<Option<PathBuf>, String> {
+    Ok(option(arg, name, args)?.map(PathBuf::from))
+}
+
+/// [`option`], for an option whose value has to be text, as [`into_string`]
+/// holds it to.
+#[allow(dead_code)]
+pub fn string_option(
+    arg: &OsStr,
+    name: &str,
+    args: &mut dyn Iterator<Item = OsString>,
+) -> Result<Option<String>, String> {
+    option(arg, name, args)?
+        .map(|value| into_string(name, value))
+        .transpose()
+}
+
+/// The name and the value the option `name` takes, the next two of `args`.
+///
+/// # Errors
+///
+/// That the option requires what `args` lacks.
+#[allow(dead_code)]
+pub fn name_and_value(
+    name: &str,
+    args: &mut dyn Iterator<Item = OsString>,
+) -> Result<(OsString, OsString), String> {
+    let first = value_for(name, args)?;
+    let second = args
+        .next()
+        .ok_or_else(|| format!("{name} requires a name and a value"))?;
+    Ok((first, second))
+}
+
+/// Whether `arg` is written as an option is. A lone `-` is not: it is what many
+/// programs call their standard input.
+#[allow(dead_code)]
+pub fn is_option(arg: &OsStr) -> bool {
+    arg.as_bytes().starts_with(b"-") && arg != "-"
+}
+
+/// What an example says of an argument it does not know.
+#[allow(dead_code)]
+pub fn unrecognized(arg: &OsStr) -> String {
+    let kind = if is_option(arg) {
+        "unrecognized option"
+    } else {
+        "unexpected argument"
+    };
+    format!("{kind} {}", arg.to_string_lossy())
+}
+
+/// [`unrecognized`], for an example that runs a command given after `--`: a bare
+/// word is most often that command, so its refusal says where one goes.
+#[allow(dead_code)]
+pub fn unrecognized_before_command(arg: &OsStr) -> String {
+    let refusal = unrecognized(arg);
+    if is_option(arg) {
+        refusal
+    } else {
+        format!("{refusal}; a command goes after --")
+    }
+}
+
+/// The command line given after `--`, which `args` holds the rest of.
+///
+/// # Errors
+///
+/// That `--` requires a command, where nothing follows it.
+#[allow(dead_code)]
+pub fn command_after_separator(
+    args: &mut dyn Iterator<Item = OsString>,
+) -> Result<Vec<OsString>, String> {
+    let command: Vec<OsString> = args.collect();
+    if command.is_empty() {
+        return Err("-- requires a command".to_string());
+    }
+    Ok(command)
 }
 
 /// Gives `builder` the command line `argv` names: its first word as the command
@@ -191,4 +323,75 @@ pub fn usage_error(program: &str, message: &str) -> ExitCode {
 pub fn failure(program: &str, message: &str) -> ExitCode {
     eprintln!("{program}: {message}");
     ExitCode::from(125)
+}
+
+/// What the examples' tests hold a `parse` to.
+#[cfg(test)]
+#[allow(dead_code)]
+pub mod testing {
+    use std::ffi::OsString;
+
+    use super::Invocation;
+
+    /// The arguments a test's command line is parsed from.
+    pub type Args = std::vec::IntoIter<OsString>;
+
+    /// `line` as the arguments a `parse` takes.
+    pub fn args(line: &[&str]) -> Args {
+        line.iter()
+            .map(OsString::from)
+            .collect::<Vec<_>>()
+            .into_iter()
+    }
+
+    /// The configuration `line` parses to, a run invocation.
+    #[track_caller]
+    pub fn parse_run<T>(
+        parse: impl FnOnce(Args) -> Result<Invocation<T>, String>,
+        line: &[&str],
+    ) -> T {
+        match parse(args(line)) {
+            Ok(Invocation::Run(config)) => config,
+            Ok(_) => panic!("{line:?} is a run invocation"),
+            Err(message) => panic!("{line:?}: {message}"),
+        }
+    }
+
+    /// What `line` is refused with.
+    #[track_caller]
+    pub fn refusal<T>(
+        parse: impl FnOnce(Args) -> Result<Invocation<T>, String>,
+        line: &[&str],
+    ) -> String {
+        match parse(args(line)) {
+            Err(message) => message,
+            Ok(_) => panic!("{line:?} parses"),
+        }
+    }
+
+    /// Holds `parse` to answering a request for the usage text in both
+    /// spellings, and after `options`, a command line's first options, too.
+    #[track_caller]
+    pub fn assert_answers_help<T>(
+        parse: impl Fn(Args) -> Result<Invocation<T>, String>,
+        options: &[&str],
+    ) {
+        for line in [&["--help"][..], &["-h"], &[options, &["--help"]].concat()] {
+            assert!(
+                matches!(parse(args(line)), Ok(Invocation::Help)),
+                "{line:?}"
+            );
+        }
+    }
+
+    /// Holds `parse` to answering a request for the version in both spellings.
+    #[track_caller]
+    pub fn assert_answers_version<T>(parse: impl Fn(Args) -> Result<Invocation<T>, String>) {
+        for line in [["--version"], ["-V"]] {
+            assert!(
+                matches!(parse(args(&line)), Ok(Invocation::Version)),
+                "{line:?}"
+            );
+        }
+    }
 }

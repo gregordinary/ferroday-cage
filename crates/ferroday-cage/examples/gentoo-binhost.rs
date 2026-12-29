@@ -114,7 +114,9 @@ use ferroday_cage::provision::gentoo::{Gentoo, GentooEvent, Plan};
 use ferroday_cage::{Cage, CageBuilder, ErrorChain};
 
 mod common;
-use common::{failure, flag_value, into_string, string_value, usage_error, value_for};
+use common::{
+    Invocation, dispatch, failure, path_option, string_option, unrecognized_before_command,
+};
 
 /// The program name in diagnostics and usage.
 const PROGRAM: &str = "gentoo-binhost";
@@ -133,15 +135,11 @@ const DEFAULT_VARIANT: &str = "amd64-openrc";
 const DEFAULT_BINHOST: &str = "x86-64";
 
 fn main() -> ExitCode {
-    let options = match parse(std::env::args_os().skip(1)) {
-        Ok(Some(options)) => options,
-        Ok(None) => return ExitCode::SUCCESS,
-        Err(message) => return usage_error(PROGRAM, &message),
-    };
-    match run(options) {
+    let parsed = parse(std::env::args_os().skip(1));
+    dispatch(PROGRAM, &usage(), parsed, |options| match run(options) {
         Ok(code) => code,
         Err(message) => failure(PROGRAM, &message),
-    }
+    })
 }
 
 /// Everything the example configures.
@@ -163,7 +161,7 @@ struct Options {
 }
 
 /// Parses the command line, or `None` where `--help` answered it.
-fn parse(args: impl Iterator<Item = OsString>) -> Result<Option<Options>, String> {
+fn parse(args: impl Iterator<Item = OsString>) -> Result<Invocation<Options>, String> {
     let mut rootfs: Option<PathBuf> = None;
     let mut architecture = DEFAULT_ARCH.to_string();
     let mut variant = DEFAULT_VARIANT.to_string();
@@ -181,58 +179,31 @@ fn parse(args: impl Iterator<Item = OsString>) -> Result<Option<Options>, String
             command.extend(args.by_ref());
             break;
         } else if arg == "--help" || arg == "-h" {
-            print_help();
-            return Ok(None);
-        } else if arg == "--rootfs" {
-            rootfs = Some(PathBuf::from(value_for("--rootfs", &mut args)?));
-        } else if let Some(value) = flag_value(&arg, b"--rootfs=") {
-            rootfs = Some(PathBuf::from(value));
-        } else if arg == "--arch" {
-            architecture = string_value("--arch", &mut args)?;
-        } else if let Some(value) = flag_value(&arg, b"--arch=") {
-            architecture = into_string("--arch", value)?;
-        } else if arg == "--variant" {
-            variant = string_value("--variant", &mut args)?;
-        } else if let Some(value) = flag_value(&arg, b"--variant=") {
-            variant = into_string("--variant", value)?;
-        } else if arg == "--binhost" {
-            binhost = string_value("--binhost", &mut args)?;
-        } else if let Some(value) = flag_value(&arg, b"--binhost=") {
-            binhost = into_string("--binhost", value)?;
-        } else if arg == "--install" {
-            install.push(string_value("--install", &mut args)?);
-        } else if let Some(value) = flag_value(&arg, b"--install=") {
-            install.push(into_string("--install", value)?);
-        } else if arg == "--prefer-use" {
-            prefer_use.extend(
-                string_value("--prefer-use", &mut args)?
-                    .split_ascii_whitespace()
-                    .map(str::to_string),
-            );
-        } else if let Some(value) = flag_value(&arg, b"--prefer-use=") {
-            prefer_use.extend(
-                into_string("--prefer-use", value)?
-                    .split_ascii_whitespace()
-                    .map(str::to_string),
-            );
-        } else if arg == "--cache" {
-            cache = Some(PathBuf::from(value_for("--cache", &mut args)?));
-        } else if let Some(value) = flag_value(&arg, b"--cache=") {
-            cache = Some(PathBuf::from(value));
+            return Ok(Invocation::Help);
+        } else if let Some(path) = path_option(&arg, "--rootfs", &mut args)? {
+            rootfs = Some(path);
+        } else if let Some(value) = string_option(&arg, "--arch", &mut args)? {
+            architecture = value;
+        } else if let Some(value) = string_option(&arg, "--variant", &mut args)? {
+            variant = value;
+        } else if let Some(value) = string_option(&arg, "--binhost", &mut args)? {
+            binhost = value;
+        } else if let Some(value) = string_option(&arg, "--install", &mut args)? {
+            install.push(value);
+        } else if let Some(value) = string_option(&arg, "--prefer-use", &mut args)? {
+            prefer_use.extend(value.split_ascii_whitespace().map(str::to_string));
+        } else if let Some(path) = path_option(&arg, "--cache", &mut args)? {
+            cache = Some(path);
         } else if arg == "--plan" {
             plan_only = true;
-        } else if arg == "--plan-file" {
-            plan_file = Some(PathBuf::from(value_for("--plan-file", &mut args)?));
-        } else if let Some(value) = flag_value(&arg, b"--plan-file=") {
-            plan_file = Some(PathBuf::from(value));
+        } else if let Some(path) = path_option(&arg, "--plan-file", &mut args)? {
+            plan_file = Some(path);
         } else {
-            return Err(format!("unknown option {}", arg.to_string_lossy()));
+            return Err(unrecognized_before_command(&arg));
         }
     }
 
-    let Some(rootfs) = rootfs else {
-        return Err("--rootfs is required".to_string());
-    };
+    let rootfs = rootfs.ok_or("--rootfs DIR is required")?;
     if plan_only && plan_file.is_some() {
         return Err("--plan resolves and --plan-file replays; name one or the other".to_string());
     }
@@ -246,7 +217,7 @@ fn parse(args: impl Iterator<Item = OsString>) -> Result<Option<Options>, String
                 .to_string(),
         );
     }
-    Ok(Some(Options {
+    Ok(Invocation::Run(Options {
         rootfs,
         architecture,
         variant,
@@ -383,9 +354,10 @@ fn report(event: &GentooEvent<'_>) {
     }
 }
 
-/// Prints the usage block from this file's own documentation.
-fn print_help() {
-    println!(
+/// The usage block of this file's own documentation, with the defaults it
+/// states.
+fn usage() -> String {
+    format!(
         "\
 Provision a Gentoo root from a stage3 and install binary packages into it.
 
@@ -416,8 +388,9 @@ Options:
                        half of --plan: a plan replays for as long as the
                        binhost carries what it names and its signing key is in
                        force. Not accepted with --install or --prefer-use
-  --help               Print this help and exit",
-    );
+  --help               Print this help and exit
+",
+    )
 }
 
 /// The command lines this file documents, held to what they claim as far as
@@ -427,13 +400,12 @@ mod tests {
     use ferroday_cage::Error;
 
     use super::*;
+    use crate::common::testing::{parse_run, refusal};
 
     /// Parses a documented command line and builds the sandbox its trailing
     /// command runs in, over a root filesystem that exists.
     fn build(line: &[&str]) -> Result<Cage, Error> {
-        let options = parse(line.iter().map(OsString::from))
-            .expect("a documented command line parses")
-            .expect("not a help request");
+        let options = parse_run(parse, line);
         let (program, arguments) = options
             .command
             .split_first()
@@ -482,9 +454,7 @@ mod tests {
                 flag,
                 value,
             ];
-            let Err(refusal) = parse(line.iter().map(OsString::from)) else {
-                panic!("{flag} beside --plan-file parsed");
-            };
+            let refusal = refusal(parse, &line);
             assert!(refusal.contains(flag), "{refusal}");
         }
     }

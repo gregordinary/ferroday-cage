@@ -1097,7 +1097,7 @@ report name a package and its version bare.
 | Write a DNS query in a test, or stand in for the host's resolver | `ferroday_cage_testkit::dns`: `query`, and `Resolver`, which answers on a loopback port |
 | Build a frame the guest writes, in the network stack's unit tests | `netstack::frames`: IPv4 and IPv6 packets, TCP segments, UDP datagrams, ICMPv6 messages, neighbor solicitations and ARP packets, from the guest to the gateway |
 | Make a scratch tree for a test that leaves nothing to accumulate | the testkit's `scratch::Scratch`, removed when it drops, or from a test suite `common::scratch_dir`, emptied when the next run reuses it, and `common::ranged_scratch` for a tree of subordinate-owned entries |
-| Parse an argument in an example | `examples/common` |
+| Parse an argument in an example, refuse one it does not know, answer `--help` and `--version`, or test an example's `parse` | `examples/common`: `option` and its kin, `unrecognized`, `dispatch`, and `common::testing` |
 | Build a fixture a test suite needs | the `ferroday-cage-testkit` crate |
 | Where is the fixture cache, and how does a test binary run again with an environment of its own find its parent's? | `ferroday_cage_testkit::scratch::cache_dir`, and `scratch::FIXTURE_DIR`, the variable that moves it, which a probe a `Restriction` or a sandbox starts is given, set to `cache_dir()` |
 | Hand a provisioner a transport standing in for a mirror, in a unit test | `provision::fetch::fixture`: `Canned`, `Uniform`, `Unreachable` |

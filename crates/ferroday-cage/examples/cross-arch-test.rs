@@ -84,7 +84,10 @@ use ferroday_cage::{Cage, ConfigError, Error, ErrorChain, Network, SeccompPolicy
 
 mod common;
 
-use common::{RunUpper, failure, flag_value, into_string, string_value, usage_error, value_for};
+use common::{
+    Invocation, RunUpper, command_after_separator, dispatch, failure, path_option, string_option,
+    unrecognized_before_command,
+};
 
 /// The suite bootstrapped when `--suite` is not given.
 const DEFAULT_SUITE: &str = "trixie";
@@ -244,13 +247,6 @@ not be provisioned, built, or launched, 126 a command that cannot be executed,
 127 a command that does not exist, and 2 a usage error.
 ";
 
-/// A parsed command line.
-enum Invocation {
-    Help,
-    Version,
-    Run(Config),
-}
-
 /// A resolved `run` configuration.
 struct Config {
     architecture: String,
@@ -271,22 +267,12 @@ enum Task {
 }
 
 fn main() -> ExitCode {
-    match parse(std::env::args_os().skip(1)) {
-        Ok(Invocation::Help) => {
-            print!("{USAGE}");
-            ExitCode::SUCCESS
-        }
-        Ok(Invocation::Version) => {
-            println!("cross-arch-test {}", env!("CARGO_PKG_VERSION"));
-            ExitCode::SUCCESS
-        }
-        Ok(Invocation::Run(config)) => run(config),
-        Err(message) => usage_error("cross-arch-test", &message),
-    }
+    let parsed = parse(std::env::args_os().skip(1));
+    dispatch("cross-arch-test", USAGE, parsed, run)
 }
 
 /// Parses the command line, excluding the program name.
-fn parse(mut args: impl Iterator<Item = OsString>) -> Result<Invocation, String> {
+fn parse(mut args: impl Iterator<Item = OsString>) -> Result<Invocation<Config>, String> {
     let mut architecture = None;
     let mut suite = None;
     let mut rootfs = None;
@@ -301,35 +287,26 @@ fn parse(mut args: impl Iterator<Item = OsString>) -> Result<Invocation, String>
         } else if arg == "-V" || arg == "--version" {
             return Ok(Invocation::Version);
         } else if arg == "--" {
-            command_line = Some(args.by_ref().collect::<Vec<_>>());
+            command_line = Some(command_after_separator(&mut args)?);
             break;
-        } else if arg == "--architecture" {
-            architecture = Some(string_value("--architecture", &mut args)?);
-        } else if let Some(value) = flag_value(&arg, b"--architecture=") {
-            architecture = Some(into_string("--architecture", value)?);
-        } else if arg == "--suite" {
-            suite = Some(string_value("--suite", &mut args)?);
-        } else if let Some(value) = flag_value(&arg, b"--suite=") {
-            suite = Some(into_string("--suite", value)?);
-        } else if arg == "--rootfs" {
-            rootfs = Some(PathBuf::from(value_for("--rootfs", &mut args)?));
-        } else if let Some(value) = flag_value(&arg, b"--rootfs=") {
-            rootfs = Some(PathBuf::from(value));
-        } else if arg == "--cache" {
-            cache = Some(PathBuf::from(value_for("--cache", &mut args)?));
-        } else if let Some(value) = flag_value(&arg, b"--cache=") {
-            cache = Some(PathBuf::from(value));
+        } else if let Some(value) = string_option(&arg, "--architecture", &mut args)? {
+            architecture = Some(value);
+        } else if let Some(value) = string_option(&arg, "--suite", &mut args)? {
+            suite = Some(value);
+        } else if let Some(path) = path_option(&arg, "--rootfs", &mut args)? {
+            rootfs = Some(path);
+        } else if let Some(path) = path_option(&arg, "--cache", &mut args)? {
+            cache = Some(path);
         } else if arg == "--harden" {
             harden = true;
         } else if arg == "--network" {
             network = true;
         } else {
-            return Err(format!("unrecognized argument {}", arg.to_string_lossy()));
+            return Err(unrecognized_before_command(&arg));
         }
     }
 
     let task = match command_line {
-        Some(argv) if argv.is_empty() => return Err("-- was given with no command".to_string()),
         Some(argv) => Task::Command(argv),
         None => Task::Probe,
     };
@@ -608,23 +585,7 @@ mod tests {
     use std::path::Path;
 
     use super::*;
-
-    /// Parses `line` as a run invocation.
-    fn parse_run(line: &[&str]) -> Config {
-        match parse(line.iter().map(OsString::from)) {
-            Ok(Invocation::Run(config)) => config,
-            Ok(_) => panic!("{line:?} is a run invocation"),
-            Err(message) => panic!("{line:?}: {message}"),
-        }
-    }
-
-    /// What `line` is refused with.
-    fn refusal(line: &[&str]) -> String {
-        match parse(line.iter().map(OsString::from)) {
-            Err(message) => message,
-            Ok(_) => panic!("{line:?} parses"),
-        }
-    }
+    use crate::common::testing::{assert_answers_help, assert_answers_version, parse_run, refusal};
 
     /// The probe passes where it is built for what was asked for, and fails,
     /// saying how, where it is not: a native compiler's output is not what a
@@ -715,7 +676,10 @@ mod tests {
 
     #[test]
     fn the_documented_invocations_parse() {
-        let config = parse_run(&["--rootfs", "./trixie-arm64", "--cache", "./deb-cache"]);
+        let config = parse_run(
+            parse,
+            &["--rootfs", "./trixie-arm64", "--cache", "./deb-cache"],
+        );
         assert_eq!(config.architecture, DEFAULT_ARCHITECTURE);
         assert_eq!(config.suite, DEFAULT_SUITE);
         assert_eq!(config.rootfs, Path::new("./trixie-arm64"));
@@ -728,13 +692,13 @@ mod tests {
         assert!(matches!(config.task, Task::Probe));
 
         // The same, under the curated seccomp policy.
-        let config = parse_run(&["--rootfs", "./trixie-arm64", "--harden"]);
+        let config = parse_run(parse, &["--rootfs", "./trixie-arm64", "--harden"]);
         assert!(config.harden);
         assert_eq!(config.cache, None);
         assert!(matches!(config.task, Task::Probe));
 
         // A shell in the foreign root.
-        let config = parse_run(&["--rootfs", "./trixie-arm64", "--", "/bin/bash"]);
+        let config = parse_run(parse, &["--rootfs", "./trixie-arm64", "--", "/bin/bash"]);
         let Task::Command(command) = &config.task else {
             panic!("a command after -- is what runs");
         };
@@ -743,17 +707,20 @@ mod tests {
 
     #[test]
     fn the_options_the_usage_lists_parse() {
-        let config = parse_run(&[
-            "--architecture",
-            "riscv64",
-            "--suite=bookworm",
-            "--rootfs=/r",
-            "--network",
-            "--",
-            "/bin/sh",
-            "-c",
-            "uname -m",
-        ]);
+        let config = parse_run(
+            parse,
+            &[
+                "--architecture",
+                "riscv64",
+                "--suite=bookworm",
+                "--rootfs=/r",
+                "--network",
+                "--",
+                "/bin/sh",
+                "-c",
+                "uname -m",
+            ],
+        );
         assert_eq!(config.architecture, "riscv64");
         assert_eq!(config.suite, "bookworm");
         assert_eq!(config.rootfs, Path::new("/r"));
@@ -764,21 +731,8 @@ mod tests {
         };
         assert_eq!(command, &["/bin/sh", "-c", "uname -m"]);
 
-        for line in [&["--help"][..], &["-h"], &["--rootfs", "/r", "--help"]] {
-            assert!(
-                matches!(parse(line.iter().map(OsString::from)), Ok(Invocation::Help)),
-                "{line:?}"
-            );
-        }
-        for line in [&["--version"][..], &["-V"]] {
-            assert!(
-                matches!(
-                    parse(line.iter().map(OsString::from)),
-                    Ok(Invocation::Version)
-                ),
-                "{line:?}"
-            );
-        }
+        assert_answers_help(parse, &["--rootfs", "/r"]);
+        assert_answers_version(parse);
     }
 
     #[test]
@@ -789,20 +743,20 @@ mod tests {
             (&["--rootfs"], "--rootfs requires a value"),
             (
                 &["--rootfs", "/r", "--no-such-flag"],
-                "unrecognized argument --no-such-flag",
+                "unrecognized option --no-such-flag",
             ),
             // A command is named after `--`, never as a bare word.
             (
                 &["--rootfs", "/r", "/bin/bash"],
-                "unrecognized argument /bin/bash",
+                "unexpected argument /bin/bash; a command goes after --",
             ),
-            (&["--rootfs", "/r", "--"], "-- was given with no command"),
+            (&["--rootfs", "/r", "--"], "-- requires a command"),
             (
                 &["--rootfs", "/r", "--architecture"],
                 "--architecture requires a value",
             ),
         ] {
-            assert_eq!(refusal(line), said, "{line:?}");
+            assert_eq!(refusal(parse, line), said, "{line:?}");
         }
     }
 }

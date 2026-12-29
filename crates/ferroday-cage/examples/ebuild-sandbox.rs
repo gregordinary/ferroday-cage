@@ -67,7 +67,6 @@
 //! interpreted inside the sandbox and must be absolute.
 
 use std::ffi::OsString;
-use std::os::unix::ffi::OsStrExt;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
@@ -77,7 +76,10 @@ use ferroday_cage::{Cage, ConfigError, Error, ErrorChain, IdentityMap, Network};
 
 mod common;
 
-use common::{failure, flag_value, into_string, string_value, usage_error, value_for};
+use common::{
+    Invocation, command_after_separator, dispatch, failure, is_option, name_and_value, path_option,
+    string_option, unrecognized, usage_error,
+};
 
 /// Where the host portage tree is bound, read-only, inside the sandbox.
 const REPO_DEST: &str = "/var/db/repos/gentoo";
@@ -146,16 +148,6 @@ launched, 126 a command that cannot be executed, 127 a command that does not
 exist, and 2 a usage error.
 ";
 
-/// A parsed command line.
-enum Invocation {
-    Help,
-    Version,
-    /// Boxed because a run's configuration is much the largest of the three,
-    /// and the enum is otherwise the size of the largest variant everywhere it
-    /// is returned.
-    Run(Box<Config>),
-}
-
 /// Where the stage3 comes from.
 enum Source {
     /// The archive, verified: a provisioner and the variant it was built for.
@@ -188,22 +180,15 @@ enum Task {
 }
 
 fn main() -> ExitCode {
-    match parse(std::env::args_os().skip(1)) {
-        Ok(Invocation::Help) => {
-            print!("{USAGE}");
-            ExitCode::SUCCESS
-        }
-        Ok(Invocation::Version) => {
-            println!("ebuild-sandbox {}", env!("CARGO_PKG_VERSION"));
-            ExitCode::SUCCESS
-        }
-        Ok(Invocation::Run(config)) => run(*config),
-        Err(message) => usage_error("ebuild-sandbox", &message),
-    }
+    let parsed = parse(std::env::args_os().skip(1));
+    dispatch("ebuild-sandbox", USAGE, parsed, |config| run(*config))
 }
 
 /// Parses the command line, excluding the program name.
-fn parse(mut args: impl Iterator<Item = OsString>) -> Result<Invocation, String> {
+///
+/// A run's configuration is boxed because it is large, and an invocation is
+/// otherwise its size everywhere one is returned.
+fn parse(mut args: impl Iterator<Item = OsString>) -> Result<Invocation<Box<Config>>, String> {
     let mut variant = None;
     let mut architecture = None;
     let mut stage3_cache = None;
@@ -223,50 +208,30 @@ fn parse(mut args: impl Iterator<Item = OsString>) -> Result<Invocation, String>
         } else if arg == "-V" || arg == "--version" {
             return Ok(Invocation::Version);
         } else if arg == "--" {
-            command_line = Some(args.by_ref().collect::<Vec<_>>());
+            command_line = Some(command_after_separator(&mut args)?);
             break;
-        } else if arg == "--variant" {
-            variant = Some(string_value("--variant", &mut args)?);
-        } else if let Some(value) = flag_value(&arg, b"--variant=") {
-            variant = Some(into_string("--variant", value)?);
-        } else if arg == "--arch" {
-            architecture = Some(string_value("--arch", &mut args)?);
-        } else if let Some(value) = flag_value(&arg, b"--arch=") {
-            architecture = Some(into_string("--arch", value)?);
-        } else if arg == "--stage3-cache" {
-            stage3_cache = Some(PathBuf::from(value_for("--stage3-cache", &mut args)?));
-        } else if let Some(value) = flag_value(&arg, b"--stage3-cache=") {
-            stage3_cache = Some(PathBuf::from(value));
-        } else if arg == "--stage3" {
-            stage3 = Some(PathBuf::from(value_for("--stage3", &mut args)?));
-        } else if let Some(value) = flag_value(&arg, b"--stage3=") {
-            stage3 = Some(PathBuf::from(value));
-        } else if arg == "--rootfs" {
-            rootfs = Some(PathBuf::from(value_for("--rootfs", &mut args)?));
-        } else if let Some(value) = flag_value(&arg, b"--rootfs=") {
-            rootfs = Some(PathBuf::from(value));
-        } else if arg == "--repo" {
-            repo = Some(PathBuf::from(value_for("--repo", &mut args)?));
-        } else if let Some(value) = flag_value(&arg, b"--repo=") {
-            repo = Some(PathBuf::from(value));
-        } else if arg == "--distfiles" {
-            distfiles = Some(PathBuf::from(value_for("--distfiles", &mut args)?));
-        } else if let Some(value) = flag_value(&arg, b"--distfiles=") {
-            distfiles = Some(PathBuf::from(value));
-        } else if arg == "--binpkgs" {
-            binpkgs = Some(PathBuf::from(value_for("--binpkgs", &mut args)?));
-        } else if let Some(value) = flag_value(&arg, b"--binpkgs=") {
-            binpkgs = Some(PathBuf::from(value));
+        } else if let Some(value) = string_option(&arg, "--variant", &mut args)? {
+            variant = Some(value);
+        } else if let Some(value) = string_option(&arg, "--arch", &mut args)? {
+            architecture = Some(value);
+        } else if let Some(path) = path_option(&arg, "--stage3-cache", &mut args)? {
+            stage3_cache = Some(path);
+        } else if let Some(path) = path_option(&arg, "--stage3", &mut args)? {
+            stage3 = Some(path);
+        } else if let Some(path) = path_option(&arg, "--rootfs", &mut args)? {
+            rootfs = Some(path);
+        } else if let Some(path) = path_option(&arg, "--repo", &mut args)? {
+            repo = Some(path);
+        } else if let Some(path) = path_option(&arg, "--distfiles", &mut args)? {
+            distfiles = Some(path);
+        } else if let Some(path) = path_option(&arg, "--binpkgs", &mut args)? {
+            binpkgs = Some(path);
         } else if arg == "--env" {
-            let name = value_for("--env", &mut args)?;
-            let value = args
-                .next()
-                .ok_or_else(|| "--env requires a name and a value".to_string())?;
-            env.push((name, value));
+            env.push(name_and_value("--env", &mut args)?);
         } else if arg == "--offline" {
             offline = true;
-        } else if arg.as_bytes().starts_with(b"-") && arg != "-" {
-            return Err(format!("unrecognized option {}", arg.to_string_lossy()));
+        } else if is_option(&arg) {
+            return Err(unrecognized(&arg));
         } else {
             // The first positional is a package atom; the rest follow.
             packages.push(arg);
@@ -277,9 +242,6 @@ fn parse(mut args: impl Iterator<Item = OsString>) -> Result<Invocation, String>
 
     let rootfs = rootfs.ok_or("--rootfs DIR is required")?;
     let task = match command_line {
-        Some(argv) if argv.is_empty() => {
-            return Err("-- requires a command".to_string());
-        }
         Some(argv) => Task::Command(argv),
         None if packages.is_empty() => {
             return Err("a package atom or a command after -- is required".to_string());
@@ -454,37 +416,24 @@ mod tests {
     use std::path::Path;
 
     use super::*;
-
-    /// Parses `line` as a run invocation.
-    fn parse_run(line: &[&str]) -> Config {
-        match parse(line.iter().map(OsString::from)) {
-            Ok(Invocation::Run(config)) => *config,
-            Ok(_) => panic!("{line:?} is a run invocation"),
-            Err(message) => panic!("{line:?}: {message}"),
-        }
-    }
-
-    /// What `line` is refused with.
-    fn refusal(line: &[&str]) -> String {
-        match parse(line.iter().map(OsString::from)) {
-            Err(message) => message,
-            Ok(_) => panic!("{line:?} parses"),
-        }
-    }
+    use crate::common::testing::{assert_answers_help, assert_answers_version, parse_run, refusal};
 
     #[test]
     fn the_documented_invocations_parse() {
-        let config = parse_run(&[
-            "--variant",
-            "amd64-openrc",
-            "--rootfs",
-            "./gentoo",
-            "--repo",
-            "/var/db/repos/gentoo",
-            "--distfiles",
-            "./distfiles",
-            "app-misc/hello",
-        ]);
+        let config = *parse_run(
+            parse,
+            &[
+                "--variant",
+                "amd64-openrc",
+                "--rootfs",
+                "./gentoo",
+                "--repo",
+                "/var/db/repos/gentoo",
+                "--distfiles",
+                "./distfiles",
+                "app-misc/hello",
+            ],
+        );
         assert_eq!(config.variant.as_deref(), Some("amd64-openrc"));
         assert_eq!(config.architecture, DEFAULT_ARCHITECTURE);
         assert_eq!(config.stage3, None);
@@ -501,19 +450,22 @@ mod tests {
         assert_eq!(packages, &["app-misc/hello"]);
 
         // The guide's, which keeps the downloaded stage3.
-        let config = parse_run(&[
-            "--variant",
-            "amd64-openrc",
-            "--rootfs",
-            "./gentoo-root",
-            "--stage3-cache",
-            "./stage3-cache",
-            "--repo",
-            "./gentoo",
-            "--distfiles",
-            "./distfiles",
-            "app-misc/hello",
-        ]);
+        let config = *parse_run(
+            parse,
+            &[
+                "--variant",
+                "amd64-openrc",
+                "--rootfs",
+                "./gentoo-root",
+                "--stage3-cache",
+                "./stage3-cache",
+                "--repo",
+                "./gentoo",
+                "--distfiles",
+                "./distfiles",
+                "app-misc/hello",
+            ],
+        );
         assert_eq!(config.rootfs, Path::new("./gentoo-root"));
         assert_eq!(
             config.stage3_cache.as_deref(),
@@ -523,14 +475,17 @@ mod tests {
         assert!(matches!(config.task, Task::Emerge(_)));
 
         // A shell in the same posture, over a root already provisioned.
-        let config = parse_run(&[
-            "--rootfs",
-            "./gentoo-root",
-            "--repo",
-            "./gentoo",
-            "--",
-            "/bin/bash",
-        ]);
+        let config = *parse_run(
+            parse,
+            &[
+                "--rootfs",
+                "./gentoo-root",
+                "--repo",
+                "./gentoo",
+                "--",
+                "/bin/bash",
+            ],
+        );
         assert_eq!(config.variant, None);
         let Task::Command(command) = &config.task else {
             panic!("a command after -- is what runs");
@@ -540,24 +495,27 @@ mod tests {
 
     #[test]
     fn the_options_the_usage_lists_parse() {
-        let config = parse_run(&[
-            "--arch=arm64",
-            "--stage3",
-            "./stage3.tar.xz",
-            "--rootfs=/r",
-            "--binpkgs",
-            "/b",
-            "--env",
-            "FEATURES",
-            "-sandbox buildpkg",
-            "--env",
-            "MAKEOPTS",
-            "-j4",
-            "--offline",
-            "app-misc/hello",
-            "sys-apps/sed",
-            "--pretend",
-        ]);
+        let config = *parse_run(
+            parse,
+            &[
+                "--arch=arm64",
+                "--stage3",
+                "./stage3.tar.xz",
+                "--rootfs=/r",
+                "--binpkgs",
+                "/b",
+                "--env",
+                "FEATURES",
+                "-sandbox buildpkg",
+                "--env",
+                "MAKEOPTS",
+                "-j4",
+                "--offline",
+                "app-misc/hello",
+                "sys-apps/sed",
+                "--pretend",
+            ],
+        );
         assert_eq!(config.architecture, "arm64");
         assert_eq!(config.stage3.as_deref(), Some(Path::new("./stage3.tar.xz")));
         assert_eq!(config.rootfs, Path::new("/r"));
@@ -580,21 +538,8 @@ mod tests {
         };
         assert_eq!(packages, &["app-misc/hello", "sys-apps/sed", "--pretend"]);
 
-        for line in [&["--help"][..], &["-h"], &["--rootfs", "/r", "--help"]] {
-            assert!(
-                matches!(parse(line.iter().map(OsString::from)), Ok(Invocation::Help)),
-                "{line:?}"
-            );
-        }
-        for line in [&["--version"][..], &["-V"]] {
-            assert!(
-                matches!(
-                    parse(line.iter().map(OsString::from)),
-                    Ok(Invocation::Version)
-                ),
-                "{line:?}"
-            );
-        }
+        assert_answers_help(parse, &["--rootfs", "/r"]);
+        assert_answers_version(parse);
     }
 
     #[test]
@@ -617,7 +562,7 @@ mod tests {
                 "--env requires a name and a value",
             ),
         ] {
-            assert_eq!(refusal(line), said, "{line:?}");
+            assert_eq!(refusal(parse, line), said, "{line:?}");
         }
     }
 }

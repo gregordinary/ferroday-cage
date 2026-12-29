@@ -62,7 +62,7 @@ use ferroday_cage::{Cage, ErrorChain, IdentityMap, Overlay};
 
 mod common;
 
-use common::{failure, string_value, usage_error, value_for};
+use common::{Invocation, dispatch, failure, path_option, string_option, unrecognized};
 
 /// The program name in diagnostics and usage.
 const PROGRAM: &str = "overlay-race";
@@ -88,15 +88,12 @@ could not be run, and 2 on a usage error.
 ";
 
 fn main() -> ExitCode {
-    let options = match Options::parse(std::env::args_os().skip(1)) {
-        Ok(Some(options)) => options,
-        Ok(None) => {
-            print!("{USAGE}");
-            return ExitCode::SUCCESS;
-        }
-        Err(reason) => return usage_error(PROGRAM, &reason),
-    };
+    let parsed = Options::parse(std::env::args_os().skip(1));
+    dispatch(PROGRAM, USAGE, parsed, run)
+}
 
+/// Runs the trials `options` asks for and reports what they missed.
+fn run(options: Options) -> ExitCode {
     // Each trial roots a sandbox in what this directory holds, so it is made
     // here, for this run alone, and only the caller can enter it: `create`
     // refuses a name already taken, by an earlier run with this process id or
@@ -173,30 +170,29 @@ struct Options {
 }
 
 impl Options {
-    /// Parses the command line, excluding the program name, or `None` where
-    /// `--help` answered it.
-    fn parse(mut args: impl Iterator<Item = OsString>) -> Result<Option<Options>, String> {
+    /// Parses the command line, excluding the program name.
+    fn parse(mut args: impl Iterator<Item = OsString>) -> Result<Invocation<Options>, String> {
         let mut rootfs = None;
         let mut trials = 2000;
         let mut parallel = 32;
         let mut warm = false;
         while let Some(arg) = args.next() {
             if arg == "-h" || arg == "--help" {
-                return Ok(None);
-            } else if arg == "--rootfs" {
-                rootfs = Some(PathBuf::from(value_for("--rootfs", &mut args)?));
-            } else if arg == "--trials" {
-                trials = count("--trials", &mut args)?;
-            } else if arg == "--parallel" {
-                parallel = count("--parallel", &mut args)?;
+                return Ok(Invocation::Help);
+            } else if let Some(path) = path_option(&arg, "--rootfs", &mut args)? {
+                rootfs = Some(path);
+            } else if let Some(value) = string_option(&arg, "--trials", &mut args)? {
+                trials = count("--trials", &value)?;
+            } else if let Some(value) = string_option(&arg, "--parallel", &mut args)? {
+                parallel = count("--parallel", &value)?;
             } else if arg == "--warm" {
                 warm = true;
             } else {
-                return Err(format!("unrecognized option {}", arg.to_string_lossy()));
+                return Err(unrecognized(&arg));
             }
         }
-        Ok(Some(Options {
-            rootfs: rootfs.ok_or("--rootfs is required")?,
+        Ok(Invocation::Run(Options {
+            rootfs: rootfs.ok_or("--rootfs DIR is required")?,
             trials,
             parallel,
             warm,
@@ -204,11 +200,9 @@ impl Options {
     }
 }
 
-/// Reads a count-valued option.
-fn count(name: &str, args: &mut dyn Iterator<Item = OsString>) -> Result<u32, String> {
-    string_value(name, args)?
-        .parse()
-        .map_err(|_| format!("{name} needs a number"))
+/// Reads the value of a count-valued option.
+fn count(name: &str, value: &str) -> Result<u32, String> {
+    value.parse().map_err(|_| format!("{name} needs a number"))
 }
 
 /// How many lookups of each shape came back missing.
@@ -363,65 +357,50 @@ fn copy_tree(from: &Path, to: &Path) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// Parses `line` as a run of the harness.
-    fn parse_run(line: &[&str]) -> Options {
-        match Options::parse(line.iter().map(OsString::from)) {
-            Ok(Some(options)) => options,
-            Ok(None) => panic!("{line:?} asks for the help text"),
-            Err(message) => panic!("{line:?}: {message}"),
-        }
-    }
-
-    /// What `line` is refused with.
-    fn refusal(line: &[&str]) -> String {
-        match Options::parse(line.iter().map(OsString::from)) {
-            Err(message) => message,
-            Ok(_) => panic!("{line:?} parses"),
-        }
-    }
+    use crate::common::testing::{assert_answers_help, parse_run, refusal};
 
     #[test]
     fn the_documented_invocation_parses() {
         // The usage's line, with every option it shows as optional left out.
-        let options = parse_run(&["--rootfs", "./alpine"]);
+        let options = parse_run(Options::parse, &["--rootfs", "./alpine"]);
         assert_eq!(options.rootfs, Path::new("./alpine"));
         assert_eq!(options.trials, 2000);
         assert_eq!(options.parallel, 32);
         assert!(!options.warm, "a storm starts cold unless asked");
 
         // And with each given, at the values the usage shows.
-        let options = parse_run(&[
-            "--rootfs",
-            "./alpine",
-            "--trials",
-            "2000",
-            "--parallel",
-            "32",
-            "--warm",
-        ]);
+        let options = parse_run(
+            Options::parse,
+            &[
+                "--rootfs",
+                "./alpine",
+                "--trials",
+                "2000",
+                "--parallel",
+                "32",
+                "--warm",
+            ],
+        );
         assert_eq!(options.trials, 2000);
         assert_eq!(options.parallel, 32);
         assert!(options.warm);
 
-        let options = parse_run(&["--trials", "5", "--parallel", "8", "--rootfs", "/r"]);
+        let options = parse_run(
+            Options::parse,
+            &["--trials", "5", "--parallel", "8", "--rootfs", "/r"],
+        );
         assert_eq!(options.rootfs, Path::new("/r"));
         assert_eq!(options.trials, 5);
         assert_eq!(options.parallel, 8);
 
-        for line in [&["--help"][..], &["-h"], &["--rootfs", "/r", "--help"]] {
-            assert!(
-                matches!(Options::parse(line.iter().map(OsString::from)), Ok(None)),
-                "{line:?}"
-            );
-        }
+        assert_answers_help(Options::parse, &["--rootfs", "/r"]);
     }
 
     #[test]
     fn a_command_line_the_example_cannot_run_is_a_usage_error() {
         for (line, said) in [
-            (&[][..], "--rootfs is required"),
-            (&["--warm"], "--rootfs is required"),
+            (&[][..], "--rootfs DIR is required"),
+            (&["--warm"], "--rootfs DIR is required"),
             (&["--rootfs"], "--rootfs requires a value"),
             (
                 &["--rootfs", "/r", "--no-such-flag"],
@@ -439,10 +418,10 @@ mod tests {
             // The harness runs a storm of its own, and takes no command.
             (
                 &["--rootfs", "/r", "/bin/sh"],
-                "unrecognized option /bin/sh",
+                "unexpected argument /bin/sh",
             ),
         ] {
-            assert_eq!(refusal(line), said, "{line:?}");
+            assert_eq!(refusal(Options::parse, line), said, "{line:?}");
         }
     }
 }

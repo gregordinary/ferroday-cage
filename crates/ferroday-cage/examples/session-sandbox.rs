@@ -47,7 +47,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::Duration;
 
-use common::{failure, flag_value, usage_error, value_for};
+use common::{Invocation, dispatch, failure, path_option, unrecognized};
 use ferroday_cage::{Cage, Error, ErrorChain, Exec, ExitStatus, Running, Stdio};
 
 const USAGE: &str = "\
@@ -73,26 +73,21 @@ struct Options {
 }
 
 fn main() -> ExitCode {
-    let options = match parse(std::env::args_os().skip(1)) {
-        Ok(Some(options)) => options,
-        Ok(None) => {
-            print!("{USAGE}");
-            return ExitCode::SUCCESS;
+    let parsed = parse(std::env::args_os().skip(1));
+    dispatch("session-sandbox", USAGE, parsed, |options| {
+        match session(&options) {
+            Ok(Some(status)) => ExitCode::from(status.shell_code()),
+            Ok(None) => ExitCode::SUCCESS,
+            Err(Failure::Cage(error)) => {
+                eprintln!("session-sandbox: {}", ErrorChain::new(&error));
+                ExitCode::from(error.shell_code())
+            }
+            Err(Failure::Input(error)) => failure(
+                "session-sandbox",
+                &format!("reading a command line failed: {error}"),
+            ),
         }
-        Err(message) => return usage_error("session-sandbox", &message),
-    };
-    match session(&options) {
-        Ok(Some(status)) => ExitCode::from(status.shell_code()),
-        Ok(None) => ExitCode::SUCCESS,
-        Err(Failure::Cage(error)) => {
-            eprintln!("session-sandbox: {}", ErrorChain::new(&error));
-            ExitCode::from(error.shell_code())
-        }
-        Err(Failure::Input(error)) => failure(
-            "session-sandbox",
-            &format!("reading a command line failed: {error}"),
-        ),
-    }
+    })
 }
 
 /// Why a session ended early.
@@ -157,18 +152,16 @@ fn end(sandbox: &mut Running<'_>) -> Result<(), Error> {
 }
 
 /// Parses the command line. `Ok(None)` asks for the help text.
-fn parse(args: impl Iterator<Item = OsString>) -> Result<Option<Options>, String> {
+fn parse(args: impl Iterator<Item = OsString>) -> Result<Invocation<Options>, String> {
     let mut args = args;
     let mut worktree = None;
     while let Some(arg) = args.next() {
         if arg == "-h" || arg == "--help" {
-            return Ok(None);
-        } else if arg == "--worktree" {
-            worktree = Some(PathBuf::from(value_for("--worktree", &mut args)?));
-        } else if let Some(value) = flag_value(&arg, b"--worktree=") {
-            worktree = Some(PathBuf::from(value));
+            return Ok(Invocation::Help);
+        } else if let Some(path) = path_option(&arg, "--worktree", &mut args)? {
+            worktree = Some(path);
         } else {
-            return Err(format!("unexpected argument {}", arg.to_string_lossy()));
+            return Err(unrecognized(&arg));
         }
     }
     // Bound at its own path, so it is named as the host names it.
@@ -178,18 +171,17 @@ fn parse(args: impl Iterator<Item = OsString>) -> Result<Option<Options>, String
                 .map_err(|error| format!("--worktree {}: {error}", tree.display()))
         })
         .transpose()?;
-    Ok(Some(Options { worktree }))
+    Ok(Invocation::Run(Options { worktree }))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::common::testing::{parse_run, refusal};
 
     #[test]
     fn a_worktree_is_named_as_the_host_names_it() {
-        let options = parse(["--worktree", "/tmp/."].into_iter().map(OsString::from))
-            .expect("a valid command line")
-            .expect("not a request for help");
+        let options = parse_run(parse, &["--worktree", "/tmp/."]);
         assert_eq!(
             options.worktree,
             Some(std::fs::canonicalize("/tmp").unwrap())
@@ -198,6 +190,9 @@ mod tests {
 
     #[test]
     fn an_unknown_argument_is_refused() {
-        assert!(parse(["--rootfs"].into_iter().map(OsString::from)).is_err());
+        assert_eq!(
+            refusal(parse, &["--rootfs"]),
+            "unrecognized option --rootfs"
+        );
     }
 }
