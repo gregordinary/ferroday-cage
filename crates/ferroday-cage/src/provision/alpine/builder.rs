@@ -6,7 +6,7 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 
 use super::super::identity::Ownership;
-use super::super::{Delegate, Fetch, HttpFetch, compose_mirrors, settings};
+use super::super::{Delegate, Fetch, HttpFetch, settings};
 use super::arch::host_architecture;
 use super::archive::{IndexSlot, index_slots};
 use super::error::AlpineError;
@@ -15,7 +15,7 @@ use super::fixtures;
 use super::keyring::KeySet;
 use super::pin::Pins;
 use super::plan::Plan;
-use super::repository::Repository;
+use super::repository::{Repository, RepositoryBuilder};
 use super::{Alpine, DIALECT};
 use crate::{IdMapper, IdentityMap};
 
@@ -27,12 +27,10 @@ impl Alpine {
     /// postmarketOS's `v26.06`.
     pub fn builder(release: impl Into<String>) -> AlpineBuilder {
         AlpineBuilder {
-            release: release.into(),
+            primary: Repository::builder(release)
+                .mirror(DEFAULT_MIRROR)
+                .components(["main"]),
             architecture: None,
-            mirror: None,
-            fallbacks: Vec::new(),
-            components: None,
-            keys: None,
             includes: Vec::new(),
             excludes: Vec::new(),
             pin: None,
@@ -53,14 +51,9 @@ impl Alpine {
 /// The setters configure the primary repository — its mirrors, components and
 /// keys — and [`repository`](Self::repository) adds further ones after it.
 pub struct AlpineBuilder {
-    release: String,
+    /// The primary repository's settings, each a setter of its own here.
+    primary: RepositoryBuilder,
     architecture: Option<String>,
-    mirror: Option<String>,
-    fallbacks: Vec<String>,
-    /// `None` where the caller never named any, which is what the default
-    /// applies to; an empty list they named is the componentless layout.
-    components: Option<Vec<String>>,
-    keys: Option<KeySet>,
     includes: Vec<String>,
     excludes: Vec<String>,
     pin: Option<Plan>,
@@ -80,12 +73,8 @@ impl fmt::Debug for AlpineBuilder {
     /// presence, as [`Alpine`]'s own rendering does.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let AlpineBuilder {
-            release,
+            primary,
             architecture,
-            mirror,
-            fallbacks,
-            components,
-            keys,
             includes,
             excludes,
             pin,
@@ -99,12 +88,8 @@ impl fmt::Debug for AlpineBuilder {
             fetcher,
         } = self;
         let mut out = f.debug_struct("AlpineBuilder");
-        out.field("release", release)
+        out.field("primary", primary)
             .field("architecture", architecture)
-            .field("mirror", mirror)
-            .field("fallbacks", fallbacks)
-            .field("components", components)
-            .field("keys", keys)
             .field("includes", includes)
             .field("excludes", excludes)
             .field("pin", pin)
@@ -131,7 +116,7 @@ impl AlpineBuilder {
     /// the release directory. The default is Alpine's content-delivery front
     /// end.
     pub fn mirror(mut self, url: impl Into<String>) -> Self {
-        self.mirror = Some(url.into());
+        self.primary = self.primary.mirror(url);
         self
     }
 
@@ -143,7 +128,7 @@ impl AlpineBuilder {
     /// served by the backstop for as long as a plan naming the predecessor is
     /// still being installed.
     pub fn mirror_fallback(mut self, url: impl Into<String>) -> Self {
-        self.fallbacks.push(url.into());
+        self.primary = self.primary.mirror_fallback(url);
         self
     }
 
@@ -157,7 +142,7 @@ impl AlpineBuilder {
         I: IntoIterator<Item = S>,
         S: Into<String>,
     {
-        self.components = Some(components.into_iter().map(Into::into).collect());
+        self.primary = self.primary.components(components);
         self
     }
 
@@ -168,7 +153,7 @@ impl AlpineBuilder {
     /// bundle rather than replace it: [`KeySet::alpine`] then
     /// [`KeySet::insert`].
     pub fn keys(mut self, keys: KeySet) -> Self {
-        self.keys = Some(keys);
+        self.primary = self.primary.keys(keys);
         self
     }
 
@@ -525,16 +510,7 @@ impl AlpineBuilder {
         )
         .map_err(AlpineError::config)?;
 
-        let keys = match self.keys {
-            Some(keys) => keys,
-            None => KeySet::alpine(&architecture)?,
-        };
-        let mirrors = compose_mirrors(
-            self.mirror.unwrap_or_else(|| DEFAULT_MIRROR.to_string()),
-            self.fallbacks,
-        )
-        .map_err(AlpineError::config)?;
-        let components = self.components.unwrap_or_else(|| vec!["main".to_string()]);
+        let primary = self.primary.build_primary(&architecture)?;
 
         for name in self.includes.iter().chain(&self.excludes) {
             // Before the version operators, so `foo@edge>=1` is reported for
@@ -562,12 +538,7 @@ impl AlpineBuilder {
         }
 
         let mut repositories = Vec::with_capacity(1 + self.repositories.len());
-        repositories.push(Repository::primary(
-            self.release,
-            mirrors,
-            components,
-            keys,
-        )?);
+        repositories.push(primary);
         repositories.extend(self.repositories);
 
         if let Some(plan) = &self.plan {

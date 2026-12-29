@@ -6,12 +6,12 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 
 use super::super::identity::Ownership;
-use super::super::{Delegate, Fetch, HttpFetch, compose_mirrors, settings};
+use super::super::{Delegate, Fetch, HttpFetch, settings};
 use super::error::DebianError;
 use super::index::Priority;
 use super::pin::Pins;
 use super::plan::Plan;
-use super::repository::Repository;
+use super::repository::{Repository, RepositoryBuilder};
 use super::{Debian, arch, repository, resolve};
 use crate::{IdMapper, IdentityMap};
 
@@ -22,12 +22,8 @@ impl Debian {
     /// Returns a builder for a bootstrap of `suite` (for example `trixie`).
     pub fn builder(suite: impl Into<String>) -> DebianBuilder {
         DebianBuilder {
-            suite: suite.into(),
+            primary: Repository::builder(suite).mirror(DEFAULT_MIRROR),
             architecture: None,
-            mirror: None,
-            fallbacks: Vec::new(),
-            snapshot_fallbacks: Vec::new(),
-            components: Vec::new(),
             base_priority: None,
             includes: Vec::new(),
             excludes: Vec::new(),
@@ -38,9 +34,6 @@ impl Debian {
             cache_dir: None,
             overlay: None,
             source_date_epoch: None,
-            keyring_path: None,
-            trust_unsigned: false,
-            allow_stale: false,
             repositories: Vec::new(),
             fetcher: None,
         }
@@ -49,14 +42,9 @@ impl Debian {
 
 /// Builder for a [`Debian`] provisioner.
 pub struct DebianBuilder {
-    suite: String,
+    /// The primary repository's settings, each a setter of its own here.
+    primary: RepositoryBuilder,
     architecture: Option<String>,
-    mirror: Option<String>,
-    fallbacks: Vec<String>,
-    /// The backstops among `fallbacks` that serve a past state of the
-    /// archive.
-    snapshot_fallbacks: Vec<String>,
-    components: Vec<String>,
     /// The base seed's priority floor; `None` until the caller sets one, so a
     /// plan can refuse an explicit floor without refusing the default.
     base_priority: Option<Priority>,
@@ -72,26 +60,18 @@ pub struct DebianBuilder {
     cache_dir: Option<PathBuf>,
     overlay: Option<PathBuf>,
     source_date_epoch: Option<i64>,
-    keyring_path: Option<PathBuf>,
-    trust_unsigned: bool,
-    allow_stale: bool,
     repositories: Vec<Repository>,
     fetcher: Option<Box<dyn Fetch>>,
 }
 
 impl fmt::Debug for DebianBuilder {
-    /// Renders every setting made so far, including the primary repository's,
-    /// which are held separately until [`build`](Self::build) assembles them.
-    /// The keyring is named by its path rather than read, and the fetcher — a
-    /// caller's trait object — by its presence.
+    /// Renders every setting made so far, the primary repository's as its own
+    /// builder renders them, and the fetcher — a caller's trait object — by its
+    /// presence.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let DebianBuilder {
-            suite,
+            primary,
             architecture,
-            mirror,
-            fallbacks,
-            snapshot_fallbacks,
-            components,
             base_priority,
             includes,
             excludes,
@@ -102,19 +82,12 @@ impl fmt::Debug for DebianBuilder {
             cache_dir,
             overlay,
             source_date_epoch,
-            keyring_path,
-            trust_unsigned,
-            allow_stale,
             repositories,
             fetcher,
         } = self;
         let mut out = f.debug_struct("DebianBuilder");
-        out.field("suite", suite)
+        out.field("primary", primary)
             .field("architecture", architecture)
-            .field("mirror", mirror)
-            .field("fallbacks", fallbacks)
-            .field("snapshot_fallbacks", snapshot_fallbacks)
-            .field("components", components)
             .field("base_priority", base_priority)
             .field("includes", includes)
             .field("excludes", excludes)
@@ -124,9 +97,6 @@ impl fmt::Debug for DebianBuilder {
             .field("cache_dir", cache_dir)
             .field("overlay", overlay)
             .field("source_date_epoch", source_date_epoch)
-            .field("keyring_path", keyring_path)
-            .field("trust_unsigned", trust_unsigned)
-            .field("allow_stale", allow_stale)
             .field("repositories", repositories)
             .field("fetcher", &fetcher.as_ref().map(|_| Delegate("dyn Fetch")));
         ownership.render(&mut out).finish()
@@ -157,7 +127,7 @@ impl DebianBuilder {
     /// not the crate's — the archive signature, not the transport, is what
     /// authenticates a package.
     pub fn mirror(mut self, mirror: impl Into<String>) -> Self {
-        self.mirror = Some(mirror.into());
+        self.primary = self.primary.mirror(mirror);
         self
     }
 
@@ -175,7 +145,7 @@ impl DebianBuilder {
     /// A backstop is fetched through the same transport as the primary, so the
     /// scheme constraint of [`mirror`](Self::mirror) applies to it too.
     pub fn mirror_fallback(mut self, url: impl Into<String>) -> Self {
-        self.fallbacks.push(url.into());
+        self.primary = self.primary.mirror_fallback(url);
         self
     }
 
@@ -207,9 +177,7 @@ impl DebianBuilder {
     /// live mirror's is, so a snapshot taken before the suite moved to its
     /// current series does not answer for it.
     pub fn snapshot_fallback(mut self, url: impl Into<String>) -> Self {
-        let url = url.into();
-        self.snapshot_fallbacks.push(url.clone());
-        self.fallbacks.push(url);
+        self.primary = self.primary.snapshot_fallback(url);
         self
     }
 
@@ -257,7 +225,7 @@ impl DebianBuilder {
         I: IntoIterator<Item = S>,
         S: Into<String>,
     {
-        self.components = components.into_iter().map(Into::into).collect();
+        self.primary = self.primary.components(components);
         self
     }
 
@@ -687,7 +655,7 @@ impl DebianBuilder {
     /// release to be verified and the other for it not to be. So is a file of
     /// more than 16 MiB, far past any keyring.
     pub fn keyring(mut self, path: impl AsRef<Path>) -> Self {
-        self.keyring_path = Some(path.as_ref().to_path_buf());
+        self.primary = self.primary.keyring(path);
         self
     }
 
@@ -702,7 +670,7 @@ impl DebianBuilder {
     /// `http://` included — is refused. So is a [`keyring`](Self::keyring)
     /// named alongside it.
     pub fn trust_unsigned(mut self, trust: bool) -> Self {
-        self.trust_unsigned = trust;
+        self.primary = self.primary.trust_unsigned(trust);
         self
     }
 
@@ -732,7 +700,7 @@ impl DebianBuilder {
     /// posture, `check-valid-until=no`, so the root's `apt` reads the release
     /// the root was built from.
     pub fn allow_stale_release(mut self, allow: bool) -> Self {
-        self.allow_stale = allow;
+        self.primary = self.primary.allow_stale_release(allow);
         self
     }
 
@@ -774,7 +742,8 @@ impl DebianBuilder {
     /// Returns [`DebianError::Io`] when a keyring named by
     /// [`keyring`](Self::keyring) cannot be read.
     pub fn build(self) -> Result<Debian, DebianError> {
-        if self.suite.trim().is_empty() {
+        let suite = self.primary.suite.clone();
+        if suite.trim().is_empty() {
             return Err(DebianError::config("no suite was given"));
         }
         settings::check_source_date_epoch(self.source_date_epoch).map_err(DebianError::config)?;
@@ -785,40 +754,8 @@ impl DebianBuilder {
             arch::host_architecture,
         )
         .map_err(DebianError::config)?;
-        // The primary's anchor: the caller's keyring, the decision to trust it
-        // unsigned, or the embedded archive keyring where the caller named
-        // neither. Naming both is refused before the keyring is read.
-        let trust = repository::trust_anchor(
-            self.keyring_path.as_deref(),
-            self.trust_unsigned,
-            "reading the keyring",
-            repository::Trust::archive,
-        )?;
-        let components = if self.components.is_empty() {
-            vec!["main".to_string()]
-        } else {
-            self.components
-        };
-        // The primary repository: its mirror list is the configured mirror
-        // followed by any snapshot backstops, and its trust anchor is the one
-        // settled above. Repository construction rejects an unsigned http://
-        // mirror, the same refusal the flattened configuration made.
-        let mirrors = compose_mirrors(
-            self.mirror.unwrap_or_else(|| DEFAULT_MIRROR.to_string()),
-            self.fallbacks,
-        )
-        .map_err(DebianError::config)?;
-        let primary = Repository::primary(
-            self.suite.clone(),
-            mirrors,
-            self.snapshot_fallbacks,
-            components,
-            trust,
-            self.allow_stale,
-        )?;
-
         let mut repositories = Vec::with_capacity(1 + self.repositories.len());
-        repositories.push(primary);
+        repositories.push(self.primary.build_primary()?);
         repositories.extend(self.repositories);
         repository::validate_distinct_entries(&repositories)?;
         validate_selection(&self.includes, &self.excludes, &repositories)?;
@@ -826,7 +763,7 @@ impl DebianBuilder {
         if let Some(plan) = &self.plan {
             validate_plan(
                 plan,
-                &self.suite,
+                &suite,
                 &architecture,
                 repositories.len(),
                 self.base_priority.is_some(),
@@ -838,13 +775,13 @@ impl DebianBuilder {
         let pin = match &self.pin {
             None => Pins::none(),
             Some(pin) => {
-                validate_pin(pin, &self.suite, &architecture, self.plan.is_some())?;
+                validate_pin(pin, &suite, &architecture, self.plan.is_some())?;
                 Pins::of(pin)?
             }
         };
 
         Ok(Debian {
-            suite: self.suite,
+            suite,
             architecture,
             base_priority: self.base_priority.unwrap_or(Priority::Required),
             includes: self.includes,

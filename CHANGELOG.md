@@ -338,6 +338,9 @@ consumer upgrading can skip it.
 - `provision::layer::Increment::stage` holds the order every layer stages an
   increment in, and `layer::Laying` opens the tree a run's packages are laid
   down in. `layer_observer!` declares `stop_if_cancelled` in each layer.
+- `DebianBuilder` and `AlpineBuilder` hold their primary repository's settings
+  as a `RepositoryBuilder`, which renders as the `primary` field of each
+  builder's `Debug`.
 
 ## [0.8.0] - 2026-12-28
 

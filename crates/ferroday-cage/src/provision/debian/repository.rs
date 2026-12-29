@@ -161,37 +161,6 @@ impl Repository {
         }
     }
 
-    /// Builds the primary repository from the flattened
-    /// [`DebianBuilder`](super::DebianBuilder) configuration.
-    ///
-    /// The primary owns `sources.list` and the canonical keyring path rather
-    /// than a named `sources.list.d` entry, so it carries no name. Its trust
-    /// anchor is settled by [`trust_anchor`], with the embedded archive keyring
-    /// where the caller named none.
-    ///
-    /// `snapshots` are the backstops among `mirrors` that serve a past state
-    /// of the archive.
-    pub(crate) fn primary(
-        suite: String,
-        mirrors: Vec<String>,
-        snapshots: Vec<String>,
-        components: Vec<String>,
-        trust: Trust,
-        allow_stale: bool,
-    ) -> Result<Repository, DebianError> {
-        let repository = Repository {
-            mirrors,
-            suite,
-            components,
-            trust,
-            allow_stale,
-            snapshots,
-            name: None,
-        };
-        repository.validate()?;
-        Ok(repository)
-    }
-
     /// The file-name stem this repository's `sources.list.d` entry and keyring
     /// take in the finished rootfs: the caller's
     /// [`name`](RepositoryBuilder::name) when given, or one generated from its
@@ -318,7 +287,7 @@ impl Repository {
 /// builder names the trust anchor without ever holding it.
 #[derive(Debug)]
 pub struct RepositoryBuilder {
-    suite: String,
+    pub(super) suite: String,
     mirror: Option<String>,
     fallbacks: Vec<String>,
     /// The backstops among `fallbacks` that serve a past state of the
@@ -495,6 +464,31 @@ impl RepositoryBuilder {
     ///
     /// Returns [`DebianError::Io`] when the keyring cannot be read.
     pub fn build(self) -> Result<Repository, DebianError> {
+        self.anchored("reading the repository keyring", || {
+            Err(DebianError::config(
+                "a signed repository needs a keyring; set one with keyring(), or \
+                         trust it unsigned with trust_unsigned(true)",
+            ))
+        })
+    }
+
+    /// As [`build`](Self::build), for the primary repository a
+    /// [`DebianBuilder`](super::DebianBuilder) holds the settings of: one that
+    /// names no keyring is verified against the embedded archive keyring.
+    ///
+    /// The primary owns `sources.list` and the canonical keyring path rather
+    /// than a named `sources.list.d` entry, so it carries no name.
+    pub(super) fn build_primary(self) -> Result<Repository, DebianError> {
+        self.anchored("reading the keyring", Trust::archive)
+    }
+
+    /// The repository, its trust anchor settled by [`trust_anchor`], which is
+    /// given `op` and `neither`.
+    fn anchored(
+        self,
+        op: &'static str,
+        neither: impl FnOnce() -> Result<Trust, DebianError>,
+    ) -> Result<Repository, DebianError> {
         let Some(primary) = self.mirror else {
             return Err(DebianError::config(
                 "a repository needs a mirror URL; set one with mirror()",
@@ -515,13 +509,8 @@ impl RepositoryBuilder {
         let trust = trust_anchor(
             self.keyring_path.as_deref(),
             self.trust_unsigned,
-            "reading the repository keyring",
-            || {
-                Err(DebianError::config(
-                    "a signed repository needs a keyring; set one with keyring(), or \
-                             trust it unsigned with trust_unsigned(true)",
-                ))
-            },
+            op,
+            neither,
         )?;
 
         let repository = Repository {
@@ -549,7 +538,7 @@ impl RepositoryBuilder {
 /// key is its own.
 ///
 /// `op` names the read in the error a failure to read the keyring reports.
-pub(crate) fn trust_anchor(
+fn trust_anchor(
     keyring: Option<&Path>,
     trust_unsigned: bool,
     op: &'static str,

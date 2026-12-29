@@ -71,24 +71,6 @@ impl Repository {
         }
     }
 
-    /// Builds the primary repository from the flattened
-    /// [`AlpineBuilder`](super::AlpineBuilder) configuration.
-    pub(super) fn primary(
-        release: String,
-        mirrors: Vec<String>,
-        components: Vec<String>,
-        keys: KeySet,
-    ) -> Result<Repository, AlpineError> {
-        let repository = Repository {
-            mirrors,
-            release,
-            components,
-            keys,
-        };
-        repository.validate()?;
-        Ok(repository)
-    }
-
     /// This repository's indexes for `architecture`: the component each
     /// publishes, and the mirror-relative path it is published at, in the order
     /// the components were given.
@@ -299,6 +281,16 @@ impl RepositoryBuilder {
         };
         repository.validate()?;
         Ok(repository)
+    }
+
+    /// As [`build`](Self::build), for the primary repository an
+    /// [`AlpineBuilder`](super::AlpineBuilder) holds the settings of: one given
+    /// no keys is verified against the bundled Alpine keys for `architecture`.
+    pub(super) fn build_primary(mut self, architecture: &str) -> Result<Repository, AlpineError> {
+        if self.keys.is_none() {
+            self.keys = Some(KeySet::alpine(architecture)?);
+        }
+        self.build()
     }
 }
 
