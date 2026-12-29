@@ -224,6 +224,8 @@ consumer upgrading can skip it.
   of entries it holds, rather than once for each entry.
 - The directory a caller names as the top of a tree is opened in one place by
   every operation that walks one.
+- What a read or a removal inside a root does where the root holds no directory
+  for the path is written once.
 
 ## [0.8.0] - 2026-12-28
 

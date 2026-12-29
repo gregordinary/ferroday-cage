@@ -446,10 +446,8 @@ impl Rooted {
     ) -> io::Result<()> {
         let relative = relative.as_ref();
         let file = self.within(&[relative], |_| {
-            let (parent, leaf) = match self.parent_of(relative, Parents::Require) {
-                Ok(found) => found,
-                Err(Errno::NOENT | Errno::NOTDIR) => return Ok(None),
-                Err(errno) => return Err(errno.into()),
+            let Some((parent, leaf)) = self.held_parent_of(relative)? else {
+                return Ok(None);
             };
             let approved = match rustix::fs::statat(&parent, &leaf, AtFlags::SYMLINK_NOFOLLOW) {
                 Ok(stat)
@@ -715,10 +713,8 @@ impl Rooted {
     pub(crate) fn stat(&self, relative: impl AsRef<Path>) -> io::Result<Option<Status>> {
         let relative = relative.as_ref();
         self.within(&[relative], |_| {
-            let (parent, leaf) = match self.parent_of(relative, Parents::Require) {
-                Ok(found) => found,
-                Err(Errno::NOENT | Errno::NOTDIR) => return Ok(None),
-                Err(errno) => return Err(errno.into()),
+            let Some((parent, leaf)) = self.held_parent_of(relative)? else {
+                return Ok(None);
             };
             match rustix::fs::statat(&parent, &leaf, AtFlags::SYMLINK_NOFOLLOW) {
                 Ok(stat) => Ok(Some(Status::of(stat))),
@@ -738,10 +734,8 @@ impl Rooted {
     pub(crate) fn link_target(&self, relative: impl AsRef<Path>) -> io::Result<Option<Vec<u8>>> {
         let relative = relative.as_ref();
         self.within(&[relative], |_| {
-            let (parent, leaf) = match self.parent_of(relative, Parents::Require) {
-                Ok(found) => found,
-                Err(Errno::NOENT | Errno::NOTDIR) => return Ok(None),
-                Err(errno) => return Err(errno.into()),
+            let Some((parent, leaf)) = self.held_parent_of(relative)? else {
+                return Ok(None);
             };
             let mut buffer = [0u8; LINK_BUF];
             match containment::read_link(parent.as_fd(), &leaf, &mut buffer) {
@@ -824,10 +818,8 @@ impl Rooted {
     ) -> io::Result<()> {
         let relative = relative.as_ref();
         self.within(&[relative], |_| {
-            let (parent, leaf) = match self.parent_of(relative, Parents::Require) {
-                Ok(found) => found,
-                Err(Errno::NOENT | Errno::NOTDIR) => return Ok(()),
-                Err(errno) => return Err(errno.into()),
+            let Some((parent, leaf)) = self.held_parent_of(relative)? else {
+                return Ok(());
             };
             match rustix::fs::statat(&parent, &leaf, AtFlags::SYMLINK_NOFOLLOW) {
                 Ok(stat) if !accept(&Status::of(stat)) => return Ok(()),
@@ -856,10 +848,8 @@ impl Rooted {
         let relative = relative.as_ref();
         // The files are taken from the directory, and it from the one above.
         self.within(&[relative, &relative.join("file")], |_| {
-            let (parent, leaf) = match self.parent_of(relative, Parents::Require) {
-                Ok(found) => found,
-                Err(Errno::NOENT | Errno::NOTDIR) => return Ok(()),
-                Err(errno) => return Err(errno.into()),
+            let Some((parent, leaf)) = self.held_parent_of(relative)? else {
+                return Ok(());
             };
             let dir = match containment::open_child_dir(&parent, &leaf, OFlags::RDONLY) {
                 Ok(dir) => dir,
@@ -977,6 +967,17 @@ impl Rooted {
             Parents::Create(chain) => self.create_dirs(parent, chain)?,
         };
         Ok((parent, leaf))
+    }
+
+    /// Opens the parent directory of `relative` as [`parent_of`](Self::parent_of)
+    /// does, or answers `None` where there is none, which is a tree that holds
+    /// nothing at `relative` either.
+    fn held_parent_of(&self, relative: &Path) -> io::Result<Option<(OwnedFd, CString)>> {
+        match self.parent_of(relative, Parents::Require) {
+            Ok(found) => Ok(Some(found)),
+            Err(Errno::NOENT | Errno::NOTDIR) => Ok(None),
+            Err(errno) => Err(errno.into()),
+        }
     }
 
     /// Resolves `components` inside the tree as a directory.
