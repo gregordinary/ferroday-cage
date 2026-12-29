@@ -82,6 +82,7 @@ use super::md5;
 use super::plan::PlannedPackage;
 use crate::path;
 use crate::provision::ProvisionError;
+use crate::provision::digest;
 use crate::provision::extract::{Cancelled, Extraction, Placement};
 use crate::provision::overlay::{AncestorLink, Merged, merged_lookup};
 use crate::provision::rooted::Rooted;
@@ -480,6 +481,7 @@ fn recordable(bytes: Vec<u8>) -> Result<String, &'static str> {
 /// costs what a shell script costs.
 fn render_contents(root: &Path, rooted: &Rooted, laid: &[Laid]) -> Result<String, GentooError> {
     let mut out = String::new();
+    let mut chunk = digest::chunk();
     for entry in laid {
         match entry {
             Laid::Directory(path) => {
@@ -495,7 +497,7 @@ fn render_contents(root: &Path, rooted: &Rooted, laid: &[Laid]) -> Result<String
                 let mut file = rooted
                     .reader(path)
                     .map_err(GentooError::at("digesting a merged file", root.join(path)))?;
-                let (md5, _) = md5::stream(&mut file)
+                let (md5, _) = md5::stream_in(&mut file, &mut chunk)
                     .map_err(GentooError::at("digesting a merged file", root.join(path)))?;
                 let _ = writeln!(out, "obj /{path} {md5} {mtime}");
             }

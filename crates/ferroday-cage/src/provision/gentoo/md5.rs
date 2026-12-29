@@ -35,8 +35,14 @@ pub(crate) fn hex_of(bytes: &[u8]) -> String {
 /// The lowercase hex MD5 of everything `reader` yields, with the number of
 /// bytes it yielded, as [`digest::stream`] takes another digest.
 pub(crate) fn stream(reader: &mut impl Read) -> io::Result<(String, u64)> {
+    stream_in(reader, &mut digest::chunk())
+}
+
+/// [`stream`], reading through `chunk`, a [`digest::chunk`], for a caller that
+/// takes the MD5 of every file a package installs.
+pub(crate) fn stream_in(reader: &mut impl Read, chunk: &mut [u8]) -> io::Result<(String, u64)> {
     let mut hasher = Md5::new();
-    let size = digest::each_chunk(reader, |chunk| hasher.update(chunk))?;
+    let size = digest::each_chunk_in(reader, chunk, |chunk| hasher.update(chunk))?;
     Ok((digest::hex(&hasher.finalize()), size))
 }
 

@@ -193,6 +193,9 @@ consumer upgrading can skip it.
 - The package cache's single download and its batch share the staging, the
   sink and the publishing of an entry, which are compiled once rather than for
   each layer.
+- A Gentoo merge takes the MD5 of the files it records through one buffer
+  rather than one a file, and a digest is written as hex without a formatter
+  call for each byte.
 
 ## [0.8.0] - 2026-12-28
 

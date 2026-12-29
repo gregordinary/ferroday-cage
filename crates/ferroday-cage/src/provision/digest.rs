@@ -232,9 +232,6 @@ impl Hasher {
 /// kernel package as for a shell script. The size is counted from what was
 /// actually read rather than taken from a stat, so it describes the same bytes
 /// the digest does.
-///
-/// A layer whose downloads are digested at the sink as they arrive never reads
-/// one back, so such a build has no caller.
 pub(crate) fn stream(algorithm: Algorithm, reader: &mut impl Read) -> io::Result<(Digest, u64)> {
     let (mut taken, size) = stream_into(vec![Hasher::new(algorithm)], reader)?;
     let hex = taken
@@ -283,11 +280,26 @@ fn stream_into(mut hashers: Vec<Hasher>, reader: &mut impl Read) -> io::Result<(
 ///
 /// For a digest that is no [`Algorithm`], one a format records and nothing
 /// trusts, to be taken through the loop every other digest is.
-pub(crate) fn each_chunk(reader: &mut impl Read, mut take: impl FnMut(&[u8])) -> io::Result<u64> {
-    let mut chunk = vec![0u8; CHUNK];
+pub(crate) fn each_chunk(reader: &mut impl Read, take: impl FnMut(&[u8])) -> io::Result<u64> {
+    each_chunk_in(reader, &mut chunk(), take)
+}
+
+/// A buffer of the size [`each_chunk`] reads through, for a caller that takes
+/// the digests of many small files through [`each_chunk_in`].
+pub(crate) fn chunk() -> Vec<u8> {
+    vec![0; CHUNK]
+}
+
+/// [`each_chunk`], reading through `chunk`, which holds nothing of use before
+/// or after.
+pub(crate) fn each_chunk_in(
+    reader: &mut impl Read,
+    chunk: &mut [u8],
+    mut take: impl FnMut(&[u8]),
+) -> io::Result<u64> {
     let mut size = 0u64;
     loop {
-        match reader.read(&mut chunk) {
+        match reader.read(chunk) {
             Ok(0) => return Ok(size),
             Ok(got) => {
                 take(&chunk[..got]);
@@ -392,9 +404,11 @@ pub(crate) fn unhex<const N: usize>(text: &[u8]) -> Option<[u8; N]> {
 
 /// Formats a digest as lowercase hex.
 pub(crate) fn hex(digest: &[u8]) -> String {
+    const DIGITS: &[u8; 16] = b"0123456789abcdef";
     let mut text = String::with_capacity(digest.len() * 2);
     for byte in digest {
-        text.push_str(&format!("{byte:02x}"));
+        text.push(char::from(DIGITS[usize::from(byte >> 4)]));
+        text.push(char::from(DIGITS[usize::from(byte & 0xf)]));
     }
     text
 }
@@ -408,6 +422,7 @@ mod tests {
             super::unhex::<4>(super::hex(&bytes).as_bytes()),
             Some(bytes)
         );
+        assert_eq!(super::hex(&bytes), "009fa0ff");
         // Another case, a sign Rust's own parsers take, another length.
         for refused in [&b"009FA0FF"[..], b"+f9fa0ff", b"009fa0f", b"009fa0ff00"] {
             assert_eq!(super::unhex::<4>(refused), None, "{refused:?}");
