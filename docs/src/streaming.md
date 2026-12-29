@@ -339,7 +339,9 @@ the new root filesystem don't prevent it. You can prevent it in two ways:
 - Give the command a pipe instead, and copy between the pipe and the file in
   your own program. `fcage` does this for a standard stream that is a regular
   file or a block device. It also puts unread input back, so the next program to
-  read the file starts where the command stopped.
+  read the file starts where the command stopped. If `fcage` itself is killed
+  with `SIGKILL`, it can't do that. The next program then starts up to 128 KiB
+  further on.
 
 Pipes, sockets and `/dev/null` don't have this problem. Reopening a pipe gives
 the same pipe, and a socket can't be reopened at all. For a terminal, see [The

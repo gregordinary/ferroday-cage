@@ -25,6 +25,14 @@ consumer upgrading can skip it.
 
 ## [Unreleased]
 
+### Changed
+
+- `fcage` relays a standard input that is a file 64 KiB at a time rather than
+  4 KiB, which takes a sixteenth of the system calls: a gibibyte crosses in
+  about a third of the time. What the command didn't read still goes back to
+  the file. If `fcage` itself is killed with `SIGKILL`, the file's offset is
+  left up to 128 KiB past what the command read, where it was up to 8 KiB.
+
 ## [0.8.0] - 2026-12-28
 
 `fcage` 0.9.0, which requires this release of the library. The network stack can

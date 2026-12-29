@@ -26,16 +26,17 @@
 //!
 //! # Standard input
 //!
-//! The feed reads the file without buffering, and never more than one page
-//! ahead of the command: the pipe holds one page, and the feed reads only when
-//! the pipe has room for what it reads. When the command finishes, or the
-//! launch fails, the feed stops, `fcage` takes back what the pipe still holds,
-//! and the file's offset moves back over every byte the command did not read.
-//! The offset belongs to the open file description the caller shares, so the
-//! next reader of the file starts where the command stopped. That is what
-//! keeps `while read -r line; do fcage ...; done < list` reading the whole
-//! list. A read the file refuses ends the command's input there, and the run
-//! exits 125 once the command finishes.
+//! The feed reads the file ahead of the command, by no more than what the pipe
+//! holds and one read more: 64 KiB each. When the command finishes, or the
+//! launch fails, the feed stops, `fcage` takes back what the pipe still holds
+//! and what the feed had yet to write, and the file's offset moves back over
+//! every byte the command did not read. The offset belongs to the open file
+//! description the caller shares, so the next reader of the file starts where
+//! the command stopped. That is what keeps
+//! `while read -r line; do fcage ...; done < list` reading the whole list. An
+//! `fcage` killed outright returns nothing, and leaves the offset up to 128 KiB
+//! past what the command read. A read the file refuses ends the command's input
+//! there, and the run exits 125 once the command finishes.
 //!
 //! A relayed standard input also gives the command a session of its own, as
 //! `--stdin null` does, so `/dev/tty` names nothing inside it and the caller's
@@ -93,14 +94,20 @@ use rustix::io::Errno;
 /// stream.
 const CHUNK: usize = 64 * 1024;
 
-/// How far a relayed standard input reads ahead of the command: the capacity of
-/// the pipe the command reads, and the most one read from the file takes.
+/// How far a relayed standard input reads ahead of the command: the most the
+/// pipe the command reads holds, and the most one read from the file takes.
 ///
-/// One page, the smallest capacity a pipe can have. Every byte read ahead is
-/// returned to the file when the command finishes, so the bound matters only
-/// when `fcage` cannot return it: killed outright, it leaves the file's offset
-/// at most this far, plus one read in flight, past what the command consumed.
-const READ_AHEAD: usize = 4096;
+/// A pipe's default capacity with pages of 4 KiB, so the feed and the command
+/// wake each other once for all of it rather than once a page. Every byte read
+/// ahead is returned to the file when the command finishes, so the bound matters
+/// only when `fcage` cannot return it: killed outright, it leaves the file's
+/// offset at most twice this past what the command consumed, a pipe's worth and
+/// a read's.
+const READ_AHEAD: usize = 64 * 1024;
+
+/// Written out as 64 KiB, and twice it as 128 KiB, in this module's
+/// documentation and in the guide's streaming chapter.
+const _: () = assert!(READ_AHEAD == 64 * 1024);
 
 /// The standard streams, by number, as a diagnostic names them.
 const STREAMS: [&str; 3] = ["standard input", "standard output", "standard error"];
@@ -432,12 +439,17 @@ struct Fed {
 }
 
 impl Input {
-    /// Starts feeding `file` into a pipe bounded to [`READ_AHEAD`], until the
-    /// file ends or `stop` closes, and returns the pipe's read end for the
-    /// command.
+    /// Starts feeding `file` into a pipe that holds at most [`READ_AHEAD`],
+    /// until the file ends or `stop` closes, and returns the pipe's read end
+    /// for the command.
     fn start(file: File, stop: OwnedFd) -> io::Result<(Input, OwnedFd)> {
         let (reader, writer) = io::pipe()?;
-        rustix::pipe::fcntl_setpipe_size(&writer, READ_AHEAD)?;
+        // A pipe holds more by default where pages are larger. One that holds
+        // less, as the kernel gives a user that holds many, is left as it is:
+        // asking for more could be refused.
+        if rustix::pipe::fcntl_getpipe_size(&writer)? > READ_AHEAD {
+            rustix::pipe::fcntl_setpipe_size(&writer, READ_AHEAD)?;
+        }
         // The feed waits for room or for the stop, whichever comes first, so
         // its writes must not block. The two ends are separate open file
         // descriptions, so the command's end stays blocking.
@@ -473,16 +485,17 @@ impl Input {
     }
 }
 
-/// Copies `file` into the pipe the command reads, never reading more than the
-/// pipe has room for.
+/// Copies `file` into the pipe the command reads, until the file ends or `stop`
+/// closes.
 ///
-/// Waiting for room before each read is what bounds the read-ahead: a byte is
-/// read from the file only when the pipe can take it at once, so the stop
-/// almost never finds the feed holding any. A write that finds no reader left
-/// ends the feed without an error, since the command owed nothing to the rest
-/// of its input.
+/// Waiting for room before each read, and writing all of one read before the
+/// next, is what bounds the read-ahead. The pipe may have room for a part of a
+/// read alone, so the stop can find the feed holding the rest, which it answers
+/// for the caller to return to the file. A write that finds no reader left ends
+/// the feed without an error, since the command owed nothing to the rest of its
+/// input.
 fn feed(file: &File, pipe: OwnedFd, stop: &OwnedFd) -> Fed {
-    let mut buf = [0u8; READ_AHEAD];
+    let mut buf = vec![0u8; READ_AHEAD];
     let ended = |held: usize, result: io::Result<()>| Fed { held, result };
     loop {
         match room_or_stop(&pipe, stop) {
@@ -545,7 +558,7 @@ fn room_or_stop(pipe: &OwnedFd, stop: &OwnedFd) -> io::Result<bool> {
 /// The count is taken once and read no further, as [`drain`] does, so a read
 /// never waits for bytes that are not there.
 fn take_back(pipe: &File) -> io::Result<usize> {
-    let mut buf = [0u8; READ_AHEAD];
+    let mut buf = vec![0u8; READ_AHEAD];
     let mut left = usize::try_from(rustix::io::ioctl_fionread(pipe)?).unwrap_or(usize::MAX);
     let mut taken = 0;
     while left > 0 {
@@ -629,6 +642,7 @@ mod tests {
     use std::os::fd::AsFd;
     use std::os::unix::net::UnixStream;
     use std::path::Path;
+    use std::time::Duration;
 
     /// A scratch file holding `contents`, opened for reading.
     fn file_holding(dir: &Path, contents: &[u8]) -> File {
@@ -744,7 +758,7 @@ mod tests {
     #[test]
     fn the_input_the_command_did_not_read_is_returned_to_the_file() {
         let contents: Vec<u8> = (0..3 * READ_AHEAD).map(|index| index as u8).collect();
-        // Nothing, a little, a whole page and some, and everything: each
+        // Nothing, a little, a whole pipe and some, and everything: each
         // leaves the offset exactly where the reader stopped.
         for consumed in [0, 6, READ_AHEAD + 1, contents.len()] {
             assert_eq!(
@@ -753,6 +767,36 @@ mod tests {
                 "after a reader took {consumed} bytes",
             );
         }
+    }
+
+    #[test]
+    fn what_the_feed_holds_past_a_full_pipe_is_returned_to_the_file() {
+        const TAKEN: usize = 4096;
+        let contents: Vec<u8> = (0..4 * READ_AHEAD).map(|index| index as u8).collect();
+        let dir = ferroday_cage_testkit::scratch::scratch_dir("fcage-stdin-held");
+        let file = file_holding(&dir, &contents);
+        let observer = file.try_clone().expect("the file duplicates");
+        let offset = || (&observer).stream_position().expect("the offset is read");
+        let (stop_read, stop_write) = io::pipe().expect("a stop pipe");
+        let (input, reader) = Input::start(file, stop_read.into()).expect("the feed starts");
+        let mut reader = File::from(reader);
+        let holds = rustix::pipe::fcntl_getpipe_size(&reader).expect("the pipe's size");
+        assert!(holds <= READ_AHEAD, "the pipe holds {holds} bytes");
+        let wait_past = |bytes: usize, what: &str| {
+            ferroday_cage_testkit::wait::until(Duration::from_secs(60), what, || {
+                offset() >= bytes as u64
+            });
+        };
+
+        // The command takes a little of a full pipe and no more, so the feed
+        // reads again and holds what the pipe has no room for.
+        wait_past(holds, "the feed never filled the pipe");
+        let mut taken = vec![0u8; TAKEN];
+        reader.read_exact(&mut taken).expect("the feed delivers");
+        wait_past(holds + TAKEN + 1, "the feed never read past the pipe");
+        drop(stop_write);
+        input.finish().expect("the relay finishes");
+        assert_eq!(offset(), TAKEN as u64);
     }
 
     #[test]
