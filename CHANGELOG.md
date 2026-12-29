@@ -47,6 +47,8 @@ consumer upgrading can skip it.
 - `fcage --exec` passes over a message of a kind it doesn't know, as `fcage
   --approve` does and as the protocol asks of a reader. It used to end, and the
   command with it.
+- The guide says how many descriptors a `--forward-loopback` holds at its
+  bound: 259, or 260 to a unix socket, rather than 257.
 
 ### Internal
 

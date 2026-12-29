@@ -167,11 +167,12 @@ use protocol::{Asked, SignalParams, exec_event};
 ///
 /// It does not keep the session within `fcage`'s limit on descriptors, the soft
 /// `RLIMIT_NOFILE` it was started with, usually 1024. Everything else `fcage`
-/// holds counts against the same limit and is bounded apart: a forward holds up
-/// to 257 at its own bound, and the network stack one for each flow it
-/// carries. A session that also forwards or carries flows can meet the limit
-/// before it serves this many. A connection it cannot then take stays queued
-/// and is asked for again after
+/// holds counts against the same limit and is bounded apart: a forward holds
+/// two for each of the 128 connections it carries, its listener, both ends of
+/// the pipe that stops it and a unix target's directory, 260 at its own bound,
+/// and the network stack one for each flow it carries. A session that also
+/// forwards or carries flows can meet the limit before it serves this many. A
+/// connection it cannot then take stays queued and is asked for again after
 /// [`ACCEPT_BACKOFF`](crate::poll::ACCEPT_BACKOFF), the first such failure
 /// reported, and an exec it cannot start fails. `fcage` leaves the limit as it
 /// found it, since every process of the sandbox inherits it, and a command that

@@ -139,8 +139,9 @@ pub struct Published {
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub struct Network {
-    /// Which report: `flow-admitted`, `flow-refused`, `question-relayed`,
-    /// `question-refused`, `question-withheld`, `server-asked`, or `other`.
+    /// Which report: `flow-admitted`, `flow-refused`, `flow-cut`,
+    /// `question-relayed`, `question-refused`, `question-withheld`,
+    /// `server-asked`, or `other`.
     report: &'static str,
     /// `tcp` or `udp`, for a flow.
     #[serde(skip_serializing_if = "Option::is_none")]

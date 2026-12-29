@@ -56,6 +56,13 @@ const _: () = assert!(MAX_UNWRITTEN == 256 && MAX_UNWRITTEN_BYTES == 1024 * 1024
 
 /// How often a thread handing on an exec's reports looks for the exec's end,
 /// and for its connection's, while the reports go on.
+///
+/// The queue ends once every process under the filter has gone, which a process
+/// the command left running can put off for as long as the sandbox lives.
+/// Nothing wakes a thread that waits on it for the exec's response, for the end
+/// of its patience or for the connection's end, so the thread looks. One that
+/// waited without looking would be held, with what it holds, by each exec that
+/// leaves a process behind.
 const REPORTS_GLANCE: Duration = Duration::from_millis(50);
 
 /// What a connection's writer writes, in the order it is handed them.

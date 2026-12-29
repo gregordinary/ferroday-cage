@@ -782,7 +782,7 @@ A session limits what its clients can use:
 started with. This is usually 1024. These count towards it:
 
 - Up to 11 for each connection with a running command
-- Up to 257 for each forward
+- Up to 259 for each forward, or 260 if its target is a unix socket
 - One for each TCP connection or UDP flow that the network stack carries
 
 A busy session can therefore reach this limit before it has 69 connections. A
