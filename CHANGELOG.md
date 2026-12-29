@@ -124,6 +124,8 @@ consumer upgrading can skip it.
 - `Relay` no longer asks which process group has the terminal for every piece of
   output. It asks before it reads input, after a signal, and while another group
   has the terminal.
+- A capturing launch reads up to 64 KiB of the command's output at a time, where
+  it read 8 KiB. An `Observer` gets the output in correspondingly larger pieces.
 
 ### Fixed
 

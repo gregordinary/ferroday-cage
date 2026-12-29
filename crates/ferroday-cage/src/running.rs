@@ -29,8 +29,9 @@ use crate::terminal::{Pty, Terminal};
 use join::Sandbox;
 use signal::KillRecord;
 
-/// The pump's read buffer size: one read per poll wake per stream.
-const PUMP_BUF: usize = 8192;
+/// The pump's read buffer size: one read per poll wake per stream, of as much
+/// as a pipe holds.
+const PUMP_BUF: usize = mechanism::bounds::DATA_BUF;
 
 /// A running sandbox.
 ///
