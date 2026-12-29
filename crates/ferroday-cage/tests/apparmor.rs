@@ -32,6 +32,7 @@ mod common;
 use std::process::Command;
 use std::time::Duration;
 
+use common::probe;
 use ferroday_cage::host::{self, Confinement, UsernsBlocker};
 use ferroday_cage::{Error, ErrorChain, IdentityMap};
 
@@ -61,13 +62,10 @@ const PATIENCE: Duration = Duration::from_secs(60);
 /// then a refusal's fields and the message, or whether the command succeeded.
 #[test]
 fn probe_launch() {
-    if std::env::var_os(PROBE).is_none() {
+    if probe::asked(PROBE).is_none() {
         return;
     }
-    // Under `--nocapture` the harness has printed `test <name> ... ` without
-    // ending the line.
-    println!();
-    println!("blocker {:?}", host::userns_blocker());
+    probe::report("blocker", format_args!("{:?}", host::userns_blocker()));
     let outcome = common::host_userland()
         .command("/bin/true")
         .build()
@@ -81,16 +79,16 @@ fn probe_launch() {
             {
                 match confinement {
                     Confinement::AppArmor { profile, mode, .. } => {
-                        println!("refused {step:?} {profile} {mode}");
+                        probe::report("refused", format_args!("{step:?} {profile} {mode}"));
                     }
-                    other => println!("refused {step:?} {other:?}"),
+                    other => probe::report("refused", format_args!("{step:?} {other:?}")),
                 }
             }
-            println!("message {}", ErrorChain::new(&err));
+            probe::report("message", ErrorChain::new(&err));
         }
-        Ok(status) => println!("ran {}", status.success()),
+        Ok(status) => probe::report("ran", status.success()),
     }
-    println!("probe done");
+    probe::done();
 }
 
 /// Launches sandboxes from a program the profile template attaches to, and
@@ -102,15 +100,16 @@ fn probe_launch() {
 /// namespace by seccomp, so a refusal here is the profile's.
 #[test]
 fn probe_template() {
-    if std::env::var_os(TEMPLATE_PROBE).is_none() {
+    if probe::asked(TEMPLATE_PROBE).is_none() {
         return;
     }
-    println!();
     match host::confinement() {
-        Some(Confinement::AppArmor { profile, mode, .. }) => println!("confined {profile} {mode}"),
-        other => println!("confined {other:?}"),
+        Some(Confinement::AppArmor { profile, mode, .. }) => {
+            probe::report("confined", format_args!("{profile} {mode}"))
+        }
+        other => probe::report("confined", format_args!("{other:?}")),
     }
-    println!("blocker {:?}", host::userns_blocker());
+    probe::report("blocker", format_args!("{:?}", host::userns_blocker()));
     let command = |map: IdentityMap, script: &str| -> String {
         let output = common::host_userland()
             .mount_filter(false)
@@ -131,17 +130,17 @@ fn probe_template() {
             Err(err) => format!("failed {}", ErrorChain::new(&err)),
         }
     };
-    println!(
-        "label {}",
-        command(IdentityMap::default(), "cat /proc/self/attr/current")
+    probe::report(
+        "label",
+        command(IdentityMap::default(), "cat /proc/self/attr/current"),
     );
-    println!(
-        "namespace {}",
-        command(IdentityMap::default(), "unshare --user /bin/true")
+    probe::report(
+        "namespace",
+        command(IdentityMap::default(), "unshare --user /bin/true"),
     );
-    println!(
-        "mount {}",
-        command(IdentityMap::default(), "mount -t tmpfs none /tmp")
+    probe::report(
+        "mount",
+        command(IdentityMap::default(), "mount -t tmpfs none /tmp"),
     );
     // `unshare` at the path of one of the shadow suite's helpers, run as the
     // command itself, which the launch executes under the program's profile
@@ -154,8 +153,8 @@ fn probe_template() {
         .build()
         .expect("a valid sandbox configuration")
         .output();
-    println!(
-        "helper {}",
+    probe::report(
+        "helper",
         match at_helper {
             Ok(output) => format!(
                 "{:?} {}",
@@ -164,40 +163,36 @@ fn probe_template() {
             )
             .replace('\n', " "),
             Err(err) => format!("failed {}", ErrorChain::new(&err)),
-        }
+        },
     );
     if host::range_map_blocker().is_none() {
-        println!(
-            "owner {}",
+        probe::report(
+            "owner",
             command(
                 IdentityMap::Subordinate,
-                "touch /tmp/file && chown 1:1 /tmp/file && stat -c %u:%g /tmp/file"
-            )
+                "touch /tmp/file && chown 1:1 /tmp/file && stat -c %u:%g /tmp/file",
+            ),
         );
     }
-    println!("probe done");
+    probe::done();
 }
 
 /// Runs `command`, a probe test of this test binary under `what`, and returns
-/// what it printed once it has printed all of it.
-fn probed(command: &mut Command, what: &str) -> String {
+/// what it reported.
+#[track_caller]
+fn probed(command: &mut Command, what: &str) -> probe::Outcomes {
     command
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped());
     let output = common::run_bounded(command, PATIENCE);
-    let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
-    assert!(
-        stdout.contains("probe done"),
-        "the probe did not finish under {what}:\n{stdout}\n{}",
-        String::from_utf8_lossy(&output.stderr),
-    );
-    stdout
+    probe::outcomes_of(&output, what)
 }
 
 /// Runs [`probe_launch`] under the loaded profile `profile`, and returns what
 /// it printed.
-fn probe_under(profile: &str) -> String {
+#[track_caller]
+fn probe_under(profile: &str) -> probe::Outcomes {
     let exe = std::env::current_exe().expect("the test binary has a path");
     probed(
         Command::new("aa-exec")
@@ -213,7 +208,7 @@ fn probe_under(profile: &str) -> String {
 /// the profile template attaches to, and returns what it printed, or `None`
 /// where [`PROFILED_COPY`] names no copy and the skip says so.
 #[track_caller]
-fn probe_template_in_the_copy() -> Option<String> {
+fn probe_template_in_the_copy() -> Option<probe::Outcomes> {
     let Some(copy) = std::env::var_os(PROFILED_COPY).filter(|path| !path.is_empty()) else {
         common::require::PROFILED_TEST_BINARY.skip(format!(
             "{PROFILED_COPY} names no copy of this test binary under the profile template"
@@ -226,15 +221,6 @@ fn probe_template_in_the_copy() -> Option<String> {
             .env(TEMPLATE_PROBE, "1"),
         &format!("the profile template, as {}", copy.display()),
     ))
-}
-
-/// What the probe printed after `key`.
-fn reported(stdout: &str, key: &str) -> String {
-    stdout
-        .lines()
-        .find_map(|line| line.strip_prefix(key)?.strip_prefix(' '))
-        .unwrap_or_else(|| panic!("the probe reported no {key}:\n{stdout}"))
-        .to_string()
 }
 
 /// A launch under a profile that refuses one of its mounts fails naming the
@@ -253,8 +239,8 @@ fn a_mount_the_confining_profile_refuses_names_the_profile() {
     if !common::require::userns_restricted() && !common::require::userns() {
         return;
     }
-    let stdout = probe_under(&profile);
-    let refused = reported(&stdout, "refused");
+    let probed = probe_under(&profile);
+    let refused = probed.get("refused");
     let (step, named) = refused
         .split_once(' ')
         .unwrap_or_else(|| panic!("a refusal names its step: {refused}"));
@@ -270,7 +256,7 @@ fn a_mount_the_confining_profile_refuses_names_the_profile() {
         "the refusal names the profile the launch ran under, at {step}: {label}",
     );
     assert_eq!(mode, "enforce", "at {step}");
-    let message = reported(&stdout, "message");
+    let message = probed.get("message");
     assert!(
         message.contains(&format!("the AppArmor profile {label:?} in enforce mode")),
         "{message}"
@@ -330,9 +316,9 @@ fn a_profile_granting_user_namespaces_lifts_the_user_namespace_restriction() {
     if !common::require::userns_restriction() {
         return;
     }
-    let stdout = probe_under(&profile);
-    assert_eq!(reported(&stdout, "blocker"), "None", "{stdout}");
-    assert_eq!(reported(&stdout, "ran"), "true", "{stdout}");
+    let probed = probe_under(&profile);
+    assert_eq!(probed.get("blocker"), "None", "{probed:?}");
+    assert_eq!(probed.get("ran"), "true", "{probed:?}");
 }
 
 /// A program that links the library, at a path an instance of the profile
@@ -342,29 +328,29 @@ fn a_profile_granting_user_namespaces_lifts_the_user_namespace_restriction() {
 /// command a user namespace of its own and a mount.
 #[test]
 fn a_program_under_the_template_profile_launches_and_its_commands_are_held() {
-    let Some(stdout) = probe_template_in_the_copy() else {
+    let Some(probed) = probe_template_in_the_copy() else {
         return;
     };
-    let confined = reported(&stdout, "confined");
+    let confined = probed.get("confined");
     let (profile, mode) = confined
         .rsplit_once(' ')
         .unwrap_or_else(|| panic!("the copy runs under no profile: {confined}"));
-    assert_eq!(mode, "enforce", "{stdout}");
-    assert_eq!(reported(&stdout, "blocker"), "None", "{stdout}");
+    assert_eq!(mode, "enforce", "{probed:?}");
+    assert_eq!(probed.get("blocker"), "None", "{probed:?}");
     assert_eq!(
-        reported(&stdout, "label"),
+        probed.get("label"),
         format!("Some(0) {profile}//&{profile}//command (enforce)"),
-        "{stdout}"
+        "{probed:?}"
     );
-    let namespace = reported(&stdout, "namespace");
+    let namespace = probed.get("namespace");
     assert!(
         namespace.starts_with("Some(1) ") && namespace.contains("Permission denied"),
-        "{stdout}"
+        "{probed:?}"
     );
-    let mount = reported(&stdout, "mount");
+    let mount = probed.get("mount");
     assert!(
         mount.starts_with("Some(32) ") && mount.contains("permission denied"),
-        "{stdout}"
+        "{probed:?}"
     );
 }
 
@@ -373,13 +359,13 @@ fn a_program_under_the_template_profile_launches_and_its_commands_are_held() {
 /// map changes a file's owner, with the `chown` the command's child keeps it.
 #[test]
 fn a_range_mapped_command_under_the_template_profile_owns_its_files() {
-    let Some(stdout) = probe_template_in_the_copy() else {
+    let Some(probed) = probe_template_in_the_copy() else {
         return;
     };
     if !common::require::range_map() {
         return;
     }
-    assert_eq!(reported(&stdout, "owner"), "Some(0) 1:1", "{stdout}");
+    assert_eq!(probed.get("owner"), "Some(0) 1:1", "{probed:?}");
 }
 
 /// A program at the path of one of the shadow suite's helpers, run as a
@@ -391,7 +377,7 @@ fn a_command_at_the_path_of_a_helper_is_held_under_the_template_profile() {
     let present = needed
         .iter()
         .all(|tool| std::path::Path::new(tool).exists());
-    let Some(stdout) = probe_template_in_the_copy() else {
+    let Some(probed) = probe_template_in_the_copy() else {
         return;
     };
     if !common::require::PROFILED_TEST_BINARY
@@ -399,9 +385,9 @@ fn a_command_at_the_path_of_a_helper_is_held_under_the_template_profile() {
     {
         return;
     }
-    let helper = reported(&stdout, "helper");
+    let helper = probed.get("helper");
     assert!(
         helper.starts_with("Some(1) ") && helper.contains("unshare failed: Permission denied"),
-        "{stdout}"
+        "{probed:?}"
     );
 }

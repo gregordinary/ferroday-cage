@@ -13,13 +13,13 @@
 
 mod common;
 
-use std::collections::BTreeMap;
 use std::ffi::{CStr, CString};
 use std::io::Error;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use ferroday_cage::{Cage, CageBuilder, Exec, Overlay};
+use common::probe::{self, Outcomes};
+use ferroday_cage::{Cage, CageBuilder, Overlay};
 
 /// Set inside the sandbox to make the probe test probe rather than return: the
 /// name of the route to take, or [`EVERY`].
@@ -29,9 +29,6 @@ const PROBE: &str = "FERRODAY_CAGE_TEST_MOUNT_FILTER_PROBE";
 /// is not refused moves the root of every process in the sandbox's namespace.
 const EVERY: &str = "every";
 
-/// Where the test binary is bound inside the sandbox.
-const PROBE_PATH: &str = "/probe";
-
 /// Where the writable tree is bound inside the sandbox.
 const TREE: &str = "/tree";
 
@@ -40,9 +37,6 @@ const PATIENCE: Duration = Duration::from_secs(60);
 
 /// What a route reported: the entry replaced, or the errno that stopped it.
 type Outcome = Result<(), i32>;
-
-/// One probe run's routes, by name.
-type Report = BTreeMap<String, Outcome>;
 
 /// `open_tree_attr`, under the number every architecture shares, which libc
 /// does not name.
@@ -311,83 +305,44 @@ fn replace(tree: &CStr, entry: &CStr, gone: &CStr, route: Route) -> Outcome {
 
 #[test]
 fn probe_the_routes() {
-    let Ok(asked) = std::env::var(PROBE) else {
+    let Some(asked) = probe::asked(PROBE) else {
         return;
     };
-    println!();
     for (name, route) in ROUTES {
         if asked != EVERY && asked != name {
             continue;
         }
-        match attempt(name, route) {
-            Ok(()) => println!("route {name} replaced"),
-            Err(errno) => println!("route {name} errno {errno}"),
-        }
+        probe::report_errno(name, attempt(name, route));
     }
     // A thread and a child, which the C library starts with `clone3` where it
     // can. A route that was not refused leaves the probe no root to run one from.
     if asked != EVERY {
-        println!("probe done");
+        probe::done();
         return;
     }
-    std::thread::spawn(|| println!("thread ran"))
-        .join()
-        .expect("a thread runs");
+    std::thread::spawn(|| ()).join().expect("a thread runs");
     let status = std::process::Command::new("/bin/true")
         .status()
         .expect("a child runs");
     assert!(status.success());
-    println!("child ran");
-    println!("probe done");
+    probe::done();
 }
 
 /// Runs `cage`, whose command is the probe, and returns what the probe said.
-fn run_probe(cage: &Cage) -> Report {
+#[track_caller]
+fn run_probe(cage: &Cage) -> Outcomes {
     let output = cage.output().expect("the sandbox launches");
-    read_report(&output.stdout, &output.stderr)
-}
-
-/// What a probe that wrote `stdout` and `stderr` said.
-fn read_report(stdout: &[u8], stderr: &[u8]) -> Report {
-    let stdout = String::from_utf8_lossy(stdout);
-    assert!(
-        stdout.contains("probe done"),
-        "the probe failed:
-{stdout}
-{}",
-        String::from_utf8_lossy(stderr),
-    );
-    stdout
-        .lines()
-        .filter_map(|line| line.strip_prefix("route "))
-        .map(|line| {
-            let (route, outcome) = line.split_once(' ').expect("a route and its outcome");
-            let outcome = match outcome.strip_prefix("errno ") {
-                Some(errno) => Err(errno.parse().expect("an errno number")),
-                None => Ok(()),
-            };
-            (route.to_string(), outcome)
-        })
-        .collect()
-}
-
-/// A sandbox over the host's userland with the probe in it.
-fn sandbox() -> CageBuilder {
-    let exe = std::env::current_exe().expect("the test binary has a path");
-    common::host_userland().bind_ro(&exe, PROBE_PATH)
+    common::probe_outcomes(&output, "the routes")
 }
 
 /// `builder`, running the probe over every route.
 fn probing(builder: CageBuilder) -> CageBuilder {
-    builder
-        .command(PROBE_PATH)
-        .args(common::rerun_args(&common::test_name!(probe_the_routes)))
-        .env(PROBE, EVERY)
+    common::probing(builder, &common::test_name!(probe_the_routes), PROBE, EVERY)
 }
 
 /// A sandbox that runs the probe over `tree`, bound writable.
 fn probing_bound(tree: &Path) -> CageBuilder {
-    probing(sandbox().bind(tree, TREE))
+    probing(common::host_userland().bind(tree, TREE))
 }
 
 /// A tree holding an entry for each route, saying `host`.
@@ -410,14 +365,14 @@ fn untouched(tree: &Path) -> bool {
 
 /// Holds `report` to the filter: every route stopped, at a call the filter
 /// answers.
-fn assert_refused(report: &Report, what: &str) {
-    assert_eq!(report.len(), ROUTES.len(), "{what}: {report:?}");
-    for (route, outcome) in report {
-        let expected = match route.as_str() {
+fn assert_refused(report: &Outcomes, what: &str) {
+    assert_eq!(report.iter().count(), ROUTES.len(), "{what}: {report:?}");
+    for (route, _) in report.iter() {
+        let expected = match route {
             "clone3-pivot" | "clone3-empty" => libc::ENOSYS,
             _ => libc::EPERM,
         };
-        assert_eq!(*outcome, Err(expected), "{what}: {route}");
+        assert_eq!(report.errno(route), Err(expected), "{what}: {route}");
     }
 }
 
@@ -489,7 +444,7 @@ fn a_name_a_mount_rests_on_is_kept_from_a_command_that_leaves_the_namespace() {
                 .expect("a valid sandbox configuration");
             assert_eq!(open.resolved_inputs().mount_filter, None, "{kind}");
             let report = run_probe(&open);
-            assert_eq!(report[route], Ok(()), "{kind}: {route}: {report:?}");
+            assert_eq!(report.errno(route), Ok(()), "{kind}: {route}: {report:?}");
             assert_eq!(
                 std::fs::read(tree.join(route)).expect("the planted entry reads"),
                 b"",
@@ -512,11 +467,11 @@ fn an_unprivileged_command_is_kept_in_the_namespace_too() {
         .build()
         .expect("a valid sandbox configuration");
     let report = run_probe(&cage);
-    for (route, outcome) in &report {
-        assert!(outcome.is_err(), "{route}: {report:?}");
+    for (route, _) in report.iter() {
+        assert!(report.errno(route).is_err(), "{route}: {report:?}");
     }
     for route in ["unshare-pivot", "clone-pivot", "unshare-empty"] {
-        assert_eq!(report[route], Err(libc::EPERM), "{route}");
+        assert_eq!(report.errno(route), Err(libc::EPERM), "{route}");
     }
     assert!(untouched(&tree));
 }
@@ -527,7 +482,7 @@ fn a_further_command_is_kept_in_the_namespace_too() {
         return;
     }
     let tree = tree("mount-filter-exec");
-    let mut running = read_only(sandbox().bind(&tree, TREE))
+    let mut running = read_only(common::with_probe(common::host_userland()).bind(&tree, TREE))
         .stop_with_caller(true)
         .command("/bin/sleep")
         .arg("86399")
@@ -535,9 +490,7 @@ fn a_further_command_is_kept_in_the_namespace_too() {
         .expect("a valid sandbox configuration")
         .spawn()
         .expect("the sandbox launches");
-    let exec = Exec::new(PROBE_PATH)
-        .args(common::rerun_args(&common::test_name!(probe_the_routes)))
-        .env(PROBE, EVERY);
+    let exec = common::probe_exec(&common::test_name!(probe_the_routes), PROBE, EVERY);
     let mut collected = common::Collect::default();
     let status = {
         let mut further = running
@@ -545,8 +498,9 @@ fn a_further_command_is_kept_in_the_namespace_too() {
             .expect("the further command launches");
         common::outcome_within(&mut further, PATIENCE)
     };
-    assert!(status.success(), "{status:?}");
-    assert_refused(&read_report(&collected.stdout, b""), "a further command");
+    let what = "a further command";
+    let report = probe::outcomes(common::ended(status), &collected.stdout, b"", what);
+    assert_refused(&report, what);
     assert!(untouched(&tree));
     running.kill().expect("the kill is delivered");
     running.wait().expect("the outcome is collected");
@@ -567,7 +521,7 @@ fn a_sandbox_whose_mounts_rest_on_no_name_carries_no_filter() {
             .expect("a valid sandbox configuration");
         assert_eq!(cage.resolved_inputs().mount_filter, None);
         let report = run_probe(&cage);
-        assert_eq!(report[route], Ok(()), "{route}: {report:?}");
+        assert_eq!(report.errno(route), Ok(()), "{route}: {report:?}");
     }
 }
 
@@ -589,7 +543,7 @@ fn the_curated_seccomp_roster_refuses_a_mount_namespace_that_begins_empty() {
         .expect("a valid sandbox configuration");
     assert_eq!(cage.resolved_inputs().mount_filter, None);
     let report = run_probe(&cage);
-    assert_eq!(report["empty"], Err(libc::EPERM), "{report:?}");
+    assert_eq!(report.errno("empty"), Err(libc::EPERM), "{report:?}");
     assert!(untouched(&tree));
 }
 
@@ -634,7 +588,7 @@ fn an_overlay_s_names_are_kept_as_a_bind_s_are() {
     }
     let lower = tree("mount-filter-overlay-lower");
     let layers = Overlay::new().lower(&lower).upper(work.join("upper"));
-    let builder = probing(sandbox().overlay_at(TREE, layers));
+    let builder = probing(common::host_userland().overlay_at(TREE, layers));
     let cage = hide(builder)
         .build()
         .expect("a valid sandbox configuration");

@@ -15,7 +15,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use crate::common::dns::{Record, Resolver};
-use crate::common::{self, PATIENCE, fcage_path};
+use crate::common::{self, PATIENCE, fcage_path, probe};
 
 /// The name the command asks its server for.
 const ASKED: &str = "files.example";
@@ -226,7 +226,6 @@ fn the_learned_rules_admit_a_run_to_a_global_address_of_the_host_s_own() {
     if common::fixture_rootfs().is_none() || !common::require::tun() {
         return;
     }
-    let exe = std::env::current_exe().expect("the test binary has a path");
     let cache = common::cache_dir();
     // The fixture's script is in the source tree, which can hold the cache.
     let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
@@ -240,40 +239,29 @@ fn the_learned_rules_admit_a_run_to_a_global_address_of_the_host_s_own() {
         .args(["--ro-bind", fcage_path(), fcage_path()])
         .arg("--bind")
         .args([&cache, &cache])
-        .arg("--ro-bind")
-        .arg(&exe)
-        .arg("/tmp/probe")
-        .args(["--setenv", GLOBAL_PROBE, "1"])
         .args(["--setenv", common::FIXTURE_DIR])
         .arg(&cache)
-        .args(["--netstack", "--netstack-cidr", "203.0.113.0/24"])
-        .args(["--", "/tmp/probe"])
-        .args(common::rerun_args(&common::test_name!(
-            probe_a_global_address_of_the_host_s_own
-        )))
+        .args(["--netstack", "--netstack-cidr", "203.0.113.0/24"]);
+    let test = common::test_name!(probe_a_global_address_of_the_host_s_own);
+    common::probing(&mut command, &test, GLOBAL_PROBE, "1")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     let output = common::run_bounded(&mut command, PATIENCE);
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(
-        output.status.success() && stdout.contains("probe learned"),
-        "the probe did not learn:\n{stdout}\n{}",
-        stderr(&output),
-    );
+    probe::outcomes_of(&output, "learning from a global address");
 }
 
 /// Not a test of its own: with [`GLOBAL_PROBE`] set, runs the replay against a
 /// server on a global address. Without the variable it does nothing.
 #[test]
 fn probe_a_global_address_of_the_host_s_own() {
-    if std::env::var_os(GLOBAL_PROBE).is_none() {
+    if probe::asked(GLOBAL_PROBE).is_none() {
         return;
     }
     let site = Site::open().expect("the parent runs the probe only where sandboxes launch");
     assert_eq!(site.address, Ipv4Addr::new(203, 0, 113, 15));
     learned_rules_admit_their_run_alone(&site, "learn-replay-global");
-    println!("probe learned");
+    probe::done();
 }
 
 /// A profile's allow rules are set aside for the run, which `fcage` says, and

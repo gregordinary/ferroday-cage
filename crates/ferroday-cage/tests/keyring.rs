@@ -24,17 +24,15 @@
 
 mod common;
 
-use std::collections::BTreeMap;
 use std::ffi::CString;
 use std::io;
 use std::time::Duration;
 
+use common::probe;
+
 /// Set in a launched command's environment to the serial of the key
 /// [`probe_keys`] reads, which makes that test probe rather than return.
 const PROBE: &str = "FERRODAY_CAGE_TEST_KEYRING_PROBE";
-
-/// Where a sandbox binds this test binary.
-const PROBE_PATH: &str = "/probe";
 
 /// The payload of every private key, which no launched command may print.
 const PAYLOAD: &str = "a secret the sandbox must not reach";
@@ -386,44 +384,14 @@ impl Inherited {
     }
 }
 
-/// What each key syscall the probe made answered: `Ok` with what it printed
-/// after `ok`, or the errno.
-type Report = BTreeMap<String, Result<String, i32>>;
-
-/// Reads a probe run's standard output, failing the test where the probe did
-/// not finish.
-fn report(stdout: &[u8], stderr: &[u8]) -> Report {
-    let stdout = String::from_utf8_lossy(stdout);
-    assert!(
-        stdout.contains("probe done"),
-        "the probe failed without reporting:\n{stdout}\n{}",
-        String::from_utf8_lossy(stderr),
-    );
-    stdout
-        .lines()
-        .filter_map(|line| line.strip_prefix("key "))
-        .map(|line| {
-            let (call, outcome) = line.split_once(' ').expect("a call and its outcome");
-            let outcome = match outcome.strip_prefix("errno ") {
-                Some(errno) => Err(errno.parse().expect("an errno number")),
-                None => Ok(outcome
-                    .strip_prefix("ok")
-                    .expect("ok or an errno")
-                    .trim()
-                    .to_string()),
-            };
-            (call.to_string(), outcome)
-        })
-        .collect()
-}
-
-/// Prints one key syscall's outcome on the line the outer test reads.
-fn print_outcome(call: &str, result: libc::c_long, shown: &str) {
+/// Reports one key syscall's outcome: the errno it failed with, or what the
+/// call showed.
+fn report_call(call: &str, result: libc::c_long, shown: &str) {
     if result < 0 {
         let errno = io::Error::last_os_error().raw_os_error().unwrap_or(0);
-        println!("key {call} errno {errno}");
+        probe::report_errno(call, Err(errno));
     } else {
-        println!("key {call} ok {shown}");
+        probe::report(call, shown);
     }
 }
 
@@ -432,11 +400,9 @@ fn print_outcome(call: &str, result: libc::c_long, shown: &str) {
 /// and returns at once anywhere else.
 #[test]
 fn probe_keys() {
-    let Some(serial) = std::env::var_os(PROBE) else {
+    let Some(serial) = probe::asked(PROBE) else {
         return;
     };
-    // The harness has printed `test probe_keys ... ` without ending the line.
-    println!();
     let serial: libc::c_long = serial
         .to_str()
         .and_then(|serial| serial.parse().ok())
@@ -453,7 +419,7 @@ fn probe_keys() {
         )
     };
     let length = usize::try_from(read).map_or(0, |length| length.min(payload.len()));
-    print_outcome("read", read, &String::from_utf8_lossy(&payload[..length]));
+    report_call("read", read, &String::from_utf8_lossy(&payload[..length]));
 
     let kind = c"user";
     let description = c"ferroday-cage-keyring-probe";
@@ -469,7 +435,7 @@ fn probe_keys() {
             KEY_SPEC_SESSION_KEYRING,
         )
     };
-    print_outcome("add_key", added, "");
+    report_call("add_key", added, "ok");
     // SAFETY: the type and description are NUL-terminated strings that outlive
     // the call; a null callout asks for a search of the caller's keyrings
     // alone.
@@ -482,8 +448,8 @@ fn probe_keys() {
             0 as libc::c_long,
         )
     };
-    print_outcome("request_key", requested, "");
-    println!("probe done");
+    report_call("request_key", requested, "ok");
+    probe::done();
 }
 
 /// Gives a thread of its own a private key and `policy`, runs the probe there
@@ -497,7 +463,7 @@ fn probe_keys() {
 fn assert_keys_unreadable_under(
     label: &str,
     policy: Inherited,
-    launch: impl FnOnce(&str) -> (Option<i32>, Vec<u8>, Vec<u8>) + Send + 'static,
+    launch: impl FnOnce(&str) -> ferroday_cage::Output + Send + 'static,
 ) {
     let label = format!("{label}-{policy:?}");
     let thread = std::thread::spawn(move || {
@@ -507,37 +473,31 @@ fn assert_keys_unreadable_under(
         policy.install();
         let serial = key.serial.to_string();
 
-        let exe = std::env::current_exe().expect("the test binary has a path");
         let direct = common::run_bounded(
-            std::process::Command::new(&exe)
-                .args(common::rerun_args(&common::test_name!(probe_keys)))
-                .env(PROBE, &serial)
-                .stdout(std::process::Stdio::piped())
-                .stderr(std::process::Stdio::piped()),
+            common::rerun(&common::test_name!(probe_keys)).env(PROBE, &serial),
             Duration::from_secs(60),
         );
-        let direct = report(&direct.stdout, &direct.stderr);
-        let expected = match policy.refused_operations() {
-            Some(_) => Ok(PAYLOAD.to_string()),
-            None => Err(libc::EPERM),
-        };
-        assert_eq!(
-            direct.get("read"),
-            Some(&expected),
-            "{policy:?}: the probe run directly reads what the policy allows: {direct:?}",
-        );
+        let direct = probe::outcomes_of(&direct, format_args!("{policy:?}, run directly"));
+        // The probe run directly reads what the policy allows.
+        match policy.refused_operations() {
+            Some(_) => assert_eq!(direct.get("read"), PAYLOAD, "{policy:?}: {direct:?}"),
+            None => assert_eq!(
+                direct.errno("read"),
+                Err(libc::EPERM),
+                "{policy:?}: {direct:?}"
+            ),
+        }
 
-        let (code, stdout, stderr) = launch(&serial);
+        let output = launch(&serial);
         assert!(
-            !String::from_utf8_lossy(&stdout).contains(PAYLOAD),
+            !String::from_utf8_lossy(&output.stdout).contains(PAYLOAD),
             "{policy:?}: the launched command read the caller's key",
         );
-        let launched = report(&stdout, &stderr);
-        assert_eq!(code, Some(0), "{policy:?}: the probe exits cleanly");
+        let launched = common::probe_outcomes(&output, format_args!("{policy:?}, launched"));
         for call in ["read", "add_key", "request_key"] {
             assert_eq!(
-                launched.get(call),
-                Some(&Err(libc::ENOSYS)),
+                launched.errno(call),
+                Err(libc::ENOSYS),
                 "{policy:?}: the launched command is denied {call}: {launched:?}",
             );
         }
@@ -554,18 +514,17 @@ fn a_sandbox_under_a_policy_refusing_the_join_cannot_read_the_callers_keys() {
     }
     for policy in Inherited::ALL {
         assert_keys_unreadable_under("cage", policy, |serial| {
-            let exe = std::env::current_exe().expect("the test binary has a path");
-            let output = common::host_userland()
-                .command(PROBE_PATH)
-                .args(common::rerun_args(&common::test_name!(probe_keys)))
-                .env(PROBE, serial)
-                .resolv_conf(false)
-                .bind_ro(&exe, PROBE_PATH)
-                .build()
-                .expect("a valid sandbox configuration")
-                .output()
-                .expect("the sandbox launches under a policy refusing its keyring join");
-            (output.status.code(), output.stdout, output.stderr)
+            common::probing(
+                common::host_userland(),
+                &common::test_name!(probe_keys),
+                PROBE,
+                serial,
+            )
+            .resolv_conf(false)
+            .build()
+            .expect("a valid sandbox configuration")
+            .output()
+            .expect("the sandbox launches under a policy refusing its keyring join")
         });
     }
 }
@@ -573,9 +532,7 @@ fn a_sandbox_under_a_policy_refusing_the_join_cannot_read_the_callers_keys() {
 #[cfg(feature = "hardening")]
 #[test]
 fn a_restriction_under_a_policy_refusing_the_join_cannot_read_the_callers_keys() {
-    use std::path::Path;
-
-    use ferroday_cage::{FsAccess, Restriction};
+    use ferroday_cage::FsAccess;
 
     if !(common::landlock() && common::require::seccomp()) {
         return;
@@ -583,25 +540,16 @@ fn a_restriction_under_a_policy_refusing_the_join_cannot_read_the_callers_keys()
     for policy in Inherited::ALL {
         assert_keys_unreadable_under("restriction", policy, |serial| {
             let exe = std::env::current_exe().expect("the test binary has a path");
-            let mut builder = Restriction::builder()
-                .command(&exe)
-                .args(common::rerun_args(&common::test_name!(probe_keys)))
-                .env(PROBE, serial)
+            let test = common::test_name!(probe_keys);
+            common::grant_system_trees(common::probing_restriction(&test, PROBE, serial))
                 .landlock_fs(
                     FsAccess::READ | FsAccess::EXECUTE,
                     exe.parent().expect("the test binary is in a directory"),
-                );
-            for tree in ["/usr", "/bin", "/lib", "/lib64", "/etc"] {
-                if Path::new(tree).exists() {
-                    builder = builder.landlock_fs(FsAccess::READ | FsAccess::EXECUTE, tree);
-                }
-            }
-            let output = builder
+                )
                 .build()
                 .expect("a valid restriction configuration")
                 .output()
-                .expect("the restriction launches under a policy refusing its keyring join");
-            (output.status.code(), output.stdout, output.stderr)
+                .expect("the restriction launches under a policy refusing its keyring join")
         });
     }
 }

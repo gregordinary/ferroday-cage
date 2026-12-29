@@ -13,13 +13,11 @@ mod common;
 
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 
+use common::probe;
 use ferroday_cage::{Cage, CageBuilder, FsAccess, Network, SeccompPolicy, SeccompRules};
 
 /// Set inside the sandbox to make the probe test probe rather than return.
 const PROBE: &str = "FERRODAY_CAGE_TEST_KVM_PROBE";
-
-/// Where the test binary is bound inside the sandbox.
-const PROBE_PATH: &str = "/probe";
 
 /// The device under test, at the same path inside the sandbox as outside.
 const DEVICE: &str = "/dev/kvm";
@@ -89,28 +87,22 @@ fn create_virtual_machine() -> Result<(), String> {
 
 #[test]
 fn probe_monitor() {
-    if std::env::var_os(PROBE).is_none() {
+    if probe::asked(PROBE).is_none() {
         return;
     }
-    // A line of its own: under `--nocapture` the harness has printed
-    // `test <name> ... ` without ending the line.
-    println!();
     match create_virtual_machine() {
-        Ok(()) => println!("kvm created"),
-        Err(failure) => println!("kvm {failure}"),
+        Ok(()) => probe::report("kvm", "created"),
+        Err(failure) => probe::report("kvm", failure),
     }
+    probe::done();
 }
 
 /// The chapter's sandbox without the device: an empty root holding the host's
 /// userland and the probe, no network, the curated seccomp roster, and no
 /// capability.
 fn monitor() -> CageBuilder {
-    let exe = std::env::current_exe().expect("the test binary has a path");
-    common::host_userland()
-        .bind_ro(exe, PROBE_PATH)
-        .command(PROBE_PATH)
-        .args(common::rerun_args(&common::test_name!(probe_monitor)))
-        .env(PROBE, "1")
+    let test = common::test_name!(probe_monitor);
+    common::probing(common::host_userland(), &test, PROBE, "1")
         .network(Network::None)
         .seccomp(SeccompPolicy::Rules(SeccompRules::curated()))
         .drop_all_capabilities()
@@ -120,11 +112,8 @@ fn monitor() -> CageBuilder {
 #[track_caller]
 fn reported(cage: Cage) -> String {
     let output = cage.output().expect("the sandbox launches");
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    stdout
-        .lines()
-        .find_map(|line| line.strip_prefix("kvm "))
-        .unwrap_or_else(|| panic!("the probe reported nothing: {output:?}"))
+    common::probe_outcomes(&output, "a monitor")
+        .get("kvm")
         .to_string()
 }
 

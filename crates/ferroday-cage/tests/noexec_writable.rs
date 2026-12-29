@@ -12,7 +12,6 @@
 
 mod common;
 
-use std::collections::BTreeMap;
 use std::ffi::CString;
 use std::fs::File;
 use std::io::{Error, Write};
@@ -22,7 +21,8 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 
-use ferroday_cage::{Bind, Cage, CageBuilder, Exec, Mount, Overlay};
+use common::probe::{self, Outcomes};
+use ferroday_cage::{Bind, Cage, CageBuilder, Mount, Overlay};
 
 /// Set inside the sandbox to make the probe test probe rather than return: the
 /// places to write at, separated by colons.
@@ -30,9 +30,6 @@ const PROBE: &str = "FERRODAY_CAGE_TEST_NOEXEC_WRITABLE_PROBE";
 
 /// Set inside a sandbox to have [`launch_the_inner_sandbox`] launch another.
 const INNER: &str = "FERRODAY_CAGE_TEST_NOEXEC_WRITABLE_INNER";
-
-/// Where the test binary is bound inside the sandbox.
-const PROBE_PATH: &str = "/probe";
 
 /// The program the probe copies and runs, which does nothing and succeeds.
 const PROGRAM: &str = "/usr/bin/true";
@@ -60,9 +57,6 @@ const EXEC: libc::c_uint = 0x10;
 /// What a way of running a program reported: that the program ran, or what
 /// stopped it, an errno or a loader's own failure.
 type Outcome = Result<(), i32>;
-
-/// One probe run's outcomes, by the place and the way.
-type Report = BTreeMap<(String, String), Outcome>;
 
 /// Runs the program at `path`, and `Err` where it did not run.
 fn execute(command: &mut Command) -> Outcome {
@@ -180,10 +174,10 @@ fn at_place(place: &Path) -> Vec<(&'static str, Outcome)> {
 
 #[test]
 fn probe_the_ways() {
-    let Ok(places) = std::env::var(PROBE) else {
+    let Some(places) = probe::asked(PROBE) else {
         return;
     };
-    println!();
+    let places = places.to_str().expect("the places are UTF-8");
     let mut report = Vec::new();
     for place in places.split(':') {
         for (way, outcome) in at_place(Path::new(place)) {
@@ -205,55 +199,28 @@ fn probe_the_ways() {
         ("mount", "in-place", mount(0)),
     ]);
     for (place, way, outcome) in report {
-        println!("way {place} {way} {}", outcome.err().unwrap_or(0));
+        probe::report_errno(key(place, way), outcome);
     }
-    println!("probe done");
+    probe::done();
 }
 
-/// What a probe that wrote `stdout` and `stderr` said.
-fn read_report(stdout: &[u8], stderr: &[u8]) -> Report {
-    let stdout = String::from_utf8_lossy(stdout);
-    assert!(
-        stdout.contains("probe done"),
-        "the probe failed:\n{stdout}\n{}",
-        String::from_utf8_lossy(stderr),
-    );
-    stdout
-        .lines()
-        .filter_map(|line| line.strip_prefix("way "))
-        .map(|line| {
-            let [place, way, code] = line
-                .split(' ')
-                .collect::<Vec<_>>()
-                .try_into()
-                .expect("a place, a way and its outcome");
-            let outcome = match code.parse().expect("a number") {
-                0 => Ok(()),
-                code => Err(code),
-            };
-            ((place.to_string(), way.to_string()), outcome)
-        })
-        .collect()
+/// The key a probe reports the way `way` at `place` under. No place it is asked
+/// about holds a colon, which separates them.
+fn key(place: &str, way: &str) -> String {
+    format!("{place}:{way}")
 }
 
 /// Runs `cage`, whose command is the probe, and returns what the probe said.
-fn run_probe(cage: &Cage) -> Report {
+#[track_caller]
+fn run_probe(cage: &Cage) -> Outcomes {
     let output = cage.output().expect("the sandbox launches");
-    read_report(&output.stdout, &output.stderr)
-}
-
-/// A sandbox over the host's userland with the probe in it.
-fn sandbox() -> CageBuilder {
-    let exe = std::env::current_exe().expect("the test binary has a path");
-    common::host_userland().bind_ro(&exe, PROBE_PATH)
+    common::probe_outcomes(&output, "the ways")
 }
 
 /// `builder`, running the probe at `places`.
 fn probing(builder: CageBuilder, places: &str) -> CageBuilder {
-    builder
-        .command(PROBE_PATH)
-        .args(common::rerun_args(&common::test_name!(probe_the_ways)))
-        .env(PROBE, places)
+    let test = common::test_name!(probe_the_ways);
+    common::probing(builder, &test, PROBE, places)
 }
 
 /// Whether this host can build a sandbox that installs the filters, reporting
@@ -269,8 +236,7 @@ fn kernel_seals() -> bool {
 
 /// Holds `report` to the places' mounts being `noexec`: at none of `places` did a
 /// program run, whatever ran elsewhere.
-fn assert_places_run_nothing(report: &Report, places: &str, what: &str) {
-    let outcome = |place: &str, way: &str| report.get(&(place.to_string(), way.to_string()));
+fn assert_places_run_nothing(report: &Outcomes, places: &str, what: &str) {
     for place in places.split(':') {
         for (way, expected) in [
             ("exec", Err(libc::EACCES)),
@@ -279,21 +245,21 @@ fn assert_places_run_nothing(report: &Report, places: &str, what: &str) {
             ("script", Ok(())),
         ] {
             assert_eq!(
-                outcome(place, way),
-                Some(&expected),
+                report.errno(&key(place, way)),
+                expected,
                 "{what}: {place} {way}: {report:?}"
             );
         }
-        let loader = outcome(place, "loader");
-        assert_ne!(loader, Some(&Ok(())), "{what}: {place}: {report:?}");
+        // The probe takes it only where the host has a loader it knows.
+        let loader = report.find(&key(place, "loader"));
+        assert_ne!(loader, Some("ok"), "{what}: {place}: {report:?}");
     }
 }
 
 /// Holds `report` to the setting: at none of `places` did a program run, nor in
 /// memory, nor could the command mount a place of its own.
-fn assert_nothing_runs(report: &Report, places: &str, what: &str) {
+fn assert_nothing_runs(report: &Outcomes, places: &str, what: &str) {
     assert_places_run_nothing(report, places, what);
-    let outcome = |place: &str, way: &str| report.get(&(place.to_string(), way.to_string()));
     let (sealed, mapped) = match kernel_seals() {
         true => (Err(libc::EACCES), Ok(())),
         false => (Err(libc::EINVAL), Err(libc::EINVAL)),
@@ -307,8 +273,8 @@ fn assert_nothing_runs(report: &Report, places: &str, what: &str) {
         ("mount", "in-place", Err(libc::EPERM)),
     ] {
         assert_eq!(
-            outcome(place, way),
-            Some(&expected),
+            report.errno(&key(place, way)),
+            expected,
             "{what}: {place} {way}: {report:?}"
         );
     }
@@ -316,11 +282,11 @@ fn assert_nothing_runs(report: &Report, places: &str, what: &str) {
 
 /// Holds `report` to a sandbox without the setting: at each of `places`, and in
 /// memory, a program ran every way there is.
-fn assert_everything_runs(report: &Report, places: &str, what: &str) {
+fn assert_everything_runs(report: &Outcomes, places: &str, what: &str) {
     let ran = |place: &str| {
         report
             .iter()
-            .filter(|((at, _), _)| at == place)
+            .filter(|(key, _)| key.split_once(':').is_some_and(|(at, _)| at == place))
             .map(|(_, outcome)| outcome)
             .collect::<Vec<_>>()
     };
@@ -328,12 +294,12 @@ fn assert_everything_runs(report: &Report, places: &str, what: &str) {
         let outcomes = ran(place);
         assert!(outcomes.len() >= 4, "{what}: {place}: {report:?}");
         assert!(
-            outcomes.iter().all(|outcome| outcome.is_ok()),
+            outcomes.iter().all(|outcome| *outcome == "ok"),
             "{what}: {place}: {report:?}"
         );
     }
-    let unmarked = &report[&("memory".to_string(), "unmarked".to_string())];
-    assert_eq!(*unmarked, Ok(()), "{what}: {report:?}");
+    let unmarked = report.errno(&key("memory", "unmarked"));
+    assert_eq!(unmarked, Ok(()), "{what}: {report:?}");
 }
 
 /// A writable tree on the host with a directory in it.
@@ -359,7 +325,7 @@ fn no_mount_the_command_can_write_runs_a_program() {
             .source("tmpfs")
             .fstype("tmpfs")
             .flags(flags);
-        let builder = sandbox()
+        let builder = common::host_userland()
             .bind(&tree, "/tree")
             .bind(&other, "/tree/bound")
             .raw_mount(raw)
@@ -387,17 +353,23 @@ fn no_mount_the_command_can_write_runs_a_program() {
 /// probe in a sandbox of its own, over a bind of `/tree`, and says what it said.
 #[test]
 fn launch_the_inner_sandbox() {
-    let Ok(noexec) = std::env::var(INNER) else {
+    let Some(noexec) = probe::asked(INNER) else {
         return;
     };
     let bind = Bind::new("/tree", "/tree").noexec(noexec == "bind");
-    let cage = probing(sandbox().mount(Mount::Bind(bind)), "/tree/inner")
-        .noexec_writable(noexec == "setting")
-        .build()
-        .expect("a valid sandbox configuration");
+    let cage = probing(
+        common::host_userland().mount(Mount::Bind(bind)),
+        "/tree/inner",
+    )
+    .noexec_writable(noexec == "setting")
+    .build()
+    .expect("a valid sandbox configuration");
     let output = cage.output().expect("the inner sandbox launches");
-    print!("\n{}", String::from_utf8_lossy(&output.stdout));
-    eprint!("{}", String::from_utf8_lossy(&output.stderr));
+    let inner = common::probe_outcomes(&output, "the inner sandbox");
+    for (key, outcome) in inner.iter() {
+        probe::report(key, outcome);
+    }
+    probe::done();
 }
 
 /// A bind brings the mounts beneath its source, and each of them takes the flag.
@@ -412,16 +384,12 @@ fn a_mount_beneath_a_bind_s_source_runs_nothing_either() {
         let beneath = ferroday_cage::RawMount::new("/tree/inner")
             .source("tmpfs")
             .fstype("tmpfs");
-        let outer = sandbox()
+        let test = common::test_name!(launch_the_inner_sandbox);
+        let outer = common::probing(common::host_userland(), &test, INNER, noexec)
             .bind(&tree, "/tree")
             .raw_mount(beneath)
             // The inner launch makes a mount namespace.
             .mount_filter(false)
-            .command(PROBE_PATH)
-            .args(common::rerun_args(&common::test_name!(
-                launch_the_inner_sandbox
-            )))
-            .env(INNER, noexec)
             .build()
             .expect("a valid sandbox configuration");
         let report = run_probe(&outer);
@@ -448,7 +416,7 @@ fn an_overlay_runs_nothing_either() {
         let layers = Overlay::new()
             .lower(&lower)
             .upper(work.join(format!("upper-{noexec}")));
-        let builder = sandbox()
+        let builder = common::host_userland()
             .overlay_at("/over", layers)
             .noexec_writable(noexec);
         let cage = probing(builder, "/over:/over/inner")
@@ -468,7 +436,7 @@ fn a_further_command_runs_nothing_it_writes_either() {
         return;
     }
     let tree = tree("noexec-writable-exec");
-    let mut running = sandbox()
+    let mut running = common::with_probe(common::host_userland())
         .bind(&tree, "/tree")
         .noexec_writable(true)
         .stop_with_caller(true)
@@ -478,9 +446,7 @@ fn a_further_command_runs_nothing_it_writes_either() {
         .expect("a valid sandbox configuration")
         .spawn()
         .expect("the sandbox launches");
-    let exec = Exec::new(PROBE_PATH)
-        .args(common::rerun_args(&common::test_name!(probe_the_ways)))
-        .env(PROBE, "/tmp:/tree");
+    let exec = common::probe_exec(&common::test_name!(probe_the_ways), PROBE, "/tmp:/tree");
     let mut collected = common::Collect::default();
     let status = {
         let mut further = running
@@ -488,13 +454,9 @@ fn a_further_command_runs_nothing_it_writes_either() {
             .expect("the further command launches");
         common::outcome_within(&mut further, PATIENCE)
     };
-    let report = String::from_utf8_lossy(&collected.stdout);
-    assert!(status.success(), "{status:?}: {report}");
-    assert_nothing_runs(
-        &read_report(&collected.stdout, b""),
-        "/tmp:/tree",
-        "a further command",
-    );
+    let what = "a further command";
+    let report = probe::outcomes(common::ended(status), &collected.stdout, b"", what);
+    assert_nothing_runs(&report, "/tmp:/tree", what);
     running.kill().expect("the kill is delivered");
     running.wait().expect("the outcome is collected");
 }
@@ -512,7 +474,7 @@ fn a_read_only_bind_within_a_writable_one_runs_what_it_holds() {
         cp /tree/inner/tool /tree/tool && chmod 755 /tree/tool
         /tree/tool 2>/dev/null || echo refused
         (echo x > /tree/inner/tool) 2>/dev/null || echo kept";
-    let output = sandbox()
+    let output = common::host_userland()
         .bind(&tree, "/tree")
         .bind_ro(tree.join("inner"), "/tree/inner")
         .noexec_writable(true)
@@ -539,9 +501,12 @@ fn a_noexec_bind_runs_nothing_and_leaves_the_other_mounts() {
     }
     let tree = tree("noexec-bind-writable");
     let bind = Bind::new(&tree, "/tree").noexec(true);
-    let cage = probing(sandbox().mount(Mount::Bind(bind)), "/tree:/tree/inner:/tmp")
-        .build()
-        .expect("a valid sandbox configuration");
+    let cage = probing(
+        common::host_userland().mount(Mount::Bind(bind)),
+        "/tree:/tree/inner:/tmp",
+    )
+    .build()
+    .expect("a valid sandbox configuration");
     let report = run_probe(&cage);
     assert_places_run_nothing(&report, "/tree:/tree/inner", "a noexec bind");
     assert_everything_runs(&report, "/tmp", "beside a noexec bind");
@@ -577,7 +542,7 @@ fn read_only_input_runs_only_without_the_flag() {
         (false, "ran\nran\n"),
     ] {
         let bind = Bind::new(&tree, "/in").read_only(true).noexec(noexec);
-        let output = sandbox()
+        let output = common::host_userland()
             .mount(Mount::Bind(bind))
             .command("/bin/sh")
             .args(["-c", &script])
@@ -604,7 +569,7 @@ fn a_process_of_the_host_s_lends_no_view_of_it() {
     }
     let caller = std::process::id();
     let script = format!("ls /proc/{caller}/root/ >/dev/null 2>&1 && echo open || echo closed");
-    let output = sandbox()
+    let output = common::host_userland()
         .pid_namespace(false)
         .noexec_writable(true)
         .command("/bin/sh")

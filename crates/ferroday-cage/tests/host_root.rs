@@ -7,6 +7,8 @@
 mod common;
 
 use common::Collect;
+#[cfg(feature = "hardening")]
+use common::probe;
 
 use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
@@ -842,11 +844,6 @@ fn holding_a_read_only_path_s_name_leaves_a_read_only_root_read_only() {
 #[cfg(feature = "hardening")]
 const PROBE: &str = "FERRODAY_CAGE_TEST_UNIX_SOCKET_PROBE";
 
-/// Where the test binary is bound inside the sandbox: inside the managed
-/// `/tmp`, where the host's own root lets a target be made.
-#[cfg(feature = "hardening")]
-const PROBE_PATH: &str = "/tmp/probe";
-
 /// Inside the sandbox: connects to each socket the outer test named, then to
 /// one this process created itself, and prints what each connection met.
 #[cfg(feature = "hardening")]
@@ -854,56 +851,37 @@ const PROBE_PATH: &str = "/tmp/probe";
 fn probe_unix_connect() {
     use std::os::unix::net::{UnixListener, UnixStream};
 
-    let Some(paths) = std::env::var_os(PROBE) else {
+    let Some(paths) = probe::asked(PROBE) else {
         return;
     };
-    println!();
-    let outcome = |path: &Path| match UnixStream::connect(path) {
-        Ok(_) => "ok".to_string(),
-        Err(err) => format!("errno {}", err.raw_os_error().unwrap_or(0)),
+    let connected = |path: &Path| match UnixStream::connect(path) {
+        Ok(_) => Ok(()),
+        Err(err) => Err(err.raw_os_error().unwrap_or(0)),
     };
     for path in std::env::split_paths(&paths) {
-        println!("connect {} {}", path.display(), outcome(&path));
+        probe::report_errno(path.display(), connected(&path));
     }
     let own = Path::new("/tmp/own.sock");
     let _listener = UnixListener::bind(own).expect("the probe's own socket binds");
-    println!("connect own {}", outcome(own));
-    println!("probe done");
+    probe::report_errno("own", connected(own));
+    probe::done();
 }
 
 /// Runs [`probe_unix_connect`] in `builder`'s sandbox, which binds `sockets`
 /// at `/tmp/s`, and returns each connection's outcome, by the path inside the
 /// sandbox, or `own` for the probe's own socket.
 #[cfg(feature = "hardening")]
-fn probe_connections(
-    builder: CageBuilder,
-    sockets: &Path,
-) -> std::collections::BTreeMap<String, String> {
-    let exe = std::env::current_exe().expect("the test binary has a path");
-    let output = builder
+#[track_caller]
+fn probe_connections(builder: CageBuilder, sockets: &Path) -> probe::Outcomes {
+    let test = common::test_name!(probe_unix_connect);
+    let asked = "/tmp/s/granted/sock:/tmp/s/other/sock";
+    let output = common::probing_host_root(builder, &test, PROBE, asked)
         .bind(sockets, "/tmp/s")
-        .bind_ro(&exe, PROBE_PATH)
-        .command(PROBE_PATH)
-        .args(common::rerun_args(&common::test_name!(probe_unix_connect)))
-        .env(PROBE, "/tmp/s/granted/sock:/tmp/s/other/sock")
         .build()
         .expect("a valid sandbox configuration")
         .output()
         .expect("the sandbox launches");
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(
-        stdout.contains("probe done"),
-        "the probe did not report:\n{stdout}\n{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    stdout
-        .lines()
-        .filter_map(|line| line.strip_prefix("connect "))
-        .map(|line| {
-            let (path, outcome) = line.split_once(' ').expect("a path and an outcome");
-            (path.to_string(), outcome.to_string())
-        })
-        .collect()
+    common::probe_outcomes(&output, "connecting to the sockets")
 }
 
 /// A scratch directory holding a listening socket in `granted/` and another in
@@ -948,16 +926,20 @@ fn the_unix_socket_restriction_refuses_a_host_socket_and_admits_a_granted_one() 
             builder.landlock_fs(FsAccess::RESOLVE_UNIX, "/tmp/s/granted"),
             &dir,
         );
-        assert_eq!(seen["/tmp/s/granted/sock"], "ok", "{seen:?}");
-        assert_eq!(seen["/tmp/s/other/sock"], "errno 13", "{seen:?}");
-        assert_eq!(seen["own"], "ok", "{seen:?}");
+        assert_eq!(seen.errno("/tmp/s/granted/sock"), Ok(()), "{seen:?}");
+        assert_eq!(
+            seen.errno("/tmp/s/other/sock"),
+            Err(libc::EACCES),
+            "{seen:?}"
+        );
+        assert_eq!(seen.errno("own"), Ok(()), "{seen:?}");
     }
     // Turned off, every socket in view answers.
     let seen = probe_connections(
         Cage::builder().host_rootfs().landlock_resolve_unix(false),
         &dir,
     );
-    assert_eq!(seen["/tmp/s/other/sock"], "ok", "{seen:?}");
+    assert_eq!(seen.errno("/tmp/s/other/sock"), Ok(()), "{seen:?}");
     let report = Cage::builder()
         .host_rootfs()
         .command("/bin/true")

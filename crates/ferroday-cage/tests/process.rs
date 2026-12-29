@@ -13,8 +13,9 @@ use std::path::PathBuf;
 use std::process::Stdio as HostStdio;
 use std::time::{Duration, Instant};
 
+use common::probe;
 use ferroday_cage::{
-    Cage, ConfigError, Error, Exec, ExitStatus, Limit, Output, Pending, Pty, Resource, Running,
+    Cage, ConfigError, Error, ExitStatus, Limit, Output, Pending, Pty, Resource, Running,
     SetupStep, Stdio, Terminal,
 };
 use rustix::process::Pid;
@@ -31,9 +32,6 @@ const STAY: &str = "FERRODAY_CAGE_TEST_PROCESS_STAY";
 
 /// The pid the tracer probe seizes.
 const TRACEE: &str = "FERRODAY_CAGE_TEST_PROCESS_TRACEE";
-
-/// Where this test binary is bound inside the sandbox.
-const PROBE_PATH: &str = "/probe";
 
 /// The exit code of the traced command, which the outcome must carry.
 const TRACED_EXIT: i32 = 7;
@@ -440,11 +438,11 @@ fn a_command_that_leaves_the_supervisors_process_group_is_still_waited_for() {
 /// tracer.
 #[test]
 fn probe_traced_command() {
-    if std::env::var(PROBE).as_deref() != Ok("command") {
+    if probe::asked(PROBE).is_none_or(|part| part != "command") {
         return;
     }
     let me = std::process::id();
-    let mut tracer = std::process::Command::new(PROBE_PATH)
+    let mut tracer = std::process::Command::new(probe::PROBE_PATH)
         .args(common::rerun_args(&common::test_name!(probe_tracer)))
         .env(PROBE, "tracer")
         .env(TRACEE, me.to_string())
@@ -483,7 +481,7 @@ fn probe_traced_command() {
 #[test]
 #[expect(unsafe_code)]
 fn probe_tracer() {
-    if std::env::var(PROBE).as_deref() != Ok("tracer") {
+    if probe::asked(PROBE).is_none_or(|part| part != "tracer") {
         return;
     }
     let tracee: libc::pid_t = std::env::var(TRACEE)
@@ -516,16 +514,10 @@ fn probe_tracer() {
 /// A sandbox whose command exits with its exit held by a tracer it started,
 /// which holds it for `hold`.
 fn traced_exit(pid_namespace: bool, hold: Duration) -> Cage {
-    let exe = std::env::current_exe().expect("the test binary has a path");
-    common::host_userland()
+    let test = common::test_name!(probe_traced_command);
+    common::probing(common::host_userland(), &test, PROBE, "command")
         .pid_namespace(pid_namespace)
-        .command(PROBE_PATH)
-        .args(common::rerun_args(&common::test_name!(
-            probe_traced_command
-        )))
-        .env(PROBE, "command")
         .env(HOLD, hold.as_millis().to_string())
-        .bind_ro(&exe, PROBE_PATH)
         .resolv_conf(false)
         .stdin(Stdio::Null)
         .stdout(Stdio::Null)
@@ -592,11 +584,9 @@ fn without_a_pid_namespace_the_launch_stage_sleeps_while_a_tracer_holds_the_exit
 /// command started holds for a minute. With `stay`, the command is still
 /// running and is traced.
 fn traced_further_command(stay: bool) -> (Running<'static>, Running<'static>) {
-    let exe = std::env::current_exe().expect("the test binary has a path");
-    let sandbox = common::host_userland()
+    let sandbox = common::with_probe(common::host_userland())
         .command("/bin/sleep")
         .arg("60")
-        .bind_ro(&exe, PROBE_PATH)
         .resolv_conf(false)
         .stdin(Stdio::Null)
         .stop_with_caller(true)
@@ -604,11 +594,8 @@ fn traced_further_command(stay: bool) -> (Running<'static>, Running<'static>) {
         .expect("a valid sandbox configuration")
         .spawn()
         .expect("the sandbox launches");
-    let mut traced = Exec::new(PROBE_PATH)
-        .args(common::rerun_args(&common::test_name!(
-            probe_traced_command
-        )))
-        .env(PROBE, "command")
+    let test = common::test_name!(probe_traced_command);
+    let mut traced = common::probe_exec(&test, PROBE, "command")
         .env(HOLD, "60000")
         .stop_with_caller(true)
         .stdout(Stdio::Null);
@@ -774,11 +761,9 @@ fn run_closed_stream_probes(confinement: &str) {
                 .env(CLOSED, format!("{confinement} {closed}")),
             Duration::from_secs(300),
         );
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        assert!(
-            output.status.success() && stdout.contains("probe done"),
-            "a {confinement} launch with {closed} closed:\n{stdout}\n{}",
-            String::from_utf8_lossy(&output.stderr),
+        probe::outcomes_of(
+            &output,
+            format_args!("a {confinement} launch with {closed} closed"),
         );
     }
 }
@@ -788,9 +773,10 @@ fn run_closed_stream_probes(confinement: &str) {
 /// confinement offers, and reports what it found once they are open again.
 #[test]
 fn probe_closed_streams() {
-    let Ok(spec) = std::env::var(CLOSED) else {
+    let Some(spec) = probe::asked(CLOSED) else {
         return;
     };
+    let spec = spec.to_str().expect("the probe is asked in UTF-8");
     let mut words = spec.split(' ');
     let confinement = words.next().expect("the probe names its confinement");
     let closed: Vec<RawFd> = words
@@ -813,7 +799,7 @@ fn probe_closed_streams() {
         }
     }
     assert!(findings.is_empty(), "{}", findings.join("\n"));
-    println!("probe done");
+    probe::done();
 }
 
 /// The descriptor listing [`LIST_FDS`] makes of a table holding `numbers`.
@@ -1175,11 +1161,9 @@ fn a_supervisor_whose_pidfd_cannot_be_received_ends_the_launch() {
                 .env(UNRECEIVED, format!("{entry} {pid_namespace}")),
             Duration::from_secs(120),
         );
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        assert!(
-            output.status.success() && stdout.contains("probe done"),
-            "{entry}, pid_namespace = {pid_namespace}:\n{stdout}\n{}",
-            String::from_utf8_lossy(&output.stderr),
+        probe::outcomes_of(
+            &output,
+            format_args!("{entry}, pid_namespace = {pid_namespace}"),
         );
     }
 }
@@ -1206,12 +1190,7 @@ fn a_subreaper_caller_is_left_no_zombie_init() {
         common::rerun(&common::test_name!(probe_subreaper_caller)).env(SUBREAPER, "1"),
         Duration::from_secs(120),
     );
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(
-        output.status.success() && stdout.contains("no zombie"),
-        "{stdout}\n{}",
-        String::from_utf8_lossy(&output.stderr),
-    );
+    probe::outcomes_of(&output, "a subreaper caller");
 }
 
 /// Set in the child [`an_undumpable_caller_is_refused_what_would_write_a_map`]
@@ -1233,12 +1212,7 @@ fn an_undumpable_caller_is_refused_what_would_write_a_map() {
         common::rerun(&common::test_name!(probe_undumpable_caller)).env(UNDUMPABLE, "1"),
         Duration::from_secs(120),
     );
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(
-        output.status.success() && stdout.contains("refused"),
-        "{stdout}\n{}",
-        String::from_utf8_lossy(&output.stderr),
-    );
+    probe::outcomes_of(&output, "an undumpable caller");
 }
 
 /// The probe [`an_undumpable_caller_is_refused_what_would_write_a_map`]
@@ -1247,7 +1221,7 @@ fn an_undumpable_caller_is_refused_what_would_write_a_map() {
 /// the single-identity map.
 #[test]
 fn probe_undumpable_caller() {
-    if std::env::var_os(UNDUMPABLE).is_none() {
+    if probe::asked(UNDUMPABLE).is_none() {
         return;
     }
     let cage = common::host_userland()
@@ -1287,7 +1261,7 @@ fn probe_undumpable_caller() {
     );
     sandbox.kill().expect("the kill is delivered");
     sandbox.wait().expect("the outcome is collected");
-    println!("refused");
+    probe::done();
 }
 
 /// The probe [`a_subreaper_caller_is_left_no_zombie_init`] starts: becomes a
@@ -1295,7 +1269,7 @@ fn probe_undumpable_caller() {
 /// whether any child of its own is left to collect.
 #[test]
 fn probe_subreaper_caller() {
-    if std::env::var_os(SUBREAPER).is_none() {
+    if probe::asked(SUBREAPER).is_none() {
         return;
     }
     rustix::process::set_child_subreaper(Some(rustix::process::getpid()))
@@ -1318,9 +1292,10 @@ fn probe_subreaper_caller() {
             | rustix::process::WaitIdOptions::NOWAIT,
     );
     match left {
-        Ok(None) | Err(rustix::io::Errno::CHILD) => println!("no zombie"),
+        Ok(None) | Err(rustix::io::Errno::CHILD) => {}
         other => panic!("the caller is left a child to collect: {other:?}"),
     }
+    probe::done();
 }
 
 /// The probe [`a_supervisor_whose_pidfd_cannot_be_received_ends_the_launch`]
@@ -1332,9 +1307,10 @@ fn probe_unreceived_supervisor() {
     use std::os::fd::OwnedFd;
     use std::sync::mpsc;
 
-    let Ok(spec) = std::env::var(UNRECEIVED) else {
+    let Some(spec) = probe::asked(UNRECEIVED) else {
         return;
     };
+    let spec = spec.to_str().expect("the probe is asked in UTF-8");
     let (entry, pid_namespace) = spec.split_once(' ').expect("an entry and a flag");
     let pid_namespace: bool = pid_namespace.parse().expect("a flag");
 
@@ -1417,5 +1393,5 @@ fn probe_unreceived_supervisor() {
             }
         }
     });
-    println!("probe done");
+    probe::done();
 }

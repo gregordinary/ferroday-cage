@@ -8,8 +8,9 @@
 //! check that a rendering escaped it, the check that an error's message leaves
 //! its cause to the chain, the comparison of a rendered text with
 //! the file that records it, a wait for what a test cannot be told of, a count
-//! of the connections waiting at a listener, and a few descriptor, process,
-//! sandbox and extended-attribute helpers.
+//! of the connections waiting at a listener, what a test run again as a probe
+//! reports to the one that started it, and a few descriptor, process, sandbox
+//! and extended-attribute helpers.
 //! One copy of each is what keeps them agreeing: a skip that honors its
 //! `REQUIRE` variable in one suite honors it in every suite.
 //!
@@ -62,6 +63,7 @@ pub mod hex;
 pub mod hostile;
 pub mod net;
 pub mod overlay;
+pub mod probe;
 pub mod process;
 #[cfg(feature = "pty")]
 pub mod pty;

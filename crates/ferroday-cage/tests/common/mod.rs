@@ -20,6 +20,7 @@ pub use ferroday_cage_testkit::delegate;
 pub use ferroday_cage_testkit::dns;
 pub use ferroday_cage_testkit::fd::{is_open, readable_by, with_standard_streams_closed};
 pub use ferroday_cage_testkit::overlay;
+pub use ferroday_cage_testkit::probe;
 pub use ferroday_cage_testkit::process::{
     controlling_terminal, cpu_ticks, finish_bounded, own_group, process_exists, process_parent,
     process_state, rerun, rerun_args, run_bounded, spawn_grouped, status_field, wait_gone,
@@ -119,6 +120,93 @@ pub fn host_userland() -> ferroday_cage::CageBuilder {
         }
     }
     builder
+}
+
+/// `builder`, with this test binary bound at [`probe::PROBE_PATH`], for a probe
+/// that a further command of the sandbox runs ([`probe_exec`]). A sandbox whose
+/// own command is the probe comes from [`probing`], which binds it too.
+pub fn with_probe(builder: ferroday_cage::CageBuilder) -> ferroday_cage::CageBuilder {
+    let exe = std::env::current_exe().expect("the test binary has a path");
+    builder.bind_ro(exe, probe::PROBE_PATH)
+}
+
+/// `builder`, running the test `test` of this binary as its command: a probe,
+/// which `variable`, set to `asked`, asks to probe. `test` is the name
+/// [`test_name!`] gives. [`probe_outcomes`] reads what it reported.
+///
+/// The binary runs on the host's userland, so `builder` is [`host_userland`]
+/// or, through [`probing_host_root`], a sandbox on the host's own root.
+pub fn probing(
+    builder: ferroday_cage::CageBuilder,
+    test: &str,
+    variable: &str,
+    asked: impl AsRef<std::ffi::OsStr>,
+) -> ferroday_cage::CageBuilder {
+    with_probe(builder)
+        .command(probe::PROBE_PATH)
+        .args(rerun_args(test))
+        .env(variable, asked)
+}
+
+/// [`probing`], for a sandbox on the host's own root, which has no place for
+/// the binary but [`probe::HOST_ROOT_PROBE_PATH`].
+pub fn probing_host_root(
+    builder: ferroday_cage::CageBuilder,
+    test: &str,
+    variable: &str,
+    asked: impl AsRef<std::ffi::OsStr>,
+) -> ferroday_cage::CageBuilder {
+    let exe = std::env::current_exe().expect("the test binary has a path");
+    builder
+        .bind_ro(exe, probe::HOST_ROOT_PROBE_PATH)
+        .command(probe::HOST_ROOT_PROBE_PATH)
+        .args(rerun_args(test))
+        .env(variable, asked)
+}
+
+/// [`probing`], under a restriction with no rule of its own yet. One that adds
+/// a Landlock rule grants the binary's own directory beside the system trees
+/// ([`grant_system_trees`]).
+#[cfg(feature = "hardening")]
+pub fn probing_restriction(
+    test: &str,
+    variable: &str,
+    asked: impl AsRef<std::ffi::OsStr>,
+) -> ferroday_cage::RestrictionBuilder {
+    ferroday_cage::Restriction::builder()
+        .command(std::env::current_exe().expect("the test binary has a path"))
+        .args(rerun_args(test))
+        .env(variable, asked)
+}
+
+/// [`probing`], as a further command of a running sandbox that
+/// [`with_probe`] gave the binary.
+pub fn probe_exec(
+    test: &str,
+    variable: &str,
+    asked: impl AsRef<std::ffi::OsStr>,
+) -> ferroday_cage::Exec {
+    ferroday_cage::Exec::new(probe::PROBE_PATH)
+        .args(rerun_args(test))
+        .env(variable, asked)
+}
+
+/// What the probe a sandbox or a restriction ran as its command reported, as
+/// [`probe::outcomes`] reads it.
+#[track_caller]
+pub fn probe_outcomes(
+    output: &ferroday_cage::Output,
+    what: impl std::fmt::Display,
+) -> probe::Outcomes {
+    probe::outcomes(ended(output.status), &output.stdout, &output.stderr, what)
+}
+
+/// How a run that came to `status` ended, as [`probe::outcomes`] takes it.
+pub fn ended(status: ferroday_cage::ExitStatus) -> Result<(), ferroday_cage::ExitStatus> {
+    match status.success() {
+        true => Ok(()),
+        false => Err(status),
+    }
 }
 
 /// Adds the grants that make a dynamically linked host binary runnable under a

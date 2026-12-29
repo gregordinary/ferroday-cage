@@ -14,6 +14,7 @@ use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
+use common::probe;
 use ferroday_cage::{CgroupLimit, CgroupRefusal, ConfigError, Error, Exec, Stdio, host};
 
 /// Limits whose controllers the tests' sandboxes need the parent to offer.
@@ -1413,42 +1414,15 @@ const REACH_PROBE: &str = "FERRODAY_CAGE_TEST_CGROUP_REACH";
 /// sandbox's tree for the probe to try to move into.
 const REACH_OUTSIDE: &str = "FERRODAY_CAGE_TEST_CGROUP_REACH_OUTSIDE";
 
-/// Where the reach probe is bound in a sandbox.
-const REACH_PROBE_PATH: &str = "/probe";
-
 /// How many threads the reach probe tries to start, twice the limit its
 /// sandbox is held to.
 const REACH_THREADS: usize = 16;
 
-/// What the reach probe reported: each step's name and its outcome, one
-/// `step outcome` line each.
-fn reach_report(output: &ferroday_cage::Output) -> std::collections::BTreeMap<String, String> {
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(
-        output.status.success() && stdout.contains("probe done"),
-        "the probe failed: {:?}\n{stdout}\n{}",
-        output.status,
-        String::from_utf8_lossy(&output.stderr),
-    );
-    stdout
-        .lines()
-        .filter_map(|line| line.strip_prefix("reach "))
-        .filter_map(|line| line.split_once(' '))
-        .map(|(step, outcome)| (step.to_string(), outcome.to_string()))
-        .collect()
-}
-
 /// Asserts what a reach probe held to `PidsMax(8)` reported, and what its
 /// cgroup counted, of the threads it tried to start past the limit.
 #[track_caller]
-fn assert_held_to_the_limit(
-    output: &ferroday_cage::Output,
-    report: &std::collections::BTreeMap<String, String>,
-) {
-    let started: usize = report
-        .get("threads")
-        .and_then(|count| count.parse().ok())
-        .unwrap_or_else(|| panic!("the probe reported no thread count: {report:?}"));
+fn assert_held_to_the_limit(output: &ferroday_cage::Output, report: &probe::Outcomes) {
+    let started: usize = report.get("threads").parse().expect("a count of threads");
     assert!(
         started < REACH_THREADS,
         "the probe started every thread past its limit: {report:?}"
@@ -1463,7 +1437,7 @@ fn assert_held_to_the_limit(
 #[cfg(feature = "hardening")]
 #[test]
 fn a_restricted_command_can_neither_lift_its_limit_nor_leave_its_tree() {
-    use ferroday_cage::{FsAccess, Restriction, SeccompPolicy, SeccompRules};
+    use ferroday_cage::{FsAccess, SeccompPolicy, SeccompRules};
 
     // A restriction with a cgroup builds only where its unix-socket
     // restriction keeps the user's service manager out of reach.
@@ -1478,10 +1452,9 @@ fn a_restricted_command_can_neither_lift_its_limit_nor_leave_its_tree() {
     // What the build requires of a restriction with a cgroup: no write granted
     // on the cgroup hierarchy, clone3 answered with an errno, and no unix
     // socket a process outside it created in reach, which it has by default.
-    let output = common::grant_system_trees(Restriction::builder())
-        .command(&exe)
-        .args(common::rerun_args(&common::test_name!(probe_reach)))
-        .env(REACH_PROBE, "restriction")
+    let test = common::test_name!(probe_reach);
+    let restricted = common::probing_restriction(&test, REACH_PROBE, "restriction");
+    let output = common::grant_system_trees(restricted)
         .env(REACH_OUTSIDE, &outside)
         .landlock_fs(
             FsAccess::READ | FsAccess::EXECUTE,
@@ -1495,23 +1468,13 @@ fn a_restricted_command_can_neither_lift_its_limit_nor_leave_its_tree() {
         .expect("a restriction held from its cgroup's files and from clone3")
         .output()
         .expect("the restriction runs");
-    let report = reach_report(&output);
-    assert!(
-        report
-            .get("own")
-            .is_some_and(|own| own.ends_with("/sandbox")),
-        "{report:?}"
-    );
-    let refused = Some(format!("errno {}", libc::EACCES));
-    assert_eq!(report.get("leaf").map(String::as_str), Some("absent"));
+    let report = common::probe_outcomes(&output, "the reach probe");
+    assert!(report.get("own").ends_with("/sandbox"), "{report:?}");
+    assert_eq!(report.get("leaf"), "absent");
     for step in ["limits", "parent", "leave"] {
-        assert_eq!(report.get(step), refused.as_ref(), "{step}: {report:?}");
+        assert_eq!(report.errno(step), Err(libc::EACCES), "{step}: {report:?}");
     }
-    assert_eq!(
-        report.get("clone3"),
-        Some(&format!("errno {}", libc::ENOSYS)),
-        "{report:?}"
-    );
+    assert_eq!(report.errno("clone3"), Err(libc::ENOSYS), "{report:?}");
     assert_held_to_the_limit(&output, &report);
 }
 
@@ -1585,39 +1548,23 @@ fn a_caged_command_mounting_its_cgroup_namespace_sees_no_limit_to_lift() {
     let Some(parent) = delegated() else {
         return;
     };
-    let exe = std::env::current_exe().expect("the test binary has a path");
-    let output = common::host_userland()
-        .command(REACH_PROBE_PATH)
-        .args(common::rerun_args(&common::test_name!(probe_reach)))
-        .env(REACH_PROBE, "cage")
+    let test = common::test_name!(probe_reach);
+    let output = common::probing(common::host_userland(), &test, REACH_PROBE, "cage")
         .resolv_conf(false)
-        .bind_ro(&exe, REACH_PROBE_PATH)
         .cgroup_parent(parent)
         .cgroup_limit(CgroupLimit::PidsMax(8))
         .build()
         .expect("a valid sandbox configuration")
         .output()
         .expect("the sandbox runs");
-    let report = reach_report(&output);
+    let report = common::probe_outcomes(&output, "the reach probe");
     // The cgroup namespace is rooted at the leaf, which holds no limit: the
     // limits are written to the cgroup above it, outside the namespace,
     // whatever the hierarchy's mount options.
-    assert_eq!(
-        report.get("own").map(String::as_str),
-        Some("/"),
-        "{report:?}"
-    );
-    assert_eq!(
-        report.get("mount").map(String::as_str),
-        Some("ok"),
-        "{report:?}"
-    );
+    assert_eq!(report.get("own"), "/", "{report:?}");
+    assert_eq!(report.errno("mount"), Ok(()), "{report:?}");
     for file in ["pids.max", "memory.max"] {
-        assert_eq!(
-            report.get(file).map(String::as_str),
-            Some("absent"),
-            "{report:?}"
-        );
+        assert_eq!(report.get(file), "absent", "{report:?}");
     }
     assert_held_to_the_limit(&output, &report);
 }
@@ -1633,26 +1580,20 @@ fn a_caged_command_creates_a_bounded_tree_of_cgroups() {
     let Some(parent) = delegated() else {
         return;
     };
-    let exe = std::env::current_exe().expect("the test binary has a path");
-    let output = common::host_userland()
-        .command(REACH_PROBE_PATH)
-        .args(common::rerun_args(&common::test_name!(probe_reach)))
-        .env(REACH_PROBE, "nest")
+    let test = common::test_name!(probe_reach);
+    let output = common::probing(common::host_userland(), &test, REACH_PROBE, "nest")
         .resolv_conf(false)
-        .bind_ro(&exe, REACH_PROBE_PATH)
         .cgroup_parent(parent)
         .build()
         .expect("a valid sandbox configuration")
         .output()
         .expect("the sandbox runs");
-    let report = reach_report(&output);
-    let eagain = format!("errno {}", libc::EAGAIN);
-    let read = |step: &str| report.get(step).map(String::as_str);
-    assert_eq!(read("mount"), Some("ok"), "{report:?}");
-    assert_eq!(read("deep"), Some("15"), "{report:?}");
-    assert_eq!(read("deep-ended"), Some(eagain.as_str()), "{report:?}");
-    assert_eq!(read("wide"), Some("511"), "{report:?}");
-    assert_eq!(read("wide-ended"), Some(eagain.as_str()), "{report:?}");
+    let report = common::probe_outcomes(&output, "the reach probe");
+    assert_eq!(report.errno("mount"), Ok(()), "{report:?}");
+    assert_eq!(report.get("deep"), "15", "{report:?}");
+    assert_eq!(report.errno("deep-ended"), Err(libc::EAGAIN), "{report:?}");
+    assert_eq!(report.get("wide"), "511", "{report:?}");
+    assert_eq!(report.errno("wide-ended"), Err(libc::EAGAIN), "{report:?}");
 }
 
 /// Starts a child that exits at once in the cgroup at `cgroup`, through
@@ -1743,19 +1684,16 @@ fn lift(file: &Path) -> std::io::Result<()> {
 #[test]
 #[expect(unsafe_code)]
 fn probe_reach() {
-    let Some(kind) = std::env::var_os(REACH_PROBE) else {
+    let Some(kind) = probe::asked(REACH_PROBE) else {
         return;
     };
-    let report = |step: &str, outcome: &dyn std::fmt::Display| println!("reach {step} {outcome}");
-    // The harness has begun a line of its own naming the test.
-    println!();
     let attempt = |result: std::io::Result<()>| match result {
         Ok(()) => "ok".to_string(),
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => "absent".to_string(),
         Err(err) => format!("errno {}", err.raw_os_error().unwrap_or(0)),
     };
     let own = std::fs::read_to_string("/proc/self/cgroup").expect("the probe names its cgroup");
-    report("own", &own.trim().trim_start_matches("0::"));
+    probe::report("own", own.trim().trim_start_matches("0::"));
     if kind == "cage" || kind == "nest" {
         let mount = Path::new("/tmp/cgroup");
         std::fs::create_dir(mount).expect("the sandbox's /tmp is writable");
@@ -1776,12 +1714,12 @@ fn probe_reach() {
                 None,
             )
         });
-        report("mount", &attempt(mounted.map_err(Into::into)));
+        probe::report("mount", attempt(mounted.map_err(Into::into)));
         for file in ["pids.max", "memory.max"] {
-            report(file, &attempt(lift(&mount.join(file))));
+            probe::report(file, attempt(lift(&mount.join(file))));
         }
         if kind == "nest" {
-            nest(mount, &report);
+            nest(mount);
         }
     }
     if kind == "restriction" {
@@ -1792,7 +1730,7 @@ fn probe_reach() {
             .into_iter()
             .zip(own.ancestors())
         {
-            report(step, &attempt(lift(&cgroup.join("pids.max"))));
+            probe::report(step, attempt(lift(&cgroup.join("pids.max"))));
         }
         let outside = PathBuf::from(
             std::env::var_os(REACH_OUTSIDE).expect("the test names a cgroup outside the tree"),
@@ -1805,8 +1743,8 @@ fn probe_reach() {
                 .open(outside.join("cgroup.procs"))?
                 .write_all(std::process::id().to_string().as_bytes())
         };
-        report("leave", &attempt(leave()));
-        report("clone3", &attempt(clone_into(&outside)));
+        probe::report("leave", attempt(leave()));
+        probe::report("clone3", attempt(clone_into(&outside)));
     }
     // Each thread waits until `hold` drops, the first on the channel and the
     // rest on the lock, so all are alive at once.
@@ -1822,12 +1760,12 @@ fn probe_reach() {
             Err(_) => break,
         }
     }
-    report("threads", &threads.len());
+    probe::report("threads", threads.len());
     drop(hold);
     for thread in threads {
         let _ = thread.join();
     }
-    println!("probe done");
+    probe::done();
 }
 
 /// The most cgroups [`nest`] makes in a line before it gives up waiting for the
@@ -1837,7 +1775,7 @@ const NEST_CEILING: usize = 4096;
 /// Creates cgroups beneath the hierarchy mounted at `mount`, first each inside
 /// the last and then each beside the last, reporting how many the kernel
 /// allowed each way and the errno that ended each line, and removes them.
-fn nest(mount: &Path, report: &dyn Fn(&str, &dyn std::fmt::Display)) {
+fn nest(mount: &Path) {
     let attempt = |result: std::io::Result<()>| match result {
         Ok(()) => "ok".to_string(),
         Err(err) => format!("errno {}", err.raw_os_error().unwrap_or(0)),
@@ -1854,8 +1792,8 @@ fn nest(mount: &Path, report: &dyn Fn(&str, &dyn std::fmt::Display)) {
         }
     };
     deep.pop();
-    report("deep", &deep.len());
-    report("deep-ended", &attempt(ended));
+    probe::report("deep", deep.len());
+    probe::report("deep-ended", attempt(ended));
     for cgroup in deep.iter().rev() {
         std::fs::remove_dir(cgroup).expect("an empty cgroup is removed");
     }
@@ -1870,8 +1808,8 @@ fn nest(mount: &Path, report: &dyn Fn(&str, &dyn std::fmt::Display)) {
             Err(err) => break Err(err),
         }
     };
-    report("wide", &wide.len());
-    report("wide-ended", &attempt(ended));
+    probe::report("wide", wide.len());
+    probe::report("wide-ended", attempt(ended));
     for cgroup in &wide {
         std::fs::remove_dir(cgroup).expect("an empty cgroup is removed");
     }
@@ -1897,12 +1835,7 @@ fn a_launch_in_a_cgroup_leaves_the_callers_closed_streams_closed() {
         common::rerun(&common::test_name!(probe_closed_streams)).env(CLOSED_STREAMS_PROBE, parent),
         Duration::from_secs(120),
     );
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(
-        output.status.success() && stdout.contains("probe done"),
-        "{stdout}\n{}",
-        String::from_utf8_lossy(&output.stderr),
-    );
+    probe::outcomes_of(&output, "a launch in a cgroup");
 }
 
 /// The probe [`a_launch_in_a_cgroup_leaves_the_callers_closed_streams_closed`]
@@ -1917,7 +1850,7 @@ fn a_launch_in_a_cgroup_leaves_the_callers_closed_streams_closed() {
 /// long as the sandbox runs.
 #[test]
 fn probe_closed_streams() {
-    let Some(parent) = std::env::var_os(CLOSED_STREAMS_PROBE) else {
+    let Some(parent) = probe::asked(CLOSED_STREAMS_PROBE) else {
         return;
     };
     let cage = sh_in(Path::new(&parent), "exit 0")
@@ -1966,7 +1899,7 @@ fn probe_closed_streams() {
         findings
     });
     assert!(findings.is_empty(), "{}", findings.join("\n"));
-    println!("probe done");
+    probe::done();
 }
 
 /// Set, in a rerun of [`probe_mount_table`], to the path the probe mounts a
@@ -2010,23 +1943,11 @@ fn a_mount_at_a_path_that_is_not_utf8_changes_nothing_the_mount_table_answers() 
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
         let output = common::run_bounded(&mut command, Duration::from_secs(60));
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        assert!(
-            output.status.success() && stdout.contains("table done"),
-            "the probe failed: {:?}\n{stdout}\n{}",
-            output.status,
-            String::from_utf8_lossy(&output.stderr),
-        );
-        stdout
-            .lines()
-            .filter_map(|line| line.strip_prefix("table "))
-            .filter_map(|line| line.split_once(' '))
-            .map(|(step, outcome)| (step.to_string(), outcome.to_string()))
-            .collect::<std::collections::BTreeMap<_, _>>()
+        probe::outcomes_of(&output, "the mount table")
     };
     let plain = run(OsStr::new(""));
     let mut unreadable = run(target.as_os_str());
-    match unreadable.remove("mounted").as_deref() {
+    match unreadable.take("mounted").as_deref() {
         Some("ok") => {}
         refused => {
             common::require::USERNS.skip(format!(
@@ -2035,7 +1956,7 @@ fn a_mount_at_a_path_that_is_not_utf8_changes_nothing_the_mount_table_answers() 
             return;
         }
     }
-    assert!(plain.contains_key("own"), "{plain:?}");
+    assert!(plain.find("own").is_some(), "{plain:?}");
     assert_eq!(plain, unreadable, "the first without the mount");
 }
 
@@ -2044,11 +1965,9 @@ fn a_mount_at_a_path_that_is_not_utf8_changes_nothing_the_mount_table_answers() 
 /// its mount table answers.
 #[test]
 fn probe_mount_table() {
-    let Some(mount_at) = std::env::var_os(MOUNT_TABLE_PROBE) else {
+    let Some(mount_at) = probe::asked(MOUNT_TABLE_PROBE) else {
         return;
     };
-    // The harness has begun a line of its own naming the test.
-    println!();
     if !mount_at.is_empty() {
         let mounted = rustix::mount::mount(
             "none",
@@ -2057,14 +1976,11 @@ fn probe_mount_table() {
             rustix::mount::MountFlags::empty(),
             None,
         );
-        match mounted {
-            Ok(()) => println!("table mounted ok"),
-            Err(errno) => println!("table mounted errno {}", errno.raw_os_error()),
-        }
+        probe::report_errno("mounted", mounted.map_err(|errno| errno.raw_os_error()));
     }
     match host::own_cgroup() {
-        Some(own) => println!("table own {}", own.display()),
-        None => println!("table own none"),
+        Some(own) => probe::report("own", own.display()),
+        None => probe::report("own", "none"),
     }
     #[cfg(feature = "hardening")]
     {
@@ -2076,11 +1992,11 @@ fn probe_mount_table() {
             .cgroup_parent("/sys/fs/cgroup")
             .build();
         match built {
-            Ok(_) => println!("table restriction builds"),
-            Err(err) => println!("table restriction {err:?}"),
+            Ok(_) => probe::report("restriction", "builds"),
+            Err(err) => probe::report("restriction", format_args!("{err:?}")),
         }
     }
-    println!("table done");
+    probe::done();
 }
 
 /// Set, in a rerun of [`probe_grant_alias`], to the scratch directory the
@@ -2120,20 +2036,8 @@ fn a_write_grant_on_a_second_name_for_the_hierarchy_s_place_is_refused() {
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     let output = common::run_bounded(&mut command, Duration::from_secs(60));
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(
-        output.status.success() && stdout.contains("alias done"),
-        "the probe failed: {:?}\n{stdout}\n{}",
-        output.status,
-        String::from_utf8_lossy(&output.stderr),
-    );
-    let mut steps = stdout
-        .lines()
-        .filter_map(|line| line.strip_prefix("alias "))
-        .filter_map(|line| line.split_once(' '))
-        .map(|(step, outcome)| (step.to_string(), outcome.to_string()))
-        .collect::<std::collections::BTreeMap<_, _>>();
-    match steps.remove("mounted").as_deref() {
+    let mut steps = probe::outcomes_of(&output, "the grants");
+    match steps.take("mounted").as_deref() {
         Some("ok") => {}
         refused => {
             common::require::USERNS.skip(format!(
@@ -2143,17 +2047,9 @@ fn a_write_grant_on_a_second_name_for_the_hierarchy_s_place_is_refused() {
         }
     }
     for step in ["named", "second-name", "covered"] {
-        assert_eq!(
-            steps.get(step).map(String::as_str),
-            Some("granted"),
-            "{step}: {steps:?}"
-        );
+        assert_eq!(steps.get(step), "granted", "{step}: {steps:?}");
     }
-    assert_ne!(
-        steps.get("beside").map(String::as_str),
-        Some("granted"),
-        "{steps:?}"
-    );
+    assert_ne!(steps.get("beside"), "granted", "{steps:?}");
 }
 
 /// The probe [`a_write_grant_on_a_second_name_for_the_hierarchy_s_place_is_refused`]
@@ -2168,11 +2064,9 @@ fn probe_grant_alias() {
     };
     use rustix::mount::{MountFlags, mount, mount_bind};
 
-    let Some(scratch) = std::env::var_os(GRANT_ALIAS_PROBE).map(PathBuf::from) else {
+    let Some(scratch) = probe::asked(GRANT_ALIAS_PROBE).map(PathBuf::from) else {
         return;
     };
-    // The harness has begun a line of its own naming the test.
-    println!();
     let tmpfs = scratch.join("tmpfs");
     let place = tmpfs.join("place");
     let second = scratch.join("second");
@@ -2195,10 +2089,10 @@ fn probe_grant_alias() {
         Ok(())
     })();
     match laid_out {
-        Ok(()) => println!("alias mounted ok"),
+        Ok(()) => probe::report("mounted", "ok"),
         Err(err) => {
-            println!("alias mounted {err}");
-            println!("alias done");
+            probe::report("mounted", err);
+            probe::done();
             return;
         }
     }
@@ -2220,12 +2114,12 @@ fn probe_grant_alias() {
                 reach: CgroupReach::WriteGranted { .. },
                 ..
             })) => "granted".to_string(),
-            Err(err) => format!("{err:?}").replace(' ', "_"),
+            Err(err) => format!("{err:?}"),
             Ok(_) => "builds".to_string(),
         };
-        println!("alias {step} {outcome}");
+        probe::report(step, outcome);
     }
-    println!("alias done");
+    probe::done();
 }
 
 /// Set, in a rerun of [`probe_own_cgroup`], to the cgroup the probe moves
@@ -2250,13 +2144,8 @@ fn a_cgroup_whose_name_is_not_utf8_is_found() {
         Duration::from_secs(30),
     );
     remove_once_empty(&cgroup, Duration::from_secs(10));
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(
-        output.status.success() && stdout.contains("own found"),
-        "{:?}\n{stdout}\n{}",
-        output.status,
-        String::from_utf8_lossy(&output.stderr),
-    );
+    let own = probe::outcomes_of(&output, "a cgroup whose name is not UTF-8");
+    assert_eq!(own.get("own"), "found");
 }
 
 /// The probe [`a_cgroup_whose_name_is_not_utf8_is_found`] reruns: moves into
@@ -2264,16 +2153,15 @@ fn a_cgroup_whose_name_is_not_utf8_is_found() {
 /// [`host::own_cgroup`] names it.
 #[test]
 fn probe_own_cgroup() {
-    let Some(cgroup) = std::env::var_os(OWN_CGROUP_PROBE).map(PathBuf::from) else {
+    let Some(cgroup) = probe::asked(OWN_CGROUP_PROBE).map(PathBuf::from) else {
         return;
     };
-    // The harness has begun a line of its own naming the test.
-    println!();
     std::fs::write(cgroup.join("cgroup.procs"), "0").expect("the probe moves into the cgroup");
     match host::own_cgroup() {
-        Some(own) if own == cgroup => println!("own found"),
-        other => println!("own {other:?}"),
+        Some(own) if own == cgroup => probe::report("own", "found"),
+        other => probe::report("own", format_args!("{other:?}")),
     }
+    probe::done();
 }
 
 /// Set in the copy of this test binary that
@@ -2295,12 +2183,7 @@ fn a_cgroup_step_that_fails_is_named_and_leaves_nothing_behind() {
         common::rerun(&common::test_name!(probe_cgroup_steps)).env(STEPS_PROBE, parent),
         Duration::from_secs(120),
     );
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(
-        output.status.success() && stdout.contains("probe done"),
-        "{stdout}\n{}",
-        String::from_utf8_lossy(&output.stderr),
-    );
+    probe::outcomes_of(&output, "the steps of a cgroup");
 }
 
 /// Runs `attempt` with this process's descriptor limit lowered so that `held`
@@ -2365,7 +2248,7 @@ fn cgroup_outcome<T>(parent: &Path, outcome: &Result<T, Error>) -> Option<String
 /// held to the step, and every attempt is held to leaving no cgroup behind.
 #[test]
 fn probe_cgroup_steps() {
-    let Some(delegated) = std::env::var_os(STEPS_PROBE) else {
+    let Some(delegated) = probe::asked(STEPS_PROBE) else {
         return;
     };
     let parent = own_parent(Path::new(&delegated), "cgroup-steps");
@@ -2479,5 +2362,5 @@ fn probe_cgroup_steps() {
         Vec::<String>::new(),
         "the launch left its cgroup",
     );
-    println!("probe done");
+    probe::done();
 }

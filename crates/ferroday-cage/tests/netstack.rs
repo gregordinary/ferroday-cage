@@ -17,6 +17,7 @@ use std::process::Command;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
+use common::probe;
 use ferroday_cage::{
     Cage, CageBuilder, FlowAdmission, FlowRefusal, NetStack, NetStackBuilder, NetStackError,
     NetStackReport, NetStackRequest, Network, RawMount, Stdio, Transport,
@@ -110,7 +111,7 @@ const NO_LANDLOCK_PROBE: &str = "FERRODAY_CAGE_TEST_NETSTACK_NO_LANDLOCK";
 #[cfg(feature = "hardening")]
 #[test]
 fn attach_refuses_a_network_grant_the_kernel_cannot_enforce() {
-    use ferroday_cage::{Restriction, SeccompPolicy, SeccompRules};
+    use ferroday_cage::{SeccompPolicy, SeccompRules};
 
     let Some(_) = common::fixture_rootfs() else {
         return;
@@ -121,13 +122,8 @@ fn attach_refuses_a_network_grant_the_kernel_cannot_enforce() {
     let landlock =
         SeccompRules::syscall("landlock_create_ruleset").expect("a syscall of this host");
     let enosys = SeccompRules::errno("ENOSYS").expect("an errno name");
-    let exe = std::env::current_exe().expect("the test binary has a path");
-    let output = Restriction::builder()
-        .command(&exe)
-        .args(common::rerun_args(&common::test_name!(
-            probe_attach_where_landlock_is_absent
-        )))
-        .env(NO_LANDLOCK_PROBE, "1")
+    let test = common::test_name!(probe_attach_where_landlock_is_absent);
+    let output = common::probing_restriction(&test, NO_LANDLOCK_PROBE, "1")
         .env(common::FIXTURE_DIR, common::cache_dir())
         .landlock_resolve_unix(false)
         .seccomp(SeccompPolicy::Rules(
@@ -137,12 +133,7 @@ fn attach_refuses_a_network_grant_the_kernel_cannot_enforce() {
         .expect("a valid restriction configuration")
         .output()
         .expect("the probe runs");
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(
-        output.status.success() && stdout.contains("probe refused"),
-        "the probe did not report the refusal:\n{stdout}\n{}",
-        String::from_utf8_lossy(&output.stderr),
-    );
+    common::probe_outcomes(&output, "Landlock absent");
 }
 
 /// Not a test of its own: with [`NO_LANDLOCK_PROBE`] set, attaches a stack to
@@ -153,7 +144,7 @@ fn attach_refuses_a_network_grant_the_kernel_cannot_enforce() {
 fn probe_attach_where_landlock_is_absent() {
     use ferroday_cage::NetAccess;
 
-    if std::env::var_os(NO_LANDLOCK_PROBE).is_none() {
+    if probe::asked(NO_LANDLOCK_PROBE).is_none() {
         return;
     }
     let rootfs =
@@ -181,7 +172,7 @@ fn probe_attach_where_landlock_is_absent() {
         ),
         "{err:?}",
     );
-    println!("probe refused");
+    probe::done();
 }
 
 #[test]
@@ -1917,7 +1908,7 @@ const NO_NETLINK_PROBE: &str = "FERRODAY_CAGE_TEST_NETSTACK_NO_NETLINK";
 #[cfg(all(feature = "hardening", target_pointer_width = "64"))]
 #[test]
 fn attach_refuses_rules_the_host_s_own_networks_cannot_be_read_for() {
-    use ferroday_cage::{Restriction, SeccompArg, SeccompPolicy, SeccompRules};
+    use ferroday_cage::{SeccompArg, SeccompPolicy, SeccompRules};
 
     let Some(_) = common::fixture_rootfs() else {
         return;
@@ -1926,13 +1917,8 @@ fn attach_refuses_rules_the_host_s_own_networks_cannot_be_read_for() {
         return;
     }
     let netlink = u64::try_from(libc::AF_NETLINK).expect("a family is positive");
-    let exe = std::env::current_exe().expect("the test binary has a path");
-    let output = Restriction::builder()
-        .command(&exe)
-        .args(common::rerun_args(&common::test_name!(
-            probe_attach_where_netlink_is_refused
-        )))
-        .env(NO_NETLINK_PROBE, "1")
+    let test = common::test_name!(probe_attach_where_netlink_is_refused);
+    let output = common::probing_restriction(&test, NO_NETLINK_PROBE, "1")
         .env(common::FIXTURE_DIR, common::cache_dir())
         .landlock_resolve_unix(false)
         .seccomp(SeccompPolicy::Rules(
@@ -1942,12 +1928,7 @@ fn attach_refuses_rules_the_host_s_own_networks_cannot_be_read_for() {
         .expect("a valid restriction configuration")
         .output()
         .expect("the probe runs");
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(
-        output.status.success() && stdout.contains("probe refused"),
-        "the probe did not report the refusal:\n{stdout}\n{}",
-        String::from_utf8_lossy(&output.stderr),
-    );
+    common::probe_outcomes(&output, "netlink refused");
 }
 
 /// Not a test of its own: with [`NO_NETLINK_PROBE`] set, attaches stacks where
@@ -1957,7 +1938,7 @@ fn attach_refuses_rules_the_host_s_own_networks_cannot_be_read_for() {
 #[cfg(all(feature = "hardening", target_pointer_width = "64"))]
 #[test]
 fn probe_attach_where_netlink_is_refused() {
-    if std::env::var_os(NO_NETLINK_PROBE).is_none() {
+    if probe::asked(NO_NETLINK_PROBE).is_none() {
         return;
     }
     let rootfs =
@@ -2005,7 +1986,7 @@ fn probe_attach_where_netlink_is_refused() {
     NetStack::default()
         .with_own_networks()
         .expect("a stack without rules needs none of them");
-    println!("probe refused");
+    probe::done();
 }
 
 /// Set inside a sandbox to make [`probe_the_host_s_own_networks`] probe rather
@@ -2023,16 +2004,10 @@ fn forwards_decides_by_the_host_s_own_networks_once_they_are_read() {
     if common::fixture_rootfs().is_none() || !common::require::tun() {
         return;
     }
-    let exe = std::env::current_exe().expect("the test binary has a path");
     let mut observer = Collect::default();
-    let cage = Cage::builder()
-        .host_rootfs()
-        .bind_ro(&exe, "/tmp/probe")
-        .command("/tmp/probe")
-        .args(common::rerun_args(&common::test_name!(
-            probe_the_host_s_own_networks
-        )))
-        .env(OWN_NETWORKS_PROBE, "1")
+    let test = common::test_name!(probe_the_host_s_own_networks);
+    let host_root = Cage::builder().host_rootfs();
+    let cage = common::probing_host_root(host_root, &test, OWN_NETWORKS_PROBE, "1")
         .build()
         .expect("a valid sandbox configuration");
     let pending = cage
@@ -2048,10 +2023,11 @@ fn forwards_decides_by_the_host_s_own_networks_once_they_are_read() {
     let status = running.wait().expect("the wait completes");
     drop(running);
     handle.stop().expect("the stack stops cleanly");
-    let stdout = String::from_utf8_lossy(&observer.stdout);
-    assert!(
-        status.success() && stdout.contains("probe read"),
-        "the probe did not read the networks:\n{stdout}",
+    probe::outcomes(
+        common::ended(status),
+        &observer.stdout,
+        b"",
+        "the host's own networks",
     );
 }
 
@@ -2060,7 +2036,7 @@ fn forwards_decides_by_the_host_s_own_networks_once_they_are_read() {
 /// network is read. Without the variable it does nothing.
 #[test]
 fn probe_the_host_s_own_networks() {
-    if std::env::var_os(OWN_NETWORKS_PROBE).is_none() {
+    if probe::asked(OWN_NETWORKS_PROBE).is_none() {
         return;
     }
     let neighbour = SocketAddr::from(([203, 0, 113, 77], 443));
@@ -2081,7 +2057,7 @@ fn probe_the_host_s_own_networks() {
     let outward = read(build(NetStack::builder().deny(local())));
     assert!(!outward.forwards(Transport::Tcp, neighbour));
     assert!(outward.forwards(Transport::Tcp, elsewhere));
-    println!("probe read");
+    probe::done();
 }
 
 /// The stand-in resolver the name-rule tests ask, with records of a second's

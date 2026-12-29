@@ -28,7 +28,7 @@ use rustix::net::{
 };
 use serde_json::{Value, json};
 
-use crate::common::{self, events_in, fcage_path, kinds, pty};
+use crate::common::{self, events_in, fcage_path, kinds, probe, pty};
 use crate::terminal;
 
 /// How long a test waits for any one thing the server does.
@@ -1628,20 +1628,13 @@ fn a_profile_that_states_what_a_session_does_not_take_is_a_usage_error() {
 const PROBE: &str = "FCAGE_TEST_SESSION_PEER";
 
 /// Inside the sandbox: connects to the session's socket, asks it `hello`, and
-/// prints what came back, or `closed`.
+/// reports what came back, or `closed`.
 #[test]
 fn probe_session_peer() {
-    let Some(path) = std::env::var_os(PROBE) else {
+    let Some(path) = probe::asked(PROBE) else {
         return;
     };
-    println!();
-    let mut stream = match UnixStream::connect(Path::new(&path)) {
-        Ok(stream) => stream,
-        Err(error) => {
-            println!("probe connect failed: {error}");
-            return;
-        }
-    };
+    let mut stream = UnixStream::connect(Path::new(&path)).expect("the probe connects");
     stream
         .set_read_timeout(Some(PATIENCE))
         .expect("a read timeout");
@@ -1649,9 +1642,10 @@ fn probe_session_peer() {
     let mut answer = String::new();
     let _ = BufReader::new(&stream).read_line(&mut answer);
     match answer.trim() {
-        "" => println!("probe answer closed"),
-        answer => println!("probe answer {answer}"),
+        "" => probe::report("answer", "closed"),
+        answer => probe::report("answer", answer),
     }
+    probe::done();
 }
 
 #[test]
@@ -1680,37 +1674,22 @@ fn a_peer_inside_a_sandbox_is_refused() {
 /// lifted so its command can reach the socket at all: the peer check is all
 /// that is left to refuse it.
 pub(super) fn answer_inside_a_sandbox(socket: &Path) -> Value {
-    let exe = std::env::current_exe().expect("the test binary has a path");
     let directory = socket.parent().expect("a directory");
     let name = socket.file_name().expect("the socket's name");
-    let output = common::run_bounded(
-        Command::new(fcage_path())
-            .args(["--host-rootfs", "--no-landlock-resolve-unix", "--bind"])
-            .arg(directory)
-            .arg("/tmp/s")
-            .arg("--ro-bind")
-            .arg(&exe)
-            .arg("/tmp/probe")
-            .args(["--setenv", PROBE])
-            .arg(Path::new("/tmp/s").join(name))
-            .args(["--", "/tmp/probe"])
-            .args(common::rerun_args(&common::test_name!(probe_session_peer)))
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped()),
-        PATIENCE,
-    );
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let answer = stdout
-        .lines()
-        .find_map(|line| line.strip_prefix("probe answer "))
-        .unwrap_or_else(|| {
-            panic!(
-                "the probe did not report:\n{stdout}\n{}",
-                String::from_utf8_lossy(&output.stderr)
-            )
-        });
-    serde_json::from_str(answer).expect("the refusal is JSON")
+    let mut command = Command::new(fcage_path());
+    command
+        .args(["--host-rootfs", "--no-landlock-resolve-unix", "--bind"])
+        .arg(directory)
+        .arg("/tmp/s");
+    let test = common::test_name!(probe_session_peer);
+    let asked = Path::new("/tmp/s").join(name);
+    common::probing(&mut command, &test, PROBE, asked)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let output = common::run_bounded(&mut command, PATIENCE);
+    let answered = probe::outcomes_of(&output, "a peer inside a sandbox");
+    serde_json::from_str(answered.get("answer")).expect("the refusal is JSON")
 }
 
 // ---------------------------------------------------------------------------
@@ -2290,22 +2269,22 @@ fn a_session_attaches_what_a_launch_attaches() {
 const IMPOSTOR: &str = "FCAGE_TEST_SESSION_IMPOSTOR";
 
 /// Inside the sandbox: listens where a session's socket is looked for, as a
-/// session that anyone may connect to, and prints what the first client to
+/// session that anyone may connect to, and reports what the first client to
 /// connect sends.
 #[test]
 fn probe_session_impostor() {
-    let Some(path) = std::env::var_os(IMPOSTOR) else {
+    let Some(path) = probe::asked(IMPOSTOR) else {
         return;
     };
     let listener = std::os::unix::net::UnixListener::bind(&path).expect("the impostor binds");
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o777))
         .expect("the socket is opened to everyone");
-    println!();
-    println!("probe listens");
+    probe::report("impostor", "listens");
     let (mut stream, _) = listener.accept().expect("a client connects");
     let mut sent = Vec::new();
     let _ = stream.read_to_end(&mut sent);
-    println!("probe was sent {} bytes", sent.len());
+    probe::report("sent", sent.len());
+    probe::done();
 }
 
 /// Starts an impostor of a session in a sandbox with `args`, its socket in
@@ -2338,28 +2317,22 @@ pub(super) fn at_an_impostor<T>(
     args: &[&str],
     client: impl FnOnce(&Path) -> T,
 ) -> T {
-    let exe = std::env::current_exe().expect("the test binary has a path");
-    let mut impostor = common::spawn_grouped(
-        Command::new(fcage_path())
-            .arg("--host-rootfs")
-            .args(args)
-            .arg("--bind")
-            .arg(directory)
-            .arg("/tmp/s")
-            .arg("--ro-bind")
-            .arg(&exe)
-            .arg("/tmp/probe")
-            .args(["--setenv", IMPOSTOR, "/tmp/s/s.sock", "--", "/tmp/probe"])
-            .args(common::rerun_args(&common::test_name!(
-                probe_session_impostor
-            )))
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped()),
-    );
+    let mut command = Command::new(fcage_path());
+    command
+        .arg("--host-rootfs")
+        .args(args)
+        .arg("--bind")
+        .arg(directory)
+        .arg("/tmp/s");
+    let test = common::test_name!(probe_session_impostor);
+    common::probing(&mut command, &test, IMPOSTOR, "/tmp/s/s.sock")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut impostor = common::spawn_grouped(&mut command);
     let mut said = BufReader::new(impostor.stdout.take().expect("the output is piped"));
     let mut line = String::new();
-    while line != "probe listens\n" {
+    while probe::reported(line.trim_end()) != Some(("impostor", "listens")) {
         line.clear();
         let read = said
             .read_line(&mut line)
@@ -2370,11 +2343,13 @@ pub(super) fn at_an_impostor<T>(
         }
     }
     let came_to = client(&directory.join("s.sock"));
-    let mut rest = String::new();
-    said.read_to_string(&mut rest)
+    let mut rest = Vec::new();
+    said.read_to_end(&mut rest)
         .expect("the impostor's output reads");
-    assert!(rest.contains("probe was sent 0 bytes"), "{rest}");
-    common::finish_bounded(impostor, PATIENCE);
+    let mut output = common::finish_bounded(impostor, PATIENCE);
+    output.stdout = rest;
+    let heard = probe::outcomes_of(&output, "the impostor");
+    assert_eq!(heard.get("sent"), "0", "the impostor was sent something");
     came_to
 }
 

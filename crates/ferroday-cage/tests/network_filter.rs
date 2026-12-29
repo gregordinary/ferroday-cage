@@ -21,15 +21,11 @@
 
 mod common;
 
-use std::collections::BTreeMap;
-
+use common::probe::{self, Outcomes};
 use ferroday_cage::{Network, ResolvedNetworkFilter};
 
 /// Set inside the sandbox to make a probe test probe rather than return.
 const PROBE: &str = "FERRODAY_CAGE_TEST_NETWORK_FILTER_PROBE";
-
-/// Where the test binary is bound inside the sandbox.
-const PROBE_PATH: &str = "/probe";
 
 /// Names the port on the IPv4 loopback the probe of the TCP routes connects
 /// to.
@@ -56,18 +52,12 @@ type Outcome = Result<(), i32>;
 
 /// One probe run's routes, by name, or `None` where the probe was killed by a
 /// signal before it reported them all.
-type Report = Option<BTreeMap<String, Outcome>>;
+type Report = Option<Outcomes>;
 
 /// Whether this run is the probe inside the sandbox, rather than the test
-/// outside it. A probe's routes start on a line of their own: under
-/// `--nocapture` the harness has printed `test <name> ... ` without ending
-/// the line.
+/// outside it.
 fn probing() -> bool {
-    let probing = std::env::var_os(PROBE).is_some();
-    if probing {
-        println!();
-    }
-    probing
+    probe::asked(PROBE).is_some()
 }
 
 /// Prints a route's outcome on the line the outer test reads.
@@ -78,9 +68,9 @@ fn probing() -> bool {
 fn report(route: &str, result: libc::c_long) {
     if result < 0 {
         let errno = std::io::Error::last_os_error().raw_os_error().unwrap_or(0);
-        println!("route {route} errno {errno}");
+        probe::report_errno(route, Err(errno));
     } else {
-        println!("route {route} ok");
+        probe::report_errno(route, Ok(()));
         if let Ok(fd) = libc::c_int::try_from(result) {
             // SAFETY: closing the descriptor the call just returned, which
             // nothing else holds.
@@ -153,14 +143,6 @@ fn attach_upper_layer(name: &std::ffi::CStr) -> Outcome {
     outcome
 }
 
-/// Prints the outcome of a route whose call returns no descriptor.
-fn report_outcome(route: &str, outcome: Outcome) {
-    match outcome {
-        Ok(()) => println!("route {route} ok"),
-        Err(errno) => println!("route {route} errno {errno}"),
-    }
-}
-
 /// Connects a stream socket of `protocol` in `AF_INET` to `port` on the IPv4
 /// loopback, failing with the errno `socket` or `connect` answered.
 fn connect_loopback(protocol: libc::c_int, port: u16) -> Outcome {
@@ -227,7 +209,7 @@ fn probe_native() {
         "vsock-high-bits",
         socket(1 << 32 | libc::c_long::from(libc::AF_VSOCK)),
     );
-    report_outcome("vsock-pair", socket_pair(libc::AF_VSOCK));
+    probe::report_errno("vsock-pair", socket_pair(libc::AF_VSOCK));
     // A descriptor that is not open: the kernel answers EBADF before it reads
     // the request, so a refusal of the request is the filter's.
     report("vhost-vsock-cid", closed_ioctl(VHOST_VSOCK_SET_GUEST_CID));
@@ -240,7 +222,7 @@ fn probe_native() {
     // which `params` is, zeroed as the call requires.
     let ring = unsafe { libc::syscall(libc::SYS_io_uring_setup, 1, params.as_mut_ptr()) };
     report("io_uring", ring);
-    println!("probe done");
+    probe::done();
 }
 
 /// Reports whether the command can create a socket of the families no network
@@ -258,7 +240,7 @@ fn probe_undivided_families() {
         let fd = unsafe { libc::socket(domain, libc::SOCK_SEQPACKET, 0) };
         report(route, fd.into());
     }
-    println!("probe done");
+    probe::done();
 }
 
 /// Reports whether the command can create a socket of each kind a network
@@ -280,11 +262,11 @@ fn probe_tcp_routes() {
     report("mptcp6", stream_socket(inet6, mptcp));
     report("smc", stream_socket(AF_SMC, 0));
     report("smc-inet", stream_socket(inet, IPPROTO_SMC));
-    report_outcome("smc-pair", socket_pair(AF_SMC));
-    report_outcome("tcp-ulp", attach_upper_layer(c"smc"));
-    report_outcome("tcp-connect", connect_loopback(0, port));
-    report_outcome("mptcp-connect", connect_loopback(mptcp, port));
-    println!("probe done");
+    probe::report_errno("smc-pair", socket_pair(AF_SMC));
+    probe::report_errno("tcp-ulp", attach_upper_layer(c"smc"));
+    probe::report_errno("tcp-connect", connect_loopback(0, port));
+    probe::report_errno("mptcp-connect", connect_loopback(mptcp, port));
+    probe::done();
 }
 
 /// Reports whether the host probe finds a seccomp filter installable from
@@ -294,11 +276,11 @@ fn probe_seccomp_available() {
     if !probing() {
         return;
     }
-    println!(
-        "seccomp-available {}",
-        ferroday_cage::host::seccomp_available()
+    probe::report(
+        "seccomp-available",
+        ferroday_cage::host::seccomp_available(),
     );
-    println!("probe done");
+    probe::done();
 }
 
 /// A mirror nothing listens on: a bootstrap that reaches its first download
@@ -320,8 +302,8 @@ fn probe_debian_preflight() {
         .expect("a valid provisioner");
     let failure = ferroday_cage::provision::ensure("/tmp/debian", &mut debian)
         .expect_err("nothing can be fetched");
-    println!("debian {}", ferroday_cage::ErrorChain::new(&failure));
-    println!("probe done");
+    probe::report("debian", ferroday_cage::ErrorChain::new(&failure));
+    probe::done();
 }
 
 /// Reports how an Alpine bootstrap from [`DEAD_MIRROR`] fails inside the
@@ -339,8 +321,8 @@ fn probe_alpine_preflight() {
         .expect("a valid provisioner");
     let failure = ferroday_cage::provision::ensure("/tmp/alpine", &mut alpine)
         .expect_err("nothing can be fetched");
-    println!("alpine {}", ferroday_cage::ErrorChain::new(&failure));
-    println!("probe done");
+    probe::report("alpine", ferroday_cage::ErrorChain::new(&failure));
+    probe::done();
 }
 
 /// A 32-bit x86 syscall from this 64-bit process, through `int 0x80`, which
@@ -459,7 +441,7 @@ fn probe_compat() {
     };
     let tcp = int80(SOCKET, &[inet, stream, 0]);
     let fd = u32::try_from(tcp).expect("the direct call creates a TCP socket");
-    report_outcome(
+    probe::report_errno(
         "i386-setsockopt-ulp",
         settled(int80(SETSOCKOPT, &[fd, level, option, name_at, length])),
     );
@@ -471,12 +453,12 @@ fn probe_compat() {
         args.add(3).write(name_at);
         args.add(4).write(length);
     }
-    report_outcome(
+    probe::report_errno(
         "i386-socketcall-setsockopt",
         settled(int80(SOCKETCALL, &[SYS_SETSOCKOPT, address])),
     );
     report("i386-tcp", tcp);
-    println!("probe done");
+    probe::done();
 }
 
 /// Runs the probe test `test` in a sandbox under `network`, returning what it
@@ -501,61 +483,33 @@ fn probe_with(
     test: &str,
     configure: impl FnOnce(ferroday_cage::CageBuilder) -> ferroday_cage::CageBuilder,
 ) -> (Report, Option<ResolvedNetworkFilter>) {
-    let exe = std::env::current_exe().expect("the test binary has a path");
-    let builder = common::host_userland()
-        .command(PROBE_PATH)
-        .args(common::rerun_args(test))
-        .env(PROBE, "1")
+    let builder = common::probing(common::host_userland(), test, PROBE, "1")
         .network(network)
-        .resolv_conf(false)
-        .bind_ro(&exe, PROBE_PATH);
+        .resolv_conf(false);
     let cage = configure(builder)
         .build()
         .expect("a valid sandbox configuration");
     let recorded = cage.resolved_inputs().network_filter;
     let output = cage.output().expect("the sandbox launches");
-    (read_report(&output), recorded)
+    (outcomes_or_signal(&output), recorded)
 }
 
-/// What a probe run reported, route by route, or `None` where a signal ended
-/// it before it reported them all.
-fn read_report(output: &ferroday_cage::Output) -> Report {
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    if output.status.signal().is_some() || !stdout.contains("probe done") {
-        assert!(
-            output.status.signal().is_some(),
-            "the probe failed without reporting:\n{stdout}\n{}",
-            String::from_utf8_lossy(&output.stderr),
-        );
+/// What a probe run reported, or `None` where a signal ended it.
+///
+/// The one reader of a probe that takes its death for an answer: a kernel
+/// without the 32-bit x86 entry point faults the probe that calls it.
+#[track_caller]
+fn outcomes_or_signal(output: &ferroday_cage::Output) -> Report {
+    if output.status.signal().is_some() {
         return None;
     }
-    let routes = stdout
-        .lines()
-        .filter_map(|line| line.strip_prefix("route "))
-        .map(|line| {
-            let (route, outcome) = line.split_once(' ').expect("a route and its outcome");
-            let outcome = match outcome.strip_prefix("errno ") {
-                Some(errno) => Err(errno.parse().expect("an errno number")),
-                None => Ok(()),
-            };
-            (route.to_string(), outcome)
-        })
-        .collect();
-    Some(routes)
+    Some(common::probe_outcomes(output, "the routes"))
 }
 
 /// Whether this host can build a sandbox that installs the filter, reporting
 /// the skip where it cannot.
 fn host_runs_the_filter() -> bool {
     common::require::userns() && common::require::seccomp()
-}
-
-/// The outcome `route` reported, failing the test where the probe did not
-/// report it.
-fn outcome(report: &BTreeMap<String, Outcome>, route: &str) -> Outcome {
-    *report
-        .get(route)
-        .unwrap_or_else(|| panic!("the probe reported no {route} route: {report:?}"))
 }
 
 /// The errno the record says `syscall` answers with where its first three
@@ -594,13 +548,13 @@ fn every_network_refuses_vsock_and_io_uring() {
         let (filtered, recorded) = probe(network, &common::test_name!(probe_native));
         let filtered = filtered.expect("the filtered probe reports");
         assert_eq!(
-            outcome(&filtered, "vsock"),
+            filtered.errno("vsock"),
             Err(libc::EAFNOSUPPORT),
             "{network:?}"
         );
         // The record states the answers the command saw.
         assert_eq!(
-            outcome(&filtered, "vsock"),
+            filtered.errno("vsock"),
             Err(recorded_errno(
                 recorded.as_ref(),
                 "socket",
@@ -609,7 +563,7 @@ fn every_network_refuses_vsock_and_io_uring() {
             "{network:?}"
         );
         assert_eq!(
-            outcome(&filtered, "vsock-pair"),
+            filtered.errno("vsock-pair"),
             Err(recorded_errno(
                 recorded.as_ref(),
                 "socketpair",
@@ -618,12 +572,12 @@ fn every_network_refuses_vsock_and_io_uring() {
             "{network:?}"
         );
         assert_eq!(
-            outcome(&filtered, "vsock-pair"),
+            filtered.errno("vsock-pair"),
             Err(libc::EAFNOSUPPORT),
             "{network:?}"
         );
         assert_eq!(
-            outcome(&filtered, "io_uring"),
+            filtered.errno("io_uring"),
             Err(recorded_errno(
                 recorded.as_ref(),
                 "io_uring_setup",
@@ -633,24 +587,20 @@ fn every_network_refuses_vsock_and_io_uring() {
         );
         #[cfg(target_pointer_width = "64")]
         assert_eq!(
-            outcome(&filtered, "vsock-high-bits"),
+            filtered.errno("vsock-high-bits"),
             Err(libc::EAFNOSUPPORT),
             "{network:?}"
         );
-        assert_eq!(
-            outcome(&filtered, "io_uring"),
-            Err(libc::ENOSYS),
-            "{network:?}"
-        );
+        assert_eq!(filtered.errno("io_uring"), Err(libc::ENOSYS), "{network:?}");
         // A vhost-vsock device is given no guest and is not started, and
         // every other request reaches the kernel.
         for (route, request) in [
             ("vhost-vsock-cid", VHOST_VSOCK_SET_GUEST_CID),
             ("vhost-vsock-running", VHOST_VSOCK_SET_RUNNING),
         ] {
-            assert_eq!(outcome(&filtered, route), Err(libc::ENOTTY), "{network:?}");
+            assert_eq!(filtered.errno(route), Err(libc::ENOTTY), "{network:?}");
             assert_eq!(
-                outcome(&filtered, route),
+                filtered.errno(route),
                 Err(recorded_errno(
                     recorded.as_ref(),
                     "ioctl",
@@ -659,31 +609,31 @@ fn every_network_refuses_vsock_and_io_uring() {
                 "{network:?}"
             );
         }
-        assert_eq!(outcome(&filtered, "ioctl"), Err(libc::EBADF), "{network:?}");
+        assert_eq!(filtered.errno("ioctl"), Err(libc::EBADF), "{network:?}");
         // Every other family is the network's to govern, and is created.
-        assert_eq!(outcome(&filtered, "unix"), Ok(()), "{network:?}");
-        assert_eq!(outcome(&filtered, "inet"), Ok(()), "{network:?}");
+        assert_eq!(filtered.errno("unix"), Ok(()), "{network:?}");
+        assert_eq!(filtered.errno("inet"), Ok(()), "{network:?}");
     }
     // Unfiltered, the kernel refuses the descriptor before it reads a request.
     for route in ["vhost-vsock-cid", "vhost-vsock-running", "ioctl"] {
-        assert_eq!(outcome(&host, route), Err(libc::EBADF), "{route}");
+        assert_eq!(host.errno(route), Err(libc::EBADF), "{route}");
     }
     // Where the host's own kernel refuses the same calls, the refusals above
     // are not evidence of the filter. Say so rather than pass quietly.
-    if outcome(&host, "vsock").is_err() {
+    if host.errno("vsock").is_err() {
         common::require::premise_unmet(format!(
             "this host refuses a vsock socket itself ({:?}), so the vsock check \
              cannot tell the filter from the kernel",
-            outcome(&host, "vsock")
+            host.errno("vsock")
         ));
     }
-    if outcome(&host, "vsock-pair") == Err(libc::EAFNOSUPPORT) {
+    if host.errno("vsock-pair") == Err(libc::EAFNOSUPPORT) {
         common::require::premise_unmet(
             "this host answers a pair of vsock sockets as the filter does, so the vsock \
              pair check cannot tell the filter from the kernel",
         );
     }
-    if outcome(&host, "io_uring") == Err(libc::ENOSYS) {
+    if host.errno("io_uring") == Err(libc::ENOSYS) {
         common::require::premise_unmet(
             "this host's kernel has no io_uring, so the io_uring check cannot tell \
              the filter from the kernel",
@@ -706,10 +656,10 @@ fn vsock_is_allowed_by_name() {
     let isolated = isolated.expect("the probe reports");
     assert_eq!(recorded, None);
     for route in ["vsock", "vsock-pair", "vhost-vsock-cid", "io_uring"] {
-        assert_eq!(outcome(&isolated, route), outcome(&host, route), "{route}");
+        assert_eq!(isolated.errno(route), host.errno(route), "{route}");
     }
     // The kernel's answer for the descriptor, where the filter's is ENOTTY.
-    assert_eq!(outcome(&isolated, "vhost-vsock-cid"), Err(libc::EBADF));
+    assert_eq!(isolated.errno("vhost-vsock-cid"), Err(libc::EBADF));
 }
 
 /// A restriction shares the host's network, and refuses vsock there unless it
@@ -717,24 +667,21 @@ fn vsock_is_allowed_by_name() {
 #[test]
 #[cfg(feature = "hardening")]
 fn a_restriction_refuses_vsock_unless_it_is_allowed() {
-    use ferroday_cage::{Restriction, SeccompPolicy, SeccompRules};
+    use ferroday_cage::{SeccompPolicy, SeccompRules};
 
     if !common::require::seccomp() {
         return;
     }
-    let exe = std::env::current_exe().expect("the test binary has a path");
+    let test = common::test_name!(probe_native);
     let routes = |allow: bool| {
-        let restriction = Restriction::builder()
-            .command(&exe)
-            .args(common::rerun_args(&common::test_name!(probe_native)))
-            .env(PROBE, "1")
+        let restriction = common::probing_restriction(&test, PROBE, "1")
             .seccomp(SeccompPolicy::Rules(SeccompRules::curated()))
             .allow_vsock(allow)
             .build()
             .expect("a valid restriction configuration");
         let recorded = restriction.resolved_inputs().network_filter;
         let output = restriction.output().expect("the restriction launches");
-        (read_report(&output).expect("the probe reports"), recorded)
+        (common::probe_outcomes(&output, "a restriction"), recorded)
     };
     let (refused, recorded) = routes(false);
     let vsock = u32::try_from(libc::AF_VSOCK).expect("a family fits a u32");
@@ -752,21 +699,21 @@ fn a_restriction_refuses_vsock_unless_it_is_allowed() {
             libc::ENOTTY,
         ),
     ] {
-        assert_eq!(outcome(&refused, route), Err(errno), "{route}");
+        assert_eq!(refused.errno(route), Err(errno), "{route}");
         assert_eq!(
             recorded_errno(recorded.as_ref(), syscall, arguments),
             errno,
             "{route}"
         );
     }
-    assert_eq!(outcome(&refused, "unix"), Ok(()));
+    assert_eq!(refused.errno("unix"), Ok(()));
     let (allowed, recorded) = routes(true);
     assert_eq!(recorded, None);
-    assert_eq!(outcome(&allowed, "vhost-vsock-cid"), Err(libc::EBADF));
-    if outcome(&allowed, "vsock").is_err() {
+    assert_eq!(allowed.errno("vhost-vsock-cid"), Err(libc::EBADF));
+    if allowed.errno("vsock").is_err() {
         common::require::premise_unmet(format!(
             "this host refuses a vsock socket itself ({:?})",
-            outcome(&allowed, "vsock")
+            allowed.errno("vsock")
         ));
     }
 }
@@ -783,7 +730,7 @@ fn the_kernel_refuses_bluetooth_and_nfc_in_a_network_namespace() {
         let filtered = filtered.expect("the filtered probe reports");
         for route in ["bluetooth", "nfc"] {
             assert_eq!(
-                outcome(&filtered, route),
+                filtered.errno(route),
                 Err(libc::EAFNOSUPPORT),
                 "{route}, {network:?}"
             );
@@ -791,10 +738,10 @@ fn the_kernel_refuses_bluetooth_and_nfc_in_a_network_namespace() {
     }
     // A kernel without the family gives the same answer anywhere.
     for route in ["bluetooth", "nfc"] {
-        if outcome(&host, route).is_err() {
+        if host.errno(route).is_err() {
             common::require::premise_unmet(format!(
                 "this host has no {route} socket to refuse ({:?})",
-                outcome(&host, route)
+                host.errno(route)
             ));
         }
     }
@@ -813,10 +760,10 @@ fn every_network_closes_the_32_bit_entry_points() {
         common::require::premise_unmet("this host offers no 32-bit x86 entry point");
         return;
     };
-    if outcome(&host, "i386-socket-unix").is_err() {
+    if host.errno("i386-socket-unix").is_err() {
         common::require::premise_unmet(format!(
             "this host refuses a 32-bit x86 socket ({:?})",
-            outcome(&host, "i386-socket-unix")
+            host.errno("i386-socket-unix")
         ));
         return;
     }
@@ -824,13 +771,13 @@ fn every_network_closes_the_32_bit_entry_points() {
         let (filtered, recorded) = probe(network, &common::test_name!(probe_compat));
         let filtered = filtered.expect("the filtered probe reports");
         assert_eq!(
-            outcome(&filtered, "i386-socket-vsock"),
+            filtered.errno("i386-socket-vsock"),
             Err(libc::EAFNOSUPPORT),
             "{network:?}"
         );
         // SYS_SOCKET, the call number socketcall creates a socket under.
         assert_eq!(
-            outcome(&filtered, "i386-socketcall-unix"),
+            filtered.errno("i386-socketcall-unix"),
             Err(recorded_errno(
                 recorded.as_ref(),
                 "socketcall",
@@ -841,24 +788,20 @@ fn every_network_closes_the_32_bit_entry_points() {
         // socketcall hides the family, so no socket is created through it,
         // and each family reads as one the kernel does not offer.
         assert_eq!(
-            outcome(&filtered, "i386-socketcall-vsock"),
+            filtered.errno("i386-socketcall-vsock"),
             Err(libc::EAFNOSUPPORT),
             "{network:?}"
         );
         assert_eq!(
-            outcome(&filtered, "i386-socketcall-unix"),
+            filtered.errno("i386-socketcall-unix"),
             Err(libc::EAFNOSUPPORT),
             "{network:?}"
         );
         // The direct 32-bit call still creates every other family.
-        assert_eq!(
-            outcome(&filtered, "i386-socket-unix"),
-            Ok(()),
-            "{network:?}"
-        );
+        assert_eq!(filtered.errno("i386-socket-unix"), Ok(()), "{network:?}");
     }
     // With vsock allowed there is no filter, and socketcall works.
-    assert_eq!(outcome(&host, "i386-socketcall-unix"), Ok(()));
+    assert_eq!(host.errno("i386-socketcall-unix"), Ok(()));
 }
 
 /// Under the network rights, neither 32-bit entry point attaches an
@@ -875,10 +818,10 @@ fn a_network_grant_closes_the_32_bit_upper_layer_protocol() {
         common::require::premise_unmet("this host offers no 32-bit x86 entry point");
         return;
     };
-    if outcome(&host, "i386-socket-unix").is_err() {
+    if host.errno("i386-socket-unix").is_err() {
         common::require::premise_unmet(format!(
             "this host refuses a 32-bit x86 socket ({:?})",
-            outcome(&host, "i386-socket-unix")
+            host.errno("i386-socket-unix")
         ));
         return;
     }
@@ -901,13 +844,13 @@ fn a_network_grant_closes_the_32_bit_upper_layer_protocol() {
             [Some(14), None, None],
         ),
     ] {
-        assert_eq!(outcome(&granted, route), Err(libc::ENOPROTOOPT), "{route}");
+        assert_eq!(granted.errno(route), Err(libc::ENOPROTOOPT), "{route}");
         assert_eq!(
-            outcome(&granted, route),
+            granted.errno(route),
             Err(recorded_errno(recorded.as_ref(), syscall, arguments)),
             "{route}"
         );
-        if outcome(&host, route) == Err(libc::ENOPROTOOPT) {
+        if host.errno(route) == Err(libc::ENOPROTOOPT) {
             common::require::premise_unmet(format!(
                 "this host answers {route} as the filter does, so the check cannot tell the \
                  filter from the kernel"
@@ -921,13 +864,7 @@ fn a_network_grant_closes_the_32_bit_upper_layer_protocol() {
 /// with `key`.
 #[cfg(all(feature = "hardening", target_pointer_width = "64"))]
 fn report_under(test: &str, key: &str, policy: Option<ferroday_cage::SeccompPolicy>) -> String {
-    let exe = std::env::current_exe().expect("the test binary has a path");
-    let mut builder = common::host_userland()
-        .command(PROBE_PATH)
-        .args(common::rerun_args(test))
-        .env(PROBE, "1")
-        .resolv_conf(false)
-        .bind_ro(&exe, PROBE_PATH);
+    let mut builder = common::probing(common::host_userland(), test, PROBE, "1").resolv_conf(false);
     if let Some(policy) = policy {
         builder = builder.seccomp(policy);
     }
@@ -936,18 +873,7 @@ fn report_under(test: &str, key: &str, policy: Option<ferroday_cage::SeccompPoli
         .expect("a valid sandbox configuration")
         .output()
         .expect("the sandbox launches");
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let prefix = format!("{key} ");
-    let report = stdout
-        .lines()
-        .find_map(|line| line.strip_prefix(prefix.as_str()))
-        .unwrap_or_else(|| {
-            panic!(
-                "the probe reported no {key}:\n{stdout}\n{}",
-                String::from_utf8_lossy(&output.stderr)
-            )
-        });
-    report.to_string()
+    common::probe_outcomes(&output, key).get(key).to_string()
 }
 
 /// A policy refusing the `seccomp` syscall, as a container runtime's profile
@@ -1046,16 +972,12 @@ fn listening_port() -> (u16, u16) {
 #[cfg(feature = "hardening")]
 fn assert_refused_past_the_grant(
     context: &str,
-    report: &BTreeMap<String, Outcome>,
+    report: &Outcomes,
     recorded: Option<&ResolvedNetworkFilter>,
 ) {
     let word = |value: libc::c_int| u32::try_from(value).expect("a family or a protocol fits");
-    assert_eq!(outcome(report, "tcp"), Ok(()), "{context}");
-    assert_eq!(
-        outcome(report, "tcp-connect"),
-        Err(libc::EACCES),
-        "{context}"
-    );
+    assert_eq!(report.errno("tcp"), Ok(()), "{context}");
+    assert_eq!(report.errno("tcp-connect"), Err(libc::EACCES), "{context}");
     let mptcp = Some(libc::IPPROTO_MPTCP);
     for (route, family, protocol, errno) in [
         ("mptcp", libc::AF_INET, mptcp, libc::EPROTONOSUPPORT),
@@ -1069,61 +991,57 @@ fn assert_refused_past_the_grant(
         ),
         ("mptcp-connect", libc::AF_INET, mptcp, libc::EPROTONOSUPPORT),
     ] {
-        assert_eq!(outcome(report, route), Err(errno), "{context}: {route}");
+        assert_eq!(report.errno(route), Err(errno), "{context}: {route}");
         let stated = recorded_errno(
             recorded,
             "socket",
             [Some(word(family)), None, protocol.map(word)],
         );
-        assert_eq!(outcome(report, route), Err(stated), "{context}: {route}");
+        assert_eq!(report.errno(route), Err(stated), "{context}: {route}");
     }
     assert_eq!(
-        outcome(report, "smc-pair"),
+        report.errno("smc-pair"),
         Err(libc::EAFNOSUPPORT),
         "{context}"
     );
     let stated = recorded_errno(recorded, "socketpair", [Some(word(AF_SMC)), None, None]);
-    assert_eq!(outcome(report, "smc-pair"), Err(stated), "{context}");
-    assert_eq!(
-        outcome(report, "tcp-ulp"),
-        Err(libc::ENOPROTOOPT),
-        "{context}"
-    );
+    assert_eq!(report.errno("smc-pair"), Err(stated), "{context}");
+    assert_eq!(report.errno("tcp-ulp"), Err(libc::ENOPROTOOPT), "{context}");
     let stated = recorded_errno(
         recorded,
         "setsockopt",
         [None, Some(word(libc::SOL_TCP)), Some(word(libc::TCP_ULP))],
     );
-    assert_eq!(outcome(report, "tcp-ulp"), Err(stated), "{context}");
+    assert_eq!(report.errno("tcp-ulp"), Err(stated), "{context}");
 }
 
 /// Says so where the host itself refuses what [`assert_refused_past_the_grant`]
 /// holds the filter to, as `open`, a probe with no filter, shows, rather than
 /// pass quietly on a refusal that is not evidence of the filter.
 #[cfg(feature = "hardening")]
-fn report_unmet_premises(open: &BTreeMap<String, Outcome>) {
-    assert_eq!(outcome(open, "tcp-connect"), Ok(()), "with no grant");
-    if outcome(open, "mptcp-connect").is_err() {
+fn report_unmet_premises(open: &Outcomes) {
+    assert_eq!(open.errno("tcp-connect"), Ok(()), "with no grant");
+    if open.errno("mptcp-connect").is_err() {
         common::require::premise_unmet(format!(
             "this host refuses a Multipath TCP connection itself ({:?}), so the MPTCP checks \
              cannot tell the filter from the kernel",
-            outcome(open, "mptcp-connect")
+            open.errno("mptcp-connect")
         ));
     }
-    if outcome(open, "smc").is_err() {
+    if open.errno("smc").is_err() {
         common::require::premise_unmet(format!(
             "this host refuses an SMC socket itself ({:?}), so the SMC check cannot tell the \
              filter from the kernel",
-            outcome(open, "smc")
+            open.errno("smc")
         ));
     }
-    if outcome(open, "smc-pair") == Err(libc::EAFNOSUPPORT) {
+    if open.errno("smc-pair") == Err(libc::EAFNOSUPPORT) {
         common::require::premise_unmet(
             "this host answers a pair of SMC sockets as the filter does, so the SMC pair check \
              cannot tell the filter from the kernel",
         );
     }
-    if outcome(open, "tcp-ulp") == Err(libc::ENOPROTOOPT) {
+    if open.errno("tcp-ulp") == Err(libc::ENOPROTOOPT) {
         common::require::premise_unmet(
             "this host has no upper-layer protocols for TCP, so the check of SMC's cannot tell \
              the filter from the kernel",
@@ -1168,19 +1086,15 @@ fn a_network_grant_leaves_a_sandbox_no_socket_past_it() {
 #[test]
 #[cfg(feature = "hardening")]
 fn a_network_grant_leaves_a_restriction_no_socket_past_it() {
-    use ferroday_cage::{NetAccess, Restriction, SeccompPolicy, SeccompRules};
+    use ferroday_cage::{NetAccess, SeccompPolicy, SeccompRules};
 
     if !common::require::seccomp() || !common::landlock_net() {
         return;
     }
     let (port, ungranted) = listening_port();
-    let exe = std::env::current_exe().expect("the test binary has a path");
+    let test = common::test_name!(probe_tcp_routes);
     let routes = |grant: Option<u16>| {
-        let builder = Restriction::builder()
-            .command(&exe)
-            .args(common::rerun_args(&common::test_name!(probe_tcp_routes)))
-            .env(PROBE, "1")
-            .env(PORT, port.to_string());
+        let builder = common::probing_restriction(&test, PROBE, "1").env(PORT, port.to_string());
         // Without a grant, the curated policy is what the restriction
         // confines with, which refuses no socket once vsock is allowed.
         let builder = match grant {
@@ -1192,7 +1106,7 @@ fn a_network_grant_leaves_a_restriction_no_socket_past_it() {
         let restriction = builder.build().expect("a valid restriction configuration");
         let recorded = restriction.resolved_inputs().network_filter;
         let output = restriction.output().expect("the restriction launches");
-        (read_report(&output).expect("the probe reports"), recorded)
+        (common::probe_outcomes(&output, "a restriction"), recorded)
     };
     let (open, unfiltered) = routes(None);
     assert_eq!(

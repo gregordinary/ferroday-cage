@@ -16,6 +16,7 @@ use serde_json::Value;
 
 pub use ferroday_cage_testkit::dns;
 pub use ferroday_cage_testkit::fd::readable_by;
+pub use ferroday_cage_testkit::probe;
 pub use ferroday_cage_testkit::process::{
     cpu_ticks, finish_bounded, process_state, rerun, rerun_args, run_bounded, spawn_grouped,
     wait_gone,
@@ -55,6 +56,26 @@ pub fn fcage_path() -> &'static str {
             None => BUILT.to_string(),
         },
     )
+}
+
+/// `command`, an `fcage` over the host's own root, ending with its own last
+/// options and the test `test` of this binary as the sandbox's command: a
+/// probe, which `variable`, set to `asked`, asks to probe. `test` is the name
+/// [`test_name!`] gives, and [`probe::outcomes_of`] reads what it reported.
+pub fn probing<'a>(
+    command: &'a mut Command,
+    test: &str,
+    variable: &str,
+    asked: impl AsRef<OsStr>,
+) -> &'a mut Command {
+    command
+        .arg("--ro-bind")
+        .arg(std::env::current_exe().expect("the test binary has a path"))
+        .arg(probe::HOST_ROOT_PROBE_PATH)
+        .args(["--setenv", variable])
+        .arg(asked)
+        .args(["--", probe::HOST_ROOT_PROBE_PATH])
+        .args(rerun_args(test))
 }
 
 /// How long one run of `fcage` may take before its test fails. Far beyond what

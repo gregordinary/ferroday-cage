@@ -75,6 +75,11 @@ consumer upgrading can skip it.
   option are each refused in one wording, and `fetch-sandbox` and `overlay-race`
   take `--name=value` too.
 - The `agent-tools` example says "1 seccomp report" where one was dropped.
+- A test of a suite's own binary run again as a probe reports through
+  `ferroday_cage_testkit::probe`, and each has to exit successfully for the test
+  that started it to pass. The library's suites start one with `common::probing`,
+  `probing_host_root`, `probing_restriction` or `probe_exec`, and `fcage`'s with
+  `common::probing`.
 
 ## [0.8.0] - 2026-12-28
 

@@ -10,6 +10,8 @@ mod common;
 
 use std::path::Path;
 
+#[cfg(feature = "hardening")]
+use common::probe;
 use ferroday_cage::{Cage, Error, Exec, ExitStatus, Overlay, SetupStep};
 use rustix::io::Errno;
 
@@ -622,10 +624,6 @@ fn a_further_command_writes_into_the_same_upper() {
 #[cfg(feature = "hardening")]
 const HANDOFF_PROBE: &str = "FERRODAY_CAGE_TEST_OVERLAY_HANDOFF_PROBE";
 
-/// Where the test binary is bound inside the handoff test's sandbox.
-#[cfg(feature = "hardening")]
-const PROBE_PATH: &str = "/probe";
-
 /// Where the fixture root is bound inside it, as the overlay's lower.
 #[cfg(feature = "hardening")]
 const LOWER: &str = "/lower";
@@ -656,7 +654,7 @@ fn an_overlay_mounts_by_path_where_the_kernel_takes_no_layer_as_a_descriptor() {
     if !common::require::overlay(&dir) || !common::require::seccomp() {
         return;
     }
-    let exe = std::env::current_exe().expect("the test binary has a path");
+    let test = common::test_name!(probe_an_overlay_launch);
     let fsconfig = ferroday_cage::SeccompRules::syscall("fsconfig").expect("the host has fsconfig");
     for (errno, mounts) in [
         (libc::EOPNOTSUPP, true),
@@ -672,31 +670,21 @@ fn an_overlay_mounts_by_path_where_the_kernel_takes_no_layer_as_a_descriptor() {
             .listed_action(ferroday_cage::SeccompAction::Errno(
                 u16::try_from(errno).expect("an errno fits"),
             ));
-        let output = common::host_userland()
-            .bind_ro(&exe, PROBE_PATH)
+        let upper = format!("upper-{errno}");
+        let output = common::probing(common::host_userland(), &test, HANDOFF_PROBE, upper)
             .bind_ro(lower, LOWER)
             .bind(&dir, SCRATCH)
             .mount_filter(false)
             .seccomp(ferroday_cage::SeccompPolicy::Rules(rules))
-            .command(PROBE_PATH)
-            .args(common::rerun_args(&common::test_name!(
-                probe_an_overlay_launch
-            )))
-            .env(HANDOFF_PROBE, format!("upper-{errno}"))
             .build()
             .expect("a valid sandbox configuration")
             .output()
             .expect("the sandbox launches");
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        assert!(
-            stdout.contains("probe done"),
-            "errno {errno}: the probe did not finish:\n{stdout}\n{}",
-            String::from_utf8_lossy(&output.stderr),
-        );
+        let launched = common::probe_outcomes(&output, format_args!("errno {errno}"));
         assert_eq!(
-            stdout.contains("probe mounted"),
+            launched.get("launch") == "mounted",
             mounts,
-            "errno {errno}:\n{stdout}"
+            "errno {errno}: {launched:?}"
         );
     }
 }
@@ -706,7 +694,7 @@ fn an_overlay_mounts_by_path_where_the_kernel_takes_no_layer_as_a_descriptor() {
 #[cfg(feature = "hardening")]
 #[test]
 fn probe_an_overlay_launch() {
-    let Some(name) = std::env::var_os(HANDOFF_PROBE) else {
+    let Some(name) = probe::asked(HANDOFF_PROBE) else {
         return;
     };
     let upper = Path::new(SCRATCH).join(name);
@@ -726,10 +714,10 @@ fn probe_an_overlay_launch() {
                 && std::fs::read_to_string(upper.join("marker"))
                     .is_ok_and(|text| text == "landed\n") =>
         {
-            println!("probe mounted");
+            probe::report("launch", "mounted");
         }
-        Ok(status) => println!("probe ran: {status:?}"),
-        Err(err) => println!("probe refused: {err}"),
+        Ok(status) => probe::report("launch", format_args!("ran: {status}")),
+        Err(err) => probe::report("launch", format_args!("refused: {err}")),
     }
-    println!("probe done");
+    probe::done();
 }
