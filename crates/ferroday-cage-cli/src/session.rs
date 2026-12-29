@@ -110,10 +110,12 @@
 //!
 //! A connection that ends gives back its thread, its socket and what it held
 //! at once, whatever its client does with its own end of the socket. One whose
-//! client broke the protocol is first given [`LAST_WORDS`] to take the error
+//! client broke the protocol is first given
+//! [`LAST_WORDS`](connection::LAST_WORDS) to take the error
 //! saying so. One whose client has shut its sending side ends once the client
 //! has taken everything it is owed.
 
+mod clients;
 mod connect;
 mod connection;
 mod outbox;
@@ -121,8 +123,9 @@ mod protocol;
 mod socket;
 mod wire;
 
+pub(crate) use clients::{Clients, Kept};
 pub(crate) use connect::{Caller, connect, send_to_server};
-pub(crate) use connection::{BATCH, Client, Door, Heard, LAST_WORDS};
+pub(crate) use connection::{BATCH, Heard};
 pub(crate) use protocol::{
     Disposition, ExecParams, Message, Refusal, Request, Response, TerminalParams, line, result,
 };
@@ -190,9 +193,9 @@ const ENDING_SIGNALS: [Signal; 4] = [Signal::INT, Signal::TERM, Signal::HUP, Sig
 pub struct Session<'a> {
     /// The sandbox's handle.
     sandbox: Running<'static>,
-    /// Where its connections come in, until the session begins to end, when
-    /// closing it refuses every connection after.
-    door: Door,
+    /// Its connections, and where they come in until the session begins to end,
+    /// when closing that refuses every connection after.
+    clients: Clients<Connection>,
     /// The signals that end the session, read as data.
     signals: &'a Signals,
     /// `--serve-until-closed`'s input, until it ends.
@@ -200,8 +203,6 @@ pub struct Session<'a> {
     /// Where the server's own reports go: the run's event stream or standard
     /// error, through a thread that never holds up the session.
     reporter: Reporter,
-    /// The connections, in the order they came.
-    connections: Vec<Connection>,
     /// The grace between an exec's termination and its kill, unless the exec
     /// names its own, and the session's at its end.
     kill_after: Duration,
@@ -217,16 +218,25 @@ pub struct Session<'a> {
     paused: bool,
 }
 
-/// One client's connection.
+/// What the session keeps of one client's connection. Where the client goes, its
+/// exec is ended, with no one left to answer, and the connection holds its place
+/// until it has.
+#[derive(Default)]
 struct Connection {
-    /// The client, until it has gone, its socket closed both ways, or must be
-    /// taken for gone: its exec is then ended, with no one left to answer, and
-    /// the connection holds nothing else.
-    client: Option<Client>,
     /// The `stop` request its client made, answered once the sandbox has ended.
     stop: Option<Value>,
     /// The exec it is running, if any.
     flight: Option<Flight>,
+}
+
+impl Kept for Connection {
+    fn awaits(&self) -> bool {
+        self.stop.is_some() || self.flight.is_some()
+    }
+
+    fn outlives_client(&self) -> bool {
+        self.flight.is_some()
+    }
 }
 
 /// An exec in flight on a connection.
@@ -269,11 +279,10 @@ impl<'a> Session<'a> {
     ) -> Session<'a> {
         Session {
             sandbox,
-            door: Door::new(listener, "the session", MAX_CONNECTIONS),
+            clients: Clients::new(listener, "the session", MAX_CONNECTIONS),
             signals,
             until_closed,
             reporter,
-            connections: Vec::new(),
             kill_after,
             path_lookup,
             ending: None,
@@ -283,15 +292,15 @@ impl<'a> Session<'a> {
     }
 
     /// Serves until the session ends, and answers why it did. Each exec still
-    /// running when the sandbox ends is answered, and each connection's writer
-    /// given [`LAST_WORDS`] to deliver what it holds.
+    /// running when the sandbox ends is answered, and each client given its last
+    /// words to take what it is owed; see [`Clients::finish`].
     pub fn run(mut self) -> Result<EndReason, Fault> {
         while !self.finished() {
             for (slot, _) in self.wait()? {
                 self.serve(slot);
             }
             self.expire();
-            self.sweep();
+            self.clients.sweep();
         }
         // The sandbox's end begins the session's where nothing else had, so a
         // finished session is always ending.
@@ -299,32 +308,26 @@ impl<'a> Session<'a> {
             .ending
             .as_ref()
             .map_or(EndReason::Stop, |(reason, _)| *reason);
-        let deadline = Instant::now().checked_add(LAST_WORDS);
-        let mut clients = Vec::new();
-        for connection in std::mem::take(&mut self.connections) {
-            let Some(client) = connection.client else {
-                continue;
-            };
-            if let Some(id) = connection.stop {
-                client.answer(result(&id, json!({})));
+        for (index, connection) in self.clients.all_kept() {
+            if let Some(id) = &connection.stop {
+                self.clients.answer(index, result(id, json!({})));
             }
-            client.end();
-            clients.push(client);
         }
-        for client in clients {
-            client.finish(deadline);
-        }
+        self.clients.finish();
         Ok(reason)
     }
 
     /// Whether the session is done: the sandbox has ended and every exec has
     /// been collected.
     fn finished(&self) -> bool {
-        self.ended.is_some()
-            && self
-                .connections
-                .iter()
-                .all(|connection| connection.flight.is_none())
+        self.ended.is_some() && self.flights().next().is_none()
+    }
+
+    /// The execs running, each with its connection's index.
+    fn flights(&self) -> impl Iterator<Item = (usize, &Flight)> {
+        self.clients
+            .all_kept()
+            .filter_map(|(index, connection)| Some((index, connection.flight.as_ref()?)))
     }
 
     /// Waits until something the session holds is ready, or its next
@@ -338,20 +341,11 @@ impl<'a> Session<'a> {
         if let Some(input) = &self.until_closed {
             set.watch(Slot::UntilClosed, input, PollFlags::IN);
         }
-        for (index, connection) in self.connections.iter().enumerate() {
-            // One already gone is watched for nothing.
-            if let Some(client) = &connection.client {
-                set.watch(Slot::Connection(index), client.stream(), client.interest());
-            }
-            if let Some(flight) = &connection.flight {
-                set.watch(Slot::Flight(index), &flight.running, PollFlags::IN);
-            }
+        self.clients.watch(&mut set, Slot::Connection);
+        for (index, flight) in self.flights() {
+            set.watch(Slot::Flight(index), &flight.running, PollFlags::IN);
         }
-        // Last, so the connections that have ended give their places back
-        // before another is taken.
-        if let Some(listener) = self.door.listener() {
-            set.watch(Slot::Listener, listener, PollFlags::IN);
-        }
+        self.clients.watch_door(&mut set, Slot::Listener);
         set.wait().map_err(|errno| {
             Fault::doing("fcage", "waiting on the session", &io::Error::from(errno))
         })
@@ -365,17 +359,10 @@ impl<'a> Session<'a> {
             .as_ref()
             .and_then(|(_, escalation)| escalation.deadline())
             .filter(|_| self.ended.is_none());
-        let flights = self
-            .connections
-            .iter()
-            .filter_map(|connection| connection.flight.as_ref())
-            .filter_map(|flight| flight.escalation.deadline());
-        self.connections
-            .iter()
-            .filter_map(|connection| connection.client.as_ref()?.last_words())
-            .chain(flights)
+        self.flights()
+            .filter_map(|(_, flight)| flight.escalation.deadline())
             .chain(session)
-            .chain(self.door.resumes())
+            .chain(self.clients.deadline())
             .min()
     }
 
@@ -384,10 +371,9 @@ impl<'a> Session<'a> {
         match slot {
             Slot::Signals => self.take_signals(),
             Slot::Sandbox => self.collect_sandbox(),
-            Slot::Listener => {
-                self.sweep();
-                self.accept();
-            }
+            Slot::Listener => self
+                .clients
+                .accept(&self.reporter, |_| Connection::default()),
             Slot::UntilClosed => self.read_until_closed(),
             Slot::Connection(index) => self.read(index),
             Slot::Flight(index) => self.collect(index),
@@ -432,7 +418,7 @@ impl<'a> Session<'a> {
         if self.ending.is_some() {
             return;
         }
-        self.door.close();
+        self.clients.close();
         let mut escalation = Escalation::new(Some(Duration::ZERO), self.kill_after);
         if self.ended.is_none()
             && let Err(error) = escalation.expire(&mut self.sandbox)
@@ -507,36 +493,18 @@ impl<'a> Session<'a> {
         self.reporter.report_failure(doing, error);
     }
 
-    /// Takes the connections waiting that the session has a place for; see
-    /// [`Door::accept`].
-    fn accept(&mut self) {
-        let taken = self.door.accept(self.connections.len(), &self.reporter);
-        self.connections
-            .extend(taken.into_iter().map(|client| Connection {
-                client: Some(client),
-                stop: None,
-                flight: None,
-            }));
-    }
-
     /// Reads the requests connection `index` has sent, up to [`BATCH`] of
     /// them, and serves each. The poll reports what is left.
     fn read(&mut self, index: usize) {
         for _ in 0..BATCH {
-            let Some(client) = &mut self.connections[index].client else {
-                return;
-            };
-            match client.next() {
+            match self.clients.next(index) {
                 Heard::Message(message, fds) => self.request(index, &message, fds),
+                Heard::Blank => {}
                 Heard::Nothing => return,
-                Heard::Gone => {
-                    self.lose(index);
-                    return;
-                }
-                // Its exec is ended with it, and its connection once it has
-                // taken the error saying so.
-                Heard::Broken => {
-                    self.connections[index].stop = None;
+                // Its exec is ended with it. A connection whose client broke
+                // the protocol ends once it has taken the error saying so.
+                Heard::Gone | Heard::Broken => {
+                    self.clients.kept(index).stop = None;
                     self.end_exec(index);
                     return;
                 }
@@ -544,21 +512,10 @@ impl<'a> Session<'a> {
         }
     }
 
-    /// Takes connection `index`'s client for gone: the connection gives back
-    /// all it held of it, and its exec is ended, where giving up on the client
-    /// had not ended it.
-    fn lose(&mut self, index: usize) {
-        if let Some(client) = self.connections[index].client.take()
-            && client.last_words().is_none()
-        {
-            self.end_exec(index);
-        }
-    }
-
     /// Ends the exec connection `index` is running, `SIGTERM` and then a kill
     /// past the grace, with no one left to answer.
     fn end_exec(&mut self, index: usize) {
-        let Some(flight) = &mut self.connections[index].flight else {
+        let Some(flight) = &mut self.clients.kept(index).flight else {
             return;
         };
         flight.reports = None;
@@ -571,20 +528,15 @@ impl<'a> Session<'a> {
     /// Serves one request of connection `index`'s, with the descriptors its
     /// first byte carried.
     fn request(&mut self, index: usize, message: &[u8], fds: Vec<OwnedFd>) {
-        if message.iter().all(u8::is_ascii_whitespace) && fds.is_empty() {
-            return;
-        }
         let request = match Request::parse(message) {
             Ok(request) => request,
             Err((id, refusal)) => {
-                self.answer(index, refusal.response(&id));
+                self.clients.answer(index, refusal.response(&id));
                 return;
             }
         };
         let answer = match request.method.as_str() {
-            "hello" => request
-                .no_params()
-                .map(|()| result(&request.id, events::release())),
+            "hello" => request.hello(),
             "exec" => match self.exec(index, &request, fds) {
                 // Answered once it ends.
                 Ok(()) => return,
@@ -598,32 +550,17 @@ impl<'a> Session<'a> {
                 Ok(()) => return,
                 Err(refusal) => Err(refusal),
             },
-            other => Err(Refusal::new(
-                "method-not-found",
-                format!(
-                    "no method is named {other:?}; the methods are hello, exec, signal, pause, \
-                     resume and stop"
-                ),
-            )),
+            _ => Err(request.unknown_method("hello, exec, signal, pause, resume and stop")),
         };
         let line = answer.unwrap_or_else(|refusal| refusal.response(&request.id));
-        self.answer(index, line);
-    }
-
-    /// Hands a line its client is owed to connection `index`'s writer, where
-    /// there is a client to read it. A client the session has given up on is
-    /// owed nothing more.
-    fn answer(&self, index: usize, line: Vec<u8>) {
-        if let Some(client) = &self.connections[index].client {
-            client.answer(line);
-        }
+        self.clients.answer(index, line);
     }
 
     /// Begins the session's end for connection `index`, whose one `stop` the
     /// request is.
     fn stop(&mut self, index: usize, request: &Request) -> Result<(), Refusal> {
         request.no_params()?;
-        let stop = &mut self.connections[index].stop;
+        let stop = &mut self.clients.kept(index).stop;
         if stop.is_some() {
             return Err(Refusal::new(
                 "busy",
@@ -669,7 +606,7 @@ impl<'a> Session<'a> {
     /// Starts the exec `request` asks for on connection `index`, with `fds`
     /// as the streams it passes.
     fn exec(&mut self, index: usize, request: &Request, fds: Vec<OwnedFd>) -> Result<(), Refusal> {
-        if self.connections[index].flight.is_some() {
+        if self.clients.kept(index).flight.is_some() {
             return Err(Refusal::new(
                 "busy",
                 "the connection runs an exec already; a connection runs one at a time".to_string(),
@@ -696,18 +633,18 @@ impl<'a> Session<'a> {
         })?;
         let started = exec_event(&Event::started(running.pid()), &request.id);
         match pty {
-            None => self.answer(index, started),
+            None => self.clients.answer(index, started),
             // The primary goes to the client with the event, and the session
             // keeps no copy of it. Where no client is left to take it, it
             // closes here, which hangs the terminal up.
             Some(pty) => {
-                if let Some(client) = &self.connections[index].client {
+                if let Some(client) = self.clients.client(index) {
                     client.answer_with(started, pty);
                 }
             }
         }
         let reports = self.hand_on_reports(index, &mut running, &request.id);
-        self.connections[index].flight = Some(Flight {
+        self.clients.kept(index).flight = Some(Flight {
             id: request.id.clone(),
             running,
             escalation: Escalation::new(timeout, kill_after),
@@ -726,7 +663,7 @@ impl<'a> Session<'a> {
         running: &mut Running<'static>,
         id: &Value,
     ) -> Option<Sender<Vec<u8>>> {
-        let client = self.connections[index].client.as_ref()?;
+        let client = self.clients.client(index)?;
         let reports = running.take_seccomp_reports()?;
         match ExecReports::start(reports, client.handle(), id.clone()) {
             Ok(handoff) => Some(handoff),
@@ -748,7 +685,9 @@ impl<'a> Session<'a> {
     /// as the exec's end it is about to read.
     fn signal(&mut self, index: usize, request: &Request) -> Result<Vec<u8>, Refusal> {
         let params: SignalParams = request.params_as()?;
-        let flight = self.connections[index]
+        let flight = self
+            .clients
+            .kept(index)
             .flight
             .as_mut()
             .filter(|flight| flight.id == params.exec)
@@ -782,7 +721,7 @@ impl<'a> Session<'a> {
     /// Collects the outcome of connection `index`'s exec, where it has one,
     /// and answers its request.
     fn collect(&mut self, index: usize) {
-        let connection = &mut self.connections[index];
+        let connection = self.clients.kept(index);
         let Some(flight) = &mut connection.flight else {
             return;
         };
@@ -809,10 +748,10 @@ impl<'a> Session<'a> {
                 // The thread writes it after the exec's last report; where the
                 // thread has gone, it is written here.
                 if let Err(mpsc::SendError(line)) = handoff.send(line) {
-                    self.answer(index, line);
+                    self.clients.answer(index, line);
                 }
             }
-            None => self.answer(index, line),
+            None => self.clients.answer(index, line),
         }
     }
 
@@ -822,18 +761,12 @@ impl<'a> Session<'a> {
     fn expire(&mut self) {
         let now = Instant::now();
         let passed = |at: Option<Instant>| at.is_some_and(|at| at <= now);
-        for index in 0..self.connections.len() {
-            let connection = &mut self.connections[index];
-            if let Some(flight) = &mut connection.flight
+        for index in 0..self.clients.len() {
+            if let Some(flight) = &mut self.clients.kept(index).flight
                 && passed(flight.escalation.deadline())
                 && let Err(error) = flight.escalation.expire(&mut flight.running)
             {
                 self.say_failed("ending an exec past its deadline", &error);
-            }
-            if let Some(client) = &self.connections[index].client
-                && passed(client.last_words())
-            {
-                self.lose(index);
             }
         }
         if self.ended.is_none()
@@ -843,25 +776,7 @@ impl<'a> Session<'a> {
         {
             self.say_failed("ending the sandbox past its deadline", &error);
         }
-        self.door.expire(now);
-    }
-
-    /// Lets go of every connection with nothing left to do: its client gone and
-    /// no exec running. One whose client is no longer read, with no exec
-    /// running and no `stop` waiting for its answer, ends once its client has
-    /// taken what it is owed.
-    fn sweep(&mut self) {
-        self.connections
-            .retain(|connection| match &connection.client {
-                Some(client) => {
-                    if !client.is_read() && connection.stop.is_none() && connection.flight.is_none()
-                    {
-                        client.end();
-                    }
-                    true
-                }
-                None => connection.flight.is_some(),
-            });
+        self.clients.expire(now);
     }
 }
 

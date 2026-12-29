@@ -22,7 +22,7 @@ use ferroday_cage::{Exec, Stdio, Terminal};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::events::{Bytes, Event, Fault};
+use crate::events::{self, Bytes, Event, Fault};
 use crate::streams;
 
 /// The longest id a request may carry, in bytes of its string.
@@ -201,6 +201,25 @@ impl Request {
             )),
             _ => Ok(()),
         }
+    }
+
+    /// The response to a `hello`, which takes no parameters: the protocol's
+    /// version, and the release that speaks it.
+    pub(crate) fn hello(&self) -> Result<Vec<u8>, Refusal> {
+        self.no_params()?;
+        Ok(result(&self.id, events::release()))
+    }
+
+    /// The refusal of a method the server does not have, whose own `methods`
+    /// names.
+    pub(crate) fn unknown_method(&self, methods: &str) -> Refusal {
+        Refusal::new(
+            "method-not-found",
+            format!(
+                "no method is named {:?}; the methods are {methods}",
+                self.method
+            ),
+        )
     }
 
     /// The parameters, read as `T`.

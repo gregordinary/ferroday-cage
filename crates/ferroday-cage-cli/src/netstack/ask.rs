@@ -59,12 +59,11 @@ use rustix::io::Errno;
 use serde::Deserialize;
 use serde_json::json;
 
-use crate::events::{self, Event, Outcome, Requested};
+use crate::events::{Event, Outcome, Requested};
 use crate::output::Reporter;
 use crate::poll::PollSet;
 use crate::session::{
-    BATCH, Client, Door, Heard, LAST_WORDS, Message, Refusal, Request, Response, Socket, line,
-    result,
+    BATCH, Clients, Heard, Kept, Message, Refusal, Request, Response, Socket, line, result,
 };
 
 /// The most clients the socket serves at once.
@@ -121,8 +120,7 @@ impl Asking {
                 waking.send();
             })?;
         let server = Server {
-            door: Door::new(listener, "the ask socket", MAX_CLIENTS),
-            clients: Vec::new(),
+            clients: Clients::new(listener, "the ask socket", MAX_CLIENTS),
             asked,
             wake,
             open: Vec::new(),
@@ -205,16 +203,19 @@ impl Held {
     }
 }
 
-/// A client of the socket's.
+/// What the server keeps of a client's connection.
+#[derive(Clone, Copy)]
 struct Watcher {
-    client: Client,
     /// The process that connected, where the connection names one.
     pid: Option<u32>,
     /// Whether it has asked for the requests.
     watching: bool,
-    /// Whether it has gone, so nothing is served to it and it gives its place
-    /// back.
-    gone: bool,
+}
+
+impl Kept for Watcher {
+    fn awaits(&self) -> bool {
+        self.watching
+    }
 }
 
 /// A client's answer to a request, whose every other member is refused.
@@ -236,8 +237,7 @@ enum Slot {
 
 /// The thread that puts the requests to the clients.
 struct Server {
-    door: Door,
-    clients: Vec<Watcher>,
+    clients: Clients<Watcher>,
     /// The requests the stack made, from the thread that waits for them.
     asked: Receiver<NetStackRequest>,
     /// Sent once a request is queued, and once no more will be.
@@ -274,23 +274,20 @@ impl Server {
                 match slot {
                     Slot::Woken => self.take_requests(),
                     Slot::Client(index) => self.read(index),
-                    Slot::Listener => self.accept(),
+                    Slot::Listener => self.clients.accept(&self.reporter, |stream| Watcher {
+                        pid: ferroday_cage::host::peer_pid(stream).ok().flatten(),
+                        watching: false,
+                    }),
                 }
             }
             self.expire();
-            self.sweep();
+            self.clients.sweep();
         }
-        self.door.close();
+        self.clients.close();
         for held in std::mem::take(&mut self.open) {
             self.settled(&held.id, &held.rule(), Outcome::RunEnded);
         }
-        let deadline = Instant::now().checked_add(LAST_WORDS);
-        for watcher in &self.clients {
-            watcher.client.end();
-        }
-        for watcher in self.clients {
-            watcher.client.finish(deadline);
-        }
+        self.clients.finish();
         self.granted
     }
 
@@ -299,27 +296,18 @@ impl Server {
     fn wait(&self) -> io::Result<Vec<(Slot, PollFlags)>> {
         let mut set = PollSet::until(self.next_deadline());
         set.watch(Slot::Woken, &self.wake.0, PollFlags::IN);
-        for (index, watcher) in self.clients.iter().enumerate() {
-            let client = &watcher.client;
-            set.watch(Slot::Client(index), client.stream(), client.interest());
-        }
-        // Last, so the clients that have gone give their places back before
-        // another is taken.
-        if let Some(listener) = self.door.listener() {
-            set.watch(Slot::Listener, listener, PollFlags::IN);
-        }
+        self.clients.watch(&mut set, Slot::Client);
+        self.clients.watch_door(&mut set, Slot::Listener);
         Ok(set.wait()?)
     }
 
     /// The soonest deadline: a request's, a client's last words', or the
     /// listener's return to the poll.
     fn next_deadline(&self) -> Option<Instant> {
-        let clients = self.clients.iter();
         self.open
             .iter()
             .filter_map(|held| held.deadline)
-            .chain(clients.filter_map(|watcher| watcher.client.last_words()))
-            .chain(self.door.resumes())
+            .chain(self.clients.deadline())
             .min()
     }
 
@@ -361,9 +349,7 @@ impl Server {
 
     /// Hands `line` to every client that watches.
     fn tell(&self, line: &[u8]) {
-        for watcher in self.clients.iter().filter(|watcher| watcher.watching) {
-            watcher.client.answer(line.to_vec());
-        }
+        self.clients.tell(line, |watcher| watcher.watching);
     }
 
     /// Says what became of the request `id` about `rule`, on the run's own
@@ -374,43 +360,19 @@ impl Server {
         self.reporter.offer(event);
     }
 
-    /// Takes the clients waiting that there is a place for; see
-    /// [`Door::accept`].
-    fn accept(&mut self) {
-        let taken = self.door.accept(self.clients.len(), &self.reporter);
-        self.clients.extend(taken.into_iter().map(|client| {
-            Watcher {
-                pid: ferroday_cage::host::peer_pid(client.stream())
-                    .ok()
-                    .flatten(),
-                client,
-                watching: false,
-                gone: false,
-            }
-        }));
-    }
-
     /// Reads what client `index` has sent, up to [`BATCH`] messages of it.
     fn read(&mut self, index: usize) {
         for _ in 0..BATCH {
-            match self.clients[index].client.next() {
+            match self.clients.next(index) {
                 Heard::Message(message, _) => self.message(index, &message),
-                // One that broke the protocol is watched until it has taken
-                // the error saying so.
-                Heard::Nothing | Heard::Broken => return,
-                Heard::Gone => {
-                    self.clients[index].gone = true;
-                    return;
-                }
+                Heard::Blank => {}
+                Heard::Nothing | Heard::Broken | Heard::Gone => return,
             }
         }
     }
 
     /// Serves one message of client `index`'s.
     fn message(&mut self, index: usize, message: &[u8]) {
-        if message.iter().all(u8::is_ascii_whitespace) {
-            return;
-        }
         let refused = match Message::parse(message) {
             Ok(Message::Request(request)) => self
                 .request(index, &request)
@@ -421,22 +383,17 @@ impl Server {
             Err(refused) => Err(refused),
         };
         if let Err((id, refusal)) = refused {
-            self.clients[index].client.answer(refusal.response(&id));
+            self.clients.answer(index, refusal.response(&id));
         }
     }
 
     /// Serves a request of client `index`'s.
     fn request(&mut self, index: usize, request: &Request) -> Result<(), Refusal> {
-        let watcher = &mut self.clients[index];
         match request.method.as_str() {
-            "hello" => {
-                request.no_params()?;
-                watcher
-                    .client
-                    .answer(result(&request.id, events::release()));
-            }
+            "hello" => self.clients.answer(index, request.hello()?),
             "watch" => {
                 request.no_params()?;
+                let watcher = self.clients.kept(index);
                 if watcher.watching {
                     return Err(Refusal::new(
                         "busy",
@@ -444,17 +401,12 @@ impl Server {
                     ));
                 }
                 watcher.watching = true;
-                watcher.client.answer(result(&request.id, json!({})));
+                self.clients.answer(index, result(&request.id, json!({})));
                 for held in &self.open {
-                    watcher.client.answer(held.line());
+                    self.clients.answer(index, held.line());
                 }
             }
-            other => {
-                return Err(Refusal::new(
-                    "method-not-found",
-                    format!("no method is named {other:?}; the methods are hello and watch"),
-                ));
-            }
+            _ => return Err(request.unknown_method("hello and watch")),
         }
         Ok(())
     }
@@ -462,7 +414,7 @@ impl Server {
     /// Takes client `index`'s answer to a request, and settles the request with
     /// it.
     fn response(&mut self, index: usize, response: &Response) -> Result<(), Refusal> {
-        let Watcher { watching, pid, .. } = self.clients[index];
+        let Watcher { watching, pid } = *self.clients.kept(index);
         if !watching {
             return Err(Refusal::new(
                 "invalid-request",
@@ -529,21 +481,7 @@ impl Server {
                 self.late.pop_front();
             }
         }
-        for watcher in &mut self.clients {
-            watcher.gone |= passed(watcher.client.last_words());
-        }
-        self.door.expire(now);
-    }
-
-    /// Lets go of every client that has gone, and ends the connection of one
-    /// that sends nothing more and is sent nothing.
-    fn sweep(&mut self) {
-        self.clients.retain(|watcher| !watcher.gone);
-        for watcher in &self.clients {
-            if !watcher.client.is_read() && !watcher.watching {
-                watcher.client.end();
-            }
-        }
+        self.clients.expire(now);
     }
 }
 

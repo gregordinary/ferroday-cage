@@ -38,6 +38,9 @@ consumer upgrading can skip it.
 - `fcage --serve` and `--netstack-ask` go on to the next connection when one
   ends before it is taken, as `--forward-loopback` does. They used to report it
   and take no other connection for 250 milliseconds.
+- `--netstack-ask` refuses a blank message that comes with a descriptor, as
+  `--serve` does. A client of its socket that has gone no longer counts
+  against the 16 it serves when another connects at the same moment.
 
 ## [0.8.0] - 2026-12-28
 

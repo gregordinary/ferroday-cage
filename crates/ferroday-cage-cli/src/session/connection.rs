@@ -4,9 +4,10 @@
 //!
 //! Two servers take their clients through it. A session's runs commands for
 //! them, and the one `--netstack-ask` starts puts the network stack's requests
-//! to them ([`netstack::Asking`](crate::netstack::Asking)). Each polls its
-//! [`Door`] and its [`Client`]s beside whatever else it waits on, from one
-//! thread, and decides itself what a message asks for.
+//! to them ([`netstack::Asking`](crate::netstack::Asking)). Each holds its
+//! [`Door`] and its [`Client`]s as [`Clients`](super::Clients), which it polls
+//! beside whatever else it waits on, from one thread, and decides itself what a
+//! message asks for.
 
 use std::io;
 use std::os::fd::OwnedFd;
@@ -37,7 +38,7 @@ pub(crate) const LAST_WORDS: Duration = Duration::from_secs(2);
 pub(crate) const BATCH: usize = 32;
 
 /// A server's listener, and what decides which connections it takes.
-pub(crate) struct Door {
+pub(super) struct Door {
     /// The listener, until the server closes it, which refuses every
     /// connection after.
     listener: Option<UnixListener>,
@@ -53,7 +54,7 @@ pub(crate) struct Door {
 impl Door {
     /// The door of `server`, which takes the connections of `listener` and
     /// serves at most `most` at once.
-    pub(crate) fn new(listener: UnixListener, server: &'static str, most: usize) -> Door {
+    pub(super) fn new(listener: UnixListener, server: &'static str, most: usize) -> Door {
         Door {
             listener: Some(listener),
             backoff: Backoff::default(),
@@ -64,25 +65,25 @@ impl Door {
 
     /// The listener to poll, or `None` while it sits out a failure and once it
     /// is closed.
-    pub(crate) fn listener(&self) -> Option<&UnixListener> {
+    pub(super) fn listener(&self) -> Option<&UnixListener> {
         self.listener
             .as_ref()
             .filter(|_| self.backoff.resumes().is_none())
     }
 
     /// When a listener sitting out a failure is polled again.
-    pub(crate) fn resumes(&self) -> Option<Instant> {
+    pub(super) fn resumes(&self) -> Option<Instant> {
         self.backoff.resumes()
     }
 
     /// Returns a listener that has sat out its failure as of `now` to the
     /// poll.
-    pub(crate) fn expire(&mut self, now: Instant) {
+    pub(super) fn expire(&mut self, now: Instant) {
         self.backoff.expire(now);
     }
 
     /// Closes the listener: no further connection is taken.
-    pub(crate) fn close(&mut self) {
+    pub(super) fn close(&mut self) {
         self.listener = None;
     }
 
@@ -90,7 +91,7 @@ impl Door {
     /// that serves `serving` already. Each is taken only where its peer runs in
     /// `fcage`'s own user namespace, and where there is a place for it; one
     /// turned away is told why, and `reporter` says so.
-    pub(crate) fn accept(&mut self, serving: usize, reporter: &Reporter) -> Vec<Client> {
+    pub(super) fn accept(&mut self, serving: usize, reporter: &Reporter) -> Vec<Client> {
         let mut taken = Vec::new();
         for _ in 0..BATCH {
             let Some(listener) = &self.listener else {
@@ -183,6 +184,10 @@ pub(crate) enum Heard {
     /// A whole message, without its newline, and the descriptors its first byte
     /// carried.
     Message(Vec<u8>, Vec<OwnedFd>),
+    /// A blank message, which asks for nothing and is passed over. One that
+    /// came with a descriptor is a [`Message`](Self::Message), whose refusal
+    /// says so.
+    Blank,
     /// Nothing to serve until the poll reports more.
     Nothing,
     /// The client has closed its socket both ways, or it can no longer be read.
@@ -209,7 +214,7 @@ pub(crate) struct Client {
 
 impl Client {
     /// A client connected on `stream`, with the thread that writes to it.
-    pub(crate) fn start(stream: UnixStream) -> io::Result<Client> {
+    pub(super) fn start(stream: UnixStream) -> io::Result<Client> {
         let stream = Arc::new(stream);
         Ok(Client {
             outbox: Outbox::start(&stream)?,
@@ -221,13 +226,13 @@ impl Client {
     }
 
     /// The connection's socket.
-    pub(crate) fn stream(&self) -> &UnixStream {
+    pub(super) fn stream(&self) -> &UnixStream {
         &self.stream
     }
 
     /// What to poll the connection for. A client no longer read is still
     /// watched for its close, which `poll` reports whatever is asked.
-    pub(crate) fn interest(&self) -> PollFlags {
+    pub(super) fn interest(&self) -> PollFlags {
         match self.reading {
             true => PollFlags::IN,
             false => PollFlags::empty(),
@@ -235,18 +240,18 @@ impl Client {
     }
 
     /// Whether its messages are still read.
-    pub(crate) fn is_read(&self) -> bool {
+    pub(super) fn is_read(&self) -> bool {
         self.reading
     }
 
     /// When a client that broke the protocol is taken for gone; `None` for
     /// one that has not.
-    pub(crate) fn last_words(&self) -> Option<Instant> {
+    pub(super) fn last_words(&self) -> Option<Instant> {
         self.last_words
     }
 
     /// Reads the client's next message, without waiting.
-    pub(crate) fn next(&mut self) -> Heard {
+    pub(super) fn next(&mut self) -> Heard {
         // Watched for its close alone, which `poll` reports as a hangup: the
         // client's, or the writer's, once everything is written or the client
         // takes nothing more.
@@ -254,6 +259,11 @@ impl Client {
             return self.gone_or_nothing();
         }
         match self.reader.next(&self.stream) {
+            Ok(Framed::Message(message, fds))
+                if fds.is_empty() && message.trim_ascii().is_empty() =>
+            {
+                Heard::Blank
+            }
             Ok(Framed::Message(message, fds)) => Heard::Message(message, fds),
             Ok(Framed::Pending) => self.gone_or_nothing(),
             // The client shut its side: no further message comes, and what it
@@ -289,7 +299,7 @@ impl Client {
 
     /// Hands the client a line it is owed. A client that broke the protocol is
     /// owed nothing more.
-    pub(crate) fn answer(&self, line: Vec<u8>) {
+    pub(super) fn answer(&self, line: Vec<u8>) {
         if self.last_words.is_none() {
             self.outbox.deliver(line);
         }
@@ -311,13 +321,13 @@ impl Client {
 
     /// Ends the connection once the client has taken what it is owed, without
     /// waiting for that.
-    pub(crate) fn end(&self) {
+    pub(super) fn end(&self) {
         self.outbox.end();
     }
 
     /// Lets a client whose connection is [ending](Self::end) take what it is
     /// owed, by `deadline` at the latest, and ends the connection.
-    pub(crate) fn finish(self, deadline: Option<Instant>) {
+    pub(super) fn finish(self, deadline: Option<Instant>) {
         self.outbox.finish(deadline);
     }
 }
