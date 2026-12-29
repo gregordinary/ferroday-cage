@@ -15,6 +15,8 @@
 //!   a tree that outlives its test from accumulating.
 //! - A tree of subordinate-owned entries is a [`ranged_scratch`].
 
+use std::fs::File;
+use std::os::fd::AsRawFd as _;
 use std::path::{Path, PathBuf};
 
 use ferroday_cage::IdentityMap;
@@ -141,6 +143,17 @@ pub fn entries(dir: &Path) -> Vec<String> {
         .collect();
     names.sort();
     names
+}
+
+/// The path of `directory` through this process's descriptor for it, to join a
+/// socket's name to.
+///
+/// A scratch directory can sit deeper than the 108 bytes a socket's path may
+/// take, and this names it in a few whatever its depth, to this process and to
+/// the ones it starts alike, for as long as `directory` stays open.
+pub fn through_descriptor(directory: &File) -> PathBuf {
+    let (pid, fd) = (std::process::id(), directory.as_raw_fd());
+    PathBuf::from(format!("/proc/{pid}/fd/{fd}"))
 }
 
 /// The permission bits of the entry at `path`, the set-id and sticky bits among

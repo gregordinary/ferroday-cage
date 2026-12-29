@@ -7,7 +7,6 @@
 
 use std::path::Path;
 use std::process::{Command, Output, Stdio};
-use std::time::Duration;
 
 use crate::common::{self, fcage};
 
@@ -19,14 +18,12 @@ fn layers(dir: &Path) -> Option<()> {
     std::fs::create_dir(&lower).unwrap();
     std::fs::write(lower.join("keep"), "lower\n").unwrap();
     std::fs::write(lower.join("gone"), "lower\n").unwrap();
-    // The upper's birth time is the reference an apply holds the lower to,
-    // less ten milliseconds; the lower is laid out before that.
-    std::thread::sleep(Duration::from_millis(50));
+    common::overlay::settle();
     std::fs::create_dir(&upper).unwrap();
     std::fs::write(upper.join("keep"), "upper\n").unwrap();
     std::fs::write(upper.join("new"), "upper\n").unwrap();
     std::fs::write(upper.join(".envrc"), "export X=1\n").unwrap();
-    ferroday_cage_testkit::overlay::whiteout(&upper.join("gone")).then_some(())
+    common::overlay::whiteout(&upper.join("gone")).then_some(())
 }
 
 #[test]
@@ -100,7 +97,7 @@ fn apply_changes_protects_what_the_callers_git_configuration_runs() {
     std::fs::create_dir(&home).unwrap();
     std::fs::write(home.join(".gitconfig"), "[core]\n\tpager = ~/page\n").unwrap();
     std::fs::write(home.join("page"), "lower\n").unwrap();
-    std::thread::sleep(Duration::from_millis(50));
+    common::overlay::settle();
     std::fs::create_dir(&upper).unwrap();
     std::fs::write(upper.join("page"), "upper\n").unwrap();
     let apply = |caller: &Path| {
@@ -370,7 +367,7 @@ fn apply_changes_refuses_a_link_leading_out_unless_told_to_write_it() {
     let dir = common::scratch_dir("fcage-apply-changes-links");
     let (lower, upper) = (dir.join("lower"), dir.join("upper"));
     std::fs::create_dir(&lower).unwrap();
-    std::thread::sleep(Duration::from_millis(50));
+    common::overlay::settle();
     std::fs::create_dir(&upper).unwrap();
     std::os::unix::fs::symlink("/etc/passwd", upper.join("out")).unwrap();
     let apply = |extra: &[&str]| {

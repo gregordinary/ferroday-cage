@@ -906,18 +906,6 @@ fn dropping_capabilities_holds_the_command_to_a_files_mode() {
 // The helpers below serve the report tests alone, which run on 64-bit targets,
 // so each is built only there.
 
-/// Collects the command's standard output.
-#[cfg(target_pointer_width = "64")]
-#[derive(Default)]
-struct Collected(Vec<u8>);
-
-#[cfg(target_pointer_width = "64")]
-impl ferroday_cage::Observer for Collected {
-    fn stdout(&mut self, chunk: &[u8]) {
-        self.0.extend_from_slice(chunk);
-    }
-}
-
 /// Every report a stream holds, read to its end, which comes once no process
 /// the filter governs is left; a stream that has not ended within ten seconds
 /// fails the test.
@@ -975,7 +963,7 @@ fn reported_run(
         .seccomp_reports(reports)
         .build()
         .expect("a valid sandbox configuration");
-    let mut collected = Collected::default();
+    let mut collected = common::Collect::default();
     let mut running = match launch {
         Launch::Spawned => cage.spawn_with(&mut collected),
         Launch::Released => cage
@@ -996,7 +984,10 @@ fn reported_run(
     running.wait().expect("the outcome is collected");
     drop(running);
     let read = stream.map(drained).unwrap_or_default();
-    (String::from_utf8_lossy(&collected.0).into_owned(), read)
+    (
+        String::from_utf8_lossy(&collected.stdout).into_owned(),
+        read,
+    )
 }
 
 #[test]

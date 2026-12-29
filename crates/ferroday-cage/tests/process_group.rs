@@ -120,8 +120,7 @@ fn helper_shell() {
     // exit, where `Child::wait` reports exits alone.
     #[expect(clippy::zombie_processes)]
     let mut caller = caller.spawn().expect("the caller starts");
-    let pid = Pid::from_raw(i32::try_from(caller.id()).expect("a pid fits"))
-        .expect("a child's pid is positive");
+    let pid = common::pid_of(&caller);
     println!("shell-caller-group={}", caller.id());
     let reader = caller.stdout.take().map(|output| {
         Command::new("/bin/sh")
@@ -306,19 +305,10 @@ fn group_runs(group: Pid, name: &str) -> bool {
     std::fs::read_dir("/proc")
         .expect("the process table is listed")
         .flatten()
-        .filter_map(|entry| std::fs::read_to_string(entry.path().join("stat")).ok())
-        .any(|stat| {
-            // `pid (name) state ppid group ...`; the names sought hold no
-            // parenthesis.
-            let Some((_, rest)) = stat.split_once('(') else {
-                return false;
-            };
-            let Some((running, rest)) = rest.rsplit_once(')') else {
-                return false;
-            };
-            running == name
-                && rest.split_ascii_whitespace().nth(2)
-                    == Some(group.as_raw_nonzero().to_string().as_str())
+        .filter_map(|entry| entry.file_name().to_str()?.parse().ok())
+        .any(|pid| {
+            common::process_name(pid).is_some_and(|running| running == name)
+                && common::process_group_of(pid) == Some(group)
         })
 }
 

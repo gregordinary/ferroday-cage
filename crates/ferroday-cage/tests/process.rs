@@ -451,8 +451,7 @@ fn probe_traced_command() {
         .stderr(HostStdio::piped())
         .spawn()
         .expect("the tracer starts");
-    let tracer_pid = Pid::from_raw(i32::try_from(tracer.id()).expect("a pid fits"))
-        .expect("a child's pid is positive");
+    let tracer_pid = common::pid_of(&tracer);
     // The tracer is no ancestor of this process, so Yama's relational scope
     // admits it only by name. A kernel without Yama knows no such name to take,
     // and admits it without one.

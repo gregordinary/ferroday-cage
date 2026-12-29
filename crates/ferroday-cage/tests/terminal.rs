@@ -480,21 +480,12 @@ fn read_until(pty: &mut Pty, needle: &str) -> String {
     let deadline = std::time::Instant::now()
         .checked_add(patience)
         .expect("a deadline");
-    let mut seen = Vec::new();
-    let mut chunk = [0u8; 256];
-    loop {
-        assert!(
-            common::readable_by(&*pty, deadline),
-            "{needle:?} had not arrived after {patience:?}: {:?}",
-            String::from_utf8_lossy(&seen),
-        );
-        let read = pty.read(&mut chunk).expect("the primary reads");
-        assert_ne!(read, 0, "the session ended before {needle:?} arrived");
-        seen.extend_from_slice(&chunk[..read]);
-        if String::from_utf8_lossy(&seen).contains(needle) {
-            return String::from_utf8_lossy(&seen).into_owned();
-        }
-    }
+    let mut seen = String::new();
+    assert!(
+        common::pty::read_until(&*pty, needle, deadline, &mut seen),
+        "{needle:?} had not arrived after {patience:?}, or before the session ended: {seen:?}",
+    );
+    seen
 }
 
 #[test]

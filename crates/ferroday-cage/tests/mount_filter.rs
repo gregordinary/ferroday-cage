@@ -593,8 +593,6 @@ fn an_overlay_s_names_are_kept_as_a_bind_s_are() {
         .build()
         .expect("a valid sandbox configuration");
     assert_refused(&run_probe(&cage), "an overlay");
-    let written = std::fs::read_dir(work.join("upper"))
-        .expect("the upper lists")
-        .count();
-    assert_eq!(written, 0, "nothing moved in the upper");
+    let written = common::entries(&work.join("upper"));
+    assert!(written.is_empty(), "the upper changed: {written:?}");
 }

@@ -317,8 +317,7 @@ impl Caller {
 
     /// Resizes the caller's terminal. Does not itself signal the relay.
     fn resize(&self, rows: u16, cols: u16) {
-        termios::tcsetwinsize(&self.primary, pty::winsize(rows, cols))
-            .expect("the size is settable");
+        pty::resize(&self.primary, rows, cols);
     }
 
     /// Raises `signal` at the relay's thread.
@@ -1291,7 +1290,7 @@ fn helper_relay_started_in_the_background() {
         .stderr(std::process::Stdio::null())
         .spawn()
         .expect("a process to hold the foreground starts");
-    let shell_group = Pid::from_raw(foreground.id() as i32).expect("a live process id");
+    let shell_group = common::pid_of(&foreground);
     termios::tcsetpgrp(terminal, shell_group).expect("the foreground moves to the shell's group");
 
     let cage = common::shell(rootfs, "echo ready; sleep 60");

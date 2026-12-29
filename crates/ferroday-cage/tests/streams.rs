@@ -9,19 +9,6 @@ use std::rc::Rc;
 
 use ferroday_cage::{Cage, Observer, Progress, Stdio};
 
-/// Collects the launch milestones for assertions. The command's own output is
-/// what `Cage::output` returns, so only the milestones need an observer.
-#[derive(Default)]
-struct Milestones {
-    progress: Vec<Progress>,
-}
-
-impl Observer for Milestones {
-    fn progress(&mut self, event: Progress) {
-        self.progress.push(event);
-    }
-}
-
 /// The milestones a launch reports, readable while the launch still holds the
 /// observer that records them.
 #[derive(Default)]
@@ -106,7 +93,7 @@ fn launch_progress_milestones_arrive_in_order() {
     let Some(rootfs) = common::fixture_rootfs() else {
         return;
     };
-    let mut observer = Milestones::default();
+    let mut observer = common::Milestones::default();
     let status = common::shell(rootfs, "true")
         .run_with(&mut observer)
         .expect("the sandbox launches");
@@ -202,7 +189,7 @@ fn a_launch_made_while_a_panic_unwinds_runs() {
 
     impl Drop for RunsOnDrop<'_> {
         fn drop(&mut self) {
-            let mut observer = Milestones::default();
+            let mut observer = common::Milestones::default();
             let status = match self.pending {
                 false => self.cage.run_with(&mut observer),
                 true => self

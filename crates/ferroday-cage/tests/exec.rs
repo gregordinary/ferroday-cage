@@ -11,7 +11,7 @@ use std::time::Duration;
 use std::io::Read as _;
 
 use ferroday_cage::{
-    Cage, ConfigError, Error, Exec, IdentityMap, Observer, Progress, Running, Stdio, Terminal,
+    Cage, ConfigError, Error, Exec, IdentityMap, Progress, Running, Stdio, Terminal,
 };
 
 /// How long a test waits for an outcome it expects promptly.
@@ -53,16 +53,6 @@ fn exec_script(sandbox: &Running<'_>, script: &str) -> (ferroday_cage::ExitStatu
     )
 }
 
-/// The launch milestones a further command reports, in order.
-#[derive(Default)]
-struct Milestones(Vec<Progress>);
-
-impl Observer for Milestones {
-    fn progress(&mut self, event: Progress) {
-        self.0.push(event);
-    }
-}
-
 /// The script line that waits until the first command has written its pid.
 const AWAIT_FIRST: &str = "while [ ! -s /tmp/first ]; do sleep 0.01; done";
 
@@ -72,7 +62,7 @@ fn a_further_command_reports_its_milestones_to_its_observer() {
         return;
     };
     let sandbox = running_sandbox(rootfs, false);
-    let mut observer = Milestones::default();
+    let mut observer = common::Milestones::default();
     let status = {
         let mut running = sandbox
             .exec_with(&Exec::new("/bin/sh").args(["-c", "true"]), &mut observer)
@@ -81,7 +71,7 @@ fn a_further_command_reports_its_milestones_to_its_observer() {
     };
     assert!(status.success());
     assert_eq!(
-        observer.0,
+        observer.progress,
         [
             Progress::Launching,
             Progress::Supervised,
@@ -399,17 +389,8 @@ fn a_further_command_takes_a_process_group_of_its_own() {
                 .stdout(Stdio::Null),
         )
         .expect("the further command launches");
-    let ours = common::own_group().as_raw_nonzero().get();
-    let stat = std::fs::read_to_string(format!("/proc/{}/stat", further.pid()))
-        .expect("the further command's stat reads");
-    // The process group is the fifth field, the first after the name's close.
-    let after_name = &stat[stat.rfind(')').expect("a stat record names its process") + 2..];
-    let group: i32 = after_name
-        .split(' ')
-        .nth(2)
-        .and_then(|field| field.parse().ok())
-        .expect("a process group");
-    assert_ne!(group, ours, "{stat}");
+    let group = common::process_group_of(further.pid()).expect("the further command runs");
+    assert_ne!(group, common::own_group());
     further.kill().expect("the kill is delivered");
     common::outcome_within(&mut further, PATIENCE);
     sandbox.kill().expect("the kill is delivered");

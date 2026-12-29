@@ -348,12 +348,6 @@ fn succeeded(out: &Output) {
     );
 }
 
-/// Waits past the time an apply allows between a tree's last change and the
-/// overlay over it, so that what a test wrote counts as there beforehand.
-fn settle() {
-    std::thread::sleep(Duration::from_millis(50));
-}
-
 /// The program `name` on the host's `PATH`, its links followed.
 fn on_path(name: &str) -> Option<PathBuf> {
     every_on_path(name).into_iter().next()
@@ -657,7 +651,7 @@ fn an_npm_install_script_reaches_neither_the_network_nor_the_token() {
     );
     let credentials = (npmrc.as_path(), "/tmp/.npmrc");
     project.assert_the_probe_finds_what_a_fetch_has(credentials);
-    settle();
+    common::overlay::settle();
 
     succeeded(&project.fetch(credentials, &[], &["npm", "install"]));
     assert_eq!(project.found(), None, "the fetch ran the package's script");
@@ -770,7 +764,7 @@ fn a_cargo_build_script_reaches_neither_the_network_nor_the_token() {
     );
     let credentials = (token.as_path(), "/tmp/cargo/credentials.toml");
     project.assert_the_probe_finds_what_a_fetch_has(credentials);
-    settle();
+    common::overlay::settle();
 
     let crates = project.dir.join("registry");
     std::fs::create_dir(&crates).expect("the crates' directory is created");
@@ -916,7 +910,7 @@ fn a_python_package_reaches_neither_the_network_nor_the_password() {
     let (project, netrc) = index_project("install-python", &[], &registry);
     let credentials = (netrc.as_path(), "/tmp/.netrc");
     project.assert_the_probe_finds_what_a_fetch_has(credentials);
-    settle();
+    common::overlay::settle();
 
     let download = format!(
         "python3 -m venv /tmp/venv && /tmp/venv/bin/pip download -d wheels \
@@ -950,7 +944,7 @@ fn a_wheel_that_requires_source_by_url_does_not_have_pip_build_it_in_the_fetch()
     let registry = python_index("install-python-url", requires_source_by_url);
     let (project, netrc) = index_project("install-python-url", &[], &registry);
     let credentials = (netrc.as_path(), "/tmp/.netrc");
-    settle();
+    common::overlay::settle();
 
     let download = format!(
         "python3 -m venv /tmp/venv && /tmp/venv/bin/pip download --no-deps -d wheels \
@@ -1005,7 +999,7 @@ fn a_wheel_uv_installs_reaches_neither_the_network_nor_the_password() {
             "UV_DEFAULT_INDEX".into(),
             index.into(),
         ];
-        settle();
+        common::overlay::settle();
         (project, netrc, flags)
     };
     let sync = "uv lock && uv sync --frozen --no-install-project --no-compile-bytecode";

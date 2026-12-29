@@ -14,7 +14,7 @@ use serde_json::{Value, json};
 
 use super::{
     NodePackage, Project, Registry, TOKEN, approve_npm_script, every_on_path, host_can_install,
-    node_prefix, node_registry, on_path, settle, succeeded,
+    node_prefix, node_registry, on_path, succeeded,
 };
 use crate::common;
 
@@ -186,7 +186,7 @@ fn a_pnpm_dependency_reaches_neither_the_network_nor_the_token() {
     // pnpm installs a plugin before every command, from the store.
     let store = project.dir.join("store");
     std::fs::create_dir(&store).expect("the store is created");
-    settle();
+    common::overlay::settle();
 
     let store: [OsString; 3] = ["--bind".into(), store.into(), "/tmp/pnpm-store".into()];
     let pnpm = pnpm.within("/tmp/pnpm");
@@ -274,7 +274,7 @@ fn a_yarn_dependency_reaches_neither_the_network_nor_the_token() {
     );
     let credentials = (yarnrc.as_path(), "/tmp/.yarnrc.yml");
     project.assert_the_probe_finds_what_a_fetch_has(credentials);
-    settle();
+    common::overlay::settle();
 
     let yarn = yarn.within("/tmp/yarn");
     let install = [&yarn, "install", "--mode=skip-build"];
@@ -335,7 +335,7 @@ fn a_yarn_1_dependency_reaches_neither_the_network_nor_the_token() {
     let npmrc = npmrc(&project, &registry);
     let credentials = (npmrc.as_path(), "/tmp/.npmrc");
     project.assert_the_probe_finds_what_a_fetch_has(credentials);
-    settle();
+    common::overlay::settle();
 
     succeeded(&project.fetch(credentials, &[], &[&yarn.within("/tmp/yarn"), "install"]));
     assert_eq!(project.found(), None, "the fetch ran the package's script");
@@ -397,7 +397,7 @@ fn a_bun_dependency_reaches_neither_the_network_nor_the_token() {
     project.assert_the_probe_finds_what_a_fetch_has(credentials);
     let cache = project.dir.join("cache");
     std::fs::create_dir(&cache).expect("the cache is created");
-    settle();
+    common::overlay::settle();
 
     let server = format!("http://10.0.2.2:{}/", registry.port);
     let mut flags: Vec<OsString> = vec![
@@ -455,7 +455,7 @@ fn bun_runs_no_trusted_script_unasked() {
     );
     write(&project, ".npmrc", "ignore-scripts=false\n");
     let npmrc = npmrc(&project, &registry);
-    settle();
+    common::overlay::settle();
 
     succeeded(&project.fetch((&npmrc, "/tmp/.npmrc"), &[], &["bun", "install"]));
     assert!(project.upper().join("node_modules/probe/probe.sh").exists());

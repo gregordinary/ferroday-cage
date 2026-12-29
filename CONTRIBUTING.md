@@ -1104,7 +1104,7 @@ report name a package and its version bare.
 | Stand in for a caller's identity-map delegate in a test: resolve to the caller alone, to a given map or to the ranges asked for, or refuse; refuse to apply; record what was asked | `Scripted`, with `Asked`: `ferroday_cage_testkit::delegate` in an integration suite, `idmap::testing` in a unit test, both from `scripted_delegate!` |
 | Encode a POSIX access control list, set or read an extended attribute, or ask whether a filesystem holds one, in a test | `ferroday_cage_testkit::xattr` |
 | Hold an error to leaving its cause to `source()` in a test, its message and the rendered chain alike | `ferroday_cage_testkit::causes::assert_layered`, over an error whose chain ends in `causes::os_error`, in the tests of the module that defines the error |
-| Lay an overlay whiteout into an upper by hand in a test, or read one a run left, or mark a directory opaque | `ferroday_cage_testkit::overlay::whiteout`, `overlay::is_whiteout`, `overlay::opaque` |
+| Lay an overlay whiteout into an upper by hand in a test, or read one a run left, or mark a directory opaque, or wait out the margin an apply holds a lower's changes to before making the upper | `ferroday_cage_testkit::overlay::whiteout`, `overlay::is_whiteout`, `overlay::opaque`, `overlay::settle` |
 | What did a run leave in a directory, and with which permission bits, in a test? | `ferroday_cage_testkit::scratch::entries`, the names it holds, sorted, and `scratch::mode_of`, an entry's permission bits without following a link at it |
 | Write a tar archive for a test to read, a pax extended header among its members | `ferroday_cage_testkit::tar::Tar`, with `Tar::pax` for the header and `tar::pax_record` for each record it holds |
 | Compress a document whole with gzip, xz, LZMA or zstd in a test, or state the CRC-32 a fixture carries | `ferroday_cage_testkit::compress`, or `compress::gzip_at` where a test asserts the size, and `compress::crc32` for the checksum |
@@ -1116,7 +1116,7 @@ report name a package and its version bare.
 | --- | --- |
 | Which IPv4 address of the host's own does a test reach a server on through the network stack? | the testkit's `require::routable_v4` |
 | Skip a test the host cannot run, or fail it where a `REQUIRE` variable says it must run | `ferroday_cage_testkit::require` |
-| A sandbox running a shell script in a test, with nothing else set, or one that keeps running, an observer that keeps what it writes, and its outcome within a patience, killed past it | `ferroday_cage_testkit::sandbox::shell`, `sandbox::sleeper`, `sandbox::Collect`, `sandbox::outcome_within` |
+| A sandbox running a shell script in a test, with nothing else set, or one that keeps running, an observer that keeps what it writes or the milestones of its launch, and its outcome within a patience, killed past it | `ferroday_cage_testkit::sandbox::shell`, `sandbox::sleeper`, `sandbox::Collect`, `sandbox::Milestones`, `sandbox::outcome_within` |
 | Play the user at a pseudoterminal in a test | `ferroday_cage_testkit::pty` |
 | Wait in a test until a descriptor is readable or a deadline passes | `ferroday_cage_testkit::fd::readable_by`, which answers whether it became readable, for the caller to assert |
 | Wait in a test until a reset its peer sent has reached a socket | `ferroday_cage_testkit::fd::failed_by`, since the loopback delivers late on a busy host |
@@ -1131,7 +1131,9 @@ report name a package and its version bare.
 | Run a test as a probe, inside a sandbox, under a profile or with its descriptors closed, and read what it reported | `ferroday_cage_testkit::probe`: `asked`, `report`, `report_errno` and `done` in the probe, and `outcomes` or `outcomes_of` in the test that started it, which hold it to exiting successfully. The library's suites start one with `common::probing`, `probing_host_root`, `probing_restriction` or `probe_exec` and read it with `probe_outcomes`; `fcage`'s start one with `common::probing` |
 | Run the `fcage` under test in its integration tests, or read the events a run wrote | `common::fcage`, which runs it within `common::PATIENCE` with standard input null and the other two captured, or `common::fcage_path` and `PATIENCE` for a run a test shapes itself; `common::BUILT` for the built one where the suite tests an installed one and a test needs `fcage` as a tool no profile attaches to; `common::events_in` and `events_of`, which hold each event to naming its kind, and `kinds` |
 | Interrupt a call a thread is blocked in, in a unit test | `mechanism::sys::interruption::interrupt` |
-| What does a process's `stat` record say of it in a test: its processor time, its state, its parent, its controlling terminal? | `ferroday_cage_testkit::process::cpu_ticks`, `thread_ticks`, `process_state`, `process_parent`, `controlling_terminal` |
+| What does a process's `stat` record say of it in a test: its processor time, its state, its parent, its process group, its program's name, its controlling terminal? | `ferroday_cage_testkit::process::cpu_ticks`, `thread_ticks`, `process_state`, `process_parent`, `process_group_of`, `process_name`, `controlling_terminal` |
+| Name a child process of a test's to a system call | `ferroday_cage_testkit::process::pid_of` |
+| Bind or connect to a unix socket in a scratch directory, however deep it is | `ferroday_cage_testkit::scratch::through_descriptor`, the directory's path through a descriptor for it |
 | Read a field of the `status` record a command in a sandbox printed | `ferroday_cage_testkit::process::status_field` |
 
 #### What holds the table to the code

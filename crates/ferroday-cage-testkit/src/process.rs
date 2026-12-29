@@ -76,6 +76,21 @@ pub fn process_parent(pid: u32) -> Option<u32> {
         .ok()
 }
 
+/// The process group the process `pid` is in, or `None` once it is gone.
+///
+/// [`own_group`] asks it of this process.
+pub fn process_group_of(pid: u32) -> Option<Pid> {
+    let group = Stat::of(&format!("/proc/{pid}/stat"))?.number(5)?;
+    Pid::from_raw(i32::try_from(group).ok()?)
+}
+
+/// The name of the program the process `pid` runs, as the kernel keeps it, cut
+/// to 15 bytes, or `None` once it is gone.
+pub fn process_name(pid: u32) -> Option<String> {
+    let stat = Stat::of(&format!("/proc/{pid}/stat"))?;
+    Some(stat.name()?.to_string())
+}
+
 /// The device number of the process `pid`'s controlling terminal, or `None`
 /// where it has none or is gone.
 pub fn controlling_terminal(pid: u32) -> Option<u64> {
@@ -102,6 +117,11 @@ impl Stat {
     /// process is gone.
     fn of(path: &str) -> Option<Stat> {
         std::fs::read_to_string(path).ok().map(Stat)
+    }
+
+    /// The process's name, the second field, without its parentheses.
+    fn name(&self) -> Option<&str> {
+        self.0.get(self.0.find('(')? + 1..self.0.rfind(')')?)
     }
 
     /// Field `number` of the record, numbered from 1 as proc(5) numbers them.
@@ -328,8 +348,9 @@ fn end_group(pid: Pid, child: &mut Child) {
     let _ = child.wait();
 }
 
-/// The pid of a child process, as rustix names one.
-fn pid_of(child: &Child) -> Pid {
+/// The pid of a child process, as rustix names one, for a test that signals it
+/// or waits on it by hand.
+pub fn pid_of(child: &Child) -> Pid {
     let raw = i32::try_from(child.id()).expect("a pid fits an i32");
     Pid::from_raw(raw).expect("a child's pid is positive")
 }
@@ -406,12 +427,14 @@ mod tests {
     }
 
     #[test]
-    fn a_childs_stat_record_names_its_parent_and_its_end() {
+    fn a_childs_stat_record_names_its_parent_its_group_and_its_end() {
         let mut child = Command::new("sleep")
             .arg("30")
             .spawn()
             .expect("the child starts");
         assert_eq!(process_parent(child.id()), Some(std::process::id()));
+        assert_eq!(process_group_of(child.id()), Some(own_group()));
+        assert_eq!(process_name(child.id()).as_deref(), Some("sleep"));
         child.kill().expect("the child is killed");
         let pid = pid_of(&child);
         assert!(
@@ -422,6 +445,7 @@ mod tests {
         assert_eq!(process_state(child.id()), Some('Z'));
         child.wait().expect("the child is collected");
         assert_eq!(process_state(child.id()), None);
+        assert_eq!(process_name(child.id()), None);
     }
 
     #[test]

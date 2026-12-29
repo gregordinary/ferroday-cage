@@ -116,12 +116,19 @@ pub fn scratch_rootfs<T, E: Error + 'static>(
 ) -> Option<PathBuf> {
     let fixture = fixture_rootfs(provision)?;
     let rootfs = scratch_dir(name).join("rootfs");
+    copy(fixture, &rootfs);
+    Some(rootfs)
+}
+
+/// Copies the fixture rootfs `fixture` to `dest`, which must not exist, for a
+/// test that keeps the copy in a scratch directory of its own kind.
+/// [`scratch_rootfs`] makes one in a plain scratch directory.
+pub fn copy(fixture: &Path, dest: &Path) {
     let status = Command::new("cp")
         .arg("-a")
         .arg(fixture)
-        .arg(&rootfs)
+        .arg(dest)
         .status()
         .expect("failed to run cp");
     assert!(status.success(), "copying the fixture rootfs failed");
-    Some(rootfs)
 }

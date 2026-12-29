@@ -246,14 +246,7 @@ impl Held {
     /// descriptor, which keeps the interface until the copy is closed a moment
     /// later, so it is given that moment.
     fn loses_tap(&self) -> bool {
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while self.has_tap() {
-            if Instant::now() >= deadline {
-                return false;
-            }
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        true
+        common::wait::within(Duration::from_secs(5), || !self.has_tap())
     }
 }
 
@@ -1545,30 +1538,27 @@ fn a_named_loopback_port_is_the_only_one_mapped() {
 /// before anything arrives. So each attempt reads, and one that ends empty is
 /// retried.
 fn connect_published(address: std::net::SocketAddr) -> (std::net::TcpStream, String) {
-    let deadline = Instant::now() + Duration::from_secs(10);
-    loop {
-        assert!(
-            Instant::now() < deadline,
-            "the guest's server never answered on {address}",
-        );
-        if let Ok(mut stream) = std::net::TcpStream::connect(address) {
-            stream
-                .set_read_timeout(Some(Duration::from_secs(5)))
-                .expect("the read timeout is set");
-            let mut line = Vec::new();
-            let mut byte = [0u8; 1];
-            while let Ok(1) = stream.read(&mut byte) {
-                line.push(byte[0]);
-                if byte[0] == b'\n' {
-                    break;
-                }
-            }
-            if !line.is_empty() {
-                return (stream, String::from_utf8_lossy(&line).into_owned());
+    let greeted = || {
+        let mut stream = std::net::TcpStream::connect(address).ok()?;
+        stream
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .expect("the read timeout is set");
+        let mut line = Vec::new();
+        let mut byte = [0u8; 1];
+        while let Ok(1) = stream.read(&mut byte) {
+            line.push(byte[0]);
+            if byte[0] == b'\n' {
+                break;
             }
         }
-        std::thread::sleep(Duration::from_millis(100));
-    }
+        (!line.is_empty()).then(|| (stream, String::from_utf8_lossy(&line).into_owned()))
+    };
+    let mut answered = None;
+    common::wait::within(Duration::from_secs(10), || {
+        answered = greeted();
+        answered.is_some()
+    });
+    answered.unwrap_or_else(|| panic!("the guest's server never answered on {address}"))
 }
 
 #[test]

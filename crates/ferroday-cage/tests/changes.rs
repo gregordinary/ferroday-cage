@@ -209,9 +209,7 @@ fn a_run_applied_to_its_tree_leaves_the_tree_as_the_run_saw_it() {
         return;
     }
     let tree = tree(&dir);
-    // The upper's birth time is the reference the apply holds the tree to,
-    // less a margin of ten milliseconds; the tree is laid out before that.
-    std::thread::sleep(std::time::Duration::from_millis(50));
+    common::overlay::settle();
     let overlay = Overlay::new().lower(&tree).upper(dir.join("upper"));
     let status = Cage::builder()
         .rootfs(rootfs)

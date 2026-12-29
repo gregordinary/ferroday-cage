@@ -53,21 +53,12 @@ where
     })
 }
 
-/// A path to `leaf` in `dir` short enough for a socket address, through this
-/// process's descriptor for `dir`, which the returned file holds open.
-///
-/// The fixture cache can sit deeper than the 108 bytes a socket's path may
-/// take, and `/proc/<pid>/fd/<n>` names the directory whatever its depth, to
-/// this process and to the `fcage` it runs alike.
+/// The path of `leaf` in `dir`, short enough for a socket address however deep
+/// `dir` is, through the descriptor the returned file holds open.
 fn short_socket_path(dir: &std::path::Path, leaf: &str) -> (std::fs::File, String) {
-    use std::os::fd::AsRawFd as _;
-
     let handle = std::fs::File::open(dir).expect("the scratch directory opens");
-    let path = format!(
-        "/proc/{}/fd/{}/{leaf}",
-        std::process::id(),
-        handle.as_raw_fd()
-    );
+    let path = common::through_descriptor(&handle).join(leaf);
+    let path = path.into_os_string().into_string().expect("a UTF-8 name");
     (handle, path)
 }
 

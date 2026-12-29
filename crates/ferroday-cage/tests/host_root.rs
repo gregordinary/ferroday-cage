@@ -895,13 +895,11 @@ fn listening_sockets(
     std::fs::File,
     [std::os::unix::net::UnixListener; 2],
 ) {
-    use std::os::fd::AsRawFd as _;
-
     let dir = common::scratch_dir(name);
     let handle = std::fs::File::open(&dir).expect("the scratch directory opens");
     let listen = |sub: &str| {
         std::fs::create_dir_all(dir.join(sub)).unwrap();
-        let short = format!("/proc/self/fd/{}/{sub}/sock", handle.as_raw_fd());
+        let short = common::through_descriptor(&handle).join(sub).join("sock");
         std::os::unix::net::UnixListener::bind(short).expect("the socket binds")
     };
     let listeners = [listen("granted"), listen("other")];

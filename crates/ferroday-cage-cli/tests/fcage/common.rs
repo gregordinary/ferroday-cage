@@ -16,14 +16,15 @@ use serde_json::Value;
 
 pub use ferroday_cage_testkit::dns;
 pub use ferroday_cage_testkit::fd::readable_by;
+pub use ferroday_cage_testkit::overlay;
 pub use ferroday_cage_testkit::probe;
 pub use ferroday_cage_testkit::process::{
-    cpu_ticks, finish_bounded, process_state, rerun, rerun_args, run_bounded, spawn_grouped,
-    wait_gone,
+    cpu_ticks, finish_bounded, pid_of, process_state, rerun, rerun_args, run_bounded,
+    spawn_grouped, wait_gone,
 };
 pub use ferroday_cage_testkit::pty;
 pub use ferroday_cage_testkit::require;
-pub use ferroday_cage_testkit::scratch::{FIXTURE_DIR, cache_dir, scratch_dir};
+pub use ferroday_cage_testkit::scratch::{FIXTURE_DIR, cache_dir, scratch_dir, through_descriptor};
 pub use ferroday_cage_testkit::tar::Tar;
 pub use ferroday_cage_testkit::test_name;
 pub use ferroday_cage_testkit::wait;

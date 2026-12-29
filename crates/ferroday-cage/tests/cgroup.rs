@@ -80,22 +80,21 @@ fn delegated() -> Option<&'static Path> {
 /// a controller for its children, which the probe reports as
 /// [`CgroupRefusal::ParentHoldsProcesses`]. The thread does not appear in
 /// `cgroup.procs`, which lists only a thread group's leader.
-fn wait_vacated(cgroup: &Path, within: Duration) -> Result<(), String> {
-    let deadline = Instant::now() + within;
-    loop {
-        let threads = std::fs::read_to_string(cgroup.join("cgroup.threads"))
-            .map_err(|err| format!("{} lists no threads: {err}", cgroup.display()))?;
-        if threads.trim().is_empty() {
-            return Ok(());
-        }
-        if Instant::now() >= deadline {
-            return Err(format!(
-                "{} still holds the threads {} the tests' move left behind",
-                cgroup.display(),
-                threads.split_whitespace().collect::<Vec<_>>().join(", "),
-            ));
-        }
-        std::thread::sleep(Duration::from_millis(1));
+fn wait_vacated(cgroup: &Path, patience: Duration) -> Result<(), String> {
+    let mut threads = Ok(String::new());
+    let vacated = common::wait::within(patience, || {
+        threads = std::fs::read_to_string(cgroup.join("cgroup.threads"));
+        // One that cannot be read now is not worth asking again.
+        threads.as_ref().map_or(true, |held| held.trim().is_empty())
+    });
+    let threads = threads.map_err(|err| format!("{} lists no threads: {err}", cgroup.display()))?;
+    match vacated {
+        true => Ok(()),
+        false => Err(format!(
+            "{} still holds the threads {} the tests' move left behind",
+            cgroup.display(),
+            threads.split_whitespace().collect::<Vec<_>>().join(", "),
+        )),
     }
 }
 

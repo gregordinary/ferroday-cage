@@ -763,8 +763,6 @@ fn a_restriction_cannot_reach_an_abstract_socket_outside_it() {
 
 #[test]
 fn a_restriction_refuses_a_pathname_socket_outside_it_by_default() {
-    use std::os::fd::AsRawFd;
-
     if !common::require::seccomp() || !common::landlock_resolve_unix() {
         return;
     }
@@ -782,11 +780,8 @@ fn a_restriction_refuses_a_pathname_socket_outside_it_by_default() {
     // path may be longer than a socket address holds.
     let dir = scratch("restrict-pathname-socket");
     let handle = std::fs::File::open(&dir).expect("the scratch directory opens");
-    let _listener = std::os::unix::net::UnixListener::bind(format!(
-        "/proc/self/fd/{}/sock",
-        handle.as_raw_fd()
-    ))
-    .expect("the socket binds");
+    let socket = common::through_descriptor(&handle).join("sock");
+    let _listener = std::os::unix::net::UnixListener::bind(socket).expect("the socket binds");
     let connects = |builder: ferroday_cage::RestrictionBuilder| {
         builder
             .command(python)
@@ -881,8 +876,6 @@ fn a_restriction_without_a_file_grant_renames_and_links_across_directories() {
 
 #[test]
 fn a_restriction_does_not_carry_an_outside_socket_into_a_grant() {
-    use std::os::fd::AsRawFd;
-
     if !common::require::seccomp() || !common::landlock_resolve_unix() {
         return;
     }
@@ -899,11 +892,8 @@ fn a_restriction_does_not_carry_an_outside_socket_into_a_grant() {
         .into_iter()
         .map(|beside| {
             let handle = std::fs::File::open(dir.join(beside)).expect("the directory opens");
-            std::os::unix::net::UnixListener::bind(format!(
-                "/proc/self/fd/{}/sock",
-                handle.as_raw_fd()
-            ))
-            .expect("the socket binds")
+            let socket = common::through_descriptor(&handle).join("sock");
+            std::os::unix::net::UnixListener::bind(socket).expect("the socket binds")
         })
         .collect();
     let script = "import os, socket, sys\n\

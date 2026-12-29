@@ -1,6 +1,8 @@
-//! Overlay markers a test lays into an upper by hand.
+//! Overlay markers a test lays into an upper by hand, and the pause between
+//! laying out a lower and making the upper over it.
 
 use std::path::Path;
+use std::time::Duration;
 
 use crate::require;
 
@@ -8,6 +10,16 @@ use crate::require;
 /// marker in: `y` where the directory is opaque ([`opaque`]), and `x` where it
 /// holds whiteouts of another form and is not.
 pub const OPAQUE: &str = "user.overlay.opaque";
+
+/// Waits until what the test has written counts as there before an upper made
+/// next, for a test that applies the upper's changes to the lower.
+///
+/// An apply takes a lower that changed after the upper was made as changed
+/// beneath the run, and holds it to the upper's birth time less a margin of ten
+/// milliseconds, which the library keeps to itself. This is well past it.
+pub fn settle() {
+    std::thread::sleep(Duration::from_millis(50));
+}
 
 /// Makes an overlay whiteout at `path`, a character device numbered 0:0, and
 /// answers whether it did.

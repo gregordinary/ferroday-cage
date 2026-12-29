@@ -474,14 +474,7 @@ mod tests {
             }
             std::os::unix::fs::symlink(format!("usr/{link}"), root.join(link)).unwrap();
         }
-        let names = |dir: &Path| {
-            let mut names: Vec<_> = std::fs::read_dir(dir)
-                .unwrap()
-                .map(|entry| entry.unwrap().file_name())
-                .collect();
-            names.sort();
-            names
-        };
+        let names = |dir: &Path| ferroday_cage_testkit::scratch::entries(dir);
         let (before, beside) = (names(&root), names(&scratch));
         for _ in 0..2 {
             let upper = RunUpper::beside(&root, "deb-build").unwrap();

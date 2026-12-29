@@ -80,6 +80,11 @@ consumer upgrading can skip it.
   that started it to pass. The library's suites start one with `common::probing`,
   `probing_host_root`, `probing_restriction` or `probe_exec`, and `fcage`'s with
   `common::probing`.
+- The testkit answers what several suites had each written for themselves:
+  `process::process_group_of`, `process::process_name` and `process::pid_of`;
+  `sandbox::Milestones`, an observer that keeps a launch's milestones;
+  `scratch::through_descriptor`, a path short enough for a socket however deep a
+  scratch directory is; `overlay::settle`; `pty::resize`; and `fixture::copy`.
 
 ## [0.8.0] - 2026-12-28
 

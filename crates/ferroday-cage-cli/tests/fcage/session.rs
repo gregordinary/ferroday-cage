@@ -92,7 +92,7 @@ impl Drop for Run {
         if let Some(mut child) = self.child.take()
             && let Ok(None) = child.try_wait()
         {
-            let pid = rustix::process::Pid::from_raw(child.id() as i32).expect("a pid");
+            let pid = common::pid_of(&child);
             let _ = rustix::process::kill_process(pid, rustix::process::Signal::TERM);
             let _ = child.wait();
         }
@@ -255,7 +255,7 @@ impl Server {
     /// The socket's path as this process reaches it: through the directory's
     /// descriptor, however long the scratch path is.
     fn reachable(&self) -> PathBuf {
-        PathBuf::from(format!("/proc/self/fd/{}", self.directory.as_raw_fd())).join("s.sock")
+        common::through_descriptor(&self.directory).join("s.sock")
     }
 
     /// A client connected to the server.
@@ -276,8 +276,7 @@ impl Server {
 
     /// The server's own process.
     fn pid(&self) -> rustix::process::Pid {
-        let child = self.run.child.as_ref().expect("the server runs");
-        rustix::process::Pid::from_raw(child.id() as i32).expect("a pid")
+        common::pid_of(self.run.child.as_ref().expect("the server runs"))
     }
 
     /// How many threads the server's process holds, and how many descriptors.
@@ -2018,7 +2017,7 @@ fn a_client_forwards_an_interrupt_and_its_end_ends_the_command() {
         .read_line(&mut ready)
         .expect("the command says it is ready");
     assert_eq!(ready, "ready\n");
-    let group = rustix::process::Pid::from_raw(child.id() as i32).expect("a pid");
+    let group = common::pid_of(&child);
     rustix::process::kill_process_group(group, rustix::process::Signal::INT)
         .expect("the group is interrupted");
     let output = common::finish_bounded(child, PATIENCE);
@@ -2040,7 +2039,7 @@ fn a_client_forwards_an_interrupt_and_its_end_ends_the_command() {
         .stdout(Stdio::piped())
         .stderr(Stdio::piped()),
     );
-    let pid = rustix::process::Pid::from_raw(child.id() as i32).expect("a pid");
+    let pid = common::pid_of(&child);
     let mut said = BufReader::new(child.stdout.take().expect("the output is piped")).lines();
     for count in 0..3 {
         let line = said.next().expect("the command counts").expect("text");

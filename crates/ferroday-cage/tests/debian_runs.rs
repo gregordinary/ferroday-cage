@@ -457,12 +457,7 @@ fn entry(root: &Path, path: &Path, out: &mut String) {
     out.push('\n');
     out.push_str(&body);
     if kind.is_dir() {
-        let mut names: Vec<_> = std::fs::read_dir(path)
-            .unwrap()
-            .map(|entry| entry.unwrap().file_name())
-            .collect();
-        names.sort();
-        for name in names {
+        for name in common::entries(path) {
             if path == root && name == LOG {
                 continue;
             }

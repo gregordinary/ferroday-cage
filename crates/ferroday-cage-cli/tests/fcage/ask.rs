@@ -10,7 +10,6 @@
 
 use std::fs::File;
 use std::net::{SocketAddr, TcpListener};
-use std::os::fd::AsRawFd as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -95,7 +94,7 @@ pub(super) fn fixture() -> Option<String> {
 /// The ask socket in `directory`, as this process reaches it however long the
 /// directory's path is.
 fn reachable(directory: &File) -> PathBuf {
-    PathBuf::from(format!("/proc/self/fd/{}", directory.as_raw_fd())).join("ask.sock")
+    common::through_descriptor(directory).join("ask.sock")
 }
 
 /// `client`, once it has asked for the requests.

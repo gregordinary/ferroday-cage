@@ -576,7 +576,7 @@ fn start_job() -> (std::process::Child, rustix::process::Pid) {
         .process_group(0)
         .spawn()
         .expect("the job starts");
-    let pid = rustix::process::Pid::from_raw(job.id() as i32).expect("a live pid");
+    let pid = common::pid_of(&job);
     (job, pid)
 }
 
@@ -696,13 +696,12 @@ impl Session {
 
     /// Resizes the caller's terminal. Does not itself signal the relay.
     pub(crate) fn resize(&self, rows: u16, cols: u16) {
-        termios::tcsetwinsize(&self.primary, pty::winsize(rows, cols))
-            .expect("the size is settable");
+        pty::resize(&self.primary, rows, cols);
     }
 
     /// Sends `signal` to the relay.
     pub(crate) fn signal(&self, signal: rustix::process::Signal) {
-        let pid = rustix::process::Pid::from_raw(self.child.id() as i32).expect("a live pid");
+        let pid = common::pid_of(&self.child);
         rustix::process::kill_process(pid, signal).expect("the signal is deliverable");
     }
 

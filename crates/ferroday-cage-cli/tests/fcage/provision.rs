@@ -307,10 +307,5 @@ fn a_signal_that_ends_a_session_while_it_provisions_leaves_no_socket() {
 /// Whether `child` has exited, read from its `/proc` record without reaping
 /// it.
 fn ended(child: &Child) -> bool {
-    std::fs::read_to_string(format!("/proc/{}/stat", child.id())).map_or(true, |stat| {
-        stat[stat.rfind(')').map_or(0, |end| end + 1)..]
-            .split_whitespace()
-            .next()
-            == Some("Z")
-    })
+    matches!(common::process_state(child.id()), None | Some('Z'))
 }

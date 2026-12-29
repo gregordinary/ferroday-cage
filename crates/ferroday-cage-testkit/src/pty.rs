@@ -26,7 +26,7 @@ pub fn pair(rows: u16, cols: u16) -> (OwnedFd, OwnedFd) {
     let replica = rustix::pty::ioctl_tiocgptpeer(&primary, flags).expect("the replica opens");
     // Sized before anything runs on it, so a size a process copies at its start
     // is this one rather than the race's winner.
-    termios::tcsetwinsize(&primary, winsize(rows, cols)).expect("the size is settable");
+    resize(&primary, rows, cols);
     (primary, replica)
 }
 
@@ -38,6 +38,12 @@ pub fn winsize(rows: u16, cols: u16) -> Winsize {
         ws_xpixel: 0,
         ws_ypixel: 0,
     }
+}
+
+/// Sizes the terminal `terminal` is an end of. The kernel signals the foreground
+/// process group on the terminal, and no other process.
+pub fn resize(terminal: impl AsFd, rows: u16, cols: u16) {
+    termios::tcsetwinsize(terminal, winsize(rows, cols)).expect("the size is settable");
 }
 
 /// Starts `command` in a session of its own whose controlling terminal is

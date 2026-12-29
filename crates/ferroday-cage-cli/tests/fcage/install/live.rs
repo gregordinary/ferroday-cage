@@ -18,7 +18,7 @@ use serde_json::{Value, json};
 use super::node::{node_program, yarn};
 use super::{
     PROFILES, Project, approve_npm_script, cargo_dirs, creates_environments, host_can_install,
-    host_python, node_prefix, on_path, pinned_toolchain, settle, succeeded,
+    host_python, node_prefix, on_path, pinned_toolchain, succeeded,
 };
 use crate::common;
 
@@ -132,7 +132,7 @@ fn npm_installs_a_published_package() {
     };
     let toolchain = [(prefix.as_path(), "/tmp/node")];
     let project = esbuild_project("install-live-npm", "install-npm.toml", &toolchain, "{}");
-    settle();
+    common::overlay::settle();
 
     let install = "npm install --package-lock-only && npm ci";
     fetch(&project, &[], &["sh", "-c", install]);
@@ -173,7 +173,7 @@ fn pnpm_installs_a_published_package() {
         &[(&prefix, "/tmp/node"), (&pnpm.package, "/tmp/pnpm")],
         "{}",
     );
-    settle();
+    common::overlay::settle();
 
     let pnpm = pnpm.within("/tmp/pnpm");
     fetch(&project, &[], &[&pnpm, "install"]);
@@ -225,7 +225,7 @@ fn yarn_installs_a_published_package() {
         )
         .expect("Yarn's settings are written");
         std::fs::create_dir(project.tree().join(".yarn")).expect("Yarn's directory is created");
-        settle();
+        common::overlay::settle();
 
         let yarn = yarn.within("/tmp/yarn");
         fetch(&project, &[], &[&yarn, "install", "--mode=skip-build"]);
@@ -266,7 +266,7 @@ fn bun_installs_a_published_package() {
     );
     let cache = project.dir.join("cache");
     std::fs::create_dir(&cache).expect("the cache is created");
-    settle();
+    common::overlay::settle();
 
     let mut flags: Vec<OsString> = vec!["--bind".into(), cache.into(), "/tmp/bun-cache".into()];
     fetch(&project, &flags, &["bun", "pm", "fetch"]);
@@ -320,7 +320,7 @@ fn cargo_builds_published_crates() {
     .expect("the manifest is written");
     let crates = project.dir.join("registry");
     std::fs::create_dir(&crates).expect("the crates' directory is created");
-    settle();
+    common::overlay::settle();
 
     let binds = |crates_as: &str| -> Vec<OsString> {
         let mut flags = vec![
@@ -394,7 +394,7 @@ fn pip_installs_published_wheels() {
         format!("{PYTHON_PACKAGE}\n"),
     )
     .expect("the requirements are written");
-    settle();
+    common::overlay::settle();
 
     let download = "python3 -m venv /tmp/venv && \
                     /tmp/venv/bin/pip download -d wheels -r requirements.txt";
@@ -426,7 +426,7 @@ fn uv_installs_published_wheels() {
     .expect("the manifest is written");
     let cache = project.dir.join("cache");
     std::fs::create_dir(&cache).expect("the cache is created");
-    settle();
+    common::overlay::settle();
 
     let mut flags: Vec<OsString> = vec!["--bind".into(), cache.into(), "/tmp/uv-cache".into()];
     let sync = "uv lock && uv sync --frozen --no-install-project --no-compile-bytecode";

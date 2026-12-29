@@ -892,7 +892,7 @@ fn a_launch_leaves_only_its_mount_points_in_the_exported_tree() {
     };
     let dir = scratch("residue");
     let root = dir.join("root");
-    copy_fixture(fixture, &root);
+    ferroday_cage_testkit::fixture::copy(fixture, &root);
     // The preconditions the assertions below are about: a rootfs that ships
     // none of the paths the managed profile mounts on, and no resolv.conf.
     for mount_point in ["dev", "proc", "tmp"] {
@@ -1003,18 +1003,6 @@ fn a_launch_leaves_only_its_mount_points_in_the_exported_tree() {
     assert_eq!(entry.mode & 0o7777, 0o755);
 
     let _ = provision::remove(&dir);
-}
-
-/// Copies the shared fixture into `dest`, so a test that launches a sandbox
-/// over it cannot mutate the tree every other test reads.
-fn copy_fixture(fixture: &Path, dest: &Path) {
-    let status = std::process::Command::new("cp")
-        .arg("-a")
-        .arg(fixture)
-        .arg(dest)
-        .status()
-        .expect("cp runs");
-    assert!(status.success(), "copying the fixture rootfs failed");
 }
 
 /// Builds a fixed tree — six top-level files and a `nested/` directory holding

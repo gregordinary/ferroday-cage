@@ -22,15 +22,16 @@ pub use ferroday_cage_testkit::fd::{is_open, readable_by, with_standard_streams_
 pub use ferroday_cage_testkit::overlay;
 pub use ferroday_cage_testkit::probe;
 pub use ferroday_cage_testkit::process::{
-    controlling_terminal, cpu_ticks, finish_bounded, own_group, process_exists, process_parent,
-    process_state, rerun, rerun_args, run_bounded, spawn_grouped, status_field, wait_gone,
+    controlling_terminal, cpu_ticks, finish_bounded, own_group, pid_of, process_exists,
+    process_group_of, process_name, process_parent, process_state, rerun, rerun_args, run_bounded,
+    spawn_grouped, status_field, wait_gone,
 };
 pub use ferroday_cage_testkit::pty;
 pub use ferroday_cage_testkit::require;
-pub use ferroday_cage_testkit::sandbox::{Collect, outcome_within, shell, sleeper};
+pub use ferroday_cage_testkit::sandbox::{Collect, Milestones, outcome_within, shell, sleeper};
 pub use ferroday_cage_testkit::scratch::{
     FIXTURE_DIR, RangedScratch, cache_dir, download_cache, entries, force_remove_dir_all,
-    ranged_scratch, scratch_dir,
+    ranged_scratch, scratch_dir, through_descriptor,
 };
 pub use ferroday_cage_testkit::tar::Tar;
 pub use ferroday_cage_testkit::test_name;

@@ -214,10 +214,7 @@ fn a_running_sandbox_takes_one_from_the_sandboxes_the_quota_has_left() {
         running.kill().expect("the kill is delivered");
         running.wait().expect("the wait completes after a kill");
         // The kernel releases a keyring a moment after its last holder goes.
-        let released = (0..20).any(|_| {
-            std::thread::sleep(Duration::from_millis(10));
-            quota() == before
-        });
+        let released = common::wait::within(Duration::from_millis(200), || quota() == before);
         drop(running);
         // One key, and the bytes of `_ses` with its terminator.
         let charged = (

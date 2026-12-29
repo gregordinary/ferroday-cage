@@ -399,10 +399,11 @@ fn a_mount_beneath_a_bind_s_source_runs_nothing_either() {
             _ => assert_everything_runs(&report, "/tree/inner", "a submount"),
         }
     }
-    let left = std::fs::read_dir(tree.join("inner"))
-        .expect("it lists")
-        .count();
-    assert_eq!(left, 0, "the probe wrote to the mount and not beneath it");
+    let left = common::entries(&tree.join("inner"));
+    assert!(
+        left.is_empty(),
+        "the probe wrote beneath the mount: {left:?}"
+    );
 }
 
 #[test]

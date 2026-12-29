@@ -1,10 +1,10 @@
-//! Sandboxes the suites launch to have something running, and the observer
-//! they read a sandbox's output with.
+//! Sandboxes the suites launch to have something running, and the observers
+//! they read a sandbox's output and its launch with.
 
 use std::path::Path;
 use std::time::Duration;
 
-use ferroday_cage::{Cage, ExitStatus, Observer, Running};
+use ferroday_cage::{Cage, ExitStatus, Observer, Progress, Running};
 
 /// A sandbox running `/bin/sh -c script` in `rootfs`, with every other setting
 /// the builder's own.
@@ -59,5 +59,21 @@ pub struct Collect {
 impl Observer for Collect {
     fn stdout(&mut self, chunk: &[u8]) {
         self.stdout.extend_from_slice(chunk);
+    }
+}
+
+/// An observer that keeps the milestones a launch reports.
+///
+/// The command's output is dropped: a test of both reads it with
+/// `Cage::output`, or with an observer of its own.
+#[derive(Debug, Default)]
+pub struct Milestones {
+    /// What the launch reported, in order.
+    pub progress: Vec<Progress>,
+}
+
+impl Observer for Milestones {
+    fn progress(&mut self, event: Progress) {
+        self.progress.push(event);
     }
 }
