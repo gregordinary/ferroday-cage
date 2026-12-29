@@ -94,7 +94,7 @@ use std::time::{Duration, Instant};
 
 use rustix::event::PollFlags;
 use rustix::io::Errno;
-use rustix::net::{RecvFlags, SendFlags, SocketFlags, SocketType};
+use rustix::net::{RecvFlags, SendFlags};
 use smoltcp::iface::{SocketHandle, SocketSet};
 use smoltcp::socket::{tcp, udp};
 use smoltcp::wire::IpEndpoint;
@@ -104,9 +104,9 @@ use super::pins::Pins;
 use super::policy::Policy;
 use super::report::{FlowRefusal, NetStackReport, Reporter};
 use super::requests::{Ended, RequestId, RequestedDestination, Requests, Unasked};
-use super::udp::deliverable;
+use super::tcp::{lost_its_guest, start_connect};
+use super::udp::{connect_host, deliverable};
 use crate::mechanism::frame::retry_on_intr;
-use crate::mechanism::netns::socket_for;
 
 /// The port the nameserver answers on, and the one it asks its upstream on
 /// where `resolv.conf` names the upstream, which names no port.
@@ -639,17 +639,12 @@ impl Nameserver {
 
     /// Ends each session whose socket an interface poll left bound to no
     /// guest endpoint, or to another than the session's, as a flow is ended
-    /// ([`TcpFlow::end_if_unbound`](super::tcp::TcpFlow::end_if_unbound)):
-    /// listening again after the guest reset its connection, it would take the
-    /// next connection to the nameserver from any port, whose queries its
-    /// reports would name by the session's.
+    /// ([`lost_its_guest`]). Such a session's reports would name another
+    /// connection's queries by its own port.
     pub(super) fn end_unbound(&mut self, sockets: &mut SocketSet<'static>) {
         for session in &mut self.sessions {
             let socket = sockets.get_mut::<tcp::Socket>(session.handle);
-            if !session.dead
-                && socket.state() != tcp::State::Closed
-                && socket.remote_endpoint() != Some(session.guest)
-            {
+            if !session.dead && lost_its_guest(socket, session.guest) {
                 socket.abort();
                 session.dead = true;
             }
@@ -717,7 +712,7 @@ impl Nameserver {
         let opened = crate::host::fill_random(&mut id).and_then(|()| {
             let sent = dns::upstream_query(&query, u16::from_be_bytes(id));
             let host = match stream {
-                true => open_stream(self.upstream)?,
+                true => start_connect(self.upstream)?.0,
                 false => open_datagram(self.upstream, &sent)?,
             };
             Ok((host, sent))
@@ -1284,28 +1279,9 @@ enum Outcome {
 
 /// Opens a datagram socket connected to `upstream` and sends it `query`.
 fn open_datagram(upstream: SocketAddr, query: &[u8]) -> Result<OwnedFd, Errno> {
-    let host = socket_for(
-        &upstream,
-        SocketType::DGRAM,
-        SocketFlags::CLOEXEC | SocketFlags::NONBLOCK,
-    )?;
-    rustix::net::connect(&host, &upstream)?;
+    let host = connect_host(upstream)?;
     rustix::net::send(&host, query, SendFlags::NOSIGNAL)?;
     Ok(host)
-}
-
-/// Opens a stream socket toward `upstream`, its connect started and typically
-/// not yet complete.
-fn open_stream(upstream: SocketAddr) -> Result<OwnedFd, Errno> {
-    let host = socket_for(
-        &upstream,
-        SocketType::STREAM,
-        SocketFlags::CLOEXEC | SocketFlags::NONBLOCK,
-    )?;
-    match rustix::net::connect(&host, &upstream) {
-        Ok(()) | Err(Errno::INPROGRESS) => Ok(host),
-        Err(errno) => Err(errno),
-    }
 }
 
 /// Reads a datagram exchange's socket for the answer to the query sent under
@@ -1470,6 +1446,8 @@ fn take_queries(stream: &[u8], segment: usize) -> (Vec<std::ops::Range<usize>>, 
 
 #[cfg(test)]
 mod tests {
+    use rustix::net::{SocketFlags, SocketType};
+
     use super::super::report::FlowRefusal;
     use super::*;
 

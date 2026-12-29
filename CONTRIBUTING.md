@@ -936,6 +936,8 @@ subjects, so search all of them before concluding that a question is not asked.
 | --- | --- |
 | Do work in a sandbox's network namespace and get one descriptor back | `mechanism::netns::in_network_namespace`, after `netns::Namespaces::of` |
 | Open a socket in the family of the address it connects to or binds | `mechanism::netns::socket_for` |
+| Start the network stack's own connection to a host destination, for a flow or for the nameserver | `netstack::tcp::start_connect` and `netstack::udp::connect_host` |
+| Is a guest-facing TCP socket still bound to the guest endpoint it was opened for? | `netstack::tcp::lost_its_guest`, asked of a flow and of a session of the nameserver's |
 | Does the network stack carry the guest's traffic over this transport to this destination, and if not, why not? | `NetStack::forwards`, over `netstack::policy::host_target`, which settles the refusals no rule lifts, naming which as a `FlowRefusal`, and then asks `netstack::policy::Policy::decide` of the address, the names pinned at it and the aliases they were reached through, which names the rule that decided. `NetStack::with_own_networks` first, where an `@local` rule is to match the host's own networks before an attachment |
 | Do the destination rules admit a question the stack's nameserver would relay? | `netstack::policy::Policy::decide_question` |
 | Would a rule the caller could add admit what the network stack refuses, and which is the narrowest? | `netstack::policy::Policy::suggest_question` and `Policy::suggest_flow`, over `DestinationRule::for_name` and `for_address`. The CLI's `netstack::learn` writes the rules a finished run needed, which it takes from the servers read as well |

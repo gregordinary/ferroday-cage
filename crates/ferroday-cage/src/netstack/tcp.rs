@@ -412,16 +412,7 @@ impl TcpFlow {
         target: SocketAddr,
         now: Instant,
     ) -> Result<TcpFlow, Errno> {
-        let host = socket_for(
-            &target,
-            SocketType::STREAM,
-            SocketFlags::CLOEXEC | SocketFlags::NONBLOCK,
-        )?;
-        let connected = match rustix::net::connect(&host, &target) {
-            Ok(()) => true,
-            Err(Errno::INPROGRESS) => false,
-            Err(errno) => return Err(errno),
-        };
+        let (host, connected) = start_connect(target)?;
         Ok(TcpFlow::new(
             handle,
             (guest, destination),
@@ -1035,23 +1026,11 @@ impl TcpFlow {
             )
     }
 
-    /// Ends the flow where `socket`, its guest-facing socket, is bound to no
-    /// guest endpoint or to another than the flow's, as an interface poll
-    /// can leave it. Returns whether it ended it.
-    ///
-    /// The socket listens until a SYN reaches it, and takes one from any
-    /// source port. One that listens after the poll that processed the
-    /// flow's SYN has lost the attempt it was opened for: the interface
-    /// dropped the SYN, or the guest reset the attempt, which smoltcp answers
-    /// by listening again. Left listening, it would take the next SYN to the
-    /// destination from any port, carried under this flow's decision and
-    /// reported by this flow's port. The flow ends instead, its host side
-    /// with it. A closed socket has ended its connection and is passed over.
+    /// Ends the flow where `socket`, its guest-facing socket, has
+    /// [lost the guest](lost_its_guest), its host side with it. Returns whether
+    /// it ended it.
     pub(super) fn end_if_unbound(&mut self, socket: &mut tcp::Socket) -> bool {
-        if self.dead
-            || socket.state() == tcp::State::Closed
-            || socket.remote_endpoint() == Some(self.guest)
-        {
+        if self.dead || !lost_its_guest(socket, self.guest) {
             return false;
         }
         socket.abort();
@@ -1325,6 +1304,36 @@ fn read_watched(
         && !read(stream)
     {
         *watched = None;
+    }
+}
+
+/// Whether `socket`, opened for a connection of `guest`'s, is bound to no guest
+/// endpoint or to another than that one, as an interface poll can leave it.
+/// What it serves is ended there, a flow or a session of the nameserver's.
+///
+/// The socket listens until a SYN reaches it, and takes one from any source
+/// port. One that listens after the poll that processed the connection's SYN has
+/// lost the attempt it was opened for: the interface dropped the SYN, or the
+/// guest reset the attempt, which smoltcp answers by listening again. Left
+/// listening, it would take the next SYN to the destination from any port,
+/// carried under the decision made for this connection and reported by this
+/// one's port. A closed socket has ended its connection and is passed over.
+pub(super) fn lost_its_guest(socket: &tcp::Socket, guest: IpEndpoint) -> bool {
+    socket.state() != tcp::State::Closed && socket.remote_endpoint() != Some(guest)
+}
+
+/// Starts a connect to `target` on a nonblocking host socket, and answers the
+/// socket with whether it is connected yet, which it typically is not.
+pub(super) fn start_connect(target: SocketAddr) -> Result<(OwnedFd, bool), Errno> {
+    let host = socket_for(
+        &target,
+        SocketType::STREAM,
+        SocketFlags::CLOEXEC | SocketFlags::NONBLOCK,
+    )?;
+    match rustix::net::connect(&host, &target) {
+        Ok(()) => Ok((host, true)),
+        Err(Errno::INPROGRESS) => Ok((host, false)),
+        Err(errno) => Err(errno),
     }
 }
 

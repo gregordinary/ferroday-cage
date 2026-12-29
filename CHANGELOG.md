@@ -161,6 +161,10 @@ consumer upgrading can skip it.
   The published ports, the fixed refusals and the plan's own questions read them
   there. One macro declares `GuestSubnetV4` and `GuestSubnetV6`, whose API is
   unchanged.
+- `netstack::tcp::start_connect` and `netstack::udp::connect_host` open every
+  socket the network stack connects to a host destination, the nameserver's
+  among them, and `tcp::lost_its_guest` says whether a guest-facing socket is
+  still bound to the guest endpoint it was opened for.
 
 ## [0.8.0] - 2026-12-28
 

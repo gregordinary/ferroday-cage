@@ -956,7 +956,7 @@ fn note_refusal(
 }
 
 /// Opens a connected, nonblocking host UDP socket to `target`.
-fn connect_host(target: SocketAddr) -> Result<OwnedFd, Errno> {
+pub(super) fn connect_host(target: SocketAddr) -> Result<OwnedFd, Errno> {
     let host = socket_for(
         &target,
         SocketType::DGRAM,
