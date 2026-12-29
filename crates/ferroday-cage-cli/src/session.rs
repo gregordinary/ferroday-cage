@@ -138,13 +138,14 @@ use std::time::{Duration, Instant};
 
 use ferroday_cage::relay::{Escalation, Signals};
 use ferroday_cage::{ConfigError, Error, ExitStatus, Running};
-use rustix::event::{PollFd, PollFlags, Timespec};
+use rustix::event::PollFlags;
 use rustix::io::Errno;
 use rustix::process::Signal;
 use serde_json::{Value, json};
 
 use crate::events::{self, EndReason, Event, Fault};
 use crate::output::Reporter;
+use crate::poll::PollSet;
 use outbox::ExecReports;
 use protocol::{Asked, SignalParams, exec_event};
 
@@ -165,7 +166,7 @@ use protocol::{Asked, SignalParams, exec_event};
 /// carries. A session that also forwards or carries flows can meet the limit
 /// before it serves this many. A connection it cannot then take stays queued
 /// and is asked for again after
-/// [`ACCEPT_BACKOFF`](connection::ACCEPT_BACKOFF), the first such failure
+/// [`ACCEPT_BACKOFF`](crate::poll::ACCEPT_BACKOFF), the first such failure
 /// reported, and an exec it cannot start fails. `fcage` leaves the limit as it
 /// found it, since every process of the sandbox inherits it, and a command that
 /// sweeps or sizes its descriptors by the limit would pay for a raise it never
@@ -286,7 +287,7 @@ impl<'a> Session<'a> {
     /// given [`LAST_WORDS`] to deliver what it holds.
     pub fn run(mut self) -> Result<EndReason, Fault> {
         while !self.finished() {
-            for slot in self.wait()? {
+            for (slot, _) in self.wait()? {
                 self.serve(slot);
             }
             self.expire();
@@ -328,57 +329,32 @@ impl<'a> Session<'a> {
 
     /// Waits until something the session holds is ready, or its next
     /// deadline, and answers what is ready.
-    fn wait(&self) -> Result<Vec<Slot>, Fault> {
-        let mut slots = vec![Slot::Signals];
-        let mut fds = vec![PollFd::new(self.signals, PollFlags::IN)];
+    fn wait(&self) -> Result<Vec<(Slot, PollFlags)>, Fault> {
+        let mut set = PollSet::until(self.next_deadline());
+        set.watch(Slot::Signals, self.signals, PollFlags::IN);
         if self.ended.is_none() {
-            slots.push(Slot::Sandbox);
-            fds.push(PollFd::new(&self.sandbox, PollFlags::IN));
+            set.watch(Slot::Sandbox, &self.sandbox, PollFlags::IN);
         }
         if let Some(input) = &self.until_closed {
-            slots.push(Slot::UntilClosed);
-            fds.push(PollFd::new(input, PollFlags::IN));
+            set.watch(Slot::UntilClosed, input, PollFlags::IN);
         }
         for (index, connection) in self.connections.iter().enumerate() {
             // One already gone is watched for nothing.
             if let Some(client) = &connection.client {
-                slots.push(Slot::Connection(index));
-                fds.push(PollFd::new(client.stream(), client.interest()));
+                set.watch(Slot::Connection(index), client.stream(), client.interest());
             }
             if let Some(flight) = &connection.flight {
-                slots.push(Slot::Flight(index));
-                fds.push(PollFd::new(&flight.running, PollFlags::IN));
+                set.watch(Slot::Flight(index), &flight.running, PollFlags::IN);
             }
         }
         // Last, so the connections that have ended give their places back
         // before another is taken.
         if let Some(listener) = self.door.listener() {
-            slots.push(Slot::Listener);
-            fds.push(PollFd::new(listener, PollFlags::IN));
+            set.watch(Slot::Listener, listener, PollFlags::IN);
         }
-        // The library states a `poll` timeout with its own `poll::timeout`,
-        // which is private to it; over the public API a remainder a `Timespec`
-        // cannot hold is no timeout at all, as the forwards read one.
-        let timeout = self
-            .next_deadline()
-            .map(|at| at.saturating_duration_since(Instant::now()))
-            .and_then(|left| Timespec::try_from(left).ok());
-        match rustix::event::poll(&mut fds, timeout.as_ref()) {
-            Ok(_) | Err(Errno::INTR) => {}
-            Err(errno) => {
-                return Err(Fault::doing(
-                    "fcage",
-                    "waiting on the session",
-                    &io::Error::from(errno),
-                ));
-            }
-        }
-        Ok(slots
-            .into_iter()
-            .zip(&fds)
-            .filter(|(_, fd)| !fd.revents().is_empty())
-            .map(|(slot, _)| slot)
-            .collect())
+        set.wait().map_err(|errno| {
+            Fault::doing("fcage", "waiting on the session", &io::Error::from(errno))
+        })
     }
 
     /// The soonest deadline: an escalation's, a client's last words', or the

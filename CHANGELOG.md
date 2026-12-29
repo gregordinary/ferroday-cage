@@ -33,6 +33,12 @@ consumer upgrading can skip it.
   the file. If `fcage` itself is killed with `SIGKILL`, the file's offset is
   left up to 128 KiB past what the command read, where it was up to 8 KiB.
 
+### Fixed
+
+- `fcage --serve` and `--netstack-ask` go on to the next connection when one
+  ends before it is taken, as `--forward-loopback` does. They used to report it
+  and take no other connection for 250 milliseconds.
+
 ## [0.8.0] - 2026-12-28
 
 `fcage` 0.9.0, which requires this release of the library. The network stack can

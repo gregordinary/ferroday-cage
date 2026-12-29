@@ -90,6 +90,8 @@ use rustix::event::{PollFd, PollFlags};
 use rustix::fs::{FileType, OFlags, Stat};
 use rustix::io::Errno;
 
+use crate::poll;
+
 /// The size of one copy between an output relay's pipe and `fcage`'s own
 /// stream.
 const CHUNK: usize = 64 * 1024;
@@ -539,11 +541,7 @@ fn room_or_stop(pipe: &OwnedFd, stop: &OwnedFd) -> io::Result<bool> {
             PollFd::new(pipe, PollFlags::OUT),
             PollFd::new(stop, PollFlags::IN),
         ];
-        match rustix::event::poll(&mut fds, None) {
-            Ok(_) => {}
-            Err(Errno::INTR) => continue,
-            Err(errno) => return Err(errno.into()),
-        }
+        poll::wait(&mut fds, None)?;
         if !fds[1].revents().is_empty() {
             return Ok(false);
         }
@@ -590,11 +588,7 @@ fn pump(source: OwnedFd, mut destination: File, stop: OwnedFd) -> io::Result<()>
             PollFd::new(&source, PollFlags::IN),
             PollFd::new(&stop, PollFlags::IN),
         ];
-        match rustix::event::poll(&mut fds, None) {
-            Ok(_) => {}
-            Err(Errno::INTR) => continue,
-            Err(errno) => return Err(errno.into()),
-        }
+        poll::wait(&mut fds, None)?;
         // The stop is looked at first. A process that outlived the command and
         // keeps writing would otherwise keep the pipe readable, and with it
         // this loop, for as long as it ran.

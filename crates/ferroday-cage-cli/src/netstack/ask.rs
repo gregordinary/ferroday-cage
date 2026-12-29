@@ -54,13 +54,14 @@ use std::thread::JoinHandle;
 use std::time::Instant;
 
 use ferroday_cage::{NetStackRequest, NetStackRequests};
-use rustix::event::{EventfdFlags, PollFd, PollFlags, Timespec};
+use rustix::event::{EventfdFlags, PollFlags};
 use rustix::io::Errno;
 use serde::Deserialize;
 use serde_json::json;
 
 use crate::events::{self, Event, Outcome, Requested};
 use crate::output::Reporter;
+use crate::poll::PollSet;
 use crate::session::{
     BATCH, Client, Door, Heard, LAST_WORDS, Message, Refusal, Request, Response, Socket, line,
     result,
@@ -269,7 +270,7 @@ impl Server {
                     break;
                 }
             };
-            for slot in ready {
+            for (slot, _) in ready {
                 match slot {
                     Slot::Woken => self.take_requests(),
                     Slot::Client(index) => self.read(index),
@@ -295,38 +296,19 @@ impl Server {
 
     /// Waits until something is ready, or the next deadline, and answers what
     /// is ready.
-    fn wait(&self) -> io::Result<Vec<Slot>> {
-        let mut slots = vec![Slot::Woken];
-        let mut fds = vec![PollFd::new(&self.wake.0, PollFlags::IN)];
+    fn wait(&self) -> io::Result<Vec<(Slot, PollFlags)>> {
+        let mut set = PollSet::until(self.next_deadline());
+        set.watch(Slot::Woken, &self.wake.0, PollFlags::IN);
         for (index, watcher) in self.clients.iter().enumerate() {
-            slots.push(Slot::Client(index));
-            fds.push(PollFd::new(
-                watcher.client.stream(),
-                watcher.client.interest(),
-            ));
+            let client = &watcher.client;
+            set.watch(Slot::Client(index), client.stream(), client.interest());
         }
         // Last, so the clients that have gone give their places back before
         // another is taken.
         if let Some(listener) = self.door.listener() {
-            slots.push(Slot::Listener);
-            fds.push(PollFd::new(listener, PollFlags::IN));
+            set.watch(Slot::Listener, listener, PollFlags::IN);
         }
-        // A remainder a `Timespec` cannot hold is no timeout at all, as for a
-        // session.
-        let timeout = self
-            .next_deadline()
-            .map(|at| at.saturating_duration_since(Instant::now()))
-            .and_then(|left| Timespec::try_from(left).ok());
-        match rustix::event::poll(&mut fds, timeout.as_ref()) {
-            Ok(_) | Err(Errno::INTR) => {}
-            Err(errno) => return Err(errno.into()),
-        }
-        Ok(slots
-            .into_iter()
-            .zip(&fds)
-            .filter(|(_, fd)| !fd.revents().is_empty())
-            .map(|(slot, _)| slot)
-            .collect())
+        Ok(set.wait()?)
     }
 
     /// The soonest deadline: a request's, a client's last words', or the
@@ -574,9 +556,9 @@ mod tests {
     fn a_wake_is_seen_until_it_is_cleared() {
         let wake = Wake::new().expect("an eventfd");
         let sent = || {
-            let mut fds = [PollFd::new(&wake.0, PollFlags::IN)];
-            rustix::event::poll(&mut fds, Some(&Timespec::default())).expect("the poll");
-            !fds[0].revents().is_empty()
+            let mut set = PollSet::until(Some(Instant::now()));
+            set.watch((), &wake.0, PollFlags::IN);
+            !set.wait().expect("the poll").is_empty()
         };
         assert!(!sent());
         wake.clear();

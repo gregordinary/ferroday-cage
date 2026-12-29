@@ -68,6 +68,26 @@ shorter time a test gives, added to a reading of the monotonic clock, as a TCP \
 flow's deadlines are."""
 
 [[idiom]]
+name = "a poll timeout converted in place"
+pattern = '\bTimespec::try_from\b'
+answer = """\
+`poll::timeout` and `poll::until` in the library, which saturate, and the CLI's \
+`poll::wait` and `poll::PollSet` in `fcage`, which cannot call either and read \
+a remainder a `Timespec` cannot hold as no timeout at all."""
+
+[[idiom.site]]
+path = "crates/ferroday-cage-cli/src/poll.rs"
+count = 1
+why = "The answer for `fcage`."
+
+[[idiom.site]]
+path = "crates/ferroday-cage/examples/agent-tools/service.rs"
+count = 1
+why = """\
+An example, which stands on the public API alone as a consumer's own loop \
+does, and has neither crate's module to call."""
+
+[[idiom]]
 name = "the kernel's retry-the-walk answer"
 pattern = 'Errno::AGAIN\) => continue'
 answer = """\

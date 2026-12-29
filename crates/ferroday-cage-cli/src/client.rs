@@ -58,16 +58,14 @@ use std::process::ExitCode;
 use ferroday_cage::Pty;
 use ferroday_cage::relay::{Remote, Signals};
 use rustix::event::{PollFd, PollFlags};
-use rustix::io::Errno;
 use rustix::process::Signal;
 use serde_json::{Map, Value, json};
 
 use crate::events::Fault;
 use crate::exit::{Diagnostic, FAILED, Failure, fail};
-use crate::output;
 use crate::session::{self, Disposition, ExecParams, Framed, Reader, TerminalParams};
 use crate::streams::{self, StreamRelay};
-use crate::terminal;
+use crate::{output, poll, terminal};
 
 /// The signals the client forwards to the command.
 const FORWARDED: [Signal; 4] = [Signal::INT, Signal::TERM, Signal::HUP, Signal::QUIT];
@@ -293,16 +291,13 @@ impl<'a> Conversation<'a> {
                 PollFd::new(signals, PollFlags::IN),
                 PollFd::new(self.stream, PollFlags::IN),
             ];
-            match rustix::event::poll(&mut fds, None) {
-                Ok(_) | Err(Errno::INTR) => {}
-                Err(errno) => {
-                    self.outcome = Some(Err(lost(Fault::doing(
-                        "fcage",
-                        "waiting on the session",
-                        &io::Error::from(errno),
-                    ))));
-                    return;
-                }
+            if let Err(errno) = poll::wait(&mut fds, None) {
+                self.outcome = Some(Err(lost(Fault::doing(
+                    "fcage",
+                    "waiting on the session",
+                    &io::Error::from(errno),
+                ))));
+                return;
             }
             let [signalled, sent] = fds.map(|fd| !fd.revents().is_empty());
             if signalled {

@@ -15,7 +15,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use ferroday_cage::{ErrorChain, Pty};
-use rustix::event::{PollFd, PollFlags, Timespec};
+use rustix::event::{PollFd, PollFlags};
 use rustix::net::SendFlags;
 use serde_json::Value;
 
@@ -23,6 +23,7 @@ use super::outbox::{Outbox, OutboxHandle};
 use super::protocol::Refusal;
 use super::wire::{Framed, Reader};
 use crate::output::Reporter;
+use crate::poll::{self, Accepted, Backoff};
 
 /// How long a server's end waits, for every connection at once, for the
 /// writers to deliver what they hold before giving up on a client that does
@@ -35,25 +36,14 @@ pub(crate) const LAST_WORDS: Duration = Duration::from_secs(2);
 /// them.
 pub(crate) const BATCH: usize = 32;
 
-/// How long the listener sits out of the poll after an accept failed for a
-/// reason of the host's, descriptor exhaustion the likely one.
-///
-/// The connection that failed is still queued, so the listener stays readable,
-/// and polling it again at once would spin the server until the host recovers.
-/// A forward's figure for its own listener.
-pub(super) const ACCEPT_BACKOFF: Duration = Duration::from_millis(250);
-
 /// A server's listener, and what decides which connections it takes.
 pub(crate) struct Door {
     /// The listener, until the server closes it, which refuses every
     /// connection after.
     listener: Option<UnixListener>,
-    /// When a listener sitting out an accept failure is polled again; `None`
-    /// while it is polled.
-    resumes: Option<Instant>,
-    /// Whether a connection could not be taken, or was one too many, since the
-    /// last one was taken. Only the first of a run of them is reported.
-    refusing: bool,
+    /// Whether the listener sits out a failure, and whether a connection could
+    /// not be taken, or was one too many, since the last one was taken.
+    backoff: Backoff,
     /// What serves, as a refusal and a report name it: "the session".
     server: &'static str,
     /// The most connections it serves at once.
@@ -66,8 +56,7 @@ impl Door {
     pub(crate) fn new(listener: UnixListener, server: &'static str, most: usize) -> Door {
         Door {
             listener: Some(listener),
-            resumes: None,
-            refusing: false,
+            backoff: Backoff::default(),
             server,
             most,
         }
@@ -76,20 +65,20 @@ impl Door {
     /// The listener to poll, or `None` while it sits out a failure and once it
     /// is closed.
     pub(crate) fn listener(&self) -> Option<&UnixListener> {
-        self.listener.as_ref().filter(|_| self.resumes.is_none())
+        self.listener
+            .as_ref()
+            .filter(|_| self.backoff.resumes().is_none())
     }
 
     /// When a listener sitting out a failure is polled again.
     pub(crate) fn resumes(&self) -> Option<Instant> {
-        self.resumes
+        self.backoff.resumes()
     }
 
     /// Returns a listener that has sat out its failure as of `now` to the
     /// poll.
     pub(crate) fn expire(&mut self, now: Instant) {
-        if self.resumes.is_some_and(|at| at <= now) {
-            self.resumes = None;
-        }
+        self.backoff.expire(now);
     }
 
     /// Closes the listener: no further connection is taken.
@@ -107,16 +96,12 @@ impl Door {
             let Some(listener) = &self.listener else {
                 break;
             };
-            let stream = match listener.accept() {
-                Ok((stream, _)) => stream,
-                Err(error) if error.kind() == io::ErrorKind::WouldBlock => break,
-                Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
-                // A connection that went before it was taken, or a limit on
-                // descriptors, which the listener's return to the poll asks
-                // again about.
-                Err(error) => {
-                    self.resumes = Instant::now().checked_add(ACCEPT_BACKOFF);
-                    if !std::mem::replace(&mut self.refusing, true) {
+            let stream = match self.backoff.judge(listener.accept(), Instant::now()) {
+                Accepted::Taken((stream, _)) => stream,
+                Accepted::Passed => continue,
+                Accepted::Empty => break,
+                Accepted::Failed(first) => {
+                    if let Some(error) = first {
                         reporter.report_failure("taking a connection", &error);
                     }
                     break;
@@ -141,7 +126,7 @@ impl Door {
                         ),
                     ),
                 );
-                if !std::mem::replace(&mut self.refusing, true) {
+                if self.backoff.turned_away() {
                     reporter.report(format_args!(
                         "fcage: refused a connection to {} past the {} served at once; any \
                          further one is refused without a report until one is taken",
@@ -152,7 +137,7 @@ impl Door {
             }
             match Client::start(stream) {
                 Ok(client) => {
-                    self.refusing = false;
+                    self.backoff.taken();
                     taken.push(client);
                 }
                 Err(error) => {
@@ -294,7 +279,7 @@ impl Client {
     /// not.
     fn gone_or_nothing(&self) -> Heard {
         let mut fds = [PollFd::new(&*self.stream, PollFlags::empty())];
-        let gone = rustix::event::poll(&mut fds, Some(&Timespec::default())).is_ok()
+        let gone = poll::wait(&mut fds, Some(Instant::now())).is_ok()
             && fds[0].revents().intersects(PollFlags::HUP | PollFlags::ERR);
         match gone {
             true => Heard::Gone,

@@ -58,6 +58,7 @@ mod listing;
 mod modes;
 mod netstack;
 mod output;
+mod poll;
 mod profile;
 mod provisioning;
 mod seccomp;

@@ -46,7 +46,7 @@ use crate::events::Fault;
 use crate::exit::{Diagnostic, fail};
 use crate::line::Line;
 use crate::session::{self, Framed, Reader};
-use crate::{output, terminal};
+use crate::{output, poll, terminal};
 
 /// The client, as its refusals of a server name it.
 const CALLER: session::Caller = session::Caller {
@@ -171,10 +171,8 @@ impl Approval {
                 PollFd::new(&stdin, PollFlags::IN),
                 PollFd::new(stream, PollFlags::IN),
             ];
-            match rustix::event::poll(&mut fds, None) {
-                Ok(_) | Err(Errno::INTR) => {}
-                Err(errno) => return Err(failed("waiting on the run", &errno.into())),
-            }
+            poll::wait(&mut fds, None)
+                .map_err(|errno| failed("waiting on the run", &errno.into()))?;
             let [typed, sent] = fds.map(|fd| !fd.revents().is_empty());
             // First, so an answer typed before the run's news is shown is taken
             // for the request it was typed at.

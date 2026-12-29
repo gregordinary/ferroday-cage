@@ -147,7 +147,7 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use ferroday_cage::{ErrorChain, Pending};
-use rustix::event::{PollFd, PollFlags, Timespec};
+use rustix::event::PollFlags;
 use rustix::io::Errno;
 use rustix::net::{
     AddressFamily, RecvFlags, SendFlags, Shutdown, SocketFlags, SocketType, sockopt,
@@ -156,6 +156,7 @@ use rustix::pipe::{self, PipeFlags};
 
 use crate::exit::Failure;
 use crate::output::Reporter;
+use crate::poll::{Accepted, Backoff, PollSet};
 use crate::session;
 
 /// The most connections one forward holds at once, counting those whose
@@ -223,15 +224,6 @@ const BUFFER_SIZE: usize = 64 * 1024;
 /// The network stack's figure for a published port, for the reason
 /// [`MAX_CONNECTIONS`] gives.
 const ACCEPT_BATCH: usize = 32;
-
-/// How long the listener sits out of the poll after an accept failed for a
-/// reason of the host's, descriptor exhaustion the likely one.
-///
-/// The connection that failed is still queued, so the listener stays readable,
-/// and polling it again at once would spin the thread until the host recovers.
-/// The network stack's figure for a published port, for the reason
-/// [`MAX_CONNECTIONS`] gives.
-const ACCEPT_BACKOFF: Duration = Duration::from_millis(250);
 
 /// The longest a forward goes on past its stop, for the target to take what the
 /// command sent. What a target still has not taken is lost, and reported.
@@ -516,12 +508,9 @@ struct Relay {
     reporter: Reporter,
     /// Whether the last poll found the listener readable.
     listener_ready: bool,
-    /// When a listener sitting out an accept failure is polled again; `None`
-    /// while it is polled.
-    listener_resumes: Option<Instant>,
-    /// Whether an accept has failed since the last one succeeded. Only the
-    /// first failure of a run of them is reported.
-    accept_failing: bool,
+    /// Whether the listener sits out an accept failure, and whether an accept
+    /// has failed since the last one succeeded.
+    backoff: Backoff,
     /// Whether a connection past the budget has been reset. Only the first is
     /// reported.
     refused: bool,
@@ -579,8 +568,7 @@ impl Relay {
             target,
             reporter,
             listener_ready: false,
-            listener_resumes: None,
-            accept_failing: false,
+            backoff: Backoff::default(),
             refused: false,
             connect_failing: false,
             connecting: Vec::new(),
@@ -651,7 +639,7 @@ impl Relay {
     /// yet to take; `None` where there is not.
     fn owed_until(&self, began: Instant, deadline: Instant) -> Option<Instant> {
         // More may wait on the listener, now or once its backoff is over.
-        let accepting = self.listener_ready || self.listener_resumes.is_some();
+        let accepting = self.listener_ready || self.backoff.resumes().is_some();
         let connecting = self.connecting.iter().any(Connecting::owes_target);
         if accepting || connecting {
             return Some(deadline);
@@ -672,34 +660,19 @@ impl Relay {
     /// writer gone. A relay that is stopped already waits `until` a time at the
     /// latest, and leaves the pipe out.
     fn wait(&mut self, until: Option<Instant>) -> Result<bool, Errno> {
-        // The library states a `poll` timeout with its own `poll::timeout`,
-        // which is private to it. Over the public API, a remainder a
-        // `Timespec` cannot hold is no timeout at all, as the agent-tools
-        // example reads one; every remainder here is of a constant of this
-        // module's, so none comes near it.
-        let timeout = self
-            .next_deadline()
-            .into_iter()
-            .chain(until)
-            .min()
-            .map(|at| at.saturating_duration_since(Instant::now()))
-            .and_then(|left| Timespec::try_from(left).ok());
-        let mut slots = Vec::new();
-        let mut fds = Vec::new();
+        let mut set = PollSet::until(self.next_deadline().into_iter().chain(until).min());
         if until.is_none() {
-            slots.push(Slot::Stop);
-            fds.push(PollFd::new(&self.stop, PollFlags::IN));
+            set.watch(Slot::Stop, &self.stop, PollFlags::IN);
         }
-        if self.listener_resumes.is_none() {
-            slots.push(Slot::Listener);
-            fds.push(PollFd::new(&self.listener, PollFlags::IN));
+        if self.backoff.resumes().is_none() {
+            set.watch(Slot::Listener, &self.listener, PollFlags::IN);
         }
         // A connect waiting out a full queue is left out: its socket polls as
         // ready at once, and there is nothing to wait on but its retry.
         for (index, connecting) in self.connecting.iter().enumerate() {
             if connecting.wait == Wait::Writable {
-                slots.push(Slot::Connecting(index));
-                fds.push(PollFd::new(&connecting.sides.outbound, PollFlags::OUT));
+                let outbound = &connecting.sides.outbound;
+                set.watch(Slot::Connecting(index), outbound, PollFlags::OUT);
             }
         }
         // A side whose going would change nothing is left out, as the library's
@@ -710,24 +683,11 @@ impl Relay {
         for (index, carried) in self.carried.iter().enumerate() {
             for side in [Side::Inbound, Side::Outbound] {
                 if let Some(interest) = carried.interest(side) {
-                    slots.push(Slot::Carried(index, side));
-                    fds.push(PollFd::new(carried.sides.of(side), interest));
+                    set.watch(Slot::Carried(index, side), carried.sides.of(side), interest);
                 }
             }
         }
-        match rustix::event::poll(&mut fds, timeout.as_ref()) {
-            Ok(_) => {}
-            Err(Errno::INTR) => return Ok(false),
-            Err(errno) => return Err(errno),
-        }
-        let ready: Vec<(Slot, PollFlags)> = slots
-            .into_iter()
-            .zip(&fds)
-            .map(|(slot, fd)| (slot, fd.revents()))
-            .filter(|(_, revents)| !revents.is_empty())
-            .collect();
-        drop(fds);
-        for (slot, revents) in ready {
+        for (slot, revents) in set.wait()? {
             match slot {
                 Slot::Stop => return Ok(true),
                 Slot::Listener => self.listener_ready = true,
@@ -747,7 +707,7 @@ impl Relay {
             .flat_map(|connecting| [connecting.retry_at(), connecting.deadline])
             .flatten()
             .chain(self.carried.iter().filter_map(Carried::drained_by))
-            .chain(self.listener_resumes)
+            .chain(self.backoff.resumes())
             .min()
     }
 
@@ -761,9 +721,7 @@ impl Relay {
             carries_on && carried.drained_by().is_none_or(|at| now < at)
         });
         self.advance(now);
-        if self.listener_resumes.is_some_and(|at| now >= at) {
-            self.listener_resumes = None;
-        }
+        self.backoff.expire(now);
         if std::mem::take(&mut self.listener_ready) {
             self.accept(now);
         }
@@ -788,24 +746,22 @@ impl Relay {
     /// listener marked as ready where it stops ahead of the last of them.
     fn accept(&mut self, now: Instant) {
         for _ in 0..ACCEPT_BATCH {
-            let inbound = match rustix::net::accept_with(
+            let accepted = rustix::net::accept_with(
                 &self.listener,
                 SocketFlags::CLOEXEC | SocketFlags::NONBLOCK,
-            ) {
-                Ok(inbound) => inbound,
-                Err(Errno::AGAIN) => return,
-                // A signal, or a connection abandoned before it was accepted:
-                // the next one is still there to take.
-                Err(Errno::INTR | Errno::CONNABORTED) => continue,
-                Err(errno) => {
-                    self.listener_resumes = now.checked_add(ACCEPT_BACKOFF);
-                    if !std::mem::replace(&mut self.accept_failing, true) {
-                        self.say_failed("accepting a connection", &errno.into());
+            );
+            let inbound = match self.backoff.judge(accepted.map_err(io::Error::from), now) {
+                Accepted::Taken(inbound) => inbound,
+                Accepted::Passed => continue,
+                Accepted::Empty => return,
+                Accepted::Failed(first) => {
+                    if let Some(error) = first {
+                        self.say_failed("accepting a connection", &error);
                     }
                     return;
                 }
             };
-            self.accept_failing = false;
+            self.backoff.taken();
             if self.connecting.len() + self.carried.len() >= MAX_CONNECTIONS {
                 // Dropping it resets it, which is how the command learns.
                 reset_on_close(&inbound);
@@ -1507,7 +1463,7 @@ mod tests {
                 Instant::now() < deadline,
                 "waited ten seconds for this: {what}"
             );
-            relay.listener_resumes = Instant::now().checked_add(Duration::from_millis(20));
+            relay.backoff.sit_out_for(Duration::from_millis(20));
             relay.wait(None).expect("the relay waits");
             relay.step(Instant::now());
         }
@@ -1533,7 +1489,7 @@ mod tests {
     fn await_error(relay: &Relay) {
         let deadline = Instant::now() + Duration::from_secs(10);
         loop {
-            let mut fds = [PollFd::new(
+            let mut fds = [rustix::event::PollFd::new(
                 &relay.connecting[0].sides.outbound,
                 PollFlags::OUT,
             )];
@@ -1991,7 +1947,7 @@ mod tests {
         serve_until(&mut relay, "the request's end is passed on", |relay| {
             only(relay).upstream.passed
         });
-        assert_eq!(relay.next_deadline(), relay.listener_resumes);
+        assert_eq!(relay.next_deadline(), relay.backoff.resumes());
         relay.step(Instant::now() + 1000 * DRAIN_DEADLINE);
         assert_eq!(relay.carried.len(), 1, "an idle connection was cut");
         // And the reply arrives when the target makes it.
@@ -2025,7 +1981,7 @@ mod tests {
                 Err(error) if error.kind() == io::ErrorKind::WouldBlock => {}
                 Err(error) => panic!("the command cannot send: {error}"),
             }
-            relay.listener_resumes = Instant::now().checked_add(Duration::from_millis(20));
+            relay.backoff.sit_out_for(Duration::from_millis(20));
             relay.wait(None).expect("the relay waits");
             relay.step(Instant::now());
         }
@@ -2098,7 +2054,7 @@ mod tests {
         assert!(!only(&relay).upstream.ended, "its end is not read yet");
 
         // Seen once: it wakes the relay no more, with nothing to be done of it.
-        relay.listener_resumes = Instant::now().checked_add(Duration::from_millis(20));
+        relay.backoff.sit_out_for(Duration::from_millis(20));
         relay.wait(None).expect("the relay waits");
         assert!(!only(&relay).ready, "the hangup wakes the relay again");
 
