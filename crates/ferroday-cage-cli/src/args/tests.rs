@@ -2774,6 +2774,64 @@ fn every_userland_takes_a_plan_document_the_same_way() {
 }
 
 #[test]
+fn a_plan_is_printed_for_a_run_that_resolves_packages_and_launches_nothing() {
+    // A Debian or an Alpine resolution reads no tree, so it needs no root, and
+    // one named is no error: the flag joins a provisioning command line whole.
+    for provision in [
+        ["--provision-debian", "trixie"],
+        ["--provision-alpine", "v3.23"],
+    ] {
+        let printed = [&provision[..], &["--print-plan"]].concat();
+        assert!(run_options(&printed).print_plan, "{provision:?}");
+        run_options(&[&printed[..], &["--rootfs", "/roots/r"]].concat());
+    }
+    // Gentoo's packages resolve against a root, and need no variant, which
+    // says what the root was made from.
+    let gentoo = ["--provision-gentoo", "amd64", "--print-plan"];
+    let packages = ["--gentoo-install", "dev-vcs/git"];
+    let root = ["--rootfs", "/roots/r"];
+    run_options(&[&gentoo[..], &packages, &root].concat());
+
+    for (args, expected) in [
+        (&["--print-plan"][..], "requires --provision-debian"),
+        (
+            &["--print-plan", "--rootfs", "/r", "/bin/true"],
+            "requires --provision-debian",
+        ),
+        (
+            &["--print-plan", "--provision-tar", "/root.tar"],
+            "cannot be used with --provision-tar",
+        ),
+        (
+            &["--print-plan", "--provision-debian", "trixie", "/bin/true"],
+            "takes no command",
+        ),
+        (
+            &["--print-plan", "--provision-debian", "trixie", "--tmp"],
+            "--tmp configures a launch",
+        ),
+        (
+            &[
+                "--print-plan",
+                "--provision-debian",
+                "trixie",
+                "--debian-plan",
+                "/plans/p",
+            ],
+            "cannot be used with --debian-plan",
+        ),
+        (
+            &[&gentoo[..], &packages].concat(),
+            "requires --rootfs to name a root that has its stage3",
+        ),
+        (&[&gentoo[..], &root].concat(), "requires --gentoo-install"),
+    ] {
+        let error = parse_error(args);
+        assert!(error.contains(expected), "{args:?}: {error}");
+    }
+}
+
+#[test]
 fn an_overlay_repository_is_spelled_by_naming_no_components() {
     // postmarketOS's layout, which is the whole of what the flag has to
     // express that the Debian one does not.

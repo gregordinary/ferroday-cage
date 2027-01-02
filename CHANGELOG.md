@@ -61,6 +61,10 @@ consumer upgrading can skip it.
 - `PathQuery`, `SyscallQuery` and `DestinationQuery` name what is asked about,
   each read from text.
 - `FlowAdmission` and `FlowRefusal` serialize with the `serde` feature.
+- `fcage --print-plan` resolves the packages a `--provision-debian`,
+  `--provision-alpine` or `--provision-gentoo` run would install, prints them as
+  a plan document, and installs nothing. `--debian-plan`, `--alpine-plan` and
+  `--gentoo-plan` install from one.
 - `fcage --explain KIND:VALUE` prints what the launch its flags and profile
   describe would decide about `path:PATH`, `syscall:NAME[,ARG...]` or
   `destination:[tcp:|udp:]ADDRESS:PORT`, a name, or a name and port, and exits

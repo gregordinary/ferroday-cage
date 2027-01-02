@@ -2143,6 +2143,16 @@ An unsigned archive is only accepted over `file://` or `https://`, as
 [Trust](#trust) explains, and `fcage` can't fetch over `https://`. With
 `--debian-trust-unsigned`, every mirror therefore has to be a `file://` one.
 
+`--print-plan` resolves the packages, prints them as a [plan
+document](#keeping-a-plan), and installs nothing. It doesn't need `--rootfs`:
+
+```console
+$ fcage --provision-debian trixie --debian-include build-essential \
+        --print-plan > trixie.plan
+$ fcage --provision-debian trixie --debian-plan trixie.plan \
+        --rootfs ./trixie
+```
+
 `--debian-plan FILE` installs exactly what's in the plan document `FILE` and
 doesn't resolve anything. [Installing a plan without resolving
 again](#installing-a-plan-without-resolving-again) has the details.

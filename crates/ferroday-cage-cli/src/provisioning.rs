@@ -152,6 +152,44 @@ pub(crate) fn provision(
     }
 }
 
+/// Resolves the packages `provisioner` would install and prints them as a plan
+/// document, in place of the provisioning run: `--print-plan`.
+///
+/// Gentoo's are resolved against the root at `rootfs`, which has its stage3
+/// already. The other two layers resolve a whole root, and read no tree.
+///
+/// Nothing is published and nothing is staged, so a `SIGINT` ends `fcage` as
+/// it ends any process. A reader of the progress that goes away stops the
+/// resolution, which exits 141, as it stops a provisioning run.
+pub(crate) fn print_plan(provisioner: &mut Selected, rootfs: Option<&Path>) -> ExitCode {
+    /// The document `$resolved` holds, or the failure, as a diagnostic.
+    macro_rules! document {
+        ($resolved:expr) => {
+            $resolved
+                .and_then(|plan| plan.to_document())
+                .map_err(Diagnostic::from)
+        };
+    }
+    let mut progress = Progress::new(std::io::stderr());
+    progress.events = output::events();
+    let document = match provisioner {
+        Selected::Debian(debian) => document!(debian.observe(&mut progress).resolve()),
+        Selected::Alpine(alpine) => document!(alpine.observe(&mut progress).resolve()),
+        Selected::Gentoo(gentoo) => {
+            let root = rootfs.expect("checked at parse time");
+            document!(gentoo.observe(&mut progress).resolve_packages(root))
+        }
+        Selected::Tarball(_) => unreachable!("refused at parse time"),
+    };
+    if progress.gone {
+        return ExitCode::from(output::broken_pipe());
+    }
+    match document {
+        Ok(document) => output::print_stdout("the plan", |out| out.write_all(document.as_bytes())),
+        Err(diagnostic) => fail(diagnostic),
+    }
+}
+
 /// Ends `fcage` by `SIGINT`, once an interrupted run has stopped.
 ///
 /// A process that cleans up on `SIGINT` raises it again rather than exiting

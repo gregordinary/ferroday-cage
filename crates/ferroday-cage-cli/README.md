@@ -80,6 +80,10 @@ network destination, and which setting decides it, without starting it. Given `-
 of these listings, and `--changes` and `--apply-changes`, prints one JSON document
 instead.
 
+`--print-plan` prints the packages that a `--provision-debian`, `--provision-alpine` or
+`--provision-gentoo` run would install, as a plan document, and installs nothing.
+`--debian-plan`, `--alpine-plan` and `--gentoo-plan` install from one.
+
 For a program driving `fcage`, `--events PATH` writes what `fcage` says of its own to `PATH`
 as events, one JSON object per line. Standard error is left to the command. The command's
 start, its outcome and what it used, a failure's step and errno, and each report are events

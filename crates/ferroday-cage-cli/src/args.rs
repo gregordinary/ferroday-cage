@@ -264,6 +264,9 @@ pub(crate) struct Options {
     /// `--print-resolved`: print what the build resolves to rather than
     /// launching.
     pub(crate) print_resolved: bool,
+    /// `--print-plan`: print the packages the provisioning run resolves to
+    /// rather than installing them.
+    pub(crate) print_plan: bool,
     /// `--explain`: each thing to say what the launch would decide about,
     /// rather than launching.
     pub(crate) explain: Vec<ExplainQuery>,
@@ -829,7 +832,11 @@ fn launch_invocation(
             return Err("--empty-rootfs and --host-rootfs are alternatives".to_string());
         }
     }
+    if options.print_plan {
+        check_print_plan(&options)?;
+    }
     if options.rootfs.is_none()
+        && !options.print_plan
         && options.profiles.is_empty()
         && !overlay_given
         && !options.empty_rootfs
@@ -852,7 +859,7 @@ fn launch_invocation(
                 first.flag, second.flag
             ));
         }
-        if options.rootfs.is_none() {
+        if options.rootfs.is_none() && !options.print_plan {
             return Err(format!(
                 "{} requires --rootfs to name the destination",
                 first.flag
@@ -910,6 +917,7 @@ fn launch_invocation(
     if options.provision_gentoo.is_some()
         && options.gentoo_variant.is_none()
         && options.rootfs.is_some()
+        && !options.print_plan
     {
         return Err(
             "--provision-gentoo requires --gentoo-variant; --gentoo-variants lists what an \
@@ -987,16 +995,68 @@ fn plan_alone(plan: &str, given: bool, shaping: &[(bool, &str)]) -> Result<(), S
     }
 }
 
+/// Checks that `--print-plan` has a resolution to print: a provisioner that
+/// resolves packages, something for it to resolve, and nothing to launch.
+fn check_print_plan(options: &Options) -> Result<(), String> {
+    if options.provision_tar.is_some() {
+        return Err(
+            "--print-plan cannot be used with --provision-tar: a tarball holds a finished root, \
+             so there are no packages to resolve"
+                .to_string(),
+        );
+    }
+    if !options.provisions() {
+        return Err(
+            "--print-plan requires --provision-debian, --provision-alpine or --provision-gentoo"
+                .to_string(),
+        );
+    }
+    if !options.launches_nothing() {
+        return Err(
+            "--print-plan prints what a provisioning run would install and starts nothing, so it \
+             takes no command, --profile or --serve"
+                .to_string(),
+        );
+    }
+    let replaced = "a plan is already resolved";
+    refused_beside(
+        "--print-plan",
+        &[
+            (options.debian.plan.is_some(), "--debian-plan", replaced),
+            (options.alpine.plan.is_some(), "--alpine-plan", replaced),
+            (options.gentoo_plan.is_some(), "--gentoo-plan", replaced),
+        ],
+    )?;
+    if options.provision_gentoo.is_some() {
+        if options.rootfs.is_none() {
+            return Err(
+                "--print-plan with --provision-gentoo requires --rootfs to name a root that has \
+                 its stage3, which the packages are resolved against"
+                    .to_string(),
+            );
+        }
+        if options.gentoo_install.is_empty() {
+            return Err(
+                "--print-plan with --provision-gentoo requires --gentoo-install to name the \
+                 packages to resolve; a stage3 is not written as a plan"
+                    .to_string(),
+            );
+        }
+    }
+    Ok(())
+}
+
 /// Whether `flag` has something to say to a run that provisions and exits,
 /// rather than to a launch.
 ///
 /// The provisioning vocabulary is short enough to name: the destination, and
 /// each of the [`PROVISIONERS`] with its family of modifiers. `--events` is
 /// beside it, since such a run reports its progress and its failure as any
-/// other does. Everything else shapes a sandbox, which a provision-and-exit
+/// other does, and so is `--print-plan`, which prints what one would install.
+/// Everything else shapes a sandbox, which a provision-and-exit
 /// run never builds.
 fn is_for_provisioning(flag: &str) -> bool {
-    matches!(flag, "--rootfs" | "--events")
+    matches!(flag, "--rootfs" | "--events" | "--print-plan")
         || PROVISIONERS
             .iter()
             .any(|one| flag == one.flag || flag.starts_with(one.family))
@@ -1232,6 +1292,7 @@ pub(crate) mod fixture {
         let value: &[&'static str] = match flag.long {
             "--kill-after" => return vec!["--timeout", "1", "--kill-after", "1"],
             "--json" => return vec!["--print-resolved", "--json"],
+            "--print-plan" => return vec!["--print-plan", "--provision-debian", "trixie"],
             "--netstack-ask-timeout" => {
                 return vec!["--netstack-ask-timeout", "1", "--netstack-ask", "/srv/x"];
             }

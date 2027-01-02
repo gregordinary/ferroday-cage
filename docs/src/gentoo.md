@@ -1018,7 +1018,19 @@ git version 2.56.1
 ```
 
 You can repeat `--gentoo-install` and `--gentoo-prefer-use`. To install from a
-plan document, use `--gentoo-plan`. Two more flags only print a list:
+plan document, use `--gentoo-plan`. To make one, add `--print-plan`. It installs
+nothing, and resolves the packages against the root in `--rootfs`, so that root
+must already have its stage3:
+
+```console
+$ fcage --provision-gentoo amd64 --gentoo-variant amd64-openrc \
+        --rootfs ./gentoo
+$ fcage --provision-gentoo amd64 --gentoo-binhost x86-64 \
+        --gentoo-install 'dev-vcs/git[keyring]' \
+        --rootfs ./gentoo --print-plan > git.plan
+```
+
+Two more flags only print a list:
 
 ```console
 $ fcage --gentoo-packages amd64 --gentoo-binhost x86-64

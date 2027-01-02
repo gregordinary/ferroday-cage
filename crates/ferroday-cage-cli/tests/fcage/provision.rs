@@ -1,6 +1,9 @@
-//! Integration tests for a provisioning run a signal ends.
+//! Integration tests for a provisioning run: the plan it prints in place of an
+//! install, and how a signal ends it.
 //!
-//! A run provisions from a tarball the test writes into a named pipe, so the
+//! The plans are resolved from `file://` archives the test writes.
+//!
+//! An interrupted run provisions from a tarball the test writes into a named pipe, so the
 //! test decides where the run stands when its `SIGINT` arrives: past the
 //! archive's first entry, with the rest not yet written. The interrupt asks the
 //! run to stop at its next clean point, which removes what it staged, and
@@ -17,6 +20,9 @@ use std::os::unix::process::ExitStatusExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
 
+use ferroday_cage::provision::{debian, file_url, gentoo};
+use ferroday_cage_testkit::deb::{Pkg, deb, write_repo};
+use ferroday_cage_testkit::tar::Tar;
 use rustix::process::{Pid, Signal};
 
 use crate::common::{self, PATIENCE, fcage_path};
@@ -272,6 +278,122 @@ fn a_root_still_to_be_provisioned_is_not_resolved_over() {
     let output = resolve();
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(output.status.success(), "{stderr}");
+}
+
+/// The document `--print-plan` printed, from a run that succeeded.
+fn printed(output: &Output) -> &str {
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{stderr}");
+    std::str::from_utf8(&output.stdout).expect("a plan document is text")
+}
+
+#[test]
+fn a_printed_plan_installs_what_it_names_and_a_later_archive_does_not_change_it() {
+    let dir = common::scratch_dir("fcage-print-plan");
+    let repo = dir.join("repo");
+    let package = |name: &str| {
+        deb(&Tar::new()
+            .file(&format!("./usr/share/{name}"), 0o644, b"")
+            .finish())
+    };
+    let mut packages = vec![
+        Pkg::required("base-files", package("base-files"), ""),
+        Pkg::ordinary("tool", package("tool")).depending_on("libtool"),
+        Pkg::ordinary("libtool", package("libtool")),
+    ];
+    write_repo(&repo, "trixie", "amd64", &packages);
+    let mirror = file_url(&repo).expect("a scratch path has a URL");
+    let archive = [
+        "--provision-debian",
+        "trixie",
+        "--debian-arch",
+        "amd64",
+        "--debian-mirror",
+        &mirror,
+        "--debian-trust-unsigned",
+    ];
+    let resolving = [&archive[..], &["--debian-include", "tool"]].concat();
+
+    let output = common::fcage(&[&resolving[..], &["--print-plan"]].concat());
+    let document = printed(&output);
+    let plan = debian::Plan::parse_document(document).expect("what is printed reads back");
+    let mut names: Vec<&str> = plan.packages.iter().map(|each| &*each.name).collect();
+    names.sort_unstable();
+    assert_eq!(names, ["base-files", "libtool", "tool"]);
+    // The progress is a provisioning run's own, and is kept off the document.
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("fcage: resolving"), "{stderr}");
+
+    // The archive gains a package the base would take in. The plan doesn't
+    // have it, so neither does the root it installs.
+    let kept = dir.join("kept.plan");
+    std::fs::write(&kept, document).expect("the plan is written");
+    packages.push(Pkg::required("newer", package("newer"), ""));
+    write_repo(&repo, "trixie", "amd64", &packages);
+    let again = common::fcage(&[&resolving[..], &["--print-plan"]].concat());
+    assert!(printed(&again).contains("newer"));
+
+    let root = dir.join("root");
+    let (kept, at) = (kept.to_str().expect("UTF-8"), root.to_str().expect("UTF-8"));
+    let installing = [
+        "--debian-plan",
+        kept,
+        "--debian-extract-only",
+        "--rootfs",
+        at,
+    ];
+    let output = common::fcage(&[&archive[..], &installing].concat());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{stderr}");
+    for (name, there) in [("tool", true), ("libtool", true), ("newer", false)] {
+        assert_eq!(root.join("usr/share").join(name).exists(), there, "{name}");
+    }
+}
+
+#[test]
+fn a_gentoo_plan_is_resolved_against_the_root_it_names() {
+    let dir = common::scratch_dir("fcage-print-plan-gentoo");
+    let index = dir.join("mirror/releases/amd64/binpackages/23.0/x86-64");
+    std::fs::create_dir_all(&index).expect("the binhost is made");
+    std::fs::write(
+        index.join("Packages"),
+        "TIMESTAMP: 1787145736\nCHOST: x86_64-pc-linux-gnu\nPACKAGES: 1\n\n\
+         BUILD_ID: 1\nCPV: dev-vcs/git-2.54.0\nMD5: 6a539af72c5577fdce267834d3dfd2f1\n\
+         PATH: dev-vcs/git/git-2.54.0-1.gpkg.tar\nSIZE: 8192000\n\
+         RDEPEND: >=sys-libs/zlib-1.3\nREPO: gentoo\n",
+    )
+    .expect("the index is written");
+    let root = dir.join("root");
+    std::fs::create_dir(&root).expect("the root is made");
+    let mirror = file_url(&dir.join("mirror")).expect("a scratch path has a URL");
+    let resolve = || {
+        common::fcage(&[
+            "--provision-gentoo",
+            "amd64",
+            "--gentoo-mirror",
+            &mirror,
+            "--gentoo-binhost",
+            "x86-64",
+            "--gentoo-install",
+            "dev-vcs/git",
+            "--rootfs",
+            root.to_str().expect("UTF-8"),
+            "--print-plan",
+        ])
+    };
+
+    // The binhost has no zlib, and neither does the root, so there is no plan.
+    let output = resolve();
+    assert_eq!(output.status.code(), Some(125), "{output:?}");
+    assert!(output.stdout.is_empty(), "{output:?}");
+
+    let zlib = root.join("var/db/pkg/sys-libs/zlib-1.3.1");
+    std::fs::create_dir_all(&zlib).expect("the root's entry is made");
+    std::fs::write(zlib.join("SLOT"), "0\n").expect("SLOT is written");
+    let output = resolve();
+    let plan = gentoo::Plan::parse_document(printed(&output)).expect("what is printed reads back");
+    let names: Vec<&str> = plan.packages.iter().map(|each| &*each.name).collect();
+    assert_eq!(names, ["dev-vcs/git"]);
 }
 
 #[test]

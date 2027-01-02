@@ -32,7 +32,7 @@ use crate::events::{EndReason, Event, Fault};
 use crate::exit::{Diagnostic, Failure, fail, usage_error};
 use crate::netstack::{LearnFile, Learner, unbounded};
 use crate::profile::{Profile, load_profiles, load_profiles_for_another_root};
-use crate::provisioning::{provision, provisioner};
+use crate::provisioning::{print_plan, provision, provisioner};
 use crate::{netstack, output, session, streams};
 use pending::{
     Beside, Wanted, netstack_builder, resolve_through_the_stack, run_pending, unwritten_code,
@@ -83,6 +83,11 @@ pub(crate) fn run(options: Options) -> ExitCode {
         Err(code) => return code,
     };
     let rootfs = options.rootfs.clone();
+
+    if options.print_plan {
+        let provisioner = provisioner.as_mut().expect("checked at parse time");
+        return print_plan(provisioner, rootfs.as_deref());
+    }
 
     // A provisioning run with no command and no profile provisions and exits.
     if options.launches_nothing() {

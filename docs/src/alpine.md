@@ -923,6 +923,9 @@ These flags set the builder's options:
 - `--alpine-source-date-epoch`
 - `--alpine-repository`
 
+To make a plan document, add `--print-plan`. It resolves the packages, prints
+the document, and installs nothing, so you can leave out `--rootfs`.
+
 You can't use `--alpine-plan` together with `--alpine-include`,
 `--alpine-exclude` or `--alpine-pin`. Those choose packages, and a plan has
 already done that.

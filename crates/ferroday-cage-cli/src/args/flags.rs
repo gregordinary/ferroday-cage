@@ -2985,6 +2985,21 @@ pub(super) const FLAGS: &[Flag] = &[
         ..Flag::DEFAULTS
     },
     Flag {
+        long: "--print-plan",
+        section: Section::Help,
+        help: &[
+            "Resolve the packages a --provision-debian,",
+            "--provision-alpine or --provision-gentoo run would",
+            "install, print them as a plan document, and exit",
+            "without installing anything. --debian-plan,",
+            "--alpine-plan or --gentoo-plan installs from it.",
+            "Gentoo resolves against a root that has its stage3, so",
+            "it needs --rootfs to name one; the others need none",
+        ],
+        take: Take::Bare(switch!(print_plan)),
+        ..Flag::DEFAULTS
+    },
+    Flag {
         long: "--explain",
         section: Section::Help,
         placeholder: "KIND:VALUE",
