@@ -157,16 +157,16 @@ fn lzma2_uncompressed(data: &[u8]) -> Vec<u8> {
 /// One block of an xz fixture: what dictionary it declares, what it holds,
 /// and whether its header declares the compressed size the walk needs to
 /// step over it.
-struct Block<'a> {
-    dictionary: u64,
-    data: &'a [u8],
-    declare_size: bool,
+pub(super) struct Block<'a> {
+    pub(super) dictionary: u64,
+    pub(super) data: &'a [u8],
+    pub(super) declare_size: bool,
 }
 
 impl<'a> Block<'a> {
     /// A block declaring `dictionary` over `data`, with its compressed size
     /// stated as every threaded encoder states it.
-    fn new(dictionary: u64, data: &'a [u8]) -> Block<'a> {
+    pub(super) fn new(dictionary: u64, data: &'a [u8]) -> Block<'a> {
         Block {
             dictionary,
             data,
@@ -186,7 +186,7 @@ impl<'a> Block<'a> {
 /// next, and a fixture written with only one of the format's check sizes
 /// could not catch a reader that placed the following header wrongly. The
 /// archives this crate reads use CRC32 and CRC64.
-fn xz_stream(check: Check, blocks: &[Block<'_>]) -> Vec<u8> {
+pub(super) fn xz_stream(check: Check, blocks: &[Block<'_>]) -> Vec<u8> {
     let flags = [0x00u8, check.id()];
     let mut out = XZ_MAGIC.to_vec();
     out.extend_from_slice(&flags);
@@ -249,7 +249,7 @@ fn xz_stream(check: Check, blocks: &[Block<'_>]) -> Vec<u8> {
 
 /// The check a fixture's blocks carry.
 #[derive(Clone, Copy)]
-enum Check {
+pub(super) enum Check {
     /// No check at all, which the format allows and which keeps a fixture
     /// about something else from also being about a checksum.
     None,
@@ -285,7 +285,7 @@ impl Check {
     }
 }
 
-const MIB: u64 = 1024 * 1024;
+pub(super) const MIB: u64 = 1024 * 1024;
 
 /// The message an over-budget decode is refused with, or a panic naming
 /// what happened instead.
@@ -696,7 +696,7 @@ fn an_xz_file_reads_a_block_at_a_time_as_it_reads_whole() {
     for (layout, file) in xz_layouts() {
         // The layouts are what they are named for only if they decode.
         decode_all(&file).unwrap_or_else(|err| panic!("{layout}: {err}"));
-        xz::exercise(&file, u64::MAX);
+        xz::exercise_every_plan(&file, u64::MAX);
     }
 }
 
@@ -705,19 +705,34 @@ fn an_xz_file_cut_short_or_damaged_is_refused_alike_a_block_at_a_time_and_whole(
     // Every prefix, and every byte changed three ways: one bit, the bit that
     // continues a number, and all of them. Whatever each does to the file,
     // the two readers give the same bytes and then the same refusal.
-    for (_, file) in xz_layouts() {
-        for end in 0..file.len() {
-            xz::exercise(&file[..end], u64::MAX);
+    let layouts = xz_layouts();
+    cut_short_and_damaged(layouts.iter().map(|(_, file)| &file[..]));
+}
+
+/// Decodes every prefix of each of `files`, and each with every byte changed
+/// three ways, each way [`xz::exercise`] compares.
+///
+/// Each file is tried on a thread of its own. The decoding on other threads
+/// starts some for every one of the hundreds of thousands of files this
+/// makes, which is most of what the comparison costs.
+fn cut_short_and_damaged<'f>(files: impl Iterator<Item = &'f [u8]>) {
+    std::thread::scope(|scope| {
+        for file in files {
+            scope.spawn(move || {
+                for end in 0..file.len() {
+                    xz::exercise(&file[..end], u64::MAX);
+                }
+                let mut damaged = file.to_vec();
+                for at in 0..file.len() {
+                    for flip in [0x01, 0x80, 0xFF] {
+                        damaged[at] = file[at] ^ flip;
+                        xz::exercise(&damaged, u64::MAX);
+                    }
+                    damaged[at] = file[at];
+                }
+            });
         }
-        let mut damaged = file.clone();
-        for at in 0..file.len() {
-            for flip in [0x01, 0x80, 0xFF] {
-                damaged[at] = file[at] ^ flip;
-                xz::exercise(&damaged, u64::MAX);
-            }
-            damaged[at] = file[at];
-        }
-    }
+    });
 }
 
 /// How many records the index of `file`'s last stream holds, where they are
@@ -811,25 +826,13 @@ fn the_files_xz_wrote_read_a_block_at_a_time_as_they_read_whole() {
                     .all(|byte| byte.is_ascii_lowercase() || *byte == b' ')
             );
         }
-        xz::exercise(file, u64::MAX);
+        xz::exercise_every_plan(file, u64::MAX);
     }
 }
 
 #[test]
 fn a_file_xz_wrote_cut_short_or_damaged_is_refused_alike_both_ways() {
-    for (_, file, _, _) in XZ_TOOL_FILES {
-        for end in 0..file.len() {
-            xz::exercise(&file[..end], u64::MAX);
-        }
-        let mut damaged = file.to_vec();
-        for at in 0..file.len() {
-            for flip in [0x01, 0x80, 0xFF] {
-                damaged[at] = file[at] ^ flip;
-                xz::exercise(&damaged, u64::MAX);
-            }
-            damaged[at] = file[at];
-        }
-    }
+    cut_short_and_damaged(XZ_TOOL_FILES.iter().map(|(_, file, _, _)| *file));
 }
 
 /// A one-block stream with its index rewritten by `edit`, which is given the
@@ -1001,7 +1004,7 @@ fn decode_all(bytes: &[u8]) -> Result<Vec<u8>, io::Error> {
 }
 
 /// A source that serves `bytes` and then fails as a reset connection does.
-struct Reset<'a>(&'a [u8]);
+pub(super) struct Reset<'a>(pub(super) &'a [u8]);
 
 impl Read for Reset<'_> {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
@@ -1097,6 +1100,21 @@ fn a_read_after_a_failure_fails_again() {
     }
 }
 
+/// The header of an xz stream whose blocks carry no check.
+pub(super) fn unchecked_xz_header() -> Vec<u8> {
+    let flags = [0x00u8, Check::None.id()];
+    [&XZ_MAGIC[..], &flags, &crc32(&flags)].concat()
+}
+
+/// A block of a stream [`unchecked_xz_header`] opens whose LZMA2 stream is
+/// its end marker alone, so that it decodes to nothing.
+pub(super) fn empty_xz_block() -> Vec<u8> {
+    let mut block = vec![0x02, 0x00, 0x21, 0x01, dictionary_property(4096), 0, 0, 0];
+    block.extend_from_slice(&crc32(&block));
+    block.extend_from_slice(&[0x00; 4]);
+    block
+}
+
 /// A source that serves `head` and then `unit` over and over, counting what
 /// is read of it, and ends once it has served `total` bytes: far more than any
 /// bound a test sets, where an endless one would hold a decoder that has none.
@@ -1140,14 +1158,8 @@ fn what_decodes_to_nothing_is_bounded_in_every_format() {
     // A frame's header, and then a raw block of no bytes, which is not the last.
     let zstd_header = [&ZSTD_MAGIC[..], &[0x00, 0x00]].concat();
     let xz = xz_stream(Check::None, &[Block::new(4096, b"payload")]);
-    let xz_header = {
-        let flags = [0x00u8, Check::None.id()];
-        [&XZ_MAGIC[..], &flags, &crc32(&flags)].concat()
-    };
-    // A block whose LZMA2 stream is its end marker alone.
-    let mut empty_block = vec![0x02, 0x00, 0x21, 0x01, dictionary_property(4096), 0, 0, 0];
-    empty_block.extend_from_slice(&crc32(&empty_block));
-    empty_block.extend_from_slice(&[0x00; 4]);
+    let xz_header = unchecked_xz_header();
+    let empty_block = empty_xz_block();
     // An index announcing far more records than any index holds.
     let mut index = xz_header.clone();
     index.push(0x00);
@@ -1610,4 +1622,54 @@ fn an_lzma_stream_answers_an_empty_read_and_its_source_failure_as_the_others_do(
         .expect_err("refused");
     let refusal = Refusal::of(err).expect("the decoder's own refusal");
     assert_eq!(refusal.what(), "the lzma stream does not decode");
+}
+
+#[test]
+fn what_was_read_of_a_stream_is_read_again_in_front_of_the_rest() {
+    let mut whole = Vec::new();
+    Reread::new(b"the front, ".to_vec())
+        .chain(&b"and the rest"[..])
+        .read_to_end(&mut whole)
+        .expect("both read");
+    assert_eq!(whole, b"the front, and the rest");
+    // A front of nothing is the rest alone, and a spent one reads as ended.
+    let mut front = Reread::new(Vec::new());
+    assert_eq!(front.read(&mut [0; 4]).expect("it reads"), 0);
+    let mut front = Reread::new(b"ab".to_vec());
+    let mut buf = [0; 4];
+    assert_eq!(front.read(&mut buf).expect("it reads"), 2);
+    assert_eq!(front.read(&mut buf).expect("it reads"), 0);
+}
+
+#[test]
+fn only_an_xz_file_of_several_blocks_opens_with_a_plan_to_decode_it_apart() {
+    let payload: Vec<u8> = (0..64 * 1024u32).flat_map(u32::to_le_bytes).collect();
+    let several = ferroday_cage_testkit::compress::xz_blocks(&payload, 16 * 1024);
+    let one = ferroday_cage_testkit::compress::xz(&payload);
+    let gzip = ferroday_cage_testkit::compress::gzip(&payload);
+
+    // Whatever is read of a stream is handed back to be read again, and with
+    // the rest it is the stream.
+    let opened = |stream: &[u8], concurrency| {
+        let mut rest = stream;
+        let (read, plan) = opening(&mut rest, concurrency).expect("a slice reads");
+        assert!([&read[..], rest].concat() == stream);
+        (read.len(), plan)
+    };
+
+    // No more than its magic is read of a stream that is no xz file.
+    let (read, plan) = opened(&gzip, Some(4));
+    assert!(plan.is_none());
+    assert_eq!(read, MAGIC_LEN);
+    assert_eq!(opened(b"xz", Some(4)).0, 2, "a stream shorter than a magic");
+
+    // Nor of an xz file whose caller asked for one thread.
+    let (read, plan) = opened(&several, Some(1));
+    assert!(plan.is_none());
+    assert_eq!(read, MAGIC_LEN);
+
+    assert!(opened(&one, Some(4)).1.is_none(), "one block");
+    // A plan is made where the host has the memory for one, which a host that
+    // runs this suite has.
+    assert!(opened(&several, Some(4)).1.is_some(), "several blocks");
 }

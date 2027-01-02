@@ -800,6 +800,11 @@ path = "ferroday_cage::provision::Tarball"
 name = "list_disagreement"
 flags = ["--tar-list-disagreement"]
 
+[[builder.setting]]
+name = "concurrency"
+kind = "library"
+why = "How many threads decode an xz archive follows from the host's processors and memory unless it is set, and a command line knows nothing the host does not. A program that provisions several roots at once has a reason to set it, and calls the library."
+
 # The values the launch builder takes. Each is configured by settings of its
 # own before it is handed over, and `fcage` spells those inside the flag that
 # hands it over.

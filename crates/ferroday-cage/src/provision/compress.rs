@@ -55,6 +55,8 @@ use super::read_within;
 pub(crate) mod gzip;
 mod xz;
 
+pub(crate) use xz::{Plan, Reads, decode_apart};
+
 /// The number of leading bytes read to sniff the compression format. The
 /// longest magic is xz's six-byte signature.
 const MAGIC_LEN: usize = 6;
@@ -134,7 +136,14 @@ const MAX_UNPRODUCTIVE: u64 = 2 * MAX_ZSTD_WINDOW;
 /// hundreds of mebibytes, as reading a long document to its end in memory gives
 /// one, such a decoder reads most of [`MAX_UNPRODUCTIVE`] for output it has
 /// already produced. A read is free to answer with less than it was asked for.
-const GUARDED_READ: usize = 64 * 1024;
+///
+/// It is also the buffer an archive is read through, so that every read of
+/// its decoder asks for this much. `lzma-rust2` gives up what a read had
+/// decoded where the read fails, so how much of a damaged xz block comes
+/// before its failure follows from the size of the reads, and the threads
+/// that decode a block read it in pieces of this size too
+/// ([`decode_apart`]).
+pub(crate) const GUARDED_READ: usize = 64 * 1024;
 
 /// Fills `buf` from `reader`, returning how much was filled: all of it, unless
 /// the input ends first.
@@ -263,6 +272,71 @@ fn decoder_within<'r>(
         Codec::Plain => stream,
     };
     Ok((codec, decoded))
+}
+
+/// The front of a stream, read already, in front of the rest of it: what a
+/// look at how the stream opens read, for whoever decodes the stream whole.
+///
+/// The bytes are given up once they are read again. A `Cursor` keeps what it
+/// holds for as long as it lives, which here is as long as the stream is read,
+/// and a look at an xz file's first block holds megabytes.
+pub(crate) struct Reread {
+    front: Vec<u8>,
+    /// How much of the front is read again.
+    at: usize,
+}
+
+impl Reread {
+    /// `front`, to be read again.
+    pub(crate) fn new(front: Vec<u8>) -> Reread {
+        Reread { front, at: 0 }
+    }
+}
+
+impl Read for Reread {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let left = &self.front[self.at..];
+        let count = left.len().min(buf.len());
+        buf[..count].copy_from_slice(&left[..count]);
+        self.at += count;
+        if count > 0 && self.at == self.front.len() {
+            self.front = Vec::new();
+            self.at = 0;
+        }
+        Ok(count)
+    }
+}
+
+/// Reads how `source` opens, for a caller that would decode an xz file's
+/// blocks on `concurrency` threads at once: what was read of it, to be read
+/// again in front of the rest ([`Reread`]), and the plan to decode it by,
+/// where it is an xz file of several blocks and the host has the processors
+/// and the memory for it ([`Plan::on_this_host`]).
+///
+/// `concurrency` is how many blocks the caller asked to decode at once, or
+/// `None` for as many as the process has processors, and a [`Plan`] holds
+/// either to the most it allows.
+///
+/// No more than the magic is read of a stream that is no xz file, and no more
+/// than its first block and a byte of one that is. The one failure is a
+/// failure to read `source`.
+pub(crate) fn opening(
+    source: &mut impl Read,
+    concurrency: Option<usize>,
+) -> io::Result<(Vec<u8>, Option<Plan>)> {
+    let mut head = [0u8; MAGIC_LEN];
+    let filled = read_fully(source, &mut head)?;
+    let head = head[..filled].to_vec();
+    if Codec::of(&head) != Codec::Xz {
+        return Ok((head, None));
+    }
+    let workers = concurrency
+        .unwrap_or_else(|| std::thread::available_parallelism().map_or(1, std::num::NonZero::get));
+    let Some(plan) = Plan::on_this_host(workers) else {
+        return Ok((head, None));
+    };
+    let opening = xz::opening(head, source, plan.share())?;
+    Ok((opening.read, opening.several.then_some(plan)))
 }
 
 /// Why [`inflate`] gave back no document.
@@ -1170,8 +1244,8 @@ fn read_le(header: &[u8], offset: usize, size: usize) -> Option<u64> {
 
 /// Decodes `bytes` as a stream whose leading bytes name its compression, and
 /// as a bare LZMA stream, each to a bound, for a fuzz target: neither may
-/// panic. An xz stream is also decoded the two ways [`xz::exercise`] holds to
-/// one answer.
+/// panic. An xz stream is also decoded the ways [`xz::exercise`] holds to one
+/// answer, on one thread and on several.
 #[cfg(any(test, fuzzing))]
 pub(super) fn exercise(bytes: &[u8]) {
     const BOUND: u64 = 16 << 20;

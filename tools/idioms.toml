@@ -1006,8 +1006,10 @@ one."""
 
 [[idiom.site]]
 path = "crates/ferroday-cage/src/lock.rs"
-count = 1
-why = "The answer."
+count = 2
+why = """\
+The answer, and `lock::wait`, which takes the lock again the same way once a \
+wait on a condition returns."""
 
 [[idiom.site]]
 path = "crates/ferroday-cage/src/relay/raw.rs"

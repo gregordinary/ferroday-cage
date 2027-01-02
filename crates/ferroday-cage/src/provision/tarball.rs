@@ -3,7 +3,7 @@
 use std::ffi::OsStr;
 use std::fmt;
 use std::fs::File;
-use std::io::{BufReader, Read};
+use std::io::{self, BufReader, Read};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
@@ -100,6 +100,12 @@ enum Source {
 /// archive it is progress through the compressed bytes; `total` is the file's
 /// size for a path source and `None` for a reader, whose length is unknown.
 ///
+/// Where other threads decode the archive
+/// ([`concurrency`](Self::concurrency)), one of them reads the source. The
+/// check is then consulted as each of its reads is seen, on the thread that
+/// runs the provisioner, and a source that has stopped decoding to anything
+/// is read no more than half a mebibyte past a cancellation.
+///
 /// # Extraction semantics
 ///
 /// Extraction is unprivileged and containment is kernel-enforced: entry
@@ -162,6 +168,13 @@ enum Source {
 /// decodes to nothing is bounded too, at 256 MiB beyond what its output accounts
 /// for: padding, skippable frames, empty members, an index.
 ///
+/// An xz archive of several blocks costs more where other threads decode it:
+/// the blocks in flight, which are held to the budget
+/// [`concurrency`](Self::concurrency) describes, one decoder's dictionary
+/// beside them, and what the first block holds while it is looked at. That is
+/// 384 MiB at most and 64 MiB for a moment at the start, before what an
+/// allocator keeps of what the threads free.
+///
 /// A directory's access control lists wait until its contents are written. They
 /// are read with its entry, each different list is held once, and an archive
 /// whose directories state more than 32 MiB of different ones is refused.
@@ -171,6 +184,9 @@ pub struct Tarball {
     level: Level,
     /// What a member whose mode and access list disagree is given.
     list_disagreement: ListDisagreement,
+    /// How many blocks of an xz archive are decoded at once, or `None` for as
+    /// many as the process has processors.
+    concurrency: Option<usize>,
 }
 
 impl Tarball {
@@ -183,6 +199,7 @@ impl Tarball {
             source: Source::Path(path.as_ref().to_path_buf()),
             level: Level::Compatible,
             list_disagreement: ListDisagreement::Refuse,
+            concurrency: None,
         }
     }
 
@@ -217,6 +234,7 @@ impl Tarball {
             source: Source::Reader(Some(Box::new(reader))),
             level: Level::Compatible,
             list_disagreement: ListDisagreement::Refuse,
+            concurrency: None,
         }
     }
 
@@ -233,6 +251,44 @@ impl Tarball {
     /// allow.
     pub fn list_disagreement(mut self, answer: ListDisagreement) -> Self {
         self.list_disagreement = answer;
+        self
+    }
+
+    /// Decodes up to `at_once` blocks of an xz archive at once, each on a
+    /// thread of its own, where the default is one for each processor the
+    /// process may use. Eight is the most either way, and `1` starts no
+    /// thread.
+    ///
+    /// An xz archive is a run of blocks that decode apart, and decoding is
+    /// most of what extracting one costs, so an archive of several blocks is
+    /// decoded on other threads while this one extracts: `xz` 5.6 and later
+    /// writes a block for every 24 MiB or so of a large file, and a Gentoo
+    /// stage3 holds seventy of them. The tree that is extracted, and what a
+    /// damaged archive is refused for, are the same however many threads
+    /// decode. Every other archive is decoded on the calling thread: gzip,
+    /// zstd, and an xz file of one block.
+    ///
+    /// The threads cost memory, about 28 MiB for each of a stage3's blocks in
+    /// flight. The blocks in flight are held to 256 MiB, and to less where the
+    /// process has less to give: a quarter of what its cgroup's memory limit
+    /// leaves it, and a quarter of what the host has available. Where that
+    /// holds no block, the archive is decoded on the calling thread, as it is
+    /// where the host starts no thread. What the process holds at its peak is
+    /// more than the blocks, since an allocator keeps some of what a thread
+    /// frees: a stage3 on eight threads was measured at up to 345 MB under
+    /// glibc.
+    ///
+    /// Every thread has ended by the time the run returns. While they run:
+    ///
+    /// - A reader given to [`from_reader`](Self::from_reader) is read on
+    ///   another thread, and may have been read further than the extraction
+    ///   has reached when the run fails or is cancelled.
+    /// - [`Read`](ProvisionEvent::Read) progress runs ahead of
+    ///   [`Entry`](ProvisionEvent::Entry) progress, by what is decoded and not
+    ///   yet extracted.
+    /// - The observer is still called on the calling thread alone.
+    pub fn concurrency(mut self, at_once: usize) -> Self {
+        self.concurrency = Some(at_once.max(1));
         self
     }
 
@@ -254,6 +310,7 @@ impl Tarball {
             source: Source::File(Some(file), path.into()),
             level: Level::Strict,
             list_disagreement: ListDisagreement::Refuse,
+            concurrency: None,
         }
     }
 }
@@ -308,23 +365,75 @@ impl Provisioner for Tarball {
             }
         };
 
-        let counted = Counting {
-            inner: reader,
+        let mut progress = Progress {
             request,
             total,
             done: 0,
             reported: 0,
         };
-        let source = BufReader::with_capacity(64 * 1024, counted);
+        let mut reader = reader;
+
+        // An xz archive of several blocks is decoded on other threads, which
+        // a look at how the archive opens decides. What the look read is read
+        // again in front of the rest, whichever way the archive is decoded.
+        let (opening, plan) = match self.concurrency {
+            Some(1) => (Vec::new(), None),
+            concurrency => compress::opening(
+                &mut Counting {
+                    inner: &mut reader,
+                    progress: &mut progress,
+                },
+                concurrency,
+            )
+            .map_err(|err| tar::read_failure(&subject, 0, err))?,
+        };
+        let (opening, reader) = match plan {
+            Some(plan) => {
+                let extracted =
+                    compress::decode_apart(opening, reader, plan, &mut progress, |decoded| {
+                        self.extract(request, compress::Codec::Xz, decoded, &subject)
+                    });
+                match extracted {
+                    Ok(outcome) => return outcome,
+                    // The host started no thread, and the archive is decoded
+                    // here after all.
+                    Err(handed_back) => handed_back,
+                }
+            }
+            None => (opening, reader),
+        };
+
+        let counted = Counting {
+            inner: reader,
+            progress: &mut progress,
+        };
+        let source =
+            BufReader::with_capacity(64 * 1024, compress::Reread::new(opening).chain(counted));
 
         // The compression is named by the stream's leading bytes, never by a
         // file name.
-        let (codec, decoded) = tar::decoded(source, &subject)?;
+        let (codec, mut decoded) = tar::decoded(source, &subject)?;
+        self.extract(request, codec, &mut decoded, &subject)
+    }
+}
 
+impl Tarball {
+    /// Extracts the archive `decoded` holds, which `codec` was decoded from
+    /// and failures name as `subject`, into `request`'s staging tree.
+    fn extract(
+        &self,
+        request: &ProvisionRequest<'_>,
+        codec: compress::Codec,
+        decoded: &mut dyn Read,
+        subject: &Path,
+    ) -> Result<(), ProvisionError> {
         // Boxed, as every archive an extraction reads is, so the extractor is
-        // compiled once.
-        let decoded: Box<dyn Read + '_> = Box::new(BufReader::with_capacity(64 * 1024, decoded));
-        let mut archive = TarReader::new(decoded, &subject).with_level(self.level);
+        // compiled once. The buffer is the size of one read of a decoder, which
+        // is what makes a damaged archive fail at one place however many
+        // threads decode it.
+        let decoded: Box<dyn Read + '_> =
+            Box::new(BufReader::with_capacity(compress::GUARDED_READ, decoded));
+        let mut archive = TarReader::new(decoded, subject).with_level(self.level);
         // A cancellation stops the extraction part way through an entry as
         // well as between two, and `ensure` discards the staging tree
         // wholesale, so stopping leaves nothing half-extracted behind.
@@ -358,26 +467,30 @@ impl Provisioner for Tarball {
             // none, is not a tar archive at all. Every other failure, the
             // first header's included, keeps the reason it was refused for.
             Err(ProvisionError::Archive { .. }) if archive.not_a_tar() => {
-                Err(ProvisionError::FormatUnrecognized { path: subject })
+                Err(ProvisionError::FormatUnrecognized {
+                    path: subject.to_path_buf(),
+                })
             }
             Err(err) => Err(err),
         }
     }
 }
 
-/// A reader that counts what passes through it, reports progress, and ends the
-/// run where it has been cancelled.
+/// What a run is told of the reads of its archive's source, and asked before
+/// them: the count it reports as progress, and whether it has been cancelled.
 ///
-/// Wrapped around the *source* stream rather than the decoded one, so the
-/// count is progress through the archive as it exists on disk or on the wire —
-/// the number a caller can compare against a known total.
+/// The count is of the *source* stream, not the decoded one, so it is progress
+/// through the archive as it exists on disk or on the wire, the number a
+/// caller can compare against a known total.
 ///
-/// The cancellation check belongs here as well as between entries because a
-/// read above this one can pass over any amount of the source without reaching
-/// an entry: what follows the last of them, and the parts of a compressed
-/// stream that decode to nothing.
-struct Counting<'a, 'r> {
-    inner: Box<dyn Read + Send>,
+/// The cancellation check belongs before a read of the source as well as
+/// between entries, because a read of the decoded stream can pass over any
+/// amount of the source without reaching an entry: what follows the last of
+/// them, and the parts of a compressed stream that decode to nothing.
+///
+/// Every call here is made on the thread that runs the provisioner, whichever
+/// thread reads the source ([`compress::Reads`]).
+struct Progress<'a, 'r> {
     request: &'a ProvisionRequest<'r>,
     total: Option<u64>,
     done: u64,
@@ -385,7 +498,7 @@ struct Counting<'a, 'r> {
     reported: u64,
 }
 
-impl Counting<'_, '_> {
+impl Progress<'_, '_> {
     /// Reports the current count, unless it has already been reported.
     fn flush(&mut self) {
         if self.done != self.reported {
@@ -398,27 +511,46 @@ impl Counting<'_, '_> {
     }
 }
 
-impl Read for Counting<'_, '_> {
-    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+impl compress::Reads for Progress<'_, '_> {
+    fn before(&mut self) -> io::Result<()> {
         if self.request.cancelled() {
             return Err(tar::into_io(ProvisionError::Cancelled));
         }
-        let read = self.inner.read(buf)?;
-        self.done += read as u64;
+        Ok(())
+    }
+
+    fn after(&mut self, count: u64) {
+        self.done += count;
         if self.done - self.reported >= REPORT_EVERY {
             self.flush();
         }
-        Ok(read)
     }
 }
 
-impl Drop for Counting<'_, '_> {
+impl Drop for Progress<'_, '_> {
     /// The final report. A tar stream ends at its end-of-archive marker rather
     /// than at end-of-file, so the last read is often never issued and the
-    /// tail of the count would otherwise go unreported; dropping the reader is
+    /// tail of the count would otherwise go unreported; the end of the run is
     /// the one moment that always arrives, on a completed extraction and a
     /// failed one alike.
     fn drop(&mut self) {
         self.flush();
+    }
+}
+
+/// An archive's source, read on the calling thread, with a run's [`Progress`]
+/// asked before each read and told of it after.
+struct Counting<'p, 'a, 'r, R> {
+    inner: R,
+    progress: &'p mut Progress<'a, 'r>,
+}
+
+impl<R: Read> Read for Counting<'_, '_, '_, R> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        use compress::Reads as _;
+        self.progress.before()?;
+        let read = self.inner.read(buf)?;
+        self.progress.after(read as u64);
+        Ok(read)
     }
 }

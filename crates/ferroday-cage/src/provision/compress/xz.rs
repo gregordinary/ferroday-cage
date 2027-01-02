@@ -45,13 +45,23 @@
 //! every other format's is, at the source a decoder reads
 //! ([`guard`](super::guard)). What is counted is what the framing takes of the
 //! file, against what each chunk's header says the chunk decodes to, which the
-//! decoder holds the chunk to. Both are the file's own, so the answer does not
-//! follow from how much a buffer read ahead or from how its output is read.
+//! decoder holds the chunk to. Both are the file's own, so the answer is the
+//! same whichever thread decodes a block and however far ahead of the decoding
+//! the file is read, as `threads` reads it.
 
 use std::io::{self, BufReader, Read};
 
+#[cfg(any(test, fuzzing))]
+use super::GUARDED_READ;
 use super::gzip::Crc32;
-use super::{MAX_LZMA_MEMORY_KB, XZ_CHUNK, XZ_MAGIC, read_fully, refused_memory, undecoded};
+use super::{
+    MAX_LZMA_DICTIONARY, MAX_LZMA_MEMORY_KB, XZ_CHUNK, XZ_MAGIC, read_fully, refused_memory,
+    undecoded,
+};
+
+mod threads;
+
+pub(crate) use threads::{Plan, Reads, decode as decode_apart};
 
 /// The length of a stream header, and of a stream footer.
 const STREAM_END: usize = 12;
@@ -69,7 +79,7 @@ fn invalid(what: &'static str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, what)
 }
 
-/// An xz decoder bounded by [`MAX_LZMA_DICTIONARY`](super::MAX_LZMA_DICTIONARY),
+/// An xz decoder bounded by [`MAX_LZMA_DICTIONARY`],
 /// which decodes a file a block at a time.
 ///
 /// Each block is decoded by `lzma-rust2`'s own reader, given
@@ -481,13 +491,51 @@ impl<R: Read> Block<R> {
         })
     }
 
+    /// The dictionary the block's header declares, for an estimate of what
+    /// decoding the block costs.
+    ///
+    /// The header is not judged, which is the decoder's to do: one that reads
+    /// as anything but filters ending in LZMA2 answers
+    /// [`MAX_LZMA_DICTIONARY`], the most a block the decoder takes can
+    /// declare. Asked before anything of the block is handed over, while its
+    /// header is what is staged.
+    fn dictionary(&self) -> u64 {
+        declared_dictionary(&self.staged[STREAM_END.min(self.staged.len())..])
+            .unwrap_or(MAX_LZMA_DICTIONARY)
+            .min(MAX_LZMA_DICTIONARY)
+    }
+
+    /// What it costs to hold the block and decode it apart from the file, as
+    /// far as its chunk headers have been read: the block as the file holds
+    /// it, what it decodes to, the decoder's dictionary, which grows with what
+    /// it has decoded up to the size declared, and the decoder itself.
+    fn cost(&self, dictionary: u64) -> u64 {
+        HELD_OVERHEAD
+            .saturating_add(self.data)
+            .saturating_add(self.decoded)
+            .saturating_add(dictionary.min(self.decoded.saturating_mul(2)))
+    }
+
+    /// Whether everything staged is handed over, and nothing follows it but
+    /// what the decoder is not to be given: the block is closed, the file
+    /// ended inside it, or its chunk headers stopped making sense.
+    fn handed_over(&self) -> bool {
+        self.taken == self.staged.len()
+            && matches!(self.next, Step::Closed | Step::Cut | Step::Unframed)
+    }
+
+    /// Whether the block was handed over whole, with what closes it.
+    fn closed(&self) -> bool {
+        self.taken == self.staged.len() && self.next == Step::Closed
+    }
+
     /// The file past the block, once the decoder has read the block to its
     /// end.
     fn finish(mut self) -> io::Result<Framing<R>> {
-        if self.next != Step::Closed || self.taken != self.staged.len() {
+        if !self.closed() {
             // The decoder ends a stream only at its footer, which is the last
             // thing staged for it.
-            return Err(invalid("an xz block was left before its end"));
+            return Err(left_early());
         }
         self.stream.blocks += 1;
         self.framing.stream = Some(self.stream);
@@ -607,6 +655,151 @@ impl<R: Read> Read for Block<R> {
     }
 }
 
+/// An error for a block its decoder stopped reading before the block's end.
+fn left_early() -> io::Error {
+    invalid("an xz block was left before its end")
+}
+
+/// What a block held in memory costs beyond its bytes, its output and its
+/// dictionary: the decoder's tables, the buffer it reads a chunk into, and
+/// the two allocations' own slack.
+///
+/// It is also what a block of no bytes costs, so a file of a great many of
+/// them is read no further ahead than the memory budget has room for these.
+const HELD_OVERHEAD: u64 = 128 * 1024;
+
+/// The dictionary `header` declares, where it reads as a block header whose
+/// last filter is LZMA2: its size byte, its flags, the sizes it may state, and
+/// its filters. `None` for anything else.
+///
+/// A second reading of a header the decoder parses, and a lenient one, because
+/// its answer is an estimate of a cost and never a judgment of the block: a
+/// header this misreads costs a block a place on another thread, and the
+/// decoder still refuses or decodes it by its own rules.
+fn declared_dictionary(header: &[u8]) -> Option<u64> {
+    /// The number `bytes` begins with, and how many bytes spell it.
+    fn integer(bytes: &[u8]) -> Option<(u64, usize)> {
+        let mut value = 0u64;
+        for (index, byte) in bytes.iter().take(9).enumerate() {
+            value |= u64::from(byte & 0x7F) << (7 * index);
+            if byte & 0x80 == 0 {
+                return Some((value, index + 1));
+            }
+        }
+        None
+    }
+
+    let flags = *header.get(1)?;
+    let mut at = 2;
+    for stated in [0x40, 0x80] {
+        if flags & stated != 0 {
+            at += integer(header.get(at..)?)?.1;
+        }
+    }
+    let mut last = None;
+    for _ in 0..=(flags & 0x03) {
+        let (id, read) = integer(header.get(at..)?)?;
+        at += read;
+        let (size, read) = integer(header.get(at..)?)?;
+        at += read;
+        let properties = header.get(at..at.checked_add(usize::try_from(size).ok()?)?)?;
+        at += properties.len();
+        last = Some((id, properties));
+    }
+    let (0x21, [property]) = last? else {
+        return None;
+    };
+    Some(match property & 0x3F {
+        bits @ 0..=39 => u64::from(2 | (bits & 1)) << (bits / 2 + 11),
+        40 => u64::from(u32::MAX),
+        _ => return None,
+    })
+}
+
+/// How an xz file begins: what was read of it, and whether its blocks are
+/// worth decoding apart.
+pub(super) struct Opening {
+    /// Everything read of the file, from its first byte.
+    pub(super) read: Vec<u8>,
+    /// Whether the file's first block costs at most what was allowed for it,
+    /// and another block follows it in its stream.
+    pub(super) several: bool,
+}
+
+/// Reads `source`, an xz file whose first bytes, `head`, are read already, to
+/// the end of its first block and one byte past it, or until the block is
+/// found to cost more than `most` to hold and decode apart ([`Block::cost`]).
+///
+/// The one failure is a failure of `source`. Whatever is wrong with the file
+/// is left for whoever decodes it to find, reading [`Opening::read`] again in
+/// front of the rest of `source`: nothing here judges it, and a file this
+/// cannot follow has one block as far as this answers.
+pub(super) fn opening(head: Vec<u8>, source: &mut impl Read, most: u64) -> io::Result<Opening> {
+    /// `source`, keeping what is read of it and a failure to read it.
+    struct Kept<'s, S> {
+        source: &'s mut S,
+        read: Vec<u8>,
+        failed: Option<io::Error>,
+    }
+
+    impl<S: Read> Read for Kept<'_, S> {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            match self.source.read(buf) {
+                Ok(read) => {
+                    self.read.extend_from_slice(&buf[..read]);
+                    Ok(read)
+                }
+                Err(err) if err.kind() == io::ErrorKind::Interrupted => Err(err),
+                Err(err) => {
+                    let stand_in = io::Error::new(err.kind(), "the file failed");
+                    self.failed = Some(err);
+                    Err(stand_in)
+                }
+            }
+        }
+    }
+
+    /// Whether a second block follows the first, which costs at most `most`.
+    fn several(framing: Framing<impl Read>, most: u64) -> io::Result<bool> {
+        let mut framing = framing;
+        let Some((stream, size_byte)) = framing.next_block()? else {
+            return Ok(false);
+        };
+        let mut block = Block::new(framing, stream, size_byte)?;
+        let dictionary = block.dictionary();
+        let mut passed = [0; 8 * 1024];
+        while !block.handed_over() {
+            if block.cost(dictionary) > most {
+                return Ok(false);
+            }
+            // The block keeps its own place, and the file what was read.
+            let _passed_over = block.read(&mut passed)?;
+        }
+        if !block.closed() {
+            return Ok(false);
+        }
+        // Zero is an index's first byte, and anything else a block header's.
+        Ok(block.finish()?.byte()? != 0)
+    }
+
+    let mut kept = Kept {
+        source,
+        read: head.clone(),
+        failed: None,
+    };
+    // Nothing is held to a bound on what decodes to nothing here: one block is
+    // read, and whoever decodes the file holds all of it to that bound.
+    let file = io::Cursor::new(head).chain(&mut kept);
+    let several = several(Framing::new(u64::MAX, file), most);
+    match kept.failed {
+        Some(failure) => Err(failure),
+        None => Ok(Opening {
+            read: kept.read,
+            several: several.unwrap_or(false),
+        }),
+    }
+}
+
 /// One read of `source`, made again where a signal interrupts it.
 ///
 /// Every other read here retries an interrupted one too, so the decoder is
@@ -668,21 +861,47 @@ impl<R: Read> Read for Whole<R> {
     }
 }
 
-/// Decodes `bytes` a block at a time and through `lzma-rust2`'s reader alone,
-/// each to `bound` bytes, for a fuzz target and for the tests.
+/// Decodes `bytes` a block at a time, through `lzma-rust2`'s reader alone, and
+/// on other threads, each to `bound` bytes, for a fuzz target and for the
+/// tests.
+///
+/// The threads decode by one of the plans [`threads::exercise`] has, which the
+/// bytes pick, so that the cuts and the changed bytes a test tries of one file
+/// go round them all. [`exercise_every_plan`] decodes by each.
+///
+/// Each is read as an archive is, through a buffer the size of one read of a
+/// decoder: `lzma-rust2` gives up what a read had decoded where the read
+/// fails, so how much comes before a failure is the same only between readers
+/// that ask for as much at a time.
 ///
 /// # Panics
 ///
-/// Where the two differ: in the bytes they give, in whether they refuse the
+/// Where any two differ: in the bytes they give, in whether they refuse the
 /// file, or in the words of the refusal.
 #[cfg(any(test, fuzzing))]
 pub(super) fn exercise(bytes: &[u8], bound: u64) {
+    let picked = bytes.iter().fold(bytes.len(), |sum, byte| {
+        sum.wrapping_add(usize::from(*byte))
+    }) % threads::EXERCISED;
+    compare(bytes, bound, picked..picked + 1);
+}
+
+/// [`exercise`], with the threads decoding by every plan in turn.
+#[cfg(test)]
+pub(super) fn exercise_every_plan(bytes: &[u8], bound: u64) {
+    compare(bytes, bound, 0..threads::EXERCISED);
+}
+
+/// Decodes `bytes` each way [`exercise`] names, the threads by each of
+/// `plans`, and panics where two differ.
+#[cfg(any(test, fuzzing))]
+fn compare(bytes: &[u8], bound: u64, plans: std::ops::Range<usize>) {
     /// What a decode came to: what it gave, and what it refused the file for.
     type Outcome = (Vec<u8>, Option<(io::ErrorKind, String)>);
 
     fn outcome(decoder: impl Read, bound: u64) -> Outcome {
         let mut decoded = Vec::new();
-        let refused = decoder
+        let refused = BufReader::with_capacity(GUARDED_READ, decoder)
             .take(bound)
             .read_to_end(&mut decoded)
             .err()
@@ -713,4 +932,155 @@ pub(super) fn exercise(bytes: &[u8], bound: u64) {
         whole.0.len(),
         whole.1,
     );
+    for plan in plans {
+        // A host that starts no thread has nothing to compare.
+        let Some(on_threads) = threads::exercise(bytes, plan, |decoded| outcome(decoded, bound))
+        else {
+            continue;
+        };
+        assert!(
+            on_threads == by_block,
+            "plan {plan} gave {} bytes and {:?} on other threads, and this one {} bytes and {:?}",
+            on_threads.0.len(),
+            on_threads.1,
+            by_block.0.len(),
+            by_block.1,
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use ferroday_cage_testkit::compress::xz_blocks;
+
+    use super::*;
+    use crate::provision::compress::tests::{Block as Fixture, Check, MIB, Reset, xz_stream};
+
+    /// How `file` opens, where its first block may cost `most`, with a check
+    /// that what was read and what is left are the file.
+    fn opens(file: &[u8], most: u64) -> Opening {
+        let (head, mut rest) = file.split_at(XZ_MAGIC.len().min(file.len()));
+        let opening = opening(head.to_vec(), &mut rest, most).expect("a slice reads");
+        assert!([&opening.read[..], rest].concat() == file);
+        opening
+    }
+
+    #[test]
+    fn an_opening_tells_a_file_of_several_blocks_from_a_file_of_one() {
+        let block = |data| Fixture::new(4096, data);
+        let one = xz_stream(Check::Crc32, &[block(b"one block")]);
+        let three = xz_stream(Check::Crc32, &[block(b"a"), block(b"b"), block(b"c")]);
+        assert!(opens(&three, u64::MAX).several);
+        assert!(!opens(&one, u64::MAX).several);
+        // A second stream is not a second block: an index follows the first.
+        assert!(!opens(&[&one[..], &one].concat(), u64::MAX).several);
+        assert!(!opens(&xz_stream(Check::None, &[]), u64::MAX).several);
+
+        // A file that cannot be followed has one block as far as this
+        // answers, and is handed back for its decoder to refuse.
+        assert!(!opens(b"\xFD7zXZ\0 and then nothing an xz file holds", u64::MAX).several);
+        assert!(!opens(&three[..three.len() / 3], u64::MAX).several);
+        let mut damaged = three.clone();
+        damaged[8] ^= 0xFF;
+        assert!(
+            !opens(&damaged, u64::MAX).several,
+            "a stream header's checksum"
+        );
+
+        // A block is not judged, which is its decoder's to do: one whose
+        // header is damaged is followed all the same, and refused once it is
+        // decoded, on whichever thread.
+        let mut damaged = three.clone();
+        damaged[13] ^= 0x40;
+        assert!(opens(&damaged, u64::MAX).several, "a block header's flags");
+    }
+
+    #[test]
+    fn an_opening_reads_no_more_of_a_first_block_than_it_may_cost() {
+        // A megabyte that does not compress, in one block, and then another.
+        let mut state = 1u32;
+        let noise: Vec<u8> = (0..(1 << 20) + 1)
+            .map(|_| {
+                state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                (state >> 24) as u8
+            })
+            .collect();
+        let file = xz_blocks(&noise, 1 << 20);
+        assert!(opens(&file, u64::MAX).several);
+        let most = 4 * HELD_OVERHEAD;
+        let opening = opens(&file, most);
+        assert!(!opening.several);
+        // What the block was allowed, and what the buffer read ahead.
+        let read = opening.read.len() as u64;
+        assert!(read <= most + XZ_CHUNK as u64, "{read} bytes were read");
+    }
+
+    #[test]
+    fn a_blocks_cost_counts_the_dictionary_its_header_declares() {
+        // 64 KiB stored as it is, which a decoder holds beside a dictionary
+        // that grows to twice what was decoded and no further than declared.
+        let data = [7u8; 0x10000];
+        let cost = |dictionary: u64| HELD_OVERHEAD + 2 * data.len() as u64 + dictionary;
+        for declare_size in [true, false] {
+            let file = |dictionary| {
+                let first = Fixture {
+                    declare_size,
+                    ..Fixture::new(dictionary, &data)
+                };
+                xz_stream(Check::Crc32, &[first, Fixture::new(4096, b"next")])
+            };
+            // Each is held where it may cost what it does, a chunk's header
+            // and the byte that ends the data included, and not a byte less.
+            for (declared, counted) in [
+                (4096, 4096),
+                (64 * 1024, 64 * 1024),
+                (8 * MIB, 2 * data.len() as u64),
+            ] {
+                let most = cost(counted) + 4;
+                assert!(opens(&file(declared), most).several, "{declared}");
+                assert!(!opens(&file(declared), most - 8).several, "{declared}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_header_that_reads_as_no_lzma2_block_declares_nothing() {
+        assert_eq!(declared_dictionary(&[]), None);
+        // One filter, the delta filter, with one byte of properties.
+        assert_eq!(
+            declared_dictionary(&[0x02, 0x00, 0x03, 0x01, 0x00, 0, 0, 0]),
+            None
+        );
+        // LZMA2 with two bytes of properties, and with a size past the format's.
+        assert_eq!(
+            declared_dictionary(&[0x02, 0x00, 0x21, 0x02, 0x00, 0x00]),
+            None
+        );
+        assert_eq!(
+            declared_dictionary(&[0x02, 0x00, 0x21, 0x01, 41, 0, 0, 0]),
+            None
+        );
+        // The header ends inside a number.
+        assert_eq!(declared_dictionary(&[0x02, 0x40, 0x80]), None);
+        // What the format states: 4 KiB, 8 MiB, and its largest.
+        for (property, dictionary) in [(0, 4096), (22, 8 * MIB), (40, u64::from(u32::MAX))] {
+            let header = [0x02, 0x00, 0x21, 0x01, property, 0, 0, 0];
+            assert_eq!(declared_dictionary(&header), Some(dictionary));
+        }
+        // Behind two filters, and behind both of the sizes a header may state.
+        let filtered = [
+            0x03, 0xC2, 0x05, 0x07, 0x03, 0x01, 0x00, 0x04, 0x00, 0x21, 0x01, 22,
+        ];
+        assert_eq!(declared_dictionary(&filtered), Some(8 * MIB));
+    }
+
+    #[test]
+    fn a_source_that_fails_while_a_file_opens_is_the_one_failure() {
+        let file = xz_stream(Check::Crc32, &[Fixture::new(4096, b"one block")]);
+        let (head, rest) = file.split_at(XZ_MAGIC.len());
+        let failure = opening(head.to_vec(), &mut Reset(&rest[..10]), u64::MAX)
+            .err()
+            .expect("the source's failure");
+        assert_eq!(failure.kind(), io::ErrorKind::ConnectionReset);
+    }
 }

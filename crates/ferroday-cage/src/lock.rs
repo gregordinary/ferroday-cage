@@ -12,6 +12,19 @@ pub(crate) fn take<T: ?Sized>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// Waits on `condition` with `held`, a lock [`take`] took, and takes the lock
+/// again as `take` does, whatever a panic left.
+///
+/// A wait returns without a notification too, so a caller waits in a loop
+/// that asks again for what it waits for.
+#[cfg(feature = "tarball")]
+pub(crate) fn wait<'a, T>(
+    condition: &std::sync::Condvar,
+    held: MutexGuard<'a, T>,
+) -> MutexGuard<'a, T> {
+    condition.wait(held).unwrap_or_else(PoisonError::into_inner)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

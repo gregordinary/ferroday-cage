@@ -33,6 +33,20 @@ pub fn xz(data: &[u8]) -> Vec<u8> {
     writer.finish().expect("the xz stream closes")
 }
 
+/// `data` as one xz stream of blocks that each hold `block` bytes of it, and
+/// no fewer than 4 KiB, as `xz` writes a large file where it compresses on
+/// several threads.
+pub fn xz_blocks(data: &[u8], block: u64) -> Vec<u8> {
+    let mut options = lzma_rust2::XzOptions::with_preset(1);
+    // The writer makes no block smaller than its dictionary, and takes no
+    // dictionary under 4 KiB.
+    options.lzma_options.dict_size = u32::try_from(block).unwrap_or(u32::MAX).max(4096);
+    options.set_block_size(std::num::NonZeroU64::new(block));
+    let mut writer = lzma_rust2::XzWriter::new(Vec::new(), options).expect("an xz writer");
+    writer.write_all(data).expect("a vector takes the stream");
+    writer.finish().expect("the xz stream closes")
+}
+
 /// `data` as one LZMA stream of unknown size, closed by its end marker, the
 /// shape `xz --format=lzma` writes.
 pub fn lzma(data: &[u8]) -> Vec<u8> {

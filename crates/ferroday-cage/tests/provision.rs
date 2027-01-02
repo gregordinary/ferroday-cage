@@ -1322,12 +1322,24 @@ fn a_directory_keeps_its_metadata_where_the_link_it_was_named_through_moves() {
 fn a_cancelled_extraction_leaves_no_destination() {
     let mut tar = archive();
     tar.file("./first", 0o644, b"a")
-        .file("./second", 0o644, b"b");
+        .file("./second", 0o644, &noise(1, 256 * 1024));
     let archive = tar.finish();
 
-    let dir = common::scratch_dir("observe-cancel");
+    // As it stands, and as an xz file of several blocks, which other threads
+    // are decoding when the run is cancelled.
+    for (name, archive) in [
+        ("tar", archive.clone()),
+        ("xz", compress::xz_blocks(&archive, 16 * 1024)),
+    ] {
+        a_run_cancelled_after_its_first_entry_leaves_nothing(name, &archive);
+    }
+}
+
+/// Extracts `archive` and cancels once the first entry has been reported.
+fn a_run_cancelled_after_its_first_entry_leaves_nothing(name: &str, archive: &[u8]) {
+    let dir = common::scratch_dir(&format!("observe-cancel-{name}"));
     let source = dir.join("rootfs.tar");
-    fs::write(&source, &archive).unwrap();
+    fs::write(&source, archive).unwrap();
 
     /// Cancels as soon as the first entry has been reported.
     #[derive(Default)]
@@ -1353,11 +1365,11 @@ fn a_cancelled_extraction_leaves_no_destination() {
         .observe(&mut observer)
         .run(&mut Tarball::new(&source))
         .unwrap_err();
-    assert!(matches!(err, ProvisionError::Cancelled), "{err}");
+    assert!(matches!(err, ProvisionError::Cancelled), "{name}: {err}");
     // A cancelled run is a failed run: the staging tree is removed and the
     // destination never appears.
-    assert!(!dest.exists());
-    assert!(!dir.join(".rootfs.staging").exists());
+    assert!(!dest.exists(), "{name}");
+    assert!(!dir.join(".rootfs.staging").exists(), "{name}");
 
     common::force_remove_dir_all(&dir);
 }
@@ -1421,9 +1433,16 @@ fn a_cancellation_reaches_a_stretch_of_a_stream_that_holds_no_entry() {
     for (name, head, unit) in [
         ("gzip", compress::gzip(&tar.finish()), vec![0]),
         ("xz", compress::xz(&tar.finish()), vec![0]),
+        // Several blocks, which another thread reads: it reads no further
+        // into the padding than the run has seen it read.
+        (
+            "xz of several blocks",
+            compress::xz_blocks(&tar.finish(), 2048),
+            vec![0],
+        ),
         ("zstd", compress::zstd(&tar.finish()), skippable),
     ] {
-        let dir = common::scratch_dir(&format!("cancel-{name}"));
+        let dir = common::scratch_dir(&format!("cancel-{}", name.replace(' ', "-")));
         let dest = dir.join("rootfs");
         let read = Arc::new(AtomicUsize::new(0));
         let at = head.len() + CANCEL_AT;
@@ -1445,6 +1464,206 @@ fn a_cancellation_reaches_a_stretch_of_a_stream_that_holds_no_entry() {
         assert!(!dest.exists(), "{name}");
         common::force_remove_dir_all(&dir);
     }
+}
+
+/// `len` bytes that do not compress, which `seed` tells from another run of
+/// them, so that an xz block of them is near the size its bytes are.
+fn noise(seed: u32, len: usize) -> Vec<u8> {
+    let mut state = seed;
+    (0..len)
+        .map(|_| {
+            state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (state >> 24) as u8
+        })
+        .collect()
+}
+
+/// A tar of forty files of noise, a link and a last small file, and the same
+/// as an xz file of some forty blocks.
+fn archive_of_several_blocks() -> (Vec<u8>, Vec<u8>) {
+    let mut tar = archive();
+    tar.dir("./data/", 0o755);
+    for at in 0..40u32 {
+        let name = format!("./data/{at}");
+        tar.file(&name, 0o644, &noise(at, 50_000 + 1000 * at as usize));
+    }
+    tar.symlink("./data/link", "0")
+        .file("./last", 0o600, b"the last entry\n");
+    let tar = tar.finish();
+    let xz = compress::xz_blocks(&tar, 64 * 1024);
+    (tar, xz)
+}
+
+/// Every entry beneath `root`: its mode, and what a file holds or a link
+/// points at.
+fn listing(root: &Path) -> std::collections::BTreeMap<PathBuf, (u32, Vec<u8>)> {
+    let mut entries = std::collections::BTreeMap::new();
+    let mut pending = vec![root.to_path_buf()];
+    while let Some(dir) = pending.pop() {
+        for entry in fs::read_dir(&dir).unwrap() {
+            let path = entry.unwrap().path();
+            let meta = fs::symlink_metadata(&path).unwrap();
+            let holds = if meta.is_dir() {
+                pending.push(path.clone());
+                Vec::new()
+            } else if meta.is_symlink() {
+                fs::read_link(&path)
+                    .unwrap()
+                    .into_os_string()
+                    .into_encoded_bytes()
+            } else {
+                fs::read(&path).unwrap()
+            };
+            let name = path.strip_prefix(root).unwrap().to_path_buf();
+            entries.insert(name, (meta.mode(), holds));
+        }
+    }
+    entries
+}
+
+#[test]
+fn an_xz_archive_extracts_the_same_tree_however_many_threads_decode_it() {
+    let (tar, xz) = archive_of_several_blocks();
+    let dir = common::scratch_dir("xz-threads");
+    let plain = dir.join("archive.tar");
+    let source = dir.join("archive.tar.xz");
+    fs::write(&plain, &tar).unwrap();
+    fs::write(&source, &xz).unwrap();
+
+    // What the archive holds, with no decoder at all.
+    ensure(dir.join("plain"), &mut Tarball::new(&plain)).unwrap();
+    let expected = listing(&dir.join("plain"));
+    assert_eq!(expected.len(), 43);
+
+    for concurrency in [1, 2, 3, 8] {
+        let dest = dir.join(format!("rootfs-{concurrency}"));
+        ensure(&dest, &mut Tarball::new(&source).concurrency(concurrency)).unwrap();
+        assert!(listing(&dest) == expected, "{concurrency} at once");
+    }
+    // As many as the host has processors, and from a reader, which another
+    // thread then reads.
+    ensure(dir.join("default"), &mut Tarball::new(&source)).unwrap();
+    assert!(listing(&dir.join("default")) == expected);
+    let mut streamed = Tarball::from_reader(std::io::Cursor::new(xz)).concurrency(4);
+    ensure(dir.join("streamed"), &mut streamed).unwrap();
+    assert!(listing(&dir.join("streamed")) == expected);
+
+    common::force_remove_dir_all(&dir);
+}
+
+#[test]
+fn a_damaged_xz_archive_is_refused_alike_however_many_threads_decode_it() {
+    let (_, xz) = archive_of_several_blocks();
+    let dir = common::scratch_dir("xz-threads-damaged");
+    let source = dir.join("archive.tar.xz");
+    let end = xz.len();
+    // A byte changed in the first block, a middle one and the last, in the
+    // index and in the footer, and the file cut inside a block, before its
+    // index and inside its footer.
+    let changed = [end / 20, end / 2, end - 2000, end - 40, end - 6].map(|at| {
+        let mut damaged = xz.clone();
+        damaged[at] ^= 0x55;
+        (format!("a byte changed at {at}"), damaged)
+    });
+    let cut = [end / 3, end - 400, end - 3].map(|at| (format!("cut at {at}"), xz[..at].to_vec()));
+    for (damage, damaged) in changed.into_iter().chain(cut) {
+        fs::write(&source, &damaged).unwrap();
+        let refusals: Vec<String> = [1, 2, 8]
+            .into_iter()
+            .map(|concurrency| {
+                let dest = dir.join(format!("rootfs-{concurrency}"));
+                let err = ensure(&dest, &mut Tarball::new(&source).concurrency(concurrency))
+                    .expect_err("a damaged archive is refused");
+                assert!(!dest.exists(), "{damage}");
+                ferroday_cage::ErrorChain::new(&err).to_string()
+            })
+            .collect();
+        assert!(refusals[0].contains("xz"), "{damage}: {}", refusals[0]);
+        assert_eq!(refusals[1], refusals[0], "{damage}, with two at once");
+        assert_eq!(refusals[2], refusals[0], "{damage}, with eight at once");
+    }
+
+    common::force_remove_dir_all(&dir);
+}
+
+#[test]
+fn byte_progress_reaches_the_sources_length_however_many_threads_decode_it() {
+    /// Keeps the last count of the source it was told.
+    #[derive(Default)]
+    struct LastRead(Option<(u64, Option<u64>)>);
+
+    impl ProvisionObserver for LastRead {
+        fn progress(&mut self, event: ProvisionEvent<'_>) {
+            if let ProvisionEvent::Read { done, total, .. } = event {
+                assert!(self.0.is_none_or(|(before, _)| done >= before));
+                self.0 = Some((done, total));
+            }
+        }
+    }
+
+    let (_, xz) = archive_of_several_blocks();
+    let dir = common::scratch_dir("xz-threads-progress");
+    let source = dir.join("archive.tar.xz");
+    fs::write(&source, &xz).unwrap();
+    for concurrency in [1, 4] {
+        let mut observer = LastRead::default();
+        Provision::new(dir.join(format!("rootfs-{concurrency}")))
+            .observe(&mut observer)
+            .run(&mut Tarball::new(&source).concurrency(concurrency))
+            .unwrap();
+        let length = xz.len() as u64;
+        assert_eq!(observer.0, Some((length, Some(length))), "{concurrency}");
+    }
+
+    common::force_remove_dir_all(&dir);
+}
+
+#[test]
+fn an_observer_launches_a_sandbox_while_other_threads_decode() {
+    // A launch forks, and the fork's child runs with the one thread that
+    // made it. The library is written for a caller with threads, and the
+    // threads that decode an archive make its own run one.
+    let Some(fixture) = common::fixture_rootfs() else {
+        return;
+    };
+
+    /// Runs a command in a sandbox as each of the first entries is reported.
+    struct Launches<'a> {
+        rootfs: &'a Path,
+        launched: usize,
+    }
+
+    impl ProvisionObserver for Launches<'_> {
+        fn progress(&mut self, event: ProvisionEvent<'_>) {
+            if matches!(event, ProvisionEvent::Entry { .. }) && self.launched < 3 {
+                let output = ferroday_cage::Cage::builder()
+                    .rootfs(self.rootfs)
+                    .command("/bin/true")
+                    .build()
+                    .unwrap()
+                    .output()
+                    .unwrap();
+                assert!(output.status.success(), "{:?}", output.status);
+                self.launched += 1;
+            }
+        }
+    }
+
+    let (_, xz) = archive_of_several_blocks();
+    let dir = common::scratch_dir("xz-threads-launch");
+    let source = dir.join("archive.tar.xz");
+    fs::write(&source, &xz).unwrap();
+    let mut observer = Launches {
+        rootfs: fixture,
+        launched: 0,
+    };
+    Provision::new(dir.join("rootfs"))
+        .observe(&mut observer)
+        .run(&mut Tarball::new(&source).concurrency(8))
+        .unwrap();
+    assert_eq!(observer.launched, 3);
+
+    common::force_remove_dir_all(&dir);
 }
 
 #[test]

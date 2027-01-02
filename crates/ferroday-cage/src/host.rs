@@ -848,6 +848,95 @@ fn cgroup_directory(membership: &[u8], mountinfo: &[u8]) -> Option<PathBuf> {
     })
 }
 
+/// How much more memory this process can take before a cgroup stops it, as
+/// far as the cgroups it runs in say: for its own cgroup and each one above
+/// it, the lower of `memory.max` and `memory.high`, less what the cgroup holds
+/// that the kernel cannot give back, and the least of those.
+///
+/// What a cgroup holds is its `memory.current`. The page cache is counted in
+/// it, and a run that writes a tree fills the cgroup with cache up to its
+/// limit, which the kernel drops as the memory is wanted: `memory.stat`'s
+/// `inactive_file` and `active_file` are that, and are left out.
+///
+/// `None` where no cgroup of the v2 hierarchy limits the process, or the
+/// hierarchy cannot be read. A limit of the v1 hierarchy is not read.
+#[cfg(feature = "tarball")]
+pub(crate) fn cgroup_memory_room() -> Option<u64> {
+    let own = own_cgroup()?;
+    let mut least = None;
+    for cgroup in own.ancestors() {
+        // Every cgroup has this file, the hierarchy's root too, and a
+        // directory above the hierarchy's mount has none.
+        if !cgroup.join("cgroup.controllers").exists() {
+            break;
+        }
+        let read = |file: &str| std::fs::read(cgroup.join(file)).ok();
+        let room = cgroup_room(
+            read("memory.max").as_deref(),
+            read("memory.high").as_deref(),
+            read("memory.current").as_deref(),
+            read("memory.stat").as_deref(),
+        );
+        least = match (least, room) {
+            (Some(least), Some(room)) => Some(u64::min(least, room)),
+            (least, room) => least.or(room),
+        };
+    }
+    least
+}
+
+/// The room one cgroup leaves, from its `memory.max`, `memory.high`,
+/// `memory.current` and `memory.stat` as read, each `None` where the cgroup
+/// has no such file, as its hierarchy's root has none and a cgroup without the
+/// memory controller has none. `None` where the cgroup states no limit, or
+/// what it holds cannot be read: a limit with nothing to hold against it says
+/// nothing of the room.
+#[cfg(feature = "tarball")]
+fn cgroup_room(
+    max: Option<&[u8]>,
+    high: Option<&[u8]>,
+    current: Option<&[u8]>,
+    stat: Option<&[u8]>,
+) -> Option<u64> {
+    // A file that states no limit reads `max`, which is no number.
+    let stated = |file: Option<&[u8]>| crate::number::digits::<u64>(file?.trim_ascii());
+    let limit = match (stated(max), stated(high)) {
+        (Some(max), Some(high)) => max.min(high),
+        (max, high) => max.or(high)?,
+    };
+    let current = stated(current)?;
+    let reclaimable = stat
+        .unwrap_or_default()
+        .split(|&byte| byte == b'\n')
+        .filter_map(|line| {
+            let (name, value) = line.split_at(line.iter().position(|&byte| byte == b' ')?);
+            matches!(name, b"inactive_file" | b"active_file")
+                .then(|| crate::number::digits::<u64>(value.trim_ascii()))?
+        })
+        .fold(0, u64::saturating_add);
+    Some(limit.saturating_sub(current.saturating_sub(reclaimable)))
+}
+
+/// How much memory the host could give a new workload without swapping, by
+/// the kernel's own estimate: `MemAvailable` of `/proc/meminfo`. `None` where
+/// it cannot be read.
+#[cfg(feature = "tarball")]
+pub(crate) fn available_memory() -> Option<u64> {
+    meminfo_available(&std::fs::read("/proc/meminfo").ok()?)
+}
+
+/// `MemAvailable` of `meminfo`, a `/proc/meminfo`, in bytes. The kernel
+/// states it in kibibytes.
+#[cfg(feature = "tarball")]
+fn meminfo_available(meminfo: &[u8]) -> Option<u64> {
+    let stated = meminfo
+        .split(|&byte| byte == b'\n')
+        .find_map(|line| line.strip_prefix(b"MemAvailable:"))?
+        .trim_ascii();
+    let kibibytes = crate::number::digits::<u64>(stated.strip_suffix(b"kB")?.trim_ascii())?;
+    kibibytes.checked_mul(1024)
+}
+
 /// Whether the process that connected the other end of `socket`, a connected
 /// unix socket, runs in this process's own user namespace.
 ///
@@ -1853,6 +1942,47 @@ mod tests {
     use ferroday_cage_testkit::scratch::{Scratch, set_mode};
 
     use super::*;
+
+    #[cfg(feature = "tarball")]
+    #[test]
+    fn a_cgroups_room_is_its_limit_less_what_it_cannot_give_back() {
+        let stat = b"anon 1000\nfile 5000\ninactive_file 3000\nactive_file 1500\nshmem 500\n";
+        let room = |max: &[u8], high: &[u8]| {
+            cgroup_room(Some(max), Some(high), Some(b"7000\n"), Some(stat))
+        };
+        // Of the 7000 held, 4500 is page cache the kernel drops.
+        assert_eq!(room(b"10000\n", b"max\n"), Some(7500));
+        // The lower of the two limits is the one that is met first.
+        assert_eq!(room(b"10000\n", b"8000\n"), Some(5500));
+        assert_eq!(room(b"max\n", b"9000\n"), Some(6500));
+        assert_eq!(room(b"max\n", b"max\n"), None, "no limit is stated");
+        // The hierarchy's root has none of the files.
+        assert_eq!(cgroup_room(None, None, None, None), None);
+        // A limit says nothing of the room where what is held cannot be read.
+        assert_eq!(cgroup_room(Some(b"10000\n"), None, None, Some(stat)), None);
+        // Without the breakdown, everything held counts.
+        let held = |current: &[u8]| cgroup_room(Some(b"10000\n"), None, Some(current), None);
+        assert_eq!(held(b"7000\n"), Some(3000));
+        assert_eq!(
+            held(b"12000\n"),
+            Some(0),
+            "a cgroup over its limit has none"
+        );
+    }
+
+    #[cfg(feature = "tarball")]
+    #[test]
+    fn available_memory_is_read_from_meminfo_in_bytes() {
+        let meminfo = b"MemTotal:       32000000 kB\nMemFree:         1000000 kB\n\
+            MemAvailable:   20000000 kB\nBuffers:               1 kB\n";
+        assert_eq!(meminfo_available(meminfo), Some(20_000_000 * 1024));
+        assert_eq!(meminfo_available(b"MemTotal: 1 kB\n"), None);
+        assert_eq!(meminfo_available(b"MemAvailable: plenty kB\n"), None);
+        assert_eq!(meminfo_available(b"MemAvailable: 12\n"), None, "no unit");
+        // This host's own reads, whatever its cgroups say.
+        assert!(available_memory().is_some_and(|available| available > 0));
+        let _ = cgroup_memory_room();
+    }
     #[cfg(feature = "subid")]
     use crate::file_capability;
 

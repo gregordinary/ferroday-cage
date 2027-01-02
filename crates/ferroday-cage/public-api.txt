@@ -1812,6 +1812,7 @@ impl core::panic::unwind_safe::RefUnwindSafe for ferroday_cage::provision::Skipp
 impl core::panic::unwind_safe::UnwindSafe for ferroday_cage::provision::SkippedEntry
 pub struct ferroday_cage::provision::Tarball
 impl ferroday_cage::provision::Tarball
+pub fn ferroday_cage::provision::Tarball::concurrency(self, usize) -> Self
 pub fn ferroday_cage::provision::Tarball::from_reader(impl std::io::Read + core::marker::Send + 'static) -> Self
 pub fn ferroday_cage::provision::Tarball::list_disagreement(self, ferroday_cage::provision::ListDisagreement) -> Self
 pub fn ferroday_cage::provision::Tarball::new(impl core::convert::AsRef<std::path::Path>) -> Self
