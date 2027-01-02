@@ -432,9 +432,11 @@ pub(super) fn write_verdict(explanation: &Explanation, f: &mut fmt::Formatter<'_
     // the stack's.
     let own = match &explanation.subject {
         Subject::Destination(query) => query.address().is_some_and(|address| {
-            let alone = explanation.findings.len() == 1;
+            let unasked = !explanation.findings.iter().any(|finding| {
+                matches!(finding.decision, Decision::Flow(_) | Decision::Question(_))
+            });
             (reaches(NetworkReach::OwnLoopback) && address.is_loopback())
-                || (reaches(NetworkReach::Stack) && alone)
+                || (reaches(NetworkReach::Stack) && unasked)
         }),
         Subject::Syscall(_) | Subject::Path(_) => false,
     };
@@ -826,9 +828,13 @@ mod tests {
                     explained(granted(), attached, "tcp:127.0.0.1:80").verdict,
                     Verdict::Refused { by: 1 }
                 );
-                assert_eq!(
-                    explained(granted(), attached, "tcp:127.0.0.1:443").verdict,
-                    Verdict::NotRefused
+                let own = explained(granted(), attached, "tcp:127.0.0.1:443");
+                assert_eq!(own.verdict, Verdict::NotRefused);
+                // The grant's finding beside the network's does not hide that
+                // the address is the sandbox's own.
+                assert!(
+                    own.to_string().contains("the address is the sandbox's own"),
+                    "{own}"
                 );
             }
             // A name alone states no port for a grant to name.
