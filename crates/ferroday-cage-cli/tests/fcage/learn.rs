@@ -220,7 +220,8 @@ const GLOBAL_PROBE: &str = "FCAGE_TEST_LEARN_GLOBAL";
 /// probe's host. The outer `fcage` is the built one, whichever the suite tests,
 /// so that no profile of its own refuses the inner one its user namespace, and
 /// its unix-socket restriction is turned off, since the kernel refuses the
-/// inner launch its mounts under it.
+/// inner launch its mounts under it. The probe launches the one under test,
+/// which the outer one binds and names for it.
 #[test]
 fn the_learned_rules_admit_a_run_to_a_global_address_of_the_host_s_own() {
     if common::fixture_rootfs().is_none() || !common::require::tun() {
@@ -237,6 +238,9 @@ fn the_learned_rules_admit_a_run_to_a_global_address_of_the_host_s_own() {
         .arg("--ro-bind")
         .args([&source, &source])
         .args(["--ro-bind", fcage_path(), fcage_path()])
+        // The probe is this suite again, and is told the `fcage` under test
+        // as the suite is: a sandbox's environment holds only what it is set.
+        .args(["--setenv", common::INSTALLED, fcage_path()])
         .arg("--bind")
         .args([&cache, &cache])
         .args(["--setenv", common::FIXTURE_DIR])
