@@ -171,9 +171,8 @@ enum Source {
 /// An xz archive of several blocks costs more where other threads decode it:
 /// the blocks in flight, which are held to the budget
 /// [`concurrency`](Self::concurrency) describes, one decoder's dictionary
-/// beside them, and what the first block holds while it is looked at. That is
-/// 384 MiB at most and 64 MiB for a moment at the start, before what an
-/// allocator keeps of what the threads free.
+/// beside them. That is 384 MiB at most, before what an allocator keeps of
+/// what the threads free.
 ///
 /// A directory's access control lists wait until its contents are written. They
 /// are read with its entry, each different list is held once, and an archive
@@ -256,24 +255,27 @@ impl Tarball {
 
     /// Decodes up to `at_once` blocks of an xz archive at once, each on a
     /// thread of its own, where the default is one for each processor the
-    /// process may use. Eight is the most either way, and `1` starts no
-    /// thread.
+    /// process may use. Eight is the most either way. `1` starts no thread
+    /// and reads nothing of the archive ahead, and `0` is read as `1`.
     ///
     /// An xz archive is a run of blocks that decode apart, and decoding is
     /// most of what extracting one costs, so an archive of several blocks is
-    /// decoded on other threads while this one extracts: `xz` 5.6 and later
+    /// decoded on other threads while this one extracts. `xz` 5.6 and later
     /// writes a block for every 24 MiB or so of a large file, and a Gentoo
-    /// stage3 holds seventy of them. The tree that is extracted, and what a
-    /// damaged archive is refused for, are the same however many threads
-    /// decode. Every other archive is decoded on the calling thread: gzip,
-    /// zstd, and an xz file of one block.
+    /// stage3 holds some seventy blocks of 16 MiB. The tree that is extracted,
+    /// and what a damaged archive is refused for, are the same however many
+    /// threads decode. Every other archive is decoded on the calling thread:
+    /// gzip, zstd, an xz file of one block, and one of single-block streams
+    /// joined end to end.
     ///
     /// The threads cost memory, about 28 MiB for each of a stage3's blocks in
     /// flight. The blocks in flight are held to 256 MiB, and to less where the
-    /// process has less to give: a quarter of what its cgroup's memory limit
-    /// leaves it, and a quarter of what the host has available. Where that
-    /// holds no block, the archive is decoded on the calling thread, as it is
-    /// where the host starts no thread. What the process holds at its peak is
+    /// process has less to give: a quarter of what the memory limits of its
+    /// cgroup and of those above it leave it, in the cgroup v2 hierarchy, and
+    /// a quarter of what the host has available, both as they stand when the
+    /// archive is opened. Where that holds no block, the archive is decoded on
+    /// the calling thread, as it is where the host starts no thread. A
+    /// stage3's blocks want about 450 MiB of room, and the whole budget 1 GiB. What the process holds at its peak is
     /// more than the blocks, since an allocator keeps some of what a thread
     /// frees: a stage3 on eight threads was measured at up to 345 MB under
     /// glibc.
@@ -282,10 +284,13 @@ impl Tarball {
     ///
     /// - A reader given to [`from_reader`](Self::from_reader) is read on
     ///   another thread, and may have been read further than the extraction
-    ///   has reached when the run fails or is cancelled.
+    ///   has reached when the run fails or is cancelled. The run returns once
+    ///   the read and the blocks in progress have ended.
+    /// - The archive's first block is read whole before anything is
+    ///   extracted, to see whether another follows it.
     /// - [`Read`](ProvisionEvent::Read) progress runs ahead of
-    ///   [`Entry`](ProvisionEvent::Entry) progress, by what is decoded and not
-    ///   yet extracted.
+    ///   [`Entry`](ProvisionEvent::Entry) progress, by what is read and not
+    ///   yet extracted, and comes about a block at a time.
     /// - The observer is still called on the calling thread alone.
     pub fn concurrency(mut self, at_once: usize) -> Self {
         self.concurrency = Some(at_once.max(1));

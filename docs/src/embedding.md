@@ -20,6 +20,11 @@ A few features do start threads of their own:
   it.
 - **`HttpFetch::fetch_all`**, which the provisioners use for downloads, runs a
   batch on several threads. They have all ended when it returns.
+- **A `Tarball`** decodes an xz archive of several blocks on up to eight
+  threads, and reads it on one more. They have all ended when the run returns.
+  The Gentoo provisioner unpacks its stage3 this way. [Decoding on several
+  threads](provisioning.md#decoding-on-several-threads) says what that changes,
+  and how a `Tarball` of your own turns it off.
 
 ## One configuration, many launches
 

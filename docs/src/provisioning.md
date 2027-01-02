@@ -759,7 +759,9 @@ trailing `/` on the name, or both.
 With zstd and xz, a small header can make the decoder use a lot of memory. A
 zstd frame declares how large a window the decoder keeps. An xz block declares a
 dictionary, which grows as output arrives. Both are limited to 128 MiB, which is
-twice the largest that either needs in the archives this library reads.
+twice the largest that either needs in the archives this library reads. An xz
+archive that's [decoded on several threads](#decoding-on-several-threads) can
+hold more than one dictionary at a time.
 
 Each decoder checks the header against the limit before it allocates anything,
 so the run fails before that memory is used. Every block and every frame is
@@ -865,6 +867,92 @@ filesystem:
   formats: the old `S` type, and the pax formats 0.0, 0.1 and 1.0. The pax
   headers claim a regular file. The file only takes as much space as its data,
   whatever length the archive states.
+
+### Decoding on several threads
+
+An xz file is a series of blocks, and each block decodes on its own. Decoding is
+also most of the work of extracting one. A Gentoo stage3 takes about 11 seconds
+on one thread, and 10 of them go to decoding. So when an xz archive has more
+than one block, `Tarball` decodes the blocks on other threads while your thread
+extracts. On a machine with 16 processors, the same stage3 takes about 2.5
+seconds.
+
+Whether an archive has several blocks depends on how it was written. A stage3
+has about seventy, of 16 MiB each. `xz` 5.6 and later compresses on several
+threads by default, and starts a new block for about every 24 MiB of input at
+its default level. A file that `xz` wrote on one thread has one block, however
+large it is. That file is decoded on your thread. So is every gzip and zstd
+archive, and a file of one-block xz streams joined end to end.
+
+By default there's one decoding thread for each processor your process can use,
+up to eight, and one more thread that reads the archive. With one processor, no
+thread is started. `concurrency` sets the number of decoding threads. Eight is
+still the most, and with `1` no thread is started and nothing is read ahead:
+
+```rust,no_run
+use ferroday_cage::provision::{self, Tarball};
+
+# fn main() -> Result<(), Box<dyn std::error::Error>> {
+let mut stage3 = Tarball::new("stage3-amd64-openrc.tar.xz").concurrency(1);
+provision::ensure("/var/cache/gentoo", &mut stage3)?;
+# Ok(())
+# }
+```
+
+The extracted tree is the same however many threads decode. A damaged archive
+is refused with the same error, at the same place in the archive.
+
+The threads cost memory. A block takes memory while it's decoded and until your
+thread has extracted it, about 28 MiB for a block of a stage3. The blocks in
+flight are kept within a budget of 256 MiB. The budget is smaller when memory
+is short. It's never more than a quarter of the memory the host has available.
+It's also never more than a quarter of what your process can still take before
+a cgroup's memory limit stops it.
+
+The cgroup limits that count are those of your process's cgroup and of every
+cgroup above it, in the cgroup v2 hierarchy. A limit of the v1 hierarchy isn't
+read. The budget is worked out once, when the run opens the archive.
+
+A block that needs more than a quarter of the budget isn't held in memory. The
+reading thread decodes it a piece at a time. If the first block needs that much,
+or the budget is under 1 MiB, the whole archive is decoded on your thread. For a
+stage3, that means about 450 MiB of room before any thread is used, and about
+1 GiB for the whole budget.
+
+At its peak the process uses more than the budget, because an allocator keeps
+some of the memory that the threads free. A stage3 on eight decoding threads
+was measured at up to 345 MB with glibc, where one thread uses 20 MB. A hostile
+archive can make the decoders hold the budget and one 128 MiB dictionary beside
+it, so 384 MiB. On one thread the most is the 128 MiB dictionary.
+
+While the threads run, a few things are different for your program:
+
+- A reader that you gave to `from_reader` is read on another thread.
+- The first block is read whole before anything is extracted, to see if another
+  block follows it. From a slow stream, the first entry appears later than it
+  does with `concurrency(1)`.
+- `Read` events run ahead of `Entry` events, by as much as is read and not yet
+  extracted. They arrive about a block at a time.
+- When a run fails or is canceled, the source has often been read further than
+  was extracted. The run returns once the read in progress has returned and the
+  blocks that are being decoded are finished.
+- Your observer is still only called on your own thread. While your thread
+  waits for a block, it's asked about cancellation whenever more of the source
+  has been read. While your thread extracts, it's asked at the usual points.
+- The process has more threads until the run returns. A thread listing shows
+  them as `fcage-xz-read` and `fcage-xz-decode`. You can launch a sandbox from
+  an observer callback, because a launch forks first. A callback that calls
+  `unshare(CLONE_NEWUSER)` itself fails, because the kernel refuses that to a
+  process with several threads.
+- If you hold an `Interrupt` before the run, `SIGINT` is blocked on these
+  threads too, because they start after it.
+
+If the host won't start a thread, for example because a task limit is reached,
+nothing fails. With fewer decoding threads the run is slower, and without the
+reading thread the archive is decoded on your thread.
+
+The Gentoo provisioner and `fcage` use the default, and neither has a setting
+for it. Both follow the processors and the memory that the process has.
 
 ### Archives that readers disagree about
 
@@ -1405,7 +1493,9 @@ The distribution layers are provisioners of this kind:
 `fcage --provision-tar FILE` provisions the `--rootfs` directory from a tar
 archive before it launches the command. If the directory has already been
 provisioned, this step is silent and fast, so you can leave the flag in your
-command permanently:
+command permanently. An xz archive of several blocks is [decoded on several
+threads](#decoding-on-several-threads), with the library's default number of
+them, and there's no flag to change it:
 
 ```console
 $ fcage --provision-tar alpine-minirootfs-3.24.1-x86_64.tar.gz \

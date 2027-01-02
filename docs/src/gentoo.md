@@ -44,7 +44,10 @@ A bootstrap has three steps:
 3. **Download and check.** The library downloads the tarball to a file, up to
    the size from step 1. It compares the whole file with the SHA-512, and only
    then unpacks it. If it unpacked while downloading, a wrong tarball could
-   write most of a root before anyone noticed.
+   write most of a root before anyone noticed. Its blocks are [decoded on
+   several threads](provisioning.md#decoding-on-several-threads) where the host
+   has the processors and the memory, and the provisioner has no setting for
+   that.
 
 The finished root is the stage3 as Gentoo built it, with portage, its
 configuration, a toolchain and a base system. You can run `emerge` in it in a

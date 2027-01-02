@@ -47,9 +47,33 @@ consumer upgrading can skip it.
 - `Reports` and `NetStackRequests` implement `AsFd`. The descriptor is readable
   while a report or a request waits, and once the queue has ended, so an event
   loop waits for them beside a `Running` and needs no thread to read them.
+- `Tarball::concurrency` sets how many blocks of an xz archive are decoded at
+  once, each on a thread of its own. The default is one for each processor the
+  process may use, at most eight, and `1` starts no thread.
 
 ### Changed
 
+- A `Tarball` decodes an xz archive of several blocks on other threads while
+  the calling thread extracts. A Gentoo stage3 extracts in about 2.5 seconds on
+  sixteen processors, where it took about 11. The tree is the same, and so is
+  what a damaged archive is refused for. The Gentoo provisioner and `fcage`'s
+  `--provision-tar` and `--provision-gentoo` use the default. What changes for
+  a caller:
+  - The run takes more memory. The blocks in flight are held to 256 MiB, or to
+    a quarter of what the process's cgroups leave it or of what the host has
+    available, where that is less. Where that holds no block, the archive is
+    decoded on the calling thread. A stage3's blocks want about 450 MiB of
+    room.
+  - A reader given to `Tarball::from_reader` is read on another thread, and may
+    have been read further than was extracted when a run fails or is cancelled.
+    The archive's first block is read whole before anything is extracted.
+  - `ProvisionEvent::Read` runs ahead of `ProvisionEvent::Entry`. The observer
+    is called on the calling thread alone, as before.
+- An xz stream is refused for holding more than 256 MiB that decode to nothing
+  by a count of what its framing reads against what its chunk headers say they
+  decode to. The count was of what the decoder's buffer had read against what
+  had been read of its output, so a stream close to the bound can be refused up
+  to 64 KiB sooner or later than it was.
 - `fcage` relays a standard input that is a file 64 KiB at a time rather than
   4 KiB, which takes a sixteenth of the system calls: a gibibyte crosses in
   about a third of the time. What the command didn't read still goes back to
