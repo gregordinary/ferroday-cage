@@ -1191,9 +1191,13 @@ fn what_decodes_to_nothing_is_bounded_in_every_format() {
         let refusal = Refusal::of(err).unwrap_or_else(|err| panic!("{what}: {err} is unmarked"));
         let cause = refusal.into_cause().to_string();
         assert!(cause.contains("decode to nothing"), "{what}: {cause}");
-        // The bound, and the buffer the read that met it filled.
+        // The bound, and the buffer the read that met it filled. An xz
+        // file's count is of what its framing took, and its buffer reads
+        // ahead of that from where the magic left it, so it is allowed the
+        // magic too, and the few bytes its payload accounted for.
+        const AHEAD: u64 = 64;
         assert!(
-            served.get() as u64 <= BOUND + XZ_CHUNK as u64,
+            served.get() as u64 <= BOUND + XZ_CHUNK as u64 + AHEAD,
             "{what}: {} bytes were read",
             served.get(),
         );

@@ -38,11 +38,20 @@
 //! Neither reader compares an index's records with the blocks' sizes, nor a
 //! footer's backward size with its index, so the index written to close a
 //! block states sizes nothing reads.
+//!
+//! # What decodes to nothing
+//!
+//! How much of a file may decode to nothing is held here too, and not where
+//! every other format's is, at the source a decoder reads
+//! ([`guard`](super::guard)). What is counted is what the framing takes of the
+//! file, against what each chunk's header says the chunk decodes to, which the
+//! decoder holds the chunk to. Both are the file's own, so the answer does not
+//! follow from how much a buffer read ahead or from how its output is read.
 
 use std::io::{self, BufReader, Read};
 
 use super::gzip::Crc32;
-use super::{MAX_LZMA_MEMORY_KB, XZ_CHUNK, XZ_MAGIC, read_fully, refused_memory};
+use super::{MAX_LZMA_MEMORY_KB, XZ_CHUNK, XZ_MAGIC, read_fully, refused_memory, undecoded};
 
 /// The length of a stream header, and of a stream footer.
 const STREAM_END: usize = 12;
@@ -92,13 +101,10 @@ enum State<R: Read> {
 }
 
 impl<R: Read> XzReader<R> {
-    /// Wraps `source`, positioned at the start of the first stream header.
-    pub(super) fn new(source: R) -> XzReader<R> {
-        XzReader(State::Between(Framing {
-            source: BufReader::with_capacity(XZ_CHUNK, source),
-            stream: None,
-            begun: false,
-        }))
+    /// Wraps `source`, positioned at the start of the first stream header, of
+    /// which at most `unproductive` bytes may decode to nothing.
+    pub(super) fn new(unproductive: u64, source: R) -> XzReader<R> {
+        XzReader(State::Between(Framing::new(unproductive, source)))
     }
 
     /// Reads into `buf`, which is not empty, and leaves the state at
@@ -205,11 +211,44 @@ fn crc32(parts: &[&[u8]]) -> u32 {
     crc.sum()
 }
 
-/// The file between its blocks: its source, and the stream being read.
-struct Framing<R: Read> {
+/// The file, with what is taken of it held against what it decodes to.
+///
+/// Every byte the framing takes counts, and every byte a chunk's header says
+/// the chunk decodes to accounts for two of them, as the output of every other
+/// format's decoder does ([`MAX_UNPRODUCTIVE`](super::MAX_UNPRODUCTIVE)). What
+/// the buffer has read ahead of the framing does not count until it is taken.
+struct Metered<R: Read> {
     /// The file. Buffered, since the framing and the decoder's own parsing
     /// read a few bytes at a time.
-    source: BufReader<R>,
+    file: BufReader<R>,
+    /// The most that may be taken past what the chunks account for.
+    limit: u64,
+    /// How much has been taken past what the chunks account for.
+    unaccounted: u64,
+}
+
+impl<R: Read> Metered<R> {
+    /// Accounts for what a chunk that decodes to `decoded` bytes holds.
+    fn produced(&mut self, decoded: usize) {
+        self.unaccounted = self.unaccounted.saturating_sub(2 * decoded as u64);
+    }
+}
+
+impl<R: Read> Read for Metered<R> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let read = self.file.read(buf)?;
+        self.unaccounted = self.unaccounted.saturating_add(read as u64);
+        if self.unaccounted > self.limit {
+            return Err(undecoded(self.limit));
+        }
+        Ok(read)
+    }
+}
+
+/// The file between its blocks: its source, and the stream being read.
+struct Framing<R: Read> {
+    /// The file.
+    source: Metered<R>,
     /// The stream being read, and `None` before the first and between two.
     stream: Option<Stream>,
     /// Whether a stream has been read to its end, after which padding may
@@ -218,6 +257,20 @@ struct Framing<R: Read> {
 }
 
 impl<R: Read> Framing<R> {
+    /// The framing of `source`, positioned at the start of the first stream
+    /// header, of which at most `unproductive` bytes may decode to nothing.
+    fn new(unproductive: u64, source: R) -> Framing<R> {
+        Framing {
+            source: Metered {
+                file: BufReader::with_capacity(XZ_CHUNK, source),
+                limit: unproductive,
+                unaccounted: 0,
+            },
+            stream: None,
+            begun: false,
+        }
+    }
+
     /// Reads on to the next block, through whatever ends one stream and opens
     /// the next, and answers the stream it is in and the first byte of its
     /// header, which states the header's size. `None` at the end of the file.
@@ -476,6 +529,7 @@ impl<R: Read> Block<R> {
         };
         self.data = self.data.saturating_add((self.staged.len() + data) as u64);
         self.decoded = self.decoded.saturating_add(decoded as u64);
+        self.framing.source.produced(decoded);
         Ok(match control {
             0x00 => Step::Tail,
             _ => Step::Data(data),
@@ -643,8 +697,13 @@ pub(super) fn exercise(bytes: &[u8], bound: u64) {
         (decoded, refused)
     }
 
-    const WHAT: &str = "the xz stream does not decode";
-    let by_block = outcome(super::guard(WHAT, Box::new(bytes), XzReader::new), bound);
+    const WHAT: &str = super::XZ_REFUSAL;
+    let by_block = outcome(
+        super::guard(WHAT, Box::new(bytes), |source| {
+            XzReader::new(super::MAX_UNPRODUCTIVE, source)
+        }),
+        bound,
+    );
     let whole = outcome(super::guard(WHAT, Box::new(bytes), Whole::new), bound);
     assert!(
         by_block == whole,

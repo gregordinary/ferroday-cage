@@ -244,12 +244,12 @@ fn decoder_within<'r>(
         // decoder checks against the block's header before it allocates.
         // Multiple concatenated xz streams are legal in one file and some
         // producers emit them; the reader decodes them as one.
-        Codec::Xz => Box::new(guard_within(
-            unproductive,
-            "the xz stream does not decode",
-            stream,
-            xz::XzReader::new,
-        )),
+        //
+        // The bound on what decodes to nothing is the framing's to hold for
+        // this format, as [`xz`] explains, so the guard here holds none.
+        Codec::Xz => Box::new(guard_within(u64::MAX, XZ_REFUSAL, stream, |source| {
+            xz::XzReader::new(unproductive, source)
+        })),
         // zstd is framed, and a producer such as `pzstd` emits several frames
         // (often behind a leading skippable frame). Decode every frame, each
         // under the window cap: an uncapped decoder would buffer a hostile
@@ -501,18 +501,23 @@ impl Read for Watched<'_> {
         };
         let unaccounted = watch.unaccounted.get().saturating_add(read as u64);
         if unaccounted > watch.limit {
-            return Err(hold(Refusal::mark(
-                watch.what,
-                io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    format!("more than {} bytes of it decode to nothing", watch.limit),
-                ),
-            )));
+            return Err(hold(Refusal::mark(watch.what, undecoded(watch.limit))));
         }
         watch.unaccounted.set(unaccounted);
         Ok(read)
     }
 }
+
+/// An error for a stream of which more than `limit` bytes decode to nothing.
+fn undecoded(limit: u64) -> io::Error {
+    io::Error::new(
+        io::ErrorKind::InvalidData,
+        format!("more than {limit} bytes of it decode to nothing"),
+    )
+}
+
+/// How a refusal of an xz stream is stated, as a [`Refusal`] states it.
+const XZ_REFUSAL: &str = "the xz stream does not decode";
 
 /// The buffer a gzip stream's compressed bytes are read through: 32 KiB, so
 /// that a refill hands the decoder enough for many reads of its output.
