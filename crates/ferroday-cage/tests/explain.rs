@@ -71,7 +71,10 @@ const CALLS: &[Asked] = &[
         make: || {
             call(
                 libc::SYS_socket,
-                &[libc::AF_UNIX.into(), libc::SOCK_STREAM.into()],
+                &[
+                    libc::AF_UNIX as libc::c_long,
+                    libc::SOCK_STREAM as libc::c_long,
+                ],
             )
         },
         unfiltered: &[Came::Returned],
@@ -82,7 +85,10 @@ const CALLS: &[Asked] = &[
         make: || {
             call(
                 libc::SYS_socket,
-                &[libc::AF_VSOCK.into(), libc::SOCK_STREAM.into()],
+                &[
+                    libc::AF_VSOCK as libc::c_long,
+                    libc::SOCK_STREAM as libc::c_long,
+                ],
             )
         },
         // A kernel without the vsock module answers as the filter does.
@@ -91,7 +97,7 @@ const CALLS: &[Asked] = &[
     Asked {
         name: "unshare-mounts",
         query: "unshare,0x20000",
-        make: || call(libc::SYS_unshare, &[libc::CLONE_NEWNS.into()]),
+        make: || call(libc::SYS_unshare, &[libc::CLONE_NEWNS as libc::c_long]),
         unfiltered: &[Came::Returned],
     },
     Asked {
