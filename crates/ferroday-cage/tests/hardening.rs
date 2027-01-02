@@ -1125,6 +1125,64 @@ fn an_answer_of_absence_is_answered_and_not_reported() {
     );
 }
 
+/// A program that waits on descriptors waits for the reports on theirs, and
+/// takes one only when the descriptor says one waits.
+#[test]
+#[cfg(target_pointer_width = "64")]
+fn a_poll_loop_reads_the_reports_to_their_end() {
+    use std::sync::mpsc::TryRecvError;
+    use std::time::{Duration, Instant};
+
+    let Some(rootfs) = common::fixture_rootfs() else {
+        return;
+    };
+    if !common::require::seccomp() {
+        return;
+    }
+    let cage = Cage::builder()
+        .rootfs(rootfs)
+        .command("/bin/busybox")
+        .args([
+            "sh",
+            "-c",
+            "mkdir -p /mnt; mount -t tmpfs none /mnt; unshare -U true; exit 0",
+        ])
+        .seccomp(SeccompPolicy::Rules(SeccompRules::curated()))
+        .seccomp_reports(true)
+        .build()
+        .expect("a valid sandbox configuration");
+    let mut collected = common::Collect::default();
+    let mut running = cage
+        .spawn_with(&mut collected)
+        .expect("the sandbox launches");
+    let reports = running
+        .take_seccomp_reports()
+        .expect("the reports are made");
+    running.wait().expect("the outcome is collected");
+    drop(running);
+
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let mut read = Vec::new();
+    loop {
+        assert!(
+            common::readable_by(&reports, deadline),
+            "the descriptor went quiet before the reports ended; read so far: {read:?}"
+        );
+        match reports.try_recv() {
+            Ok(report) => read.push(report),
+            Err(TryRecvError::Empty) => {}
+            Err(TryRecvError::Disconnected) => break,
+        }
+    }
+    let names: Vec<_> = read.iter().map(named).collect();
+    assert!(names.contains(&(Some("mount"), 1)), "{read:?}");
+    assert!(names.contains(&(Some("unshare"), 1)), "{read:?}");
+    // Their end is readable for good, so a loop that polls again finds it.
+    assert!(common::readable_by(&reports, Instant::now()));
+    assert_eq!(reports.try_recv().ok(), None);
+    assert!(common::readable_by(&reports, Instant::now()));
+}
+
 #[test]
 #[cfg(target_pointer_width = "64")]
 fn a_restricted_commands_refusals_are_reported() {

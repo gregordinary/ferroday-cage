@@ -1673,7 +1673,7 @@ mod tests {
         )
         .unwrap();
         let mut nameserver = exchanging(host, true);
-        let (mut reports, _reports) = Reporter::new();
+        let (mut reports, _reports) = Reporter::new().expect("a report queue");
         assert!(!nameserver.serve_exchanges(&Policy::default(), &mut reports));
         // With no poll between the two.
         assert!(nameserver.serve_exchanges(&Policy::default(), &mut reports));
@@ -1695,7 +1695,7 @@ mod tests {
                 });
                 framed = [&(answer.len() as u16).to_be_bytes()[..], &answer].concat();
             }
-            let (mut reports, _reports) = Reporter::new();
+            let (mut reports, _reports) = Reporter::new().expect("a report queue");
             assert!(!nameserver.serve_exchanges(&Policy::default(), &mut reports));
             rustix::net::send(&upstream, &framed, SendFlags::empty()).unwrap();
             assert!(!nameserver.serve_exchanges(&Policy::default(), &mut reports));
@@ -1721,7 +1721,7 @@ mod tests {
         let upstream = std::net::UdpSocket::bind("127.0.0.1:0").expect("a loopback socket");
         let address = upstream.local_addr().expect("an address");
         let mut nameserver = Nameserver::new(address, 1500);
-        let (mut reports, _reports) = Reporter::new();
+        let (mut reports, _reports) = Reporter::new().expect("a report queue");
         let query = query_under(9);
         nameserver.query_datagram(
             guest(40000),
@@ -1755,7 +1755,7 @@ mod tests {
         let mut nameserver = exchanging(host, true);
         nameserver.exchanges[0].id = 0x4242;
         let query = query_under(9);
-        let (mut reports, _reports) = Reporter::new();
+        let (mut reports, _reports) = Reporter::new().expect("a report queue");
         // An answer under the guest's own id, which a forger would know, and
         // then the upstream's under the stack's.
         let mut under_stacks = answer_to(&query, 0);
@@ -2113,7 +2113,7 @@ mod tests {
             false => answer,
         };
         rustix::net::send(&upstream, &framed, SendFlags::empty()).unwrap();
-        let (mut reporter, reports) = Reporter::new();
+        let (mut reporter, reports) = Reporter::new().expect("a report queue");
         assert!(nameserver.serve_exchanges(&policy, &mut reporter));
         let message = match stream {
             true => nameserver.sessions[0].backlog.split_off(2),
@@ -2282,7 +2282,7 @@ mod tests {
         let end = query.len();
         query[end - 4..end - 2].copy_from_slice(&record_type.to_be_bytes());
         let read = dns::read_query(&query).expect("a query");
-        let (mut reporter, reports) = Reporter::new();
+        let (mut reporter, reports) = Reporter::new().expect("a report queue");
         let mut deciding = Deciding {
             policy,
             requests: None,
@@ -2361,7 +2361,7 @@ mod tests {
         // One byte past what an IPv4 packet of 1500 carries as a UDP payload.
         let long = answer_to(&query, 1473 - query.len());
         rustix::net::send(&upstream, &long, SendFlags::empty()).unwrap();
-        let (mut reports, _reports) = Reporter::new();
+        let (mut reports, _reports) = Reporter::new().expect("a report queue");
         assert!(nameserver.serve_exchanges(&Policy::default(), &mut reports));
         let sent = nameserver.outbox.pop_front().expect("an answer goes back");
         assert_eq!(sent.message.len(), query.len(), "header and question only");

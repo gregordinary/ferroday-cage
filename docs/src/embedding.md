@@ -142,6 +142,63 @@ A few things to know about this approach:
 - `AsyncFd::register` is new in tokio 1.53.3 and 1.51.6. In other versions, use
   `AsyncFd::new`, which doesn't need `unsafe`.
 
+### Reports and requests
+
+The [seccomp filter's reports](hardening.md#reporting-the-filters-refusals), the
+[network stack's reports](userspace-networking.md#reports) and [its
+requests](asking-before-a-refusal.md#in-the-library) each arrive on a queue.
+Reading a queue with `recv` takes a thread as well, and an event loop can wait
+for those too. [`Reports`] and [`NetStackRequests`] implement `AsFd`. The
+descriptor is readable while something waits in the queue, and it stays readable
+once the queue has ended.
+
+When it's readable, take what waits with `try_recv`. This loop waits for a
+sandbox and for its seccomp reports in one `poll`:
+
+```rust,no_run
+# use std::sync::mpsc::TryRecvError;
+# use ferroday_cage::{ExitStatus, Reports, Running, SeccompReport};
+use rustix::event::{PollFd, PollFlags};
+
+# fn wait(
+#     running: &mut Running<'_>,
+#     reports: Reports<SeccompReport>,
+# ) -> Result<ExitStatus, Box<dyn std::error::Error>> {
+let mut reports = Some(reports);
+let status = loop {
+    if let Some(status) = running.try_wait()? {
+        break status;
+    }
+    let mut ready = vec![PollFd::new(&*running, PollFlags::IN)];
+    if let Some(reports) = &reports {
+        ready.push(PollFd::new(reports, PollFlags::IN));
+    }
+    rustix::event::poll(&mut ready, None)?;
+    loop {
+        match reports.as_ref().map(Reports::try_recv) {
+            Some(Ok(report)) => eprintln!("{report}"),
+            // Nothing waits, and the descriptor is quiet until the next one.
+            Some(Err(TryRecvError::Empty)) | None => break,
+            // The reports have ended.
+            Some(Err(TryRecvError::Disconnected)) => reports = None,
+        }
+    }
+};
+# Ok(status)
+# }
+```
+
+A few things to know about this approach:
+
+- Take with `try_recv`. The descriptor can stay readable after the last report
+  is taken, until a `try_recv` finds nothing, and `recv` would wait there.
+- Stop polling a queue that has ended. Its descriptor stays readable from then
+  on, so a loop that keeps polling it never waits.
+- The reports can go on after the command's exit status is known, until every
+  process under the filter has gone. Read them to their end if you need all of
+  them.
+- Only poll the descriptor. Don't read from it or write to it.
+
 ## Canceling from async
 
 [`Running`] and [`Pending`] are neither `Send` nor `Sync`. They borrow an
@@ -455,6 +512,8 @@ which is the reason to record them.
 [`Cage`]: https://docs.rs/ferroday-cage/latest/ferroday_cage/struct.Cage.html
 [`Running`]: https://docs.rs/ferroday-cage/latest/ferroday_cage/struct.Running.html
 [`Running::try_wait`]: https://docs.rs/ferroday-cage/latest/ferroday_cage/struct.Running.html#method.try_wait
+[`Reports`]: https://docs.rs/ferroday-cage/latest/ferroday_cage/struct.Reports.html
+[`NetStackRequests`]: https://docs.rs/ferroday-cage/latest/ferroday_cage/struct.NetStackRequests.html
 [`Pending`]: https://docs.rs/ferroday-cage/latest/ferroday_cage/struct.Pending.html
 [`KillHandle`]: https://docs.rs/ferroday-cage/latest/ferroday_cage/struct.KillHandle.html
 [`output`]: https://docs.rs/ferroday-cage/latest/ferroday_cage/struct.Cage.html#method.output

@@ -3617,6 +3617,8 @@ pub fn ferroday_cage::NetStackRequests::recv_timeout(&self, core::time::Duration
 pub fn ferroday_cage::NetStackRequests::try_recv(&self) -> core::result::Result<ferroday_cage::NetStackRequest, std::sync::mpsc::TryRecvError>
 impl core::fmt::Debug for ferroday_cage::NetStackRequests
 pub fn ferroday_cage::NetStackRequests::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl std::os::fd::owned::AsFd for ferroday_cage::NetStackRequests
+pub fn ferroday_cage::NetStackRequests::as_fd(&self) -> std::os::fd::owned::BorrowedFd<'_>
 impl !core::marker::Freeze for ferroday_cage::NetStackRequests
 impl core::marker::Send for ferroday_cage::NetStackRequests
 impl core::marker::Sync for ferroday_cage::NetStackRequests
@@ -3889,6 +3891,8 @@ pub fn ferroday_cage::Reports<T>::recv_timeout(&self, core::time::Duration) -> c
 pub fn ferroday_cage::Reports<T>::try_recv(&self) -> core::result::Result<T, std::sync::mpsc::TryRecvError>
 impl<T> core::fmt::Debug for ferroday_cage::Reports<T>
 pub fn ferroday_cage::Reports<T>::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl<T> std::os::fd::owned::AsFd for ferroday_cage::Reports<T>
+pub fn ferroday_cage::Reports<T>::as_fd(&self) -> std::os::fd::owned::BorrowedFd<'_>
 impl<T> !core::marker::Freeze for ferroday_cage::Reports<T>
 impl<T> core::marker::Send for ferroday_cage::Reports<T> where T: core::marker::Send
 impl<T> core::marker::Sync for ferroday_cage::Reports<T> where T: core::marker::Send

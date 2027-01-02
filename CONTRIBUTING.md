@@ -1087,6 +1087,7 @@ report name a package and its version bare.
 | The question | The answer |
 | --- | --- |
 | Which standard stream did a provisioner's in-sandbox output come from? | `provision::Stream` |
+| Queue something for the caller that its source never waits on and its reader can poll for | `queue::bounded`, whose `queue::Sending` hands back what did not go, and whose `queue::Receiving` is the descriptor the caller polls. The report queues and the network stack's requests are each one |
 | Hand the caller a report, without its source waiting on a reader | `reports::Reporter`, whose `offer` never waits, and which the caller reads as `Reports`. The network stack reports a refused UDP flow once, through `netstack::udp::UdpTables::refuse`. `fcage`'s own lines have the CLI's `Reports`, a crate apart, and a session's connection the CLI's `session::outbox::Outbox`, which also carries the responses it must not drop |
 | Render, for `Debug`, a type that holds a caller's delegate | A hand-written impl that opens with an exhaustive destructure, so a field added later does not compile until someone decides how it renders; each delegate through `provision::Delegate`, by its presence; `.finish()`, or `.finish_non_exhaustive()` only where a field is withheld. `CageBuilder` derives its `Debug` instead, and its `id_mapper` field says why |
 | Report a step over a wire, by number | `wire::wire_enum!` |

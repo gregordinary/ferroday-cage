@@ -2099,7 +2099,9 @@ fn run_naming(
     run_answering(cage, stack, script, drop)
 }
 
-/// As [`run_naming`], each request the stack makes answered by `answer`.
+/// As [`run_naming`], each request the stack makes answered by `answer`. The
+/// requests are taken as a poll loop takes them, each only once their
+/// descriptor says one waits.
 fn run_answering(
     cage: CageBuilder,
     stack: &NetStack,
@@ -2123,9 +2125,21 @@ fn run_answering(
     let requests = handle.take_requests();
     let took = std::thread::scope(|scope| {
         scope.spawn(|| {
+            let Some(requests) = &requests else {
+                return;
+            };
             // They end with the stack.
-            while let Some(request) = requests.as_ref().and_then(|from| from.recv().ok()) {
-                answer(request);
+            let deadline = Instant::now() + Duration::from_secs(120);
+            loop {
+                assert!(
+                    common::readable_by(requests, deadline),
+                    "the requests' descriptor stayed quiet past the stack's end"
+                );
+                match requests.try_recv() {
+                    Ok(request) => answer(request),
+                    Err(mpsc::TryRecvError::Empty) => {}
+                    Err(mpsc::TryRecvError::Disconnected) => break,
+                }
             }
         });
         let started = Instant::now();

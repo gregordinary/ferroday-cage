@@ -249,6 +249,9 @@ answers.join().expect("the requests end with the stack");
 # }
 ```
 
+If your program has an event loop, it can wait for the requests there instead of
+on a thread, as [Reports and requests](embedding.md#reports-and-requests) shows.
+
 Take the requests before the command starts. The stack asks whether or not
 anyone is listening, and an attempt that nobody answers waits until its time
 runs out. Also set [`CageBuilder::resolver_wait`] to the value from

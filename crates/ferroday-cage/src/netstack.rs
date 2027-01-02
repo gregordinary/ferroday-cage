@@ -412,7 +412,8 @@ impl NetStack {
             .plan
             .nameserver
             .then(|| self.plan.upstream.unwrap_or_else(nameserver::host_upstream));
-        let (reporter, reports) = report::Reporter::new();
+        let (reporter, reports) =
+            report::Reporter::new().map_err(|source| NetStackError::Spawn { source })?;
         let (asking, requests) = self
             .plan
             .ask

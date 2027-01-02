@@ -2,9 +2,10 @@
 //! ([`NetStackRequest`]), and the answers that settle them ([`Requests`]).
 //!
 //! A request goes to the caller on one queue and its answer comes back on
-//! another, and the pump waits on neither. The queue of requests is bounded and
-//! a request it has no room for is not made. Each answer is followed by a
-//! [`Wake`], whose other end the pump polls.
+//! another, and the pump waits on neither. The queue of requests is a bounded
+//! [`queue`](crate::queue), which the caller can poll, and a request it has no
+//! room for is not made. Each answer is followed by a [`Wake`], whose other end
+//! the pump polls.
 //!
 //! One request stands for every attempt that the same rule would admit: a
 //! resolver asks for a name's IPv4 and IPv6 addresses side by side, and asks
@@ -19,10 +20,9 @@
 
 use std::fmt;
 use std::net::SocketAddr;
-use std::sync::mpsc::{
-    Receiver, RecvError, RecvTimeoutError, Sender, SyncSender, TryRecvError, TrySendError,
-};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::os::fd::{AsFd, BorrowedFd};
+use std::sync::Arc;
+use std::sync::mpsc::{Receiver, RecvError, RecvTimeoutError, Sender, TryRecvError, TrySendError};
 use std::time::{Duration, Instant};
 
 use super::builder::validate_rules;
@@ -33,6 +33,7 @@ use super::plan::Plan;
 use super::policy::{DestinationRule, Transport, host_target};
 use super::report::{FlowRefusal, NetStackReport, Reporter};
 use crate::poll::{Wake, Woken};
+use crate::queue::{Receiving, Sending};
 
 /// The most requests open at once, and the most made and not yet taken from
 /// their queue. A destination past either is refused without being asked about.
@@ -285,13 +286,20 @@ impl Drop for NetStackRequest {
 ///
 /// One reader reads at a time: a second thread's call waits for the first's to
 /// return.
+///
+/// # In a poll loop
+///
+/// A program that already waits on descriptors waits for the requests with
+/// them: the receiving end is a descriptor ([`AsFd`]), readable while a request
+/// waits and from when the stack has stopped. Take the requests with
+/// [`try_recv`](Self::try_recv) when it is readable, until that answers
+/// [`TryRecvError::Empty`], or [`TryRecvError::Disconnected`] at their end.
 // Not a `Reports`: a full queue there drops a report and counts it, and here
 // a request is not made, which the stack has to know, since nothing then holds
 // what the guest attempted.
 pub struct NetStackRequests {
-    /// The queue's receiving end. The queue's own receiver can serve only one
-    /// thread, and the lock is what lets this be shared.
-    queue: Mutex<Receiver<NetStackRequest>>,
+    /// The queue's receiving end.
+    queue: Receiving<NetStackRequest>,
 }
 
 impl NetStackRequests {
@@ -300,7 +308,7 @@ impl NetStackRequests {
     /// Answers [`RecvError`] once the stack has stopped and every request has
     /// been taken.
     pub fn recv(&self) -> Result<NetStackRequest, RecvError> {
-        self.queue().recv()
+        self.queue.recv()
     }
 
     /// Takes the next request, if one is waiting.
@@ -309,7 +317,7 @@ impl NetStackRequests {
     /// [`TryRecvError::Disconnected`] once the stack has stopped and every
     /// request has been taken.
     pub fn try_recv(&self) -> Result<NetStackRequest, TryRecvError> {
-        self.queue().try_recv()
+        self.queue.try_recv()
     }
 
     /// Waits for the next request, for at most `timeout`.
@@ -318,12 +326,26 @@ impl NetStackRequests {
     /// and [`RecvTimeoutError::Disconnected`] once the stack has stopped and
     /// every request has been taken.
     pub fn recv_timeout(&self, timeout: Duration) -> Result<NetStackRequest, RecvTimeoutError> {
-        self.queue().recv_timeout(timeout)
+        self.queue.recv_timeout(timeout)
     }
+}
 
-    /// The queue, which nothing that can panic ever holds.
-    fn queue(&self) -> MutexGuard<'_, Receiver<NetStackRequest>> {
-        crate::lock::take(&self.queue)
+impl AsFd for NetStackRequests {
+    /// The descriptor a poll loop waits for the requests on, readable while a
+    /// request waits and from when the stack has stopped.
+    ///
+    /// Register it with an event loop as readable, level-triggered, and take
+    /// the requests with [`try_recv`](NetStackRequests::try_recv) each time it
+    /// is readable. It can stay readable past the last request taken, and a
+    /// `try_recv` or a [`recv_timeout`](NetStackRequests::recv_timeout) that
+    /// finds none quiets it until the next. So a loop that polls takes with
+    /// `try_recv`, since [`recv`](NetStackRequests::recv) would wait there.
+    /// Once the requests have ended it is readable for good.
+    ///
+    /// Poll it, and neither read from it nor write to it. A duplicate, such as
+    /// one an event loop that owns its descriptors takes, says the same.
+    fn as_fd(&self) -> BorrowedFd<'_> {
+        self.queue.as_fd()
     }
 }
 
@@ -398,8 +420,8 @@ pub(super) struct Requests {
     window: Duration,
     /// Whether the stack serves a nameserver; see [`NetStackRequest`].
     nameserver: bool,
-    /// Where the requests go, or `None` once their receiving end is gone.
-    queue: Option<SyncSender<NetStackRequest>>,
+    /// Where the requests go. Once their receiving end is gone, none is made.
+    queue: Sending<NetStackRequest>,
     /// Where each request sends its answer.
     answering: Answering,
     answers: Receiver<Answered>,
@@ -416,7 +438,7 @@ impl Requests {
         nameserver: bool,
     ) -> std::io::Result<(Requests, NetStackRequests)> {
         let (wake, woken) = Wake::new()?;
-        let (queue, requests) = std::sync::mpsc::sync_channel(MAX_OPEN);
+        let (queue, requests) = crate::queue::bounded(MAX_OPEN)?;
         let (answered, answers) = std::sync::mpsc::channel();
         Ok((
             Requests {
@@ -424,7 +446,7 @@ impl Requests {
                 next: 0,
                 window,
                 nameserver,
-                queue: Some(queue),
+                queue,
                 answering: Answering {
                     queue: answered,
                     wake: Arc::new(wake),
@@ -432,9 +454,7 @@ impl Requests {
                 answers,
                 woken,
             },
-            NetStackRequests {
-                queue: Mutex::new(requests),
-            },
+            NetStackRequests { queue: requests },
         ))
     }
 
@@ -455,7 +475,9 @@ impl Requests {
         if let Some(open) = self.open.iter().find(|open| open.rule == rule) {
             return Ok(open.id);
         }
-        let queue = self.queue.as_ref().ok_or(Unasked::Unheard)?;
+        if !self.queue.is_heard() {
+            return Err(Unasked::Unheard);
+        }
         if self.open.len() >= MAX_OPEN {
             return Err(Unasked::TooMany);
         }
@@ -471,7 +493,7 @@ impl Requests {
             answering: Some(self.answering.clone()),
         };
         // A request that did not go has no answer to give as it drops.
-        match queue.try_send(request) {
+        match self.queue.try_send(request) {
             Ok(()) => {}
             Err(TrySendError::Full(mut request)) => {
                 request.answering = None;
@@ -479,7 +501,6 @@ impl Requests {
             }
             Err(TrySendError::Disconnected(mut request)) => {
                 request.answering = None;
-                self.queue = None;
                 return Err(Unasked::Unheard);
             }
         }

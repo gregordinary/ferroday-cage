@@ -128,7 +128,7 @@ impl Awaiting {
 ///
 /// Fails where the kernel's notification structures are not the ones the
 /// thread reads, which no kernel since they were added (Linux 5.0) has
-/// changed, or where the thread cannot be started.
+/// changed, or where the reports' queue cannot be made or the thread started.
 pub(crate) fn prepare(
     reported: &ReportedFilter,
 ) -> std::io::Result<(Awaiting, Reports<SeccompReport>)> {
@@ -138,7 +138,7 @@ pub(crate) fn prepare(
             "the kernel's seccomp notification structures are not the ones this build reads",
         ));
     }
-    let (reporter, reports) = Reporter::new();
+    let (reporter, reports) = Reporter::new()?;
     let (hand, handed) = std::sync::mpsc::sync_channel::<OwnedFd>(1);
     let answers = Arc::clone(&reported.answers);
     let arch = reported.arch;

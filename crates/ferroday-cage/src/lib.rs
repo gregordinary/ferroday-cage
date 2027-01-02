@@ -515,6 +515,8 @@ mod path;
 mod placeholder;
 mod poll;
 pub mod provision;
+#[cfg(any(feature = "netstack", feature = "hardening"))]
+mod queue;
 pub mod relay;
 #[cfg(any(feature = "netstack", feature = "hardening"))]
 mod reports;

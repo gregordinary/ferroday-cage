@@ -455,6 +455,9 @@ reader.join().expect("the reader finishes");
 # }
 ```
 
+If your program has an event loop, it can wait for the reports there instead of
+on a thread, as [Reports and requests](embedding.md#reports-and-requests) shows.
+
 Each [`SeccompReport`] has the system call, its six arguments as plain numbers,
 and the error. It also says which thread made the call, and which program that
 thread is running. Your program can use this to tell someone what stopped a

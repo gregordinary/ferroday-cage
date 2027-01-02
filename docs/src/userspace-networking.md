@@ -983,6 +983,9 @@ reader.join().expect("the reader finishes");
 The reports end after the stack has stopped and you've read them all, so the
 thread ends by itself.
 
+If your program has an event loop, it can wait for the reports there instead, as
+[Reports and requests](embedding.md#reports-and-requests) shows.
+
 ### When something is reported
 
 - **A flow is reported once.** If a UDP flow is refused, it's only reported

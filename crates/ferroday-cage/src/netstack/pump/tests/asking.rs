@@ -47,7 +47,7 @@ impl Asking {
         upstream.set_nonblocking(true).expect("a nonblocking read");
         let address = upstream.local_addr().expect("an address");
         let (tap, guest) = tap_pair();
-        let (reporter, reports) = Reporter::new();
+        let (reporter, reports) = Reporter::new().expect("a report queue");
         let window = plan.ask.expect("the plan asks");
         let (asked, requests) = Requests::new(window, plan.nameserver).expect("an eventfd");
         let engine = Engine::new(tap, plan, Vec::new(), Some(address), reporter, Some(asked));

@@ -107,7 +107,7 @@ impl Woken {
     /// The thread clears it before it takes what it was woken for. Something
     /// queued in between then wakes it once more for nothing, where clearing
     /// afterwards would leave it queued with nothing to wake the thread.
-    #[cfg(any(feature = "netstack", test))]
+    #[cfg(any(feature = "netstack", feature = "hardening", test))]
     pub(crate) fn clear(&self) {
         let mut count = [0u8; 8];
         // A read of an eventfd nothing was written to fails with `EAGAIN`,

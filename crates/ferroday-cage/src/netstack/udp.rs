@@ -1038,7 +1038,11 @@ mod tests {
             // Expiry is the clock's, whatever a poll made of the host socket.
             flow.ready = false;
             tables.adopt(flow);
-            tables.expire(&mut sockets, base + elapsed, &mut Reporter::new().0);
+            tables.expire(
+                &mut sockets,
+                base + elapsed,
+                &mut Reporter::new().expect("a report queue").0,
+            );
             (tables.flows.len(), tables.ports.len())
         };
 
@@ -1087,7 +1091,11 @@ mod tests {
         tables.adopt(flow_over(host));
 
         tables.host_to_guest(&mut sockets, now);
-        tables.expire(&mut sockets, now, &mut Reporter::new().0);
+        tables.expire(
+            &mut sockets,
+            now,
+            &mut Reporter::new().expect("a report queue").0,
+        );
         assert_eq!(tables.flows.len(), 1, "the flow outlives the refusal");
         assert_eq!(
             rustix::net::getsockname(tables.host(0)).expect("an address"),
@@ -1141,7 +1149,11 @@ mod tests {
         live.last_active = now + IDLE_TIMEOUT;
         tables.adopt(live);
 
-        tables.expire(&mut sockets, now + IDLE_TIMEOUT, &mut Reporter::new().0);
+        tables.expire(
+            &mut sockets,
+            now + IDLE_TIMEOUT,
+            &mut Reporter::new().expect("a report queue").0,
+        );
         assert_eq!(tables.flows.len(), 1, "only the idle flow is reaped");
         assert_eq!(tables.ports.len(), 1, "the port the survivor uses stays");
     }
@@ -1426,7 +1438,7 @@ mod tests {
     #[test]
     fn a_refused_flow_is_reported_again_only_once_it_sat_idle() {
         let mut tables = UdpTables::new(1500);
-        let (mut reporter, reports) = Reporter::new();
+        let (mut reporter, reports) = Reporter::new().expect("a report queue");
         let destination = endpoint(10, 0, 2, 2, 9);
         let start = Instant::now();
         let refuse = |tables: &mut UdpTables, reporter: &mut Reporter, at| {
@@ -1454,7 +1466,7 @@ mod tests {
     #[test]
     fn the_refused_table_gives_up_the_flow_seen_longest_ago() {
         let mut tables = UdpTables::new(1500);
-        let (mut reporter, reports) = Reporter::new();
+        let (mut reporter, reports) = Reporter::new().expect("a report queue");
         let destination = endpoint(10, 0, 2, 2, 9);
         let start = Instant::now();
         let first_port = 40_000;

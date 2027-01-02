@@ -44,6 +44,9 @@ consumer upgrading can skip it.
 - `RestrictionBuilder` reads back every setting it shares with `CageBuilder`:
   `get_landlock_fs`, `get_landlock_net`, `get_landlock_scope`,
   `get_landlock_resolve_unix`, `get_seccomp` and `get_seccomp_reports`.
+- `Reports` and `NetStackRequests` implement `AsFd`. The descriptor is readable
+  while a report or a request waits, and once the queue has ended, so an event
+  loop waits for them beside a `Running` and needs no thread to read them.
 
 ### Changed
 

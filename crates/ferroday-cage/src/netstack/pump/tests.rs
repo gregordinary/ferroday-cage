@@ -128,7 +128,7 @@ fn reporting_engine(
     plan: Plan,
     listeners: Vec<Listener>,
 ) -> (Engine, Reports<NetStackReport>) {
-    let (reporter, reports) = Reporter::new();
+    let (reporter, reports) = Reporter::new().expect("a report queue");
     match Engine::new(tap, plan, listeners, None, reporter, None) {
         Ok(engine) => (engine, reports),
         Err(_) => panic!("the engine could not gather entropy"),
@@ -166,7 +166,7 @@ impl Driven {
                 plan,
                 listeners,
                 None,
-                Reporter::new().0,
+                Reporter::new().expect("a report queue").0,
                 requests,
             )
         });
@@ -567,7 +567,7 @@ fn naming_engine(
     plan: Plan,
     upstream: StdSocketAddr,
 ) -> (Engine, Reports<NetStackReport>) {
-    let (reporter, reports) = Reporter::new();
+    let (reporter, reports) = Reporter::new().expect("a report queue");
     match Engine::new(tap, plan, Vec::new(), Some(upstream), reporter, None) {
         Ok(engine) => (engine, reports),
         Err(_) => panic!("the engine could not gather entropy"),

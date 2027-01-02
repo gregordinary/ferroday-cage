@@ -9,17 +9,21 @@
 //! every flow of the sandbox on one thread, and a wait on a reader would stall
 //! them all.
 //!
+//! The queue is a [`queue`](crate::queue), which is what makes its receiving
+//! end a descriptor a caller can poll.
+//!
 //! `fcage` hands its own lines to standard error the same way, through its
 //! `output::Reports`. The two do not share code, since the CLI's queue is the
 //! CLI's and this one is part of the library's API.
 
 use std::fmt;
+use std::os::fd::{AsFd, BorrowedFd};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::mpsc::{
-    Receiver, RecvError, RecvTimeoutError, SyncSender, TryRecvError, TrySendError,
-};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::mpsc::{RecvError, RecvTimeoutError, TryRecvError, TrySendError};
 use std::time::Duration;
+
+use crate::queue::{Receiving, Sending};
 
 /// The most reports a queue holds for its reader before a further one is
 /// dropped.
@@ -62,10 +66,17 @@ const _: () = assert!(QUEUED_REPORTS == 1024);
 ///
 /// One reader reads at a time: a second thread's call waits for the first's to
 /// return.
+///
+/// # In a poll loop
+///
+/// A program that already waits on descriptors waits for the reports with
+/// them: the receiving end is a descriptor ([`AsFd`]), readable while a report
+/// waits and from when the source has finished. Take the reports with
+/// [`try_recv`](Self::try_recv) when it is readable, until that answers
+/// [`TryRecvError::Empty`], or [`TryRecvError::Disconnected`] at their end.
 pub struct Reports<T> {
-    /// The queue's receiving end. The queue's own receiver can serve only one
-    /// thread, and the lock is what lets this be shared.
-    queue: Mutex<Receiver<Box<T>>>,
+    /// The queue's receiving end.
+    queue: Receiving<Box<T>>,
     /// How many reports the queue had no room for.
     dropped: Arc<AtomicU64>,
 }
@@ -76,7 +87,7 @@ impl<T> Reports<T> {
     /// Answers [`RecvError`] once the source has finished and every report has
     /// been read.
     pub fn recv(&self) -> Result<T, RecvError> {
-        self.queue().recv().map(|report| *report)
+        self.queue.recv().map(|report| *report)
     }
 
     /// Takes the next report, if one is waiting.
@@ -85,7 +96,7 @@ impl<T> Reports<T> {
     /// [`TryRecvError::Disconnected`] once the source has finished and every
     /// report has been read.
     pub fn try_recv(&self) -> Result<T, TryRecvError> {
-        self.queue().try_recv().map(|report| *report)
+        self.queue.try_recv().map(|report| *report)
     }
 
     /// Waits for the next report, for at most `timeout`.
@@ -94,7 +105,7 @@ impl<T> Reports<T> {
     /// and [`RecvTimeoutError::Disconnected`] once the source has finished and
     /// every report has been read.
     pub fn recv_timeout(&self, timeout: Duration) -> Result<T, RecvTimeoutError> {
-        self.queue().recv_timeout(timeout).map(|report| *report)
+        self.queue.recv_timeout(timeout).map(|report| *report)
     }
 
     /// How many reports the source has dropped so far because the queue was
@@ -105,10 +116,24 @@ impl<T> Reports<T> {
     pub fn dropped(&self) -> u64 {
         self.dropped.load(Ordering::Relaxed)
     }
+}
 
-    /// The queue, which nothing that can panic ever holds.
-    fn queue(&self) -> MutexGuard<'_, Receiver<Box<T>>> {
-        crate::lock::take(&self.queue)
+impl<T> AsFd for Reports<T> {
+    /// The descriptor a poll loop waits for the reports on, readable while a
+    /// report waits and from when the source has finished.
+    ///
+    /// Register it with an event loop as readable, level-triggered, and take
+    /// the reports with [`try_recv`](Reports::try_recv) each time it is
+    /// readable. It can stay readable past the last report taken, and a
+    /// `try_recv` or a [`recv_timeout`](Reports::recv_timeout) that finds none
+    /// quiets it until the next. So a loop that polls takes with `try_recv`,
+    /// since [`recv`](Reports::recv) would wait there. Once the reports have
+    /// ended it is readable for good.
+    ///
+    /// Poll it, and neither read from it nor write to it. A duplicate, such as
+    /// one an event loop that owns its descriptors takes, says the same.
+    fn as_fd(&self) -> BorrowedFd<'_> {
+        self.queue.as_fd()
     }
 }
 
@@ -123,9 +148,9 @@ impl<T> fmt::Debug for Reports<T> {
 /// Where a source offers its reports: the sending end of the queue a
 /// [`Reports`] reads.
 pub(crate) struct Reporter<T> {
-    /// The queue, or `None` once its receiving end is gone, after which the
-    /// source makes no report at all.
-    queue: Option<SyncSender<Box<T>>>,
+    /// The queue. Once its receiving end is gone, the source makes no report
+    /// at all.
+    queue: Sending<Box<T>>,
     /// How many reports the queue had no room for, which the receiving end
     /// reads.
     dropped: Arc<AtomicU64>,
@@ -133,26 +158,26 @@ pub(crate) struct Reporter<T> {
 
 impl<T> Reporter<T> {
     /// A reporter, and the receiving end of its queue, which holds
-    /// [`QUEUED_REPORTS`].
-    pub(crate) fn new() -> (Reporter<T>, Reports<T>) {
+    /// [`QUEUED_REPORTS`]. Fails where the queue's descriptor cannot be made.
+    pub(crate) fn new() -> std::io::Result<(Reporter<T>, Reports<T>)> {
         Reporter::holding(QUEUED_REPORTS)
     }
 
     /// A reporter whose queue holds `capacity` reports, and the queue's
     /// receiving end.
-    pub(crate) fn holding(capacity: usize) -> (Reporter<T>, Reports<T>) {
-        let (queue, received) = std::sync::mpsc::sync_channel(capacity);
+    pub(crate) fn holding(capacity: usize) -> std::io::Result<(Reporter<T>, Reports<T>)> {
+        let (queue, received) = crate::queue::bounded(capacity)?;
         let dropped = Arc::new(AtomicU64::new(0));
-        (
+        Ok((
             Reporter {
-                queue: Some(queue),
+                queue,
                 dropped: Arc::clone(&dropped),
             },
             Reports {
-                queue: Mutex::new(received),
+                queue: received,
                 dropped,
             },
-        )
+        ))
     }
 
     /// Offers the report `report` makes to the queue, or drops it and counts
@@ -161,15 +186,14 @@ impl<T> Reporter<T> {
     /// The report is made only where its receiving end is still there to read
     /// it.
     pub(crate) fn offer(&mut self, report: impl FnOnce() -> T) {
-        let Some(queue) = &self.queue else {
+        if !self.queue.is_heard() {
             return;
-        };
-        match queue.try_send(Box::new(report())) {
-            Ok(()) => {}
+        }
+        match self.queue.try_send(Box::new(report())) {
+            Ok(()) | Err(TrySendError::Disconnected(_)) => {}
             Err(TrySendError::Full(_)) => {
                 self.dropped.fetch_add(1, Ordering::Relaxed);
             }
-            Err(TrySendError::Disconnected(_)) => self.queue = None,
         }
     }
 }
@@ -180,7 +204,7 @@ mod tests {
 
     #[test]
     fn a_full_queue_drops_and_counts_and_never_waits() {
-        let (mut reporter, reports) = Reporter::holding(4);
+        let (mut reporter, reports) = Reporter::holding(4).expect("a report queue");
         for index in 0..10 {
             reporter.offer(|| index);
         }
@@ -198,7 +222,7 @@ mod tests {
 
     #[test]
     fn the_reports_end_once_the_source_has_finished_and_they_are_read() {
-        let (mut reporter, reports) = Reporter::holding(4);
+        let (mut reporter, reports) = Reporter::holding(4).expect("a report queue");
         reporter.offer(|| 0);
         drop(reporter);
         assert_eq!(reports.recv(), Ok(0));
@@ -212,7 +236,7 @@ mod tests {
 
     #[test]
     fn nothing_is_made_once_the_receiving_end_is_gone() {
-        let (mut reporter, reports) = Reporter::<u32>::holding(4);
+        let (mut reporter, reports) = Reporter::<u32>::holding(4).expect("a report queue");
         drop(reports);
         // The first offer finds the receiving end gone; neither it nor any
         // later offer is counted, and no later report is made at all.
