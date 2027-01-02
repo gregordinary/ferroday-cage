@@ -1022,6 +1022,11 @@ name = "allow_stale_release"
 flags = ["--debian-repository"]
 why = "The bare `allow-stale-release` field."
 
+[[builder.setting]]
+name = "rank"
+flags = ["--debian-repository"]
+why = "The `rank=` field."
+
 [[builder]]
 name = "alpine::RepositoryBuilder"
 path = "ferroday_cage::provision::alpine::RepositoryBuilder"

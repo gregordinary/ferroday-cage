@@ -339,28 +339,36 @@ fn index_stanza(name: &str, version: &str, extra: &str) -> String {
 }
 
 /// A trixie primary, and an `experimental` repository whose release is
-/// signed by a key of the test's and marked as `experimental` is marked.
+/// marked as `experimental` is marked.
 fn trixie_with_experimental(scratch: &Scratch) -> DebianBuilder {
+    trixie_with(scratch, "experimental", "NotAutomatic: yes\n", None)
+}
+
+/// A trixie primary, and a repository of `suite` given `rank`, whose release
+/// is signed by a key of the test's and states `fields`.
+fn trixie_with(
+    scratch: &Scratch,
+    suite: &str,
+    fields: &str,
+    rank: Option<RepositoryRank>,
+) -> DebianBuilder {
     use crate::provision::openpgp::fixture;
     let primary = format!(
         "{}{}",
         index_stanza("base-files", "13.8", "Priority: required"),
         index_stanza("libc6", "2.41", "Priority: required"),
     );
-    let experimental = format!(
+    let added = format!(
         "{}{}{}",
         index_stanza("libc6", "2.43", "Priority: required"),
         index_stanza("tool", "2.0", "Depends: libc6 (>= 2.43)"),
         index_stanza("vendor-required", "1.0", "Priority: required"),
     );
-    let key = fixture::signing_key("experimental <archive@test.invalid>");
-    let keyring = scratch.join("experimental.gpg");
+    let key = fixture::signing_key("added <archive@test.invalid>");
+    let keyring = scratch.join("added.gpg");
     std::fs::write(&keyring, fixture::binary([key.to_public_key()]))
         .expect("the keyring is writable");
-    let signed = fixture::clearsign(
-        &key,
-        &release_of("experimental", "NotAutomatic: yes\n", &experimental),
-    );
+    let signed = fixture::clearsign(&key, &release_of(suite, fields, &added));
     let fetcher = Canned::new(
         [
             (
@@ -372,29 +380,28 @@ fn trixie_with_experimental(scratch: &Scratch) -> DebianBuilder {
                 primary.into_bytes(),
             ),
             (
-                "https://exp.example/debian/dists/experimental/InRelease".to_string(),
+                format!("https://added.example/debian/dists/{suite}/InRelease"),
                 signed.into_bytes(),
             ),
             (
-                "https://exp.example/debian/dists/experimental/main/binary-amd64/Packages"
-                    .to_string(),
-                experimental.into_bytes(),
+                format!("https://added.example/debian/dists/{suite}/main/binary-amd64/Packages"),
+                added.into_bytes(),
             ),
         ]
         .into_iter()
         .collect(),
     );
+    let mut repository = Repository::builder(suite)
+        .mirror("https://added.example/debian")
+        .keyring(&keyring);
+    if let Some(rank) = rank {
+        repository = repository.rank(rank);
+    }
     Debian::builder("trixie")
         .architecture("amd64")
         .mirror("https://deb.example/debian")
         .trust_unsigned(true)
-        .repository(
-            Repository::builder("experimental")
-                .mirror("https://exp.example/debian")
-                .keyring(&keyring)
-                .build()
-                .expect("the repository builds"),
-        )
+        .repository(repository.build().expect("the repository builds"))
         .fetcher(fetcher)
 }
 
@@ -589,6 +596,50 @@ fn a_release_marked_not_automatic_supplies_only_what_it_is_asked_for() {
             ("tool".into(), "2.0".into(), 1),
         ],
     );
+}
+
+#[test]
+fn a_repository_given_a_rank_supplies_only_what_it_is_asked_for() {
+    // forky marks itself as nothing, so unranked it replaces trixie's libc6.
+    let scratch = Scratch::new("debian-repository-rank");
+    let resolved = |rank, include: &[&str]| {
+        let plan = trixie_with(&scratch, "forky", "", rank)
+            .include(include.iter().copied())
+            .build()
+            .expect("the builder validates")
+            .resolve()
+            .expect("the merged plan resolves");
+        planned(&plan)
+    };
+    let base = ("base-files".to_string(), "13.8".to_string(), 0);
+    let trixies = ("libc6".to_string(), "2.41".to_string(), 0);
+    let forkys = ("libc6".to_string(), "2.43".to_string(), 1);
+    assert_eq!(resolved(None, &[]), [base.clone(), forkys.clone()]);
+
+    for &rank in RepositoryRank::ALL {
+        let rank = Some(rank);
+        assert_eq!(resolved(rank, &[]), [base.clone(), trixies.clone()]);
+        // Asked for by release, it supplies the package and the libc6 the
+        // package needs, which trixie's cannot satisfy.
+        assert_eq!(
+            resolved(rank, &["tool/forky"]),
+            [
+                base.clone(),
+                forkys.clone(),
+                ("tool".into(), "2.0".into(), 1)
+            ],
+        );
+        // A name no other repository offers is its to supply, and brings
+        // nothing else with it.
+        assert_eq!(
+            resolved(rank, &["vendor-required"]),
+            [
+                base.clone(),
+                trixies.clone(),
+                ("vendor-required".into(), "1.0".into(), 1),
+            ],
+        );
+    }
 }
 
 #[test]

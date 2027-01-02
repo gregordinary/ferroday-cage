@@ -253,6 +253,7 @@ mod tests {
             allow_stale: false,
             snapshots: Vec::new(),
             name: None,
+            rank: None,
         }
     }
 
@@ -458,6 +459,7 @@ mod tests {
             allow_stale: false,
             snapshots: Vec::new(),
             name: Some("local".to_string()),
+            rank: None,
         };
         write_sources(&tree, &[primary, local]).expect("the sources are written");
 
@@ -495,6 +497,7 @@ mod tests {
             allow_stale: false,
             snapshots: Vec::new(),
             name: Some("local".to_string()),
+            rank: None,
         };
         let signed_pool = signed_repo(
             "FILE:///srv/signed-debs",

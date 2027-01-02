@@ -12,7 +12,7 @@ use std::str::FromStr;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use ferroday_cage::provision::Protected;
-use ferroday_cage::provision::debian::{DebianError, Repository};
+use ferroday_cage::provision::debian::{DebianError, Repository, RepositoryRank};
 use ferroday_cage::{
     Capability, IdRange, Identity, IdentityMap, LandlockScope, Limit, RawMount, Resource, Stdio,
 };
@@ -486,6 +486,7 @@ pub(crate) struct DebianRepositorySpec {
     pub(crate) name: Option<String>,
     pub(crate) trust_unsigned: bool,
     pub(crate) allow_stale: bool,
+    pub(crate) rank: Option<RepositoryRank>,
 }
 
 impl DebianRepositorySpec {
@@ -512,13 +513,16 @@ impl DebianRepositorySpec {
         if let Some(name) = &self.name {
             builder = builder.name(name);
         }
+        if let Some(rank) = self.rank {
+            builder = builder.rank(rank);
+        }
         builder.build()
     }
 }
 
 /// Parses a `--debian-repository` specification:
 /// `suite=S mirror=URL [mirror-fallback=URL] [snapshot-fallback=URL]
-/// [components=a,b] [keyring=PATH] [name=NAME] [trust-unsigned]
+/// [components=a,b] [keyring=PATH] [name=NAME] [rank=RANK] [trust-unsigned]
 /// [allow-stale-release]`.
 ///
 /// A `snapshot-fallback=` backstop is tried after every `mirror-fallback=`
@@ -532,6 +536,7 @@ pub(super) fn parse_repository(flag: &str, spec: &str) -> Result<DebianRepositor
     let mut name = None;
     let mut trust_unsigned = false;
     let mut allow_stale = false;
+    let mut rank = None;
     let bare = ["trust-unsigned", "allow-stale-release"];
     for (key, value) in spec_pairs(flag, spec, &bare)? {
         match key {
@@ -544,13 +549,14 @@ pub(super) fn parse_repository(flag: &str, spec: &str) -> Result<DebianRepositor
             "components" => extend_comma(&mut components, value),
             "keyring" => keyring = Some(PathBuf::from(value)),
             "name" => name = Some(value.to_string()),
+            "rank" => rank = Some(parsed(flag, value)?),
             "trust-unsigned" => trust_unsigned = true,
             "allow-stale-release" => allow_stale = true,
             other => {
                 return Err(format!(
                     "{flag}: unknown field {other:?}; expected suite, mirror, \
                      mirror-fallback, snapshot-fallback, components, keyring, name, \
-                     trust-unsigned, or allow-stale-release"
+                     rank, trust-unsigned, or allow-stale-release"
                 ));
             }
         }
@@ -573,6 +579,7 @@ pub(super) fn parse_repository(flag: &str, spec: &str) -> Result<DebianRepositor
         name,
         trust_unsigned,
         allow_stale,
+        rank,
     })
 }
 
@@ -958,6 +965,28 @@ mod tests {
         )
         .unwrap_err();
         assert!(refused.contains("snapshot-fallback="), "{refused}");
+    }
+
+    #[test]
+    fn a_repository_is_ranked_by_name() {
+        let ranked = |rank: &str| {
+            parse_repository(
+                "--debian-repository",
+                &format!("suite=forky mirror=file:///srv/pool trust-unsigned{rank}"),
+            )
+        };
+        let spec = ranked(" rank=on-request").expect("the library names the rank");
+        assert_eq!(spec.rank, Some(RepositoryRank::OnRequest));
+        let repository = spec.build().expect("the library takes it");
+        let rendered = format!("{repository:?}");
+        assert!(rendered.contains("rank: Some(OnRequest)"), "{rendered}");
+        assert_eq!(ranked("").expect("a rank is optional").rank, None);
+        // A rank of apt's is a number, and the refusal lists what is taken.
+        let refused = ranked(" rank=1").expect_err("a number names no rank");
+        assert!(
+            refused.contains("on-request") && refused.contains("automatic-upgrades"),
+            "{refused}"
+        );
     }
 
     #[test]

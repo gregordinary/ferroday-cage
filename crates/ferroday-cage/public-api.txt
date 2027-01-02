@@ -646,6 +646,23 @@ impl core::marker::Unpin for ferroday_cage::provision::debian::Priority
 impl core::marker::UnsafeUnpin for ferroday_cage::provision::debian::Priority
 impl core::panic::unwind_safe::RefUnwindSafe for ferroday_cage::provision::debian::Priority
 impl core::panic::unwind_safe::UnwindSafe for ferroday_cage::provision::debian::Priority
+#[non_exhaustive] pub enum ferroday_cage::provision::debian::RepositoryRank
+pub ferroday_cage::provision::debian::RepositoryRank::AutomaticUpgrades
+pub ferroday_cage::provision::debian::RepositoryRank::OnRequest
+impl ferroday_cage::provision::debian::RepositoryRank
+pub const ferroday_cage::provision::debian::RepositoryRank::ALL: &'static [ferroday_cage::provision::debian::RepositoryRank]
+impl core::fmt::Display for ferroday_cage::provision::debian::RepositoryRank
+pub fn ferroday_cage::provision::debian::RepositoryRank::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::str::traits::FromStr for ferroday_cage::provision::debian::RepositoryRank
+pub type ferroday_cage::provision::debian::RepositoryRank::Err = ferroday_cage::provision::debian::ParseRepositoryRankError
+pub fn ferroday_cage::provision::debian::RepositoryRank::from_str(&str) -> core::result::Result<ferroday_cage::provision::debian::RepositoryRank, ferroday_cage::provision::debian::ParseRepositoryRankError>
+impl core::marker::Freeze for ferroday_cage::provision::debian::RepositoryRank
+impl core::marker::Send for ferroday_cage::provision::debian::RepositoryRank
+impl core::marker::Sync for ferroday_cage::provision::debian::RepositoryRank
+impl core::marker::Unpin for ferroday_cage::provision::debian::RepositoryRank
+impl core::marker::UnsafeUnpin for ferroday_cage::provision::debian::RepositoryRank
+impl core::panic::unwind_safe::RefUnwindSafe for ferroday_cage::provision::debian::RepositoryRank
+impl core::panic::unwind_safe::UnwindSafe for ferroday_cage::provision::debian::RepositoryRank
 #[non_exhaustive] pub enum ferroday_cage::provision::debian::UnheldReason
 pub ferroday_cage::provision::debian::UnheldReason::Absent
 #[non_exhaustive] pub ferroday_cage::provision::debian::UnheldReason::Digest
@@ -778,6 +795,19 @@ impl core::marker::Unpin for ferroday_cage::provision::debian::ParsePriorityErro
 impl core::marker::UnsafeUnpin for ferroday_cage::provision::debian::ParsePriorityError
 impl core::panic::unwind_safe::RefUnwindSafe for ferroday_cage::provision::debian::ParsePriorityError
 impl core::panic::unwind_safe::UnwindSafe for ferroday_cage::provision::debian::ParsePriorityError
+pub struct ferroday_cage::provision::debian::ParseRepositoryRankError
+impl ferroday_cage::provision::debian::ParseRepositoryRankError
+pub fn ferroday_cage::provision::debian::ParseRepositoryRankError::text(&self) -> &str
+impl core::error::Error for ferroday_cage::provision::debian::ParseRepositoryRankError
+impl core::fmt::Display for ferroday_cage::provision::debian::ParseRepositoryRankError
+pub fn ferroday_cage::provision::debian::ParseRepositoryRankError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Freeze for ferroday_cage::provision::debian::ParseRepositoryRankError
+impl core::marker::Send for ferroday_cage::provision::debian::ParseRepositoryRankError
+impl core::marker::Sync for ferroday_cage::provision::debian::ParseRepositoryRankError
+impl core::marker::Unpin for ferroday_cage::provision::debian::ParseRepositoryRankError
+impl core::marker::UnsafeUnpin for ferroday_cage::provision::debian::ParseRepositoryRankError
+impl core::panic::unwind_safe::RefUnwindSafe for ferroday_cage::provision::debian::ParseRepositoryRankError
+impl core::panic::unwind_safe::UnwindSafe for ferroday_cage::provision::debian::ParseRepositoryRankError
 #[non_exhaustive] pub struct ferroday_cage::provision::debian::Plan
 pub ferroday_cage::provision::debian::Plan::architecture: alloc::string::String
 pub ferroday_cage::provision::debian::Plan::archives: alloc::vec::Vec<ferroday_cage::provision::debian::ResolvedArchive>
@@ -853,6 +883,7 @@ pub fn ferroday_cage::provision::debian::RepositoryBuilder::keyring(self, impl c
 pub fn ferroday_cage::provision::debian::RepositoryBuilder::mirror(self, impl core::convert::Into<alloc::string::String>) -> Self
 pub fn ferroday_cage::provision::debian::RepositoryBuilder::mirror_fallback(self, impl core::convert::Into<alloc::string::String>) -> Self
 pub fn ferroday_cage::provision::debian::RepositoryBuilder::name(self, impl core::convert::Into<alloc::string::String>) -> Self
+pub fn ferroday_cage::provision::debian::RepositoryBuilder::rank(self, ferroday_cage::provision::debian::RepositoryRank) -> Self
 pub fn ferroday_cage::provision::debian::RepositoryBuilder::snapshot_fallback(self, impl core::convert::Into<alloc::string::String>) -> Self
 pub fn ferroday_cage::provision::debian::RepositoryBuilder::trust_unsigned(self, bool) -> Self
 impl core::marker::Freeze for ferroday_cage::provision::debian::RepositoryBuilder

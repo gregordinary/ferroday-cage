@@ -61,6 +61,10 @@ consumer upgrading can skip it.
 - `PathQuery`, `SyscallQuery` and `DestinationQuery` name what is asked about,
   each read from text.
 - `FlowAdmission` and `FlowRefusal` serialize with the `serde` feature.
+- `RepositoryBuilder::rank`, and `rank=` in `fcage`'s `--debian-repository`,
+  give an additional Debian repository a lower rank than its release claims. A
+  newer release or a vendor's archive, added for a few packages, then replaces
+  nothing else.
 - `fcage --print-plan` resolves the packages a `--provision-debian`,
   `--provision-alpine` or `--provision-gentoo` run would install, prints them as
   a plan document, and installs nothing. `--debian-plan`, `--alpine-plan` and

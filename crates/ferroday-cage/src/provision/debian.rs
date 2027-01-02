@@ -69,7 +69,7 @@ pub(crate) use keyring::EMBEDDED_KEYRING;
 pub use pin::{UnheldPin, UnheldReason};
 pub use plan::{Plan, PlannedPackage, ResolvedArchive};
 pub use pool::Pool;
-pub use repository::{Repository, RepositoryBuilder};
+pub use repository::{ParseRepositoryRankError, Repository, RepositoryBuilder, RepositoryRank};
 
 use std::fmt;
 use std::path::{Path, PathBuf};

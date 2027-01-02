@@ -572,6 +572,45 @@ entry needs from that release. If no repository has that suite, the builder
 refuses the entry. If the release doesn't have the package, the resolution
 fails.
 
+Most releases don't ask for a lower rank. If you add a newer Debian release, or
+a vendor's archive, each package that it has at a higher version replaces yours.
+To add one for only a few packages, give it a rank with [`rank`]:
+
+```rust,no_run
+use ferroday_cage::provision::debian::{Debian, Repository, RepositoryRank};
+
+# fn main() -> Result<(), Box<dyn std::error::Error>> {
+let forky = Repository::builder("forky")
+    .mirror("http://deb.debian.org/debian")
+    .keyring("/usr/share/keyrings/debian-archive-keyring.gpg")
+    .name("forky")
+    .rank(RepositoryRank::OnRequest)
+    .build()?;
+let debian = Debian::builder("trixie")
+    .repository(forky)
+    .include(["cmake/forky"])
+    .build()?;
+# let _ = debian;
+# Ok(())
+# }
+```
+
+`OnRequest` ranks the repository as `experimental` is ranked, and
+`AutomaticUpgrades` as a backports suite is. The choice only matters in a layered
+build, which the next paragraph describes. A rank can't raise a repository: a
+release that asks for a lower rank keeps it.
+
+The rank applies while you provision. The finished tree's `apt` doesn't know
+about it, and ranks the repository as its release asks. If you keep the tree and
+upgrade it with `apt`, add a file to `/etc/apt/preferences.d` that gives the
+release a lower priority:
+
+```text
+Package: *
+Pin: release n=forky
+Pin-Priority: 1
+```
+
 In a layered build, the packages installed in the base rank at 100, as installed
 versions do in apt. A base package is only replaced if a dependency needs a
 newer version, and only by a version that apt would upgrade to:
@@ -2176,6 +2215,7 @@ spaces. Each one is `key=value` or just a key:
 | `components=A,B` | Its components. The default is `main`. |
 | `keyring=PATH` | The keyring that its release is verified against. |
 | `name=NAME` | The first part of the names of the files it writes into the finished tree. |
+| `rank=RANK` | Its [rank](#releases-ranked-below-the-rest), `on-request` or `automatic-upgrades`, if that's lower than its release's. |
 | `trust-unsigned` | Accept the repository unsigned. Its mirrors must be `file://` ones. |
 | `allow-stale-release` | Accept a signed release that has expired. |
 
@@ -2207,6 +2247,7 @@ $ fcage --rootfs ./trixie --provision-debian trixie \
 [`mirror_fallback`]: https://docs.rs/ferroday-cage/latest/ferroday_cage/provision/debian/struct.DebianBuilder.html#method.mirror_fallback
 [`snapshot_fallback`]: https://docs.rs/ferroday-cage/latest/ferroday_cage/provision/debian/struct.DebianBuilder.html#method.snapshot_fallback
 [`name`]: https://docs.rs/ferroday-cage/latest/ferroday_cage/provision/debian/struct.RepositoryBuilder.html#method.name
+[`rank`]: https://docs.rs/ferroday-cage/latest/ferroday_cage/provision/debian/struct.RepositoryBuilder.html#method.rank
 [`Pool`]: https://docs.rs/ferroday-cage/latest/ferroday_cage/provision/debian/struct.Pool.html
 [`Pool::mirror_url`]: https://docs.rs/ferroday-cage/latest/ferroday_cage/provision/debian/struct.Pool.html#method.mirror_url
 [`file_url`]: https://docs.rs/ferroday-cage/latest/ferroday_cage/provision/fn.file_url.html

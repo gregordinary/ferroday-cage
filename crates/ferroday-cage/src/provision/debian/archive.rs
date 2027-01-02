@@ -156,7 +156,7 @@ pub(super) fn fetch_archives<'r>(
             // so there is nothing to carry.
             carried: Carried::new(),
         });
-        let priority = release.priority();
+        let priority = repository.priority(&release);
         let suite = repository.suite.as_str();
         let tagged = texts
             .into_iter()

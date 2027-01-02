@@ -687,15 +687,15 @@ why = "A `Tarball` over a stage3 the Gentoo layer has already opened and verifie
 
 [[reach]]
 item = "roster::roster_enum"
-code = 2
+code = 3
 cost = "copy"
-why = "Declares an enum with its roster: Debian's `Priority` and Alpine's `ScriptKind`."
+why = "Declares an enum with its roster: Debian's `Priority` and `RepositoryRank`, and Alpine's `ScriptKind`."
 
 [[reach]]
 item = "roster::roster_text"
-code = 1
+code = 2
 cost = "copy"
-why = "Gives an enum with a roster its text and its parse error: Debian's `Priority`."
+why = "Gives an enum with a roster its text and its parse error: Debian's `Priority` and `RepositoryRank`."
 
 [[reach]]
 item = "idmap::testing::Asked"

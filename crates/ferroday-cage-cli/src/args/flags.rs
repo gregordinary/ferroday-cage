@@ -669,8 +669,9 @@ pub(super) const FLAGS: &[Flag] = &[
             "resolution. SPEC is space-separated key=value fields:",
             "'suite=S mirror=URL [mirror-fallback=URL]",
             "[snapshot-fallback=URL] [components=a,b]",
-            "[keyring=PATH] [name=NAME] [trust-unsigned]",
-            "[allow-stale-release]'. Repeatable",
+            "[keyring=PATH] [name=NAME] [rank=RANK]",
+            "[trust-unsigned] [allow-stale-release]'. RANK is",
+            "on-request or automatic-upgrades. Repeatable",
         ],
         take: Take::One(values!(debian_repositories, parse_repository)),
         ..Flag::DEFAULTS

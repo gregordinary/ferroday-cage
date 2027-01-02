@@ -3,7 +3,7 @@
 
 use std::path::Path;
 
-use ferroday_cage::provision::debian::{Debian, DebianError, Plan};
+use ferroday_cage::provision::debian::{Debian, DebianError, Plan, Repository, RepositoryRank};
 
 use super::common::deb_repo::{Pkg, Tar, deb, write_repo};
 use crate::{Watching, at_version, common, payload};
@@ -197,6 +197,77 @@ fn resolve_layer_holds_the_merged_root_to_every_dependency() {
         planned,
         [("app-new", "1.0"), ("dep", "1.1"), ("libcore", "2.0")]
     );
+}
+
+#[test]
+fn a_ranked_repository_upgrades_only_what_it_supplied_to_the_base() {
+    // The base holds trixie's library, and a toolchain the vendor supplied.
+    // The vendor's archive carries a newer version of both, and marks its
+    // release as nothing.
+    let dir = common::scratch_dir("debian-layer-repository-rank");
+    let library = at_version("library", "1.0", payload("library"));
+    let primary = write_repo(&dir.join("primary"), "trixie", "amd64", &[library]);
+    let vendor = write_repo(
+        &dir.join("vendor"),
+        "vendor",
+        "amd64",
+        &[
+            at_version("library", "2.0", payload("library")),
+            at_version("toolchain", "2.0", payload("toolchain")),
+            Pkg::ordinary("any-library", payload("any-library")).depending_on("library"),
+            Pkg::ordinary("new-library", payload("new-library")).depending_on("library (>= 2.0)"),
+            Pkg::ordinary("new-toolchain", payload("new-toolchain"))
+                .depending_on("toolchain (>= 2.0)"),
+        ],
+    );
+    let base = dir.join("base");
+    std::fs::create_dir_all(base.join("var/lib/dpkg")).unwrap();
+    std::fs::write(
+        base.join("var/lib/dpkg/status"),
+        "Package: library\nStatus: install ok installed\nVersion: 1.0\n\n\
+         Package: toolchain\nStatus: install ok installed\nVersion: 1.0\n",
+    )
+    .unwrap();
+    let layered = |rank: Option<RepositoryRank>, include: &str| {
+        let mut repository = Repository::builder("vendor")
+            .mirror(vendor.clone())
+            .trust_unsigned(true);
+        if let Some(rank) = rank {
+            repository = repository.rank(rank);
+        }
+        Debian::builder("trixie")
+            .architecture("amd64")
+            .mirror(primary.clone())
+            .trust_unsigned(true)
+            .repository(repository.build().expect("the repository validates"))
+            .include([include])
+            .build()
+            .expect("the builder validates")
+            .resolve_layer(&base)
+            .map(|plan| {
+                let planned = plan.packages.iter();
+                planned.map(|p| p.name.clone()).collect::<Vec<_>>()
+            })
+    };
+    let on_request = Some(RepositoryRank::OnRequest);
+    let upgrades = Some(RepositoryRank::AutomaticUpgrades);
+
+    for rank in [None, on_request, upgrades] {
+        let planned = layered(rank, "any-library").expect("the base has the library");
+        assert_eq!(planned, ["any-library"], "{rank:?}");
+    }
+    // trixie supplied the library, so a ranked vendor does not replace it.
+    let planned = layered(None, "new-library").expect("unranked, the vendor replaces it");
+    assert_eq!(planned, ["library", "new-library"]);
+    for rank in [on_request, upgrades] {
+        let refused = layered(rank, "new-library").expect_err("nothing may upgrade the library");
+        assert!(matches!(refused, DebianError::Resolve { .. }), "{refused}");
+    }
+    // The vendor supplied the toolchain, which one of the two ranks upgrades.
+    let planned = layered(upgrades, "new-toolchain").expect("the toolchain is upgraded");
+    assert_eq!(planned, ["new-toolchain", "toolchain"]);
+    let refused = layered(on_request, "new-toolchain").expect_err("the rank upgrades nothing");
+    assert!(matches!(refused, DebianError::Resolve { .. }), "{refused}");
 }
 
 #[test]

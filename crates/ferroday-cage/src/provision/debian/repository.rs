@@ -24,9 +24,67 @@ use std::path::{Path, PathBuf};
 use super::bootstrap::{self, PACKAGE_KEYRING_STEM, TRUST_ANCHOR_STEM};
 use super::error::DebianError;
 use super::keyring::EMBEDDED_KEYRING;
+use super::release::{Release, ReleasePriority};
 use crate::provision::coordinate::Nesting;
 use crate::provision::openpgp::{CertificateHorizon, Keyring};
 use crate::provision::{compose_mirrors, coordinate, read_within};
+use crate::roster::{roster_enum, roster_text};
+
+roster_enum! {
+    /// A rank a caller gives a [`Repository`] below the one its release claims,
+    /// set with [`RepositoryBuilder::rank`].
+    ///
+    /// A version of a package from a higher-ranked repository is taken over one
+    /// from a lower-ranked repository, whatever the two versions are. A release
+    /// claims the ordinary rank unless it marks itself `NotAutomatic`, as
+    /// `experimental` and the backports suites do. Each value here is the rank
+    /// one of those markings claims.
+    ///
+    /// At either rank, a repository supplies a package no higher-ranked one
+    /// offers, and what an
+    /// [`include`](super::DebianBuilder::include) entry written `name/release`
+    /// asks of it. The two differ where a layered build upgrades a package its
+    /// base has installed.
+    ///
+    /// [`ALL`](Self::ALL) lists every rank, lowest first.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+    #[non_exhaustive]
+    pub enum RepositoryRank {
+        /// The rank's name, which [`FromStr`](std::str::FromStr) reads back.
+        fn as_str;
+
+        /// As a release marked `NotAutomatic: yes` ranks, which `experimental`
+        /// is: apt's priority 1. The repository never replaces a version a
+        /// layered build's base has installed, one it supplied itself included.
+        OnRequest => "on-request",
+        /// As a release also marked `ButAutomaticUpgrades: yes` ranks, which a
+        /// backports suite is: apt's priority 100. A layered build can take
+        /// this repository's newer version of a package the repository
+        /// supplied to the base.
+        AutomaticUpgrades => "automatic-upgrades",
+    }
+}
+
+roster_text! {
+    RepositoryRank;
+    /// Writes the rank's name, which is what
+    /// [`FromStr`](std::str::FromStr) reads back.
+    fn fmt = as_str;
+    /// Parses a rank's name, exactly as [`Display`](std::fmt::Display) writes
+    /// it.
+    fn from_str(value) = as_str, |name| value == name;
+    /// The error from parsing an unrecognized [`RepositoryRank`] name.
+    pub struct ParseRepositoryRankError = "repository rank", listing as_str;
+}
+
+impl From<RepositoryRank> for ReleasePriority {
+    fn from(rank: RepositoryRank) -> ReleasePriority {
+        match rank {
+            RepositoryRank::OnRequest => ReleasePriority::NotAutomatic,
+            RepositoryRank::AutomaticUpgrades => ReleasePriority::AutomaticUpgrades,
+        }
+    }
+}
 
 /// A repository's trust anchor: the keyring its signature is verified against,
 /// or an explicit decision to trust it unsigned.
@@ -123,6 +181,9 @@ pub struct Repository {
     /// repository written into the finished rootfs. `None` for the primary,
     /// which owns `sources.list` and the canonical keyring path.
     pub(crate) name: Option<String>,
+    /// The rank the caller gives the repository, where it is lower than the
+    /// release's own. `None` for the primary.
+    pub(crate) rank: Option<RepositoryRank>,
 }
 
 impl Repository {
@@ -143,6 +204,7 @@ impl Repository {
             trust_unsigned: false,
             allow_stale: false,
             name: None,
+            rank: None,
         }
     }
 
@@ -175,6 +237,15 @@ impl Repository {
     /// The judgement is the verification's own, as of the system clock.
     pub fn keyring_horizon(&self) -> Option<Vec<CertificateHorizon>> {
         self.keyring().map(Keyring::horizon)
+    }
+
+    /// How the versions in `release`, which the repository served, rank
+    /// against another repository's: the lower of what the release claims and
+    /// what the caller [gave](RepositoryBuilder::rank) the repository.
+    pub(crate) fn priority(&self, release: &Release) -> ReleasePriority {
+        let claimed = release.priority();
+        self.rank
+            .map_or(claimed, |given| claimed.min(ReleasePriority::from(given)))
     }
 
     /// Whether the repository is trusted without a signature.
@@ -283,6 +354,7 @@ pub struct RepositoryBuilder {
     trust_unsigned: bool,
     allow_stale: bool,
     name: Option<String>,
+    rank: Option<RepositoryRank>,
 }
 
 impl RepositoryBuilder {
@@ -430,6 +502,28 @@ impl RepositoryBuilder {
         self
     }
 
+    /// Ranks the repository below the others, so it supplies a package only
+    /// where no higher-ranked repository offers the name, or where an
+    /// [`include`](super::DebianBuilder::include) entry written `name/release`
+    /// asks for it.
+    ///
+    /// Without a rank the repository has the one its release claims. Most
+    /// releases claim the ordinary one, so each package the repository carries
+    /// at a higher version replaces the primary's. Give a rank to an archive
+    /// added for a few packages: a newer Debian release, or a vendor's archive.
+    ///
+    /// The rank only lowers. A release that already claims a lower one keeps
+    /// it.
+    ///
+    /// It covers what this library resolves, a layered build's increment
+    /// included, and nothing is written into the finished rootfs for it. The
+    /// root's own `apt` ranks the repository as its release claims, unless a
+    /// file the caller adds under `/etc/apt/preferences.d` says otherwise.
+    pub fn rank(mut self, rank: RepositoryRank) -> Self {
+        self.rank = Some(rank);
+        self
+    }
+
     /// Validates the configuration and freezes it into a [`Repository`].
     ///
     /// # Errors
@@ -506,6 +600,7 @@ impl RepositoryBuilder {
             allow_stale: self.allow_stale,
             snapshots: self.snapshots,
             name: self.name,
+            rank: self.rank,
         };
         repository.validate()?;
         Ok(repository)
@@ -776,6 +871,7 @@ pub(super) mod fixture {
             allow_stale: false,
             snapshots: Vec::new(),
             name: name.map(str::to_string),
+            rank: None,
         }
     }
 }
@@ -857,6 +953,45 @@ mod tests {
     fn distinct_names_and_generated_stems_are_accepted() {
         let set = [named(None), named(Some("local")), named(None), named(None)];
         assert!(validate_distinct_entries(&set).is_ok());
+    }
+
+    #[test]
+    fn a_rank_lowers_what_a_release_claims_and_never_raises_it() {
+        let ranked = |rank: Option<RepositoryRank>, fields: &str| {
+            let repository = Repository {
+                rank,
+                ..named(Some("added"))
+            };
+            let release = Release::parse(&format!("Suite: x\n{fields}")).unwrap();
+            repository.priority(&release)
+        };
+        let (on_request, upgrades) = (
+            Some(RepositoryRank::OnRequest),
+            Some(RepositoryRank::AutomaticUpgrades),
+        );
+        let experimental = "NotAutomatic: yes\n";
+        let backports = "NotAutomatic: yes\nButAutomaticUpgrades: yes\n";
+
+        assert_eq!(ranked(None, ""), ReleasePriority::Default);
+        assert_eq!(ranked(on_request, ""), ReleasePriority::NotAutomatic);
+        assert_eq!(ranked(upgrades, ""), ReleasePriority::AutomaticUpgrades);
+        assert_eq!(ranked(on_request, backports), ReleasePriority::NotAutomatic);
+        assert_eq!(
+            ranked(upgrades, experimental),
+            ReleasePriority::NotAutomatic
+        );
+    }
+
+    #[test]
+    fn a_rank_is_read_by_the_name_it_writes() {
+        for rank in RepositoryRank::ALL {
+            assert_eq!(rank.to_string().parse(), Ok(*rank));
+        }
+        let error = "1".parse::<RepositoryRank>().unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "unknown repository rank \"1\", expected one of on-request, automatic-upgrades"
+        );
     }
 
     #[test]

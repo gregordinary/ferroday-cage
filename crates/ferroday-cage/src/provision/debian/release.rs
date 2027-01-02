@@ -32,7 +32,8 @@ pub(crate) type Refusal = String;
 
 /// How a release's versions rank against another release's when a resolution
 /// picks one version of a name: the default pin priority apt gives the release,
-/// as `apt_preferences(5)` states it.
+/// as `apt_preferences(5)` states it. A caller can give a repository a lower
+/// one, a [`RepositoryRank`](super::RepositoryRank).
 ///
 /// The order is the rank's. A version from a higher-ranked release is taken
 /// over one from a lower-ranked release whatever the two versions are, and the

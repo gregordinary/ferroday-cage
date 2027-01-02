@@ -240,11 +240,13 @@ mod debian {
     const _: () = assert_send_sync::<debian::Priority>();
     const _: () = assert_send_sync::<debian::Repository>();
     const _: () = assert_send_sync::<debian::RepositoryBuilder>();
+    const _: () = assert_send_sync::<debian::RepositoryRank>();
     const _: () = assert_send_sync::<debian::Pool>();
     const _: () = assert_send_sync::<debian::DebianEvent<'_>>();
     const _: () = assert_send_sync::<debian::Expiry>();
     const _: () = assert_send_sync::<debian::Interpreter>();
     const _: () = assert_send_sync::<debian::ParsePriorityError>();
+    const _: () = assert_send_sync::<debian::ParseRepositoryRankError>();
     const _: () = assert_send_sync::<debian::ResolvedArchive>();
     const _: () = assert_send_sync::<debian::UnheldPin>();
     const _: () = assert_send_sync::<debian::UnheldReason>();
