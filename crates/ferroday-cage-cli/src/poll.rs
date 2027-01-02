@@ -1,5 +1,6 @@
-//! How `fcage` waits for the first of several descriptors to be ready, and how
-//! a listener whose accept failed sits such a wait out.
+//! How `fcage` waits for the first of several descriptors to be ready, how
+//! one of its threads wakes another that waits so, and how a listener whose
+//! accept failed sits such a wait out.
 //!
 //! Every loop of `fcage`'s that polls waits through [`wait`], or through a
 //! [`PollSet`] where what it watches changes from one wait to the next. The
@@ -12,10 +13,10 @@
 //! whose peer has gone would otherwise be ready on every pass.
 
 use std::io;
-use std::os::fd::AsFd;
+use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::time::{Duration, Instant};
 
-use rustix::event::{PollFd, PollFlags, Timespec};
+use rustix::event::{EventfdFlags, PollFd, PollFlags, Timespec};
 use rustix::io::Errno;
 
 /// Waits until one of `fds` is ready, or until `deadline`, where there is one.
@@ -78,6 +79,39 @@ impl<'fd, S> PollSet<'fd, S> {
         }
         self.slots.retain(|(_, found)| !found.is_empty());
         Ok(self.slots)
+    }
+}
+
+/// What tells a thread that polls of something that happens once: an eventfd
+/// the thread polls, readable from when it is [sent](Self::send).
+///
+/// It carries nothing but the wake. What the thread is woken for is there
+/// before the wake is sent, and the thread stops watching a wake it has heard,
+/// which nothing clears.
+///
+/// A second answer to the library's `poll::Wake`, which is private to it, and
+/// `fcage` is a crate apart.
+#[derive(Debug)]
+pub(crate) struct Wake(OwnedFd);
+
+impl Wake {
+    /// A wake nothing has sent.
+    pub(crate) fn new() -> io::Result<Wake> {
+        let flags = EventfdFlags::CLOEXEC | EventfdFlags::NONBLOCK;
+        Ok(Wake(rustix::event::eventfd(0, flags)?))
+    }
+
+    /// Wakes the thread. Sending it again does nothing more.
+    pub(crate) fn send(&self) {
+        // The count the write adds to would take some 2^64 sends to fill, and
+        // a wake already standing serves where it is full.
+        while rustix::io::write(&self.0, &1u64.to_ne_bytes()) == Err(Errno::INTR) {}
+    }
+}
+
+impl AsFd for Wake {
+    fn as_fd(&self) -> BorrowedFd<'_> {
+        self.0.as_fd()
     }
 }
 
@@ -190,6 +224,21 @@ mod tests {
             set.wait().expect("the poll"),
             [("ended", PollFlags::HUP), ("room", PollFlags::OUT)]
         );
+    }
+
+    #[test]
+    fn a_wake_is_heard_from_when_it_is_sent() {
+        let wake = Wake::new().expect("an eventfd");
+        let heard = || {
+            let mut set = PollSet::until(Some(Instant::now()));
+            set.watch((), &wake, PollFlags::IN);
+            !set.wait().expect("the poll").is_empty()
+        };
+        assert!(!heard(), "a new wake is heard");
+        wake.send();
+        assert!(heard());
+        wake.send();
+        assert!(heard(), "a second send took the first back");
     }
 
     #[test]

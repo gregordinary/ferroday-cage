@@ -58,6 +58,10 @@ consumer upgrading can skip it.
 - `--forward-loopback` no longer reads the quiet side of a connection each time
   the other side wakes it. Round trips and bulk copies each take about a tenth
   less time.
+- In a session, the thread that hands an exec's seccomp reports to its client
+  sleeps until a report comes, the exec ends or the connection does. It woke
+  every 50 ms to look. `--netstack-ask` takes the stack's requests on the thread
+  that serves its clients, where it had a second thread for them.
 - `fcage` names the flag in every refusal of a value. A `--landlock-scope` or
   `--keep-caps` item it does not know was refused with no word of which flag
   held it. Every comma-separated value may have a space after its commas:

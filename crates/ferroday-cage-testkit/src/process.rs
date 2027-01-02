@@ -1,5 +1,6 @@
 //! Host processes a test starts or watches: whether one still exists, waiting
-//! for one to go, what its `stat` record says of it, running one with a bound
+//! for one to go, what its `stat` record says of it, how often a thread of it
+//! has slept, running one with a bound
 //! on how long it may take, and running one test of the test binary again as a
 //! process of its own.
 
@@ -120,6 +121,33 @@ pub fn controlling_terminal(pid: u32) -> Option<u64> {
     Stat::of(&format!("/proc/{pid}/stat"))?
         .number(7)
         .filter(|&tty| tty != 0)
+}
+
+/// How many times the thread named `name` of the process `pid` has gone to
+/// sleep of its own accord, or `None` where the process has no thread of that
+/// name, or is gone.
+///
+/// What a test holding a thread to waiting for what it serves measures it by.
+/// A thread that waits in one call sleeps once, however long the wait, and one
+/// that wakes at intervals to look sleeps again after each look.
+///
+/// The kernel keeps the first fifteen bytes of a thread's name, and `name` is
+/// compared as far as that.
+pub fn thread_sleeps(pid: u32, name: &str) -> Option<u64> {
+    let kept = &name.as_bytes()[..name.len().min(15)];
+    std::fs::read_dir(format!("/proc/{pid}/task"))
+        .ok()?
+        .filter_map(Result::ok)
+        .find_map(|thread| {
+            let named = std::fs::read(thread.path().join("comm")).ok()?;
+            if named.strip_suffix(b"\n").unwrap_or(&named) != kept {
+                return None;
+            }
+            let status = std::fs::read_to_string(thread.path().join("status")).ok()?;
+            status_field(&status, "voluntary_ctxt_switches")?
+                .parse()
+                .ok()
+        })
 }
 
 /// The value of the field `name` in `status`, the text of a process's `status`

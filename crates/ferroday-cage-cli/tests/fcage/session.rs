@@ -1405,6 +1405,52 @@ fn an_exec_whose_exit_a_tracer_holds_ends_at_its_timeout_and_with_its_connection
     );
 }
 
+/// The thread handing an exec's seccomp reports on waits for a report, for the
+/// exec's end and for its connection's in one call, and so sleeps while none of
+/// them comes. One that woke to look for them would sleep again after each
+/// look.
+#[test]
+fn the_thread_handing_on_an_execs_reports_sleeps_while_nothing_comes() {
+    if !common::require::seccomp() {
+        return;
+    }
+    let Some(server) = Server::start(
+        "fcage-session-quiet-reports",
+        &["--seccomp-deny", "umask", "--seccomp-reports"],
+    ) else {
+        return;
+    };
+    let mut client = server.connect();
+    let (read_end, write_end) = pipe();
+    let quiet = json!({"id": 1, "method": "exec", "params": {
+        "command": "/bin/sh", "args": ["-c", "echo up; exec sleep 600"], "stdout": "passed",
+    }});
+    client.send_with(&quiet, &[write_end.as_fd()]);
+    drop(write_end);
+    let mut up = [0; 3];
+    File::from(read_end)
+        .read_exact(&mut up)
+        .expect("the command says it is up");
+    assert_eq!(&up, b"up\n");
+
+    let pid = server.pid().as_raw_nonzero().get() as u32;
+    let sleeps = || common::thread_sleeps(pid, "fcage-exec-reports");
+    // The session starts the thread once the command is executing, which the
+    // command can be ahead of.
+    common::wait::until(PATIENCE, "no thread hands the exec's reports on", || {
+        sleeps().is_some()
+    });
+    let sleeps = || sleeps().expect("the thread lasts as long as the exec");
+    let before = sleeps();
+    std::thread::sleep(Duration::from_secs(1));
+    let slept = sleeps() - before;
+    // One where the first sample found the thread on its way into its wait.
+    assert!(
+        slept <= 1,
+        "the thread woke {slept} times in a second with nothing to hand on"
+    );
+}
+
 #[test]
 fn a_process_an_exec_left_behind_does_not_hold_its_answer_by_reporting() {
     // Each process makes a call the filter refuses over and over, the shell's

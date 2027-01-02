@@ -139,7 +139,6 @@ use std::fs::File;
 use std::io::{self, Read as _};
 use std::os::fd::OwnedFd;
 use std::os::unix::net::UnixListener;
-use std::sync::mpsc::{self, Sender};
 use std::time::{Duration, Instant};
 
 use ferroday_cage::relay::{Escalation, Signals};
@@ -152,7 +151,7 @@ use serde_json::{Value, json};
 use crate::events::{self, EndReason, Event, Fault};
 use crate::output::Reporter;
 use crate::poll::PollSet;
-use outbox::ExecReports;
+use outbox::{ExecReports, Handoff};
 use protocol::{Asked, SignalParams, exec_event};
 
 /// The most connections the session serves at once, and so the most commands
@@ -265,7 +264,7 @@ struct Flight {
     kill_after: Duration,
     /// The thread handing on its seccomp reports, where the exec makes them,
     /// which writes the response after the last of them.
-    reports: Option<Sender<Vec<u8>>>,
+    reports: Option<Handoff>,
 }
 
 /// What one of the poll's slots watches.
@@ -672,7 +671,7 @@ impl<'a> Session<'a> {
         index: usize,
         running: &mut Running<'static>,
         id: &Value,
-    ) -> Option<Sender<Vec<u8>>> {
+    ) -> Option<Handoff> {
         let client = self.clients.client(index)?;
         let reports = running.take_seccomp_reports()?;
         match ExecReports::start(reports, client.handle(), id.clone()) {
@@ -754,7 +753,7 @@ impl<'a> Session<'a> {
             Some(handoff) => {
                 // The thread writes it after the exec's last report; where the
                 // thread has gone, it is written here.
-                if let Err(mpsc::SendError(line)) = handoff.send(line) {
+                if let Err(line) = handoff.send(line) {
                     self.clients.answer(index, line);
                 }
             }

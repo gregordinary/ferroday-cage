@@ -842,7 +842,7 @@ subjects, so search all of them before concluding that a question is not asked.
 | Sit a listener of `fcage`'s out of its poll after an accept failed, and report only the first failure of a run | the CLI's `poll::Backoff`, whose `judge` reads what an accept came to. The network stack's published ports are the library's, and keep their own |
 | Stop watching a channel a `poll` loop has finished with | leave it out of the polled slice, as the `poll` module states |
 | Tell a thread that polls in a loop to stop | `poll::Stop`, an eventfd written rather than a descriptor closed, since a fork's copy of a closed descriptor holds the close back; a stop that drops sends as well. The CLI's forwards and stream relays close a pipe, which is as prompt there because every fork `fcage` makes is the library's, as `Forward::stop` states |
-| Wake a thread that polls to take what another queued for it | `poll::Wake`, whose other end, a `poll::Woken`, the thread clears before it takes anything. A `Stop` is one that is never cleared. `fcage`, a crate apart, has the CLI's `netstack::ask::Wake` for the thread that puts the stack's requests to a socket's clients |
+| Wake a thread that polls to take what another queued for it | `poll::Wake`, whose other end, a `poll::Woken`, the thread clears before it takes anything. A `Stop` is one that is never cleared. `fcage`, a crate apart, has the CLI's `poll::Wake` for what happens once, which nothing clears: a connection's end and an exec's response handed over, to the thread handing the exec's reports on |
 | Take a lock whatever a panic left | `lock::take`, for a value that is whole whatever the thread that held it did. `relay::restore_terminal`, which may not wait, reads a poisoned `try_lock` of its own; `fcage` and the testkit, crates apart, spell it `unwrap_or_else(PoisonError::into_inner)` |
 | Stop watching a channel the running handle's readiness set holds | `running::Readiness::close`, which takes it out of the epoll set before closing it, since a fork's copy of the descriptor would keep the registration |
 
@@ -1178,6 +1178,7 @@ report name a package and its version bare.
 | Name a child process of a test's to a system call | `ferroday_cage_testkit::process::pid_of` |
 | Bind or connect to a unix socket in a scratch directory, however deep it is | `ferroday_cage_testkit::scratch::through_descriptor`, the directory's path through a descriptor for it |
 | Hold a process to sleeping rather than spinning in a test | `ferroday_cage_testkit::process::idle_over`, which watches its processor time over a window |
+| Hold a thread of a process to waiting for what it serves, rather than waking at intervals to look, in a test | `ferroday_cage_testkit::process::thread_sleeps`, how often the thread of that name has slept, read before and after a window |
 | Wait in a sandbox's script until a listener it started is up | `common::await_listener` in the library's suites, shell commands that read the kernel's list of listeners and spend no connection |
 | Read a field of the `status` record a command in a sandbox printed | `ferroday_cage_testkit::process::status_field` |
 

@@ -40,22 +40,18 @@
 //!
 //! # Threads
 //!
-//! The requests come from a queue that only a blocking call reads, and the
-//! clients from sockets that `poll` watches. So one thread waits on the queue
-//! and hands each request to the other, which serves the clients and waits on
-//! none of them.
+//! One thread takes the stack's requests and serves the clients, and waits for
+//! both in one poll: the requests' queue is a descriptor, as each client's
+//! socket is. It waits on no client.
 
 use std::collections::VecDeque;
 use std::io;
-use std::os::fd::OwnedFd;
-use std::sync::Arc;
-use std::sync::mpsc::{self, Receiver, TryRecvError};
+use std::sync::mpsc::TryRecvError;
 use std::thread::JoinHandle;
 use std::time::Instant;
 
 use ferroday_cage::{NetStackRequest, NetStackRequests};
-use rustix::event::{EventfdFlags, PollFlags};
-use rustix::io::Errno;
+use rustix::event::PollFlags;
 use serde::Deserialize;
 use serde_json::json;
 
@@ -81,10 +77,8 @@ const EXPECTED: &str = r#"{"allow": true} or {"allow": false}"#;
 pub(crate) struct Asking {
     /// The socket, removed once the requests have ended.
     socket: Socket,
-    /// The thread that waits for the stack's requests.
-    forwarder: JoinHandle<()>,
-    /// The thread that serves the clients, and answers with the rules they
-    /// allowed.
+    /// The thread that takes the requests and serves the clients, and answers
+    /// with the rules they allowed.
     server: JoinHandle<Vec<String>>,
 }
 
@@ -99,30 +93,9 @@ impl Asking {
         let listener = socket
             .take_listener()
             .ok_or_else(|| io::Error::other("the socket is served already"))?;
-        let wake = Arc::new(Wake::new()?);
-        let (queue, asked) = mpsc::sync_channel(BATCH);
-        let waking = Arc::clone(&wake);
-        // First, since this one ends with the stack whatever becomes of the
-        // other.
-        let forwarder = std::thread::Builder::new()
-            .name("fcage-ask-requests".to_string())
-            .spawn(move || {
-                while let Ok(request) = requests.recv() {
-                    // Nobody serves the clients any more, so what is asked from
-                    // here on is refused at once.
-                    if queue.send(request).is_err() {
-                        break;
-                    }
-                    waking.send();
-                }
-                // Gone before the wake, which then finds the requests ended.
-                drop(queue);
-                waking.send();
-            })?;
         let server = Server {
             clients: Clients::new(listener, "the ask socket", MAX_CLIENTS),
-            asked,
-            wake,
+            requests,
             open: Vec::new(),
             late: VecDeque::new(),
             made: 0,
@@ -133,48 +106,17 @@ impl Asking {
         let server = std::thread::Builder::new()
             .name("fcage-ask".to_string())
             .spawn(move || server.run())?;
-        Ok(Asking {
-            socket,
-            forwarder,
-            server,
-        })
+        Ok(Asking { socket, server })
     }
 
     /// Waits until every request is settled, which is once the stack has
     /// stopped, removes the socket, and hands back the rules the clients
     /// allowed, each once, in the order they were first allowed.
     pub(crate) fn finish(self) -> Vec<String> {
-        // A thread that panicked has nothing left to hand on.
-        let _ = self.forwarder.join();
+        // A thread that panicked allowed nothing that is known of.
         let granted = self.server.join().unwrap_or_default();
         drop(self.socket);
         granted
-    }
-}
-
-/// What wakes the thread that serves the clients: an eventfd it polls.
-///
-/// A second answer to the library's `poll::Wake`, which is private to it, and
-/// `fcage` is a crate apart. It carries nothing but the wake: what the thread is
-/// woken for is queued before it is sent.
-struct Wake(OwnedFd);
-
-impl Wake {
-    fn new() -> io::Result<Wake> {
-        let flags = EventfdFlags::CLOEXEC | EventfdFlags::NONBLOCK;
-        Ok(Wake(rustix::event::eventfd(0, flags)?))
-    }
-
-    /// Wakes the thread. A wake it has not taken yet stands for this one too,
-    /// so nothing is lost where the count is full.
-    fn send(&self) {
-        while rustix::io::write(&self.0, &1u64.to_ne_bytes()) == Err(Errno::INTR) {}
-    }
-
-    /// Takes the wakes sent so far.
-    fn clear(&self) {
-        let mut count = [0; 8];
-        while rustix::io::read(&self.0, &mut count) == Err(Errno::INTR) {}
     }
 }
 
@@ -224,8 +166,8 @@ struct Verdict {
 
 /// What a wait of the server's found ready.
 enum Slot {
-    /// The stack asks, or has ended.
-    Woken,
+    /// The stack asks, or has stopped.
+    Asked,
     /// A client has sent something, or gone.
     Client(usize),
     /// A client waits to be taken.
@@ -235,10 +177,9 @@ enum Slot {
 /// The thread that puts the requests to the clients.
 struct Server {
     clients: Clients<Watcher>,
-    /// The requests the stack made, from the thread that waits for them.
-    asked: Receiver<NetStackRequest>,
-    /// Sent once a request is queued, and once no more will be.
-    wake: Arc<Wake>,
+    /// The requests the stack makes. Once this thread has gone they go with
+    /// it, and the stack refuses at once what it would have asked about.
+    requests: NetStackRequests,
     /// The requests in their time, oldest first.
     open: Vec<Held>,
     /// Those whose time ran out, which can still be answered, oldest first.
@@ -260,7 +201,7 @@ impl Server {
             let ready = match self.wait() {
                 Ok(ready) => ready,
                 // The requests go with this thread, which refuses them, and
-                // the stack refuses what it would ask from here on.
+                // the stack refuses at once what it would ask from here on.
                 Err(error) => {
                     self.reporter
                         .report_failure("waiting on the clients of --netstack-ask", &error);
@@ -272,7 +213,7 @@ impl Server {
             self.expire();
             for (slot, _) in ready {
                 match slot {
-                    Slot::Woken => self.take_requests(),
+                    Slot::Asked => self.take_requests(),
                     Slot::Client(index) => self.read(index),
                     Slot::Listener => self.clients.accept(&self.reporter, |stream| Watcher {
                         pid: ferroday_cage::host::peer_pid(stream).ok().flatten(),
@@ -286,6 +227,9 @@ impl Server {
         for held in std::mem::take(&mut self.open) {
             self.settled(&held.id, &held.rule(), Outcome::RunEnded);
         }
+        // Before the clients are given the time for their last words: a stack
+        // that still runs, where the wait failed, then asks nothing more.
+        drop(self.requests);
         self.clients.finish();
         self.granted
     }
@@ -294,7 +238,7 @@ impl Server {
     /// is ready.
     fn wait(&self) -> io::Result<Vec<(Slot, PollFlags)>> {
         let mut set = PollSet::until(self.next_deadline());
-        set.watch(Slot::Woken, &self.wake.0, PollFlags::IN);
+        set.watch(Slot::Asked, &self.requests, PollFlags::IN);
         self.clients.watch(&mut set, Slot::Client);
         self.clients.watch_door(&mut set, Slot::Listener);
         Ok(set.wait()?)
@@ -311,11 +255,10 @@ impl Server {
     }
 
     /// Takes the requests the stack has made, and puts each to the clients that
-    /// watch.
+    /// watch. The stack makes few at once, so this takes all there are.
     fn take_requests(&mut self) {
-        self.wake.clear();
         loop {
-            match self.asked.try_recv() {
+            match self.requests.try_recv() {
                 Ok(request) => self.ask(request),
                 Err(TryRecvError::Empty) => return,
                 Err(TryRecvError::Disconnected) => {
@@ -487,25 +430,6 @@ impl Server {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// A wake left standing would have every wait return at once.
-    #[test]
-    fn a_wake_is_seen_until_it_is_cleared() {
-        let wake = Wake::new().expect("an eventfd");
-        let sent = || {
-            let mut set = PollSet::until(Some(Instant::now()));
-            set.watch((), &wake.0, PollFlags::IN);
-            !set.wait().expect("the poll").is_empty()
-        };
-        assert!(!sent());
-        wake.clear();
-        assert!(!sent(), "nothing to clear");
-        wake.send();
-        wake.send();
-        assert!(sent());
-        wake.clear();
-        assert!(!sent(), "one clear takes every wake sent before it");
-    }
 
     /// The text goes to whoever wrote the client, who knows nothing of the types
     /// here.

@@ -24,18 +24,21 @@ use std::io;
 use std::net::Shutdown;
 use std::os::fd::AsFd as _;
 use std::os::unix::net::UnixStream;
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, TryRecvError};
+use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use ferroday_cage::{Pty, Reports, SeccompReport};
+use rustix::event::{PollFd, PollFlags};
 use serde_json::Value;
 
+use super::connection::BATCH;
 use super::protocol::exec_event;
 use super::wire::{send_message, send_now};
 use crate::events::{self, Event};
 use crate::output::QUEUED_REPORTS;
+use crate::poll::{self, Wake};
 use crate::seccomp::{LAST_REPORTS, LINGERING};
 
 /// The most lines a client is owed that its connection's writer holds
@@ -53,17 +56,6 @@ const MAX_UNWRITTEN_BYTES: usize = 1 << 20;
 
 /// Written out as 256 and as a mebibyte in the session module's documentation.
 const _: () = assert!(MAX_UNWRITTEN == 256 && MAX_UNWRITTEN_BYTES == 1024 * 1024);
-
-/// How often a thread handing on an exec's reports looks for the exec's end,
-/// and for its connection's, while the reports go on.
-///
-/// The queue ends once every process under the filter has gone, which a process
-/// the command left running can put off for as long as the sandbox lives.
-/// Nothing wakes a thread that waits on it for the exec's response, for the end
-/// of its patience or for the connection's end, so the thread looks. One that
-/// waited without looking would be held, with what it holds, by each exec that
-/// leaves a process behind.
-const REPORTS_GLANCE: Duration = Duration::from_millis(50);
 
 /// What a connection's writer writes, in the order it is handed them.
 enum Line {
@@ -103,6 +95,8 @@ struct Held {
     /// Told of each change to the state that a thread waits for: a line to
     /// write, and the connection's end.
     changed: Condvar,
+    /// Sent as the connection ends, for a thread that waits for that in a poll.
+    ended: Arc<Wake>,
 }
 
 /// How a connection's writer stands.
@@ -130,6 +124,8 @@ struct State {
     /// The session has nothing more to hand over: the connection ends once
     /// what is held, and what the handles still hand over, is written.
     ending: bool,
+    /// Sent as the connection ends; [`Held::ended`].
+    ended: Arc<Wake>,
 }
 
 impl State {
@@ -143,6 +139,7 @@ impl State {
     fn close(&mut self) {
         if let Some(stream) = self.stream.take() {
             let _ = stream.shutdown(Shutdown::Both);
+            self.ended.send();
         }
         self.lines = VecDeque::new();
     }
@@ -217,8 +214,9 @@ impl State {
 
 impl Held {
     /// Nothing held yet, for `stream`.
-    fn new(stream: &Arc<UnixStream>) -> Held {
-        Held {
+    fn new(stream: &Arc<UnixStream>) -> io::Result<Held> {
+        let ended = Arc::new(Wake::new()?);
+        Ok(Held {
             state: Mutex::new(State {
                 stream: Some(Arc::clone(stream)),
                 lines: VecDeque::new(),
@@ -230,9 +228,11 @@ impl Held {
                 writing: false,
                 handles: 0,
                 ending: false,
+                ended: Arc::clone(&ended),
             }),
             changed: Condvar::new(),
-        }
+            ended,
+        })
     }
 
     /// The state, which nothing that can panic ever holds.
@@ -333,6 +333,11 @@ impl OutboxHandle {
     fn closed(&self) -> bool {
         self.0.state().closed()
     }
+
+    /// What a thread polls for the connection's end, readable from then on.
+    fn ended(&self) -> &Wake {
+        &self.0.ended
+    }
 }
 
 impl Drop for OutboxHandle {
@@ -345,7 +350,7 @@ impl Drop for OutboxHandle {
 impl Outbox {
     /// Starts the writer for `stream`.
     pub(super) fn start(stream: &Arc<UnixStream>) -> io::Result<Outbox> {
-        let held = Arc::new(Held::new(stream));
+        let held = Arc::new(Held::new(stream)?);
         let writer = std::thread::Builder::new()
             .name("fcage-connection".to_string())
             .spawn({
@@ -452,12 +457,49 @@ impl ExecReports {
         reports: Reports<SeccompReport>,
         outbox: OutboxHandle,
         id: Value,
-    ) -> io::Result<Sender<Vec<u8>>> {
-        let (handoff, response) = mpsc::channel();
+    ) -> io::Result<Handoff> {
+        let handed = Arc::new(Wake::new()?);
+        let (line, response) = mpsc::channel();
+        let handoff = Handoff {
+            line: Some(line),
+            handed: Arc::clone(&handed),
+        };
         std::thread::Builder::new()
             .name("fcage-exec-reports".to_string())
-            .spawn(move || hand_on(&reports, &outbox, &id, &response))?;
+            .spawn(move || hand_on(&reports, &outbox, &id, &response, &handed))?;
         Ok(handoff)
+    }
+}
+
+/// Where a session hands an exec's response to the thread handing on the
+/// exec's reports, which writes it after the last of them.
+///
+/// Dropping it without a response tells the thread that none is owed: the
+/// connection went, and the reports are handed on to nobody.
+pub(super) struct Handoff {
+    /// Where the response goes, until it has gone.
+    line: Option<Sender<Vec<u8>>>,
+    /// Sent once the response has gone, or none will.
+    handed: Arc<Wake>,
+}
+
+impl Handoff {
+    /// Hands `line` to the thread, or hands it back where the thread has gone.
+    pub(super) fn send(mut self, line: Vec<u8>) -> Result<(), Vec<u8>> {
+        let Some(sender) = self.line.take() else {
+            return Err(line);
+        };
+        sender.send(line).map_err(|mpsc::SendError(line)| line)
+    }
+}
+
+impl Drop for Handoff {
+    fn drop(&mut self) {
+        // The sender goes first, so the thread the wake reaches finds the
+        // response, or finds that none comes. As a field it would outlive this
+        // body, and the thread could look while it still stood, and wait on.
+        self.line = None;
+        self.handed.send();
     }
 }
 
@@ -468,16 +510,35 @@ impl ExecReports {
 /// process it left behind holds off, and may hold off with a report always
 /// waiting. The response is not held for either: once its time has come, what
 /// the queue holds is handed on and no more.
+///
+/// It waits in one poll for a report, for the response `handed` says has been
+/// handed over, for the connection's end and for the end of that time, so it
+/// runs only when one of them has come. An exec that leaves a process behind
+/// keeps the thread, and costs nothing more.
 fn hand_on(
     reports: &Reports<SeccompReport>,
     outbox: &OutboxHandle,
     id: &Value,
     response: &Receiver<Vec<u8>>,
+    handed: &Wake,
 ) {
     let mut owed = None;
     let mut until = None;
     let mut lingering = false;
-    loop {
+    'handing: loop {
+        // The hand-off is last, so that leaving it out once it is heard
+        // shortens what is polled: nothing clears it.
+        let mut fds = [
+            PollFd::new(reports, PollFlags::IN),
+            PollFd::new(outbox.ended(), PollFlags::IN),
+            PollFd::new(handed, PollFlags::IN),
+        ];
+        let watched = if owed.is_none() { 3 } else { 2 };
+        // A wait that fails hands on no more reports, and the response is
+        // still written below.
+        if poll::wait(&mut fds[..watched], until).is_err() {
+            break;
+        }
         if outbox.closed() {
             return;
         }
@@ -493,14 +554,14 @@ fn hand_on(
                 Err(TryRecvError::Empty) => {}
             }
         }
-        let patience = until.map_or(REPORTS_GLANCE, |at| {
-            at.saturating_duration_since(Instant::now())
-                .min(REPORTS_GLANCE)
-        });
-        match reports.recv_timeout(patience) {
-            Ok(report) => outbox.offer(exec_event(&events::seccomp(&report), id)),
-            Err(RecvTimeoutError::Disconnected) => break,
-            Err(RecvTimeoutError::Timeout) => {}
+        // A few at a time, so the connection's end and the response's time
+        // are looked at while reports keep coming. The poll says what is left.
+        for _ in 0..BATCH {
+            match reports.try_recv() {
+                Ok(report) => outbox.offer(exec_event(&events::seccomp(&report), id)),
+                Err(TryRecvError::Empty) => break,
+                Err(TryRecvError::Disconnected) => break 'handing,
+            }
         }
         if until.is_some_and(|at| Instant::now() >= at) {
             lingering = hand_on_queued(reports, outbox, id);
@@ -744,7 +805,7 @@ mod tests {
     fn a_line_is_written_at_once_only_where_nothing_is_ahead_of_it() {
         // No writer, so what is held stays held.
         let (client, server) = connection();
-        let held = Held::new(&server);
+        let held = Held::new(&server).expect("a wake");
         let count = || held.state().lines.len();
         held.deliver(b"written\n".to_vec(), None);
         held.offer(b"a report\n".to_vec());
@@ -785,7 +846,7 @@ mod tests {
     fn a_count_of_dropped_reports_waits_for_the_rest_of_a_line_begun() {
         // No writer, so what is held stays held.
         let (_client, server) = connection();
-        let held = Held::new(&server);
+        let held = Held::new(&server).expect("a wake");
         let mut long = vec![b'l'; MAX_UNWRITTEN_BYTES / 2];
         long.push(b'\n');
         held.deliver(long, None);
