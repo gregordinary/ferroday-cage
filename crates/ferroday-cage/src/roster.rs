@@ -298,6 +298,25 @@ pub(crate) fn kebab(name: &str) -> String {
     name.to_ascii_lowercase().replace('_', "-")
 }
 
+/// Writes `items` as a series in a sentence, with `last` between the final two
+/// and a comma between the others: `a`, `a and b`, `a, b and c` where `last`
+/// is `" and "`.
+pub(crate) fn write_series<T: fmt::Display>(
+    f: &mut fmt::Formatter<'_>,
+    items: &[T],
+    last: &str,
+) -> fmt::Result {
+    for (at, item) in items.iter().enumerate() {
+        match at {
+            0 => {}
+            _ if at + 1 == items.len() => f.write_str(last)?,
+            _ => f.write_str(", ")?,
+        }
+        item.fmt(f)?;
+    }
+    Ok(())
+}
+
 /// Writes `names` separated by commas: the list a parse error gives of the
 /// names it accepts.
 pub(crate) fn write_names<'a>(

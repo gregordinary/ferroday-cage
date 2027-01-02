@@ -7,6 +7,7 @@ use std::{fmt, io};
 use super::OverlayLayer;
 use crate::cgroup::CgroupReach;
 use crate::command::is_command_name;
+use crate::roster::write_series;
 use crate::spec::{HOST_ROOT_HIDDEN, HOST_ROOT_REPLACED};
 
 /// A configuration refused before anything is launched.
@@ -1373,25 +1374,9 @@ impl fmt::Display for ConfigError {
                     "{path:?} is not a path the root hides by default, so revealing it is a \
                      mistake (the host's own root hides "
                 )?;
-                let hidden = HOST_ROOT_HIDDEN;
-                for (at, hidden_path) in hidden.iter().enumerate() {
-                    match at {
-                        0 => {}
-                        at if at + 1 == hidden.len() => f.write_str(", and ")?,
-                        _ => f.write_str(", ")?,
-                    }
-                    f.write_str(hidden_path)?;
-                }
+                write_series(f, &HOST_ROOT_HIDDEN, ", and ")?;
                 f.write_str(", and the host's own ")?;
-                let replaced = HOST_ROOT_REPLACED;
-                for (at, replaced_path) in replaced.iter().enumerate() {
-                    match at {
-                        0 => {}
-                        at if at + 1 == replaced.len() => f.write_str(" or ")?,
-                        _ => f.write_str(", ")?,
-                    }
-                    f.write_str(replaced_path)?;
-                }
+                write_series(f, &HOST_ROOT_REPLACED, " or ")?;
                 f.write_str(" where the managed profile mounts none of its own)")
             }
             ConfigError::CgroupLimitInvalid { reason } => {
