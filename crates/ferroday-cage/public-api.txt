@@ -3606,6 +3606,8 @@ impl core::panic::unwind_safe::UnwindSafe for ferroday_cage::ExitStatus
 pub ferroday_cage::Explanation::findings: alloc::vec::Vec<ferroday_cage::Finding>
 pub ferroday_cage::Explanation::subject: ferroday_cage::Subject
 pub ferroday_cage::Explanation::verdict: ferroday_cage::Verdict
+impl ferroday_cage::Explanation
+pub fn ferroday_cage::Explanation::display_with<'a>(&'a self, &'a dyn core::ops::function::Fn(&ferroday_cage::Setting) -> alloc::string::String) -> impl core::fmt::Display + 'a
 impl core::fmt::Display for ferroday_cage::Explanation
 pub fn ferroday_cage::Explanation::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 impl core::marker::Freeze for ferroday_cage::Explanation
@@ -4719,6 +4721,8 @@ impl core::panic::unwind_safe::UnwindSafe for ferroday_cage::SeccompRules
 #[non_exhaustive] pub struct ferroday_cage::Setting
 pub ferroday_cage::Setting::kind: ferroday_cage::SettingKind
 pub ferroday_cage::Setting::value: alloc::string::String
+impl ferroday_cage::Setting
+pub fn ferroday_cage::Setting::new(ferroday_cage::SettingKind, impl core::convert::Into<alloc::string::String>) -> ferroday_cage::Setting
 impl core::fmt::Display for ferroday_cage::Setting
 pub fn ferroday_cage::Setting::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 impl core::marker::Freeze for ferroday_cage::Setting

@@ -271,8 +271,9 @@ pub struct Setting {
 }
 
 impl Setting {
-    /// The setting `kind` at `value`.
-    pub(crate) fn new(kind: SettingKind, value: impl Into<String>) -> Setting {
+    /// The setting `kind` at `value`. An explanation makes its own, and a
+    /// caller that names settings its own way makes one to try the naming on.
+    pub fn new(kind: SettingKind, value: impl Into<String>) -> Setting {
         Setting {
             kind,
             value: value.into(),
@@ -623,32 +624,75 @@ impl fmt::Display for Subject {
     }
 }
 
+impl Explanation {
+    /// The explanation as its `Display` writes it, with each setting written
+    /// as `name` names it rather than by its builder method.
+    ///
+    /// For a caller whose settings have names of their own: a command line
+    /// names the flag behind a setting, or the file and key it was read from.
+    ///
+    /// ```
+    /// # fn main() -> ferroday_cage::Result<()> {
+    /// use ferroday_cage::{Cage, PathQuery};
+    ///
+    /// let cage = Cage::builder().empty_rootfs().command("/bin/true").build()?;
+    /// let explanation = cage.explain_path(&PathQuery::new("/tmp").unwrap());
+    /// let named = explanation.display_with(&|setting| format!("--{}", setting.kind.method()));
+    /// assert!(named.to_string().contains("[--mount_tmp]"));
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub fn display_with<'a>(
+        &'a self,
+        name: &'a dyn Fn(&Setting) -> String,
+    ) -> impl fmt::Display + 'a {
+        Written {
+            explanation: self,
+            name,
+        }
+    }
+}
+
+/// An explanation with its settings named by a caller.
+struct Written<'a> {
+    explanation: &'a Explanation,
+    name: &'a dyn Fn(&Setting) -> String,
+}
+
 impl fmt::Display for Explanation {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.display_with(&|setting| setting.to_string()).fmt(f)
+    }
+}
+
+impl fmt::Display for Written<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         /// What the verdict's line is labelled.
         const VERDICT: &str = "verdict";
-        writeln!(f, "{}", self.subject)?;
+        let explanation = self.explanation;
+        writeln!(f, "{}", explanation.subject)?;
         // Every label is ASCII, so its length is its width.
-        let width = self
+        let width = explanation
             .findings
             .iter()
             .map(|finding| finding.mechanism.name().len())
             .chain([VERDICT.len()])
             .max()
             .unwrap_or(0);
-        for finding in &self.findings {
+        for finding in &explanation.findings {
             write!(f, "  {:width$}  {}", finding.mechanism, finding.decision)?;
             if let Some(condition) = &finding.only_where {
                 write!(f, ", installed depending on {condition}")?;
             }
             if !finding.settings.is_empty() {
+                let named: Vec<String> = finding.settings.iter().map(self.name).collect();
                 f.write_str(" [")?;
-                write_series(f, &finding.settings, " and ")?;
+                write_series(f, &named, " and ")?;
                 f.write_str("]")?;
             }
             writeln!(f)?;
         }
         write!(f, "  {VERDICT:width$}  ")?;
-        self.write_verdict(f)
+        explanation.write_verdict(f)
     }
 }
