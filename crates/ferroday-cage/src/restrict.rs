@@ -304,6 +304,19 @@ impl Restriction {
         crate::explain::syscall(&self.plan, call)
     }
 
+    /// What a launch of this restriction would decide about a network
+    /// destination of its command, and which setting decides it.
+    ///
+    /// The counterpart of
+    /// [`Cage::explain_destination`](crate::Cage::explain_destination). A
+    /// restriction's command runs on the caller's own network, so the one
+    /// thing that decides is Landlock's network rights, where the restriction
+    /// grants any.
+    #[cfg(feature = "netstack")]
+    pub fn explain_destination(&self, to: &crate::DestinationQuery) -> crate::Explanation {
+        crate::explain::destination(&self.plan, None, to)
+    }
+
     /// Returns a builder for configuring a restriction.
     pub fn builder() -> RestrictionBuilder {
         RestrictionBuilder::default()

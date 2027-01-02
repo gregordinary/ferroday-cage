@@ -357,6 +357,14 @@ mod netstack {
     const _: () = assert_send_sync::<netstack::NetStackHandle>();
     const _: () = assert_send_sync::<netstack::DestinationRule>();
     const _: () = assert_send_sync::<netstack::ParseDestinationRuleError>();
+    const _: () = assert_send_sync::<netstack::DestinationQuery>();
+    const _: () = assert_send_sync::<netstack::ParseDestinationQueryError>();
+    const _: () = assert_send_sync::<netstack::NetworkReach>();
+    const _: () = assert_send_sync::<netstack::PortDecision>();
+    const _: () = assert_send_sync::<netstack::StackAnswer>();
+    const _: () = assert_send_sync::<netstack::QuestionDecision>();
+    const _: () = assert_send_sync::<netstack::FlowDecision>();
+    const _: () = assert_send_sync::<netstack::FlowTo>();
     const _: () = assert_send_sync::<netstack::GuestSubnetV4>();
     const _: () = assert_send_sync::<netstack::GuestSubnetV6>();
     const _: () = assert_send_sync::<netstack::ParseGuestSubnetError>();

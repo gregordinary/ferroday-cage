@@ -102,7 +102,7 @@ use smoltcp::wire::IpEndpoint;
 use super::dns::{self, Query, Rcode, Refusal};
 use super::pins::Pins;
 use super::policy::Policy;
-use super::report::{FlowRefusal, NetStackReport, Reporter};
+use super::report::{FlowAdmission, FlowRefusal, NetStackReport, Reporter};
 use super::requests::{Ended, RequestId, RequestedDestination, Requests, Unasked};
 use super::tcp::{lost_its_guest, start_connect};
 use super::udp::{connect_host, deliverable};
@@ -235,6 +235,37 @@ pub(super) struct Deciding<'a> {
     pub(super) requests: Option<&'a mut Requests>,
     pub(super) reports: &'a mut Reporter,
     pub(super) now: Instant,
+}
+
+/// What the rules have the nameserver do with a question, before anything is
+/// asked of the caller or of the resolver.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum Fate {
+    /// Answered NXDOMAIN, unless the stack asks its caller about the name
+    /// first ([`Policy::suggest_question`]).
+    Refused(FlowRefusal),
+    /// Answered with no records: the question asks for service bindings, which
+    /// name an address a name rule could not hold a flow to.
+    Withheld,
+    /// Relayed to the resolver.
+    Relayed(FlowAdmission),
+}
+
+impl Fate {
+    /// What `policy` has the nameserver do with a question for `name`'s
+    /// records of `record_type`.
+    ///
+    /// The nameserver decides each question it takes by this, and the
+    /// explanation of a destination asks it before any launch.
+    pub(super) fn of(policy: &Policy, name: &str, record_type: u16) -> Fate {
+        match policy.decide_question(name) {
+            Err(refusal) => Fate::Refused(refusal),
+            Ok(_) if policy.has_names() && dns::asks_for_service_bindings(record_type) => {
+                Fate::Withheld
+            }
+            Ok(admission) => Fate::Relayed(admission),
+        }
+    }
 }
 
 /// Where a relayed query came from, and so where its answer goes.
@@ -455,9 +486,8 @@ impl Nameserver {
     ) {
         let name: Arc<str> = query.name().into();
         let record_type = query.record_type();
-        let policy = deciding.policy;
-        match policy.decide_question(&name) {
-            Err(refusal) => {
+        match Fate::of(deciding.policy, &name, record_type) {
+            Fate::Refused(refusal) => {
                 let refusal = match self.hold(origin, guest, &query, &refusal, deciding) {
                     Some(Ok(())) => return,
                     Some(Err(unasked)) => unasked.refusal(refusal),
@@ -465,22 +495,24 @@ impl Nameserver {
                 };
                 self.refuse(origin, guest, &query, refusal, deciding.reports);
             }
-            Ok(_) if policy.has_names() && dns::asks_for_service_bindings(record_type) => {
+            Fate::Withheld => {
                 self.deliver(origin, dns::no_records(&query));
                 deciding
                     .reports
                     .offer(|| NetStackReport::withheld(guest, &name, record_type));
             }
-            Ok(admission) => match self.relay(origin, guest, query, Arc::clone(&name), deciding) {
-                Relayed::Upstream => deciding
-                    .reports
-                    .offer(|| NetStackReport::relayed(guest, &name, record_type, admission)),
-                Relayed::Full => deciding.reports.offer(|| {
-                    let refusal = FlowRefusal::TooManyQuestions;
-                    NetStackReport::question_refused(guest, &name, record_type, refusal)
-                }),
-                Relayed::Unsent => {}
-            },
+            Fate::Relayed(admission) => {
+                match self.relay(origin, guest, query, Arc::clone(&name), deciding) {
+                    Relayed::Upstream => deciding
+                        .reports
+                        .offer(|| NetStackReport::relayed(guest, &name, record_type, admission)),
+                    Relayed::Full => deciding.reports.offer(|| {
+                        let refusal = FlowRefusal::TooManyQuestions;
+                        NetStackReport::question_refused(guest, &name, record_type, refusal)
+                    }),
+                    Relayed::Unsent => {}
+                }
+            }
         }
     }
 

@@ -258,6 +258,29 @@ impl FromStr for SyscallQuery {
     }
 }
 
+/// Reads `bytes` as a system call query's text, for a fuzz target: it may not
+/// panic, a refusal names the text refused, and a query that parses is written
+/// back in text that parses to an equal query and is written back the same.
+#[cfg(any(test, fuzzing))]
+pub(super) fn exercise(bytes: &[u8]) {
+    let Ok(text) = std::str::from_utf8(bytes) else {
+        return;
+    };
+    let query = match text.parse::<SyscallQuery>() {
+        Ok(query) => query,
+        Err(err) => {
+            assert_eq!(err.text(), text);
+            return;
+        }
+    };
+    let written = query.to_string();
+    let reread = written
+        .parse::<SyscallQuery>()
+        .unwrap_or_else(|err| panic!("{text:?} is written {written:?}, which is refused: {err}"));
+    assert_eq!(reread, query, "{text:?} is written {written:?}");
+    assert_eq!(reread.to_string(), written);
+}
+
 /// What a seccomp filter answers a system call.
 ///
 /// A second type beside `SeccompAction`, which names the actions a policy
@@ -827,17 +850,23 @@ fn verdict(findings: &[Finding], answered: &[Answers]) -> Verdict {
 /// Writes the verdict of a system call's explanation as a sentence without
 /// its full stop.
 pub(super) fn write_verdict(explanation: &Explanation, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    /// A finding's decision, where it is a filter's.
+    fn of(finding: &Finding) -> Option<&SyscallDecision> {
+        match &finding.decision {
+            Decision::Syscall(decision) => Some(decision),
+            #[cfg(feature = "netstack")]
+            _ => None,
+        }
+    }
     let decision = |at: usize| {
-        explanation.finding(at).map(|finding| {
-            let Decision::Syscall(decision) = &finding.decision;
-            (finding, decision)
-        })
+        let finding = explanation.finding(at)?;
+        Some((finding, of(finding)?))
     };
     // Whether every finding a launch is sure to have is settled, so that the
     // answer named is the one the command gets.
     let all_settled = explanation.findings.iter().all(|finding| {
-        let Decision::Syscall(decision) = &finding.decision;
-        finding.only_where.is_some() || decision.settled().is_some()
+        finding.only_where.is_some()
+            || of(finding).is_some_and(|decision| decision.settled().is_some())
     });
     match &explanation.verdict {
         Verdict::Refused { by } => {
@@ -964,6 +993,24 @@ mod tests {
         assert_eq!(unnamed.name(), None);
         assert_eq!(unnamed.to_string(), "1073741823");
         assert_eq!("1073741823".parse(), Ok(unnamed));
+    }
+
+    #[test]
+    fn a_query_is_written_back_as_it_reads() {
+        for text in [
+            "0",
+            "0,1,2,3,4,5,6",
+            "0,,,,,,0xffffffffffffffff",
+            "0,1023,1024",
+            " 0 , 0X10 ",
+            "0,,",
+            "",
+            ",",
+            "0,1,2,3,4,5,6,7",
+            "\u{e9},1",
+        ] {
+            exercise(text.as_bytes());
+        }
     }
 
     #[test]
@@ -1287,6 +1334,15 @@ mod tests {
         cage.explain_syscall(&query.parse().expect("a query"))
     }
 
+    /// A finding's decision, which is a filter's.
+    fn decision_of(finding: &Finding) -> &SyscallDecision {
+        match &finding.decision {
+            Decision::Syscall(decision) => decision,
+            #[cfg(feature = "netstack")]
+            other => panic!("{other:?} is no filter's decision"),
+        }
+    }
+
     /// The finding of `mechanism`, its one answer where the query settles it,
     /// and its place among the findings.
     fn found(
@@ -1298,10 +1354,7 @@ mod tests {
             .iter()
             .enumerate()
             .find(|(_, finding)| finding.mechanism == mechanism)
-            .map(|(at, finding)| {
-                let Decision::Syscall(decision) = &finding.decision;
-                (at, finding, decision.settled())
-            })
+            .map(|(at, finding)| (at, finding, decision_of(finding).settled()))
     }
 
     /// Holds `explanation` to `mechanism` refusing the call with `errno`, as
@@ -1367,7 +1420,7 @@ mod tests {
         let explanation = explained(plain(), "socket");
         let (_, finding, answer) = found(&explanation, Mechanism::NetworkFilter).expect("found");
         assert_eq!(answer, None);
-        let Decision::Syscall(decision) = &finding.decision;
+        let decision = decision_of(finding);
         assert_eq!(
             decision.answers,
             [FilterAnswer::Errno(97), FilterAnswer::Allow]

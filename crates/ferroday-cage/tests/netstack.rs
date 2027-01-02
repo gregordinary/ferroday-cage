@@ -19,8 +19,9 @@ use std::time::{Duration, Instant};
 
 use common::probe;
 use ferroday_cage::{
-    Cage, CageBuilder, FlowAdmission, FlowRefusal, NetStack, NetStackBuilder, NetStackError,
-    NetStackReport, NetStackRequest, Network, RawMount, Stdio, Transport,
+    Cage, CageBuilder, Decision, DestinationQuery, Explanation, FlowAdmission, FlowRefusal, FlowTo,
+    NetStack, NetStackBuilder, NetStackError, NetStackReport, NetStackRequest, Network, RawMount,
+    StackAnswer, Stdio, Transport, Verdict,
 };
 
 #[test]
@@ -822,8 +823,16 @@ fn run_under(rootfs: &Path, stack: &NetStack, script: &str) -> (bool, String) {
 /// [`run_under`], returning the stack's reports too, each as [`summary`]
 /// writes it.
 fn run_reporting(rootfs: &Path, stack: &NetStack, script: &str) -> (bool, String, Vec<Summary>) {
+    let (ok, stdout, reports) = run_collecting(&common::shell(rootfs, script), stack);
+    (ok, stdout, reports.iter().map(summary).collect())
+}
+
+/// Runs `cage` with `stack` attached, for at most ten seconds, and returns
+/// whether its command exited successfully in that time, what it printed, and
+/// the stack's reports. One still running then is killed.
+fn run_collecting(cage: &Cage, stack: &NetStack) -> (bool, String, Vec<NetStackReport>) {
     let mut observer = Collect::default();
-    let pending = common::shell(rootfs, script)
+    let pending = cage
         .spawn_pending_with(&mut observer)
         .expect("the pending sandbox launches");
     let mut handle = stack.attach(&pending).expect("the stack attaches");
@@ -838,13 +847,11 @@ fn run_reporting(rootfs: &Path, stack: &NetStack, script: &str) -> (bool, String
     }
     drop(running);
     handle.stop().expect("the stack stops cleanly");
-    let summaries = std::iter::from_fn(|| reports.recv().ok())
-        .map(|report| summary(&report))
-        .collect();
+    let reports = std::iter::from_fn(|| reports.recv().ok()).collect();
     (
         status.is_some_and(|status| status.success()),
         String::from_utf8_lossy(&observer.stdout).into_owned(),
-        summaries,
+        reports,
     )
 }
 
@@ -916,6 +923,256 @@ fn tcp(destination: impl Into<SocketAddr>, decision: impl Into<String>) -> Summa
 /// Whether a host server's receiver stays empty: the guest never reached it.
 fn never_reached(received: &mpsc::Receiver<Vec<u8>>) -> bool {
     received.recv_timeout(Duration::from_millis(500)).is_err()
+}
+
+/// What the stack answered a flow or a question, as its report says and as an
+/// explanation's finding says.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Answered {
+    Admitted(FlowAdmission),
+    Refused(FlowRefusal),
+}
+
+impl Answered {
+    /// What `answer`, an explanation's, says the stack does.
+    fn explained(answer: &StackAnswer) -> Answered {
+        match answer {
+            StackAnswer::Admitted(admission) => Answered::Admitted(admission.clone()),
+            StackAnswer::Refused(refusal) => Answered::Refused(refusal.clone()),
+            other => panic!("{other} is neither an admission nor a refusal"),
+        }
+    }
+}
+
+/// What the stack's reports say it did with the flow over `transport` to
+/// `target`: the one report of it.
+#[track_caller]
+fn reported_flow(reports: &[NetStackReport], transport: Transport, target: SocketAddr) -> Answered {
+    let mut of_the_flow = reports.iter().filter_map(|report| match report {
+        NetStackReport::FlowAdmitted {
+            transport: over,
+            destination,
+            admission,
+            ..
+        } if (*over, *destination) == (transport, target) => {
+            Some(Answered::Admitted(admission.clone()))
+        }
+        NetStackReport::FlowRefused {
+            transport: over,
+            destination,
+            refusal,
+            ..
+        } if (*over, *destination) == (transport, target) => {
+            Some(Answered::Refused(refusal.clone()))
+        }
+        _ => None,
+    });
+    let answered = of_the_flow
+        .next()
+        .unwrap_or_else(|| panic!("no report of a flow to {target}: {reports:?}"));
+    // A refused connection is one the guest may try again, and each is told.
+    assert!(of_the_flow.all(|again| again == answered), "{reports:?}");
+    answered
+}
+
+/// What the stack's reports say its nameserver did with a question for
+/// `name`'s addresses.
+#[track_caller]
+fn reported_question(reports: &[NetStackReport], name: &str) -> Answered {
+    reports
+        .iter()
+        .find_map(|report| match report {
+            NetStackReport::QuestionRelayed {
+                name: asked,
+                admission,
+                ..
+            } if asked == name => Some(Answered::Admitted(admission.clone())),
+            NetStackReport::QuestionRefused {
+                name: asked,
+                refusal,
+                ..
+            } if asked == name => Some(Answered::Refused(refusal.clone())),
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("no report of a question for {name}: {reports:?}"))
+}
+
+/// The answer of the explanation's finding about a flow to `to`.
+#[track_caller]
+fn explained_flow(explanation: &Explanation, to: FlowTo) -> Answered {
+    explanation
+        .findings
+        .iter()
+        .find_map(|finding| match &finding.decision {
+            Decision::Flow(flow) if flow.to == to => Some(Answered::explained(&flow.outcome)),
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("no finding of a flow to {to:?}:\n{explanation}"))
+}
+
+/// The answer of the explanation's finding about a question.
+#[track_caller]
+fn explained_question(explanation: &Explanation) -> Answered {
+    explanation
+        .findings
+        .iter()
+        .find_map(|finding| match &finding.decision {
+            Decision::Question(question) => Some(Answered::explained(&question.outcome)),
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("no finding of a question:\n{explanation}"))
+}
+
+#[test]
+fn a_flow_comes_to_what_its_explanation_said() {
+    let Some(rootfs) = common::fixture_rootfs() else {
+        return;
+    };
+    if !common::require::tun() {
+        return;
+    }
+    let Some(host) = routable() else {
+        return;
+    };
+    let (port, _received) = banner_listener_on(host, b"reached\n");
+    let (local_port, _local) = banner_listener(b"reached on loopback\n");
+    let on_host = SocketAddr::from((host, port));
+    let gateway = SocketAddr::from(([10, 0, 2, 2], local_port));
+    let loopback = SocketAddr::from(([127, 0, 0, 1], local_port));
+    let guest = SocketAddr::from(([10, 0, 2, 15], local_port));
+    let rules = |allow: &[String], deny: &[String]| ruled(NetStack::builder(), allow, deny);
+    let mapped = ruled(NetStack::builder().host_loopback(true), &[], &[]);
+    // Each stack, the flow tried through it, and whether the stack carries it,
+    // or `None` where the flow is to an address of the sandbox's own and never
+    // reaches the stack.
+    let bounded = || rules(&["192.0.2.0/24".into()], &[]);
+    let cases = [
+        (rules(&[], &[]), Transport::Tcp, on_host, Some(true)),
+        (
+            rules(&[format!("{host}:{port}")], &[]),
+            Transport::Tcp,
+            on_host,
+            Some(true),
+        ),
+        (bounded(), Transport::Tcp, on_host, Some(false)),
+        (
+            rules(&[], &[host.to_string()]),
+            Transport::Tcp,
+            on_host,
+            Some(false),
+        ),
+        (
+            rules(&[format!("tcp:{host}")], &[]),
+            Transport::Udp,
+            on_host,
+            Some(false),
+        ),
+        (rules(&[], &[]), Transport::Udp, on_host, Some(true)),
+        (rules(&[], &[]), Transport::Tcp, gateway, Some(false)),
+        (mapped, Transport::Tcp, gateway, Some(true)),
+        (bounded(), Transport::Tcp, loopback, None),
+        (bounded(), Transport::Tcp, guest, None),
+    ];
+    for (stack, transport, target, carried) in cases {
+        let what = format!("{transport}:{target} under {stack:?}");
+        let (address, port) = (target.ip(), target.port());
+        let script = match transport {
+            Transport::Udp => format!("echo ping | /usr/bin/nc -u -w 1 {address} {port}; true"),
+            _ => format!("echo ping | /usr/bin/nc -w 3 {address} {port}; true"),
+        };
+        let cage = common::shell(rootfs, &script);
+        let query = DestinationQuery::to(transport, target);
+        let explanation = cage.explain_destination(Some(&stack), &query);
+        let (_, _, reports) = run_collecting(&cage, &stack);
+        let Some(carried) = carried else {
+            // The stack has no finding of it, and saw no flow.
+            assert_eq!(explanation.findings.len(), 1, "{what}:\n{explanation}");
+            assert_eq!(explanation.verdict, Verdict::NotRefused, "{what}");
+            assert!(reports.is_empty(), "{what}: {reports:?}");
+            continue;
+        };
+        let explained = explained_flow(&explanation, FlowTo::Address(target));
+        assert_eq!(
+            matches!(explained, Answered::Admitted(_)),
+            carried,
+            "{what}:\n{explanation}"
+        );
+        let verdict_refuses = matches!(explanation.verdict, Verdict::Refused { .. });
+        assert_eq!(verdict_refuses, !carried, "{what}:\n{explanation}");
+        assert_eq!(
+            reported_flow(&reports, transport, target),
+            explained,
+            "{what}:\n{explanation}"
+        );
+    }
+}
+
+#[test]
+fn a_name_comes_to_what_its_explanation_said() {
+    let Some(rootfs) = common::fixture_rootfs() else {
+        return;
+    };
+    if !common::require::tun() {
+        return;
+    }
+    // The stand-in resolver answers the known name with one public address.
+    let resolved = SocketAddr::from(([192, 0, 2, 1], 443));
+    let script = format!("echo ping | /usr/bin/nc -w 1 {KNOWN_NAME} 443; true");
+    let cases: [(&[&str], &[&str]); 4] = [
+        (&[], &[]),
+        (&[KNOWN_NAME], &[]),
+        (&["198.51.100.0/24"], &[]),
+        (&[], &[KNOWN_NAME]),
+    ];
+    for (allow, deny) in cases {
+        let what = format!("allow {allow:?}, deny {deny:?}");
+        let resolver = Resolver::new(1);
+        let to_strings = |rules: &[&str]| rules.iter().map(ToString::to_string).collect::<Vec<_>>();
+        let stack = ruled(
+            NetStack::builder().upstream(resolver.address()),
+            &to_strings(allow),
+            &to_strings(deny),
+        );
+        let cage = Cage::builder()
+            .rootfs(rootfs)
+            .nameservers(["10.0.2.3".parse().expect("an address")])
+            .command("/bin/sh")
+            .args(["-c", &script])
+            .build()
+            .expect("the sandbox builds");
+        let query = format!("{KNOWN_NAME}:443").parse().expect("a query");
+        let explanation = cage.explain_destination(Some(&stack), &query);
+
+        let (_, _, reports) = run_collecting(&cage, &stack);
+        let question = explained_question(&explanation);
+        assert_eq!(
+            reported_question(&reports, KNOWN_NAME),
+            question,
+            "{what}:\n{explanation}"
+        );
+        // A name whose question is refused resolves to nothing, and no flow
+        // follows. One that is relayed resolves to a public address here.
+        match question {
+            Answered::Refused(_) => {
+                assert!(
+                    matches!(explanation.verdict, Verdict::Refused { .. }),
+                    "{what}:\n{explanation}"
+                );
+                let flows = reports.iter().filter(|report| {
+                    matches!(
+                        report,
+                        NetStackReport::FlowAdmitted { .. } | NetStackReport::FlowRefused { .. }
+                    )
+                });
+                assert_eq!(flows.count(), 0, "{what}: {reports:?}");
+            }
+            Answered::Admitted(_) => assert_eq!(
+                reported_flow(&reports, Transport::Tcp, resolved),
+                explained_flow(&explanation, FlowTo::Public),
+                "{what}:\n{explanation}"
+            ),
+        }
+    }
 }
 
 #[test]

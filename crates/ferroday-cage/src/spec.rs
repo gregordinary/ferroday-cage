@@ -145,6 +145,52 @@ impl Cage {
         crate::explain::syscall(&self.plan, call)
     }
 
+    /// What a launch of this cage would decide about a network destination of
+    /// its command, and which setting decides it.
+    ///
+    /// Nothing is launched, and nothing is connected to. The explanation has a
+    /// finding for the network the cage gives its command, one for Landlock's
+    /// network rights where the cage grants any, and those of `stack`, where
+    /// a launch is to have one attached: what its nameserver does with a
+    /// question for a name, and what it does with a flow.
+    ///
+    /// A stack decides a flow by what it learns as it runs, which is not known
+    /// here. A name's flow is decided for a public address the name could
+    /// resolve to, and for a private one where the rules decide that
+    /// differently, and the verdict says the launch decides between them.
+    /// Where the stack would ask its caller, or hold a flow to the server it
+    /// asks for, the verdict says that too.
+    ///
+    /// An `@local` rule matches the host's own networks only where `stack` has
+    /// read them: pass what
+    /// [`NetStack::with_own_networks`](crate::NetStack::with_own_networks)
+    /// answers to have them read as they stand now.
+    ///
+    /// ```
+    /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
+    /// use ferroday_cage::{Cage, NetStack, Verdict};
+    ///
+    /// let cage = Cage::builder().empty_rootfs().command("/bin/true").build()?;
+    /// let stack = NetStack::builder().allow("192.0.2.0/24".parse()?).build()?;
+    /// let admitted = cage.explain_destination(Some(&stack), &"tcp:192.0.2.7:443".parse()?);
+    /// assert_eq!(admitted.verdict, Verdict::NotRefused);
+    /// let refused = cage.explain_destination(Some(&stack), &"tcp:198.51.100.7:443".parse()?);
+    /// assert!(matches!(refused.verdict, Verdict::Refused { .. }));
+    /// // With no stack attached, the cage's own loopback is all it reaches.
+    /// let alone = cage.explain_destination(None, &"tcp:192.0.2.7:443".parse()?);
+    /// assert!(matches!(alone.verdict, Verdict::Refused { .. }));
+    /// # Ok(())
+    /// # }
+    /// ```
+    #[cfg(feature = "netstack")]
+    pub fn explain_destination(
+        &self,
+        stack: Option<&crate::NetStack>,
+        to: &crate::DestinationQuery,
+    ) -> crate::Explanation {
+        crate::explain::destination(&self.plan, stack, to)
+    }
+
     /// Runs the command inside the sandbox and blocks until it terminates.
     ///
     /// Returns `Ok` with the command's [`ExitStatus`] whenever the command was

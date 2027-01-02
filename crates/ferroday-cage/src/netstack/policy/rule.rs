@@ -121,7 +121,7 @@ pub struct DestinationRule {
 
 /// What a rule matches.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-enum Target {
+pub(super) enum Target {
     /// One name, exactly: lower case, with no trailing dot.
     Name(Arc<str>),
     /// Every name below this one, at any depth, and not the name itself. Empty
@@ -156,6 +156,11 @@ impl Ports {
             first: port,
             last: port,
         }
+    }
+
+    /// The one port of the range, or `None` where it holds more.
+    pub(super) fn single(self) -> Option<u16> {
+        (self.first == self.last).then_some(self.first)
     }
 }
 
@@ -312,7 +317,7 @@ impl FromStr for DestinationRule {
 ///
 /// Compared as bytes: a rule is text a caller supplies, and a character that
 /// is not ASCII can straddle where a spelling would end.
-fn split_transport(text: &str) -> (Option<Transport>, &str) {
+pub(super) fn split_transport(text: &str) -> (Option<Transport>, &str) {
     let bytes = text.as_bytes();
     for transport in [Transport::Tcp, Transport::Udp] {
         let spelling = transport.spelling().as_bytes();
@@ -335,7 +340,7 @@ fn split_transport(text: &str) -> (Option<Transport>, &str) {
 ///
 /// A bracketed target comes back with its brackets, which tell
 /// [`parse_target`] it may only be IPv6.
-fn split_ports(text: &str) -> Result<(&str, Option<&str>), &'static str> {
+pub(super) fn split_ports(text: &str) -> Result<(&str, Option<&str>), &'static str> {
     if text.is_empty() {
         return Err("it names no destination");
     }
@@ -361,7 +366,7 @@ fn split_ports(text: &str) -> Result<(&str, Option<&str>), &'static str> {
 
 /// Parses a rule's target: a network, an address, a bracketed IPv6 one of
 /// either, `@local`, or a name.
-fn parse_target(text: &str) -> Result<Target, &'static str> {
+pub(super) fn parse_target(text: &str) -> Result<Target, &'static str> {
     if text.eq_ignore_ascii_case(LOCAL) {
         return Ok(Target::Local);
     }
@@ -515,7 +520,7 @@ fn is_number(label: &str) -> bool {
 }
 
 /// Parses a comma-separated list of ports and inclusive ranges.
-fn parse_ports(text: &str) -> Result<Vec<Ports>, &'static str> {
+pub(super) fn parse_ports(text: &str) -> Result<Vec<Ports>, &'static str> {
     let port = |text: &str| match number::digits::<u16>(text) {
         Some(0) => Err("port 0 names no port"),
         Some(port) => Ok(port),

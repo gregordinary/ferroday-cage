@@ -12,10 +12,15 @@
 
 mod asking;
 mod fixed;
+mod query;
 mod rule;
 
 pub(super) use asking::Answers;
 pub(super) use fixed::{Carried, Refused, host_target};
+pub(super) use query::QueryTarget;
+#[cfg(any(test, fuzzing))]
+pub(super) use query::exercise as exercise_query;
+pub use query::{DestinationQuery, ParseDestinationQueryError};
 #[cfg(any(test, fuzzing))]
 pub(super) use rule::exercise;
 pub use rule::{DestinationRule, ParseDestinationRuleError, Transport};

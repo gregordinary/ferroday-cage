@@ -90,6 +90,7 @@ mod builder;
 mod device;
 mod dns;
 mod error;
+mod explain;
 #[cfg(test)]
 mod frames;
 #[cfg(any(test, fuzzing))]
@@ -114,7 +115,11 @@ mod udp;
 
 pub use builder::NetStackBuilder;
 pub use error::NetStackError;
-pub use policy::{DestinationRule, ParseDestinationRuleError, Transport};
+pub(crate) use explain::findings as explain_findings;
+pub use policy::{
+    DestinationQuery, DestinationRule, ParseDestinationQueryError, ParseDestinationRuleError,
+    Transport,
+};
 pub use report::{FlowAdmission, FlowRefusal, NetStackReport};
 pub use requests::{NetStackRequest, NetStackRequests, RequestedDestination};
 pub use subnet::{GuestSubnetV4, GuestSubnetV6, ParseGuestSubnetError};
@@ -220,6 +225,13 @@ impl NetStack {
     /// ```
     pub fn forwards(&self, transport: Transport, destination: SocketAddr) -> bool {
         policy::host_target(transport, destination.into(), &self.plan, None).is_ok()
+    }
+
+    /// Whether `address` is the one the stack gives its guest, which the guest
+    /// reaches within itself, as it reaches its loopback, and never through
+    /// the stack.
+    pub(crate) fn is_guest(&self, address: IpAddr) -> bool {
+        self.plan.is_guest(address.into())
     }
 
     /// The stack with the host's own networks read, so that

@@ -2243,6 +2243,10 @@ impl core::marker::UnsafeUnpin for ferroday_cage::ConfigError
 impl !core::panic::unwind_safe::RefUnwindSafe for ferroday_cage::ConfigError
 impl !core::panic::unwind_safe::UnwindSafe for ferroday_cage::ConfigError
 #[non_exhaustive] pub enum ferroday_cage::Decision
+pub ferroday_cage::Decision::Flow(ferroday_cage::FlowDecision)
+pub ferroday_cage::Decision::Network(ferroday_cage::NetworkReach)
+pub ferroday_cage::Decision::Port(ferroday_cage::PortDecision)
+pub ferroday_cage::Decision::Question(ferroday_cage::QuestionDecision)
 pub ferroday_cage::Decision::Syscall(ferroday_cage::SyscallDecision)
 impl core::fmt::Display for ferroday_cage::Decision
 pub fn ferroday_cage::Decision::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
@@ -2254,8 +2258,11 @@ impl core::marker::UnsafeUnpin for ferroday_cage::Decision
 impl core::panic::unwind_safe::RefUnwindSafe for ferroday_cage::Decision
 impl core::panic::unwind_safe::UnwindSafe for ferroday_cage::Decision
 #[non_exhaustive] pub enum ferroday_cage::DependsOn
+pub ferroday_cage::DependsOn::Answer
 pub ferroday_cage::DependsOn::Argument(u8)
 pub ferroday_cage::DependsOn::CallSite
+pub ferroday_cage::DependsOn::Resolution
+pub ferroday_cage::DependsOn::ServerName
 pub ferroday_cage::DependsOn::SessionKeyring
 pub ferroday_cage::DependsOn::Supervisor
 impl core::fmt::Display for ferroday_cage::DependsOn
@@ -2431,6 +2438,17 @@ impl core::marker::Unpin for ferroday_cage::FlowRefusal
 impl core::marker::UnsafeUnpin for ferroday_cage::FlowRefusal
 impl core::panic::unwind_safe::RefUnwindSafe for ferroday_cage::FlowRefusal
 impl core::panic::unwind_safe::UnwindSafe for ferroday_cage::FlowRefusal
+#[non_exhaustive] pub enum ferroday_cage::FlowTo
+pub ferroday_cage::FlowTo::Address(core::net::socket_addr::SocketAddr)
+pub ferroday_cage::FlowTo::Private
+pub ferroday_cage::FlowTo::Public
+impl core::marker::Freeze for ferroday_cage::FlowTo
+impl core::marker::Send for ferroday_cage::FlowTo
+impl core::marker::Sync for ferroday_cage::FlowTo
+impl core::marker::Unpin for ferroday_cage::FlowTo
+impl core::marker::UnsafeUnpin for ferroday_cage::FlowTo
+impl core::panic::unwind_safe::RefUnwindSafe for ferroday_cage::FlowTo
+impl core::panic::unwind_safe::UnwindSafe for ferroday_cage::FlowTo
 #[non_exhaustive] pub enum ferroday_cage::IdMapError
 #[non_exhaustive] pub ferroday_cage::IdMapError::HelperFailed
 pub ferroday_cage::IdMapError::HelperFailed::detail: alloc::string::String
@@ -2506,8 +2524,12 @@ impl core::panic::unwind_safe::RefUnwindSafe for ferroday_cage::ListenRefusal
 impl core::panic::unwind_safe::UnwindSafe for ferroday_cage::ListenRefusal
 #[non_exhaustive] pub enum ferroday_cage::Mechanism
 pub ferroday_cage::Mechanism::KeyringFilter
+pub ferroday_cage::Mechanism::LandlockNet
 pub ferroday_cage::Mechanism::MemfdFilter
 pub ferroday_cage::Mechanism::MountFilter
+pub ferroday_cage::Mechanism::Nameserver
+pub ferroday_cage::Mechanism::NetStack
+pub ferroday_cage::Mechanism::Network
 pub ferroday_cage::Mechanism::NetworkFilter
 pub ferroday_cage::Mechanism::ProcessFilter
 pub ferroday_cage::Mechanism::SeccompPolicy
@@ -2663,6 +2685,20 @@ impl core::marker::Unpin for ferroday_cage::Network
 impl core::marker::UnsafeUnpin for ferroday_cage::Network
 impl core::panic::unwind_safe::RefUnwindSafe for ferroday_cage::Network
 impl core::panic::unwind_safe::UnwindSafe for ferroday_cage::Network
+#[non_exhaustive] pub enum ferroday_cage::NetworkReach
+pub ferroday_cage::NetworkReach::Host
+pub ferroday_cage::NetworkReach::Nothing
+pub ferroday_cage::NetworkReach::OwnLoopback
+pub ferroday_cage::NetworkReach::Stack
+impl core::fmt::Display for ferroday_cage::NetworkReach
+pub fn ferroday_cage::NetworkReach::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Freeze for ferroday_cage::NetworkReach
+impl core::marker::Send for ferroday_cage::NetworkReach
+impl core::marker::Sync for ferroday_cage::NetworkReach
+impl core::marker::Unpin for ferroday_cage::NetworkReach
+impl core::marker::UnsafeUnpin for ferroday_cage::NetworkReach
+impl core::panic::unwind_safe::RefUnwindSafe for ferroday_cage::NetworkReach
+impl core::panic::unwind_safe::UnwindSafe for ferroday_cage::NetworkReach
 #[non_exhaustive] pub enum ferroday_cage::OverlayLayer
 pub ferroday_cage::OverlayLayer::Lower
 pub ferroday_cage::OverlayLayer::Upper
@@ -2676,6 +2712,20 @@ impl core::marker::Unpin for ferroday_cage::OverlayLayer
 impl core::marker::UnsafeUnpin for ferroday_cage::OverlayLayer
 impl core::panic::unwind_safe::RefUnwindSafe for ferroday_cage::OverlayLayer
 impl core::panic::unwind_safe::UnwindSafe for ferroday_cage::OverlayLayer
+#[non_exhaustive] pub enum ferroday_cage::PortDecision
+pub ferroday_cage::PortDecision::Granted
+pub ferroday_cage::PortDecision::NotGoverned
+pub ferroday_cage::PortDecision::NotGranted
+pub ferroday_cage::PortDecision::Unenforced
+impl core::fmt::Display for ferroday_cage::PortDecision
+pub fn ferroday_cage::PortDecision::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Freeze for ferroday_cage::PortDecision
+impl core::marker::Send for ferroday_cage::PortDecision
+impl core::marker::Sync for ferroday_cage::PortDecision
+impl core::marker::Unpin for ferroday_cage::PortDecision
+impl core::marker::UnsafeUnpin for ferroday_cage::PortDecision
+impl core::panic::unwind_safe::RefUnwindSafe for ferroday_cage::PortDecision
+impl core::panic::unwind_safe::UnwindSafe for ferroday_cage::PortDecision
 #[non_exhaustive] pub enum ferroday_cage::PresentedIdentity
 #[non_exhaustive] pub ferroday_cage::PresentedIdentity::Ids
 pub ferroday_cage::PresentedIdentity::Ids::gid: u32
@@ -2962,10 +3012,16 @@ impl core::marker::UnsafeUnpin for ferroday_cage::SeccompReport
 impl core::panic::unwind_safe::RefUnwindSafe for ferroday_cage::SeccompReport
 impl core::panic::unwind_safe::UnwindSafe for ferroday_cage::SeccompReport
 #[non_exhaustive] pub enum ferroday_cage::SettingKind
+pub ferroday_cage::SettingKind::Allow
 pub ferroday_cage::SettingKind::AllowVsock
+pub ferroday_cage::SettingKind::Ask
+pub ferroday_cage::SettingKind::Deny
+pub ferroday_cage::SettingKind::HostLoopback
 pub ferroday_cage::SettingKind::LandlockNet
 pub ferroday_cage::SettingKind::LandlockScope
 pub ferroday_cage::SettingKind::MountFilter
+pub ferroday_cage::SettingKind::Nameserver
+pub ferroday_cage::SettingKind::Network
 pub ferroday_cage::SettingKind::NoexecWritable
 pub ferroday_cage::SettingKind::PidNamespace
 pub ferroday_cage::SettingKind::SeccompDefault
@@ -3073,6 +3129,21 @@ impl core::marker::Unpin for ferroday_cage::SetupStep
 impl core::marker::UnsafeUnpin for ferroday_cage::SetupStep
 impl core::panic::unwind_safe::RefUnwindSafe for ferroday_cage::SetupStep
 impl core::panic::unwind_safe::UnwindSafe for ferroday_cage::SetupStep
+#[non_exhaustive] pub enum ferroday_cage::StackAnswer
+pub ferroday_cage::StackAnswer::Admitted(ferroday_cage::FlowAdmission)
+pub ferroday_cage::StackAnswer::Asked(ferroday_cage::DestinationRule)
+pub ferroday_cage::StackAnswer::Refused(ferroday_cage::FlowRefusal)
+pub ferroday_cage::StackAnswer::Unserved
+pub ferroday_cage::StackAnswer::Withheld
+impl core::fmt::Display for ferroday_cage::StackAnswer
+pub fn ferroday_cage::StackAnswer::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Freeze for ferroday_cage::StackAnswer
+impl core::marker::Send for ferroday_cage::StackAnswer
+impl core::marker::Sync for ferroday_cage::StackAnswer
+impl core::marker::Unpin for ferroday_cage::StackAnswer
+impl core::marker::UnsafeUnpin for ferroday_cage::StackAnswer
+impl core::panic::unwind_safe::RefUnwindSafe for ferroday_cage::StackAnswer
+impl core::panic::unwind_safe::UnwindSafe for ferroday_cage::StackAnswer
 #[non_exhaustive] pub enum ferroday_cage::Stdio
 pub ferroday_cage::Stdio::Fd(alloc::sync::Arc<std::os::fd::owned::OwnedFd>)
 pub ferroday_cage::Stdio::Inherit
@@ -3091,6 +3162,7 @@ impl core::marker::UnsafeUnpin for ferroday_cage::Stdio
 impl core::panic::unwind_safe::RefUnwindSafe for ferroday_cage::Stdio
 impl core::panic::unwind_safe::UnwindSafe for ferroday_cage::Stdio
 #[non_exhaustive] pub enum ferroday_cage::Subject
+pub ferroday_cage::Subject::Destination(ferroday_cage::DestinationQuery)
 pub ferroday_cage::Subject::Syscall(ferroday_cage::SyscallQuery)
 impl core::fmt::Display for ferroday_cage::Subject
 pub fn ferroday_cage::Subject::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
@@ -3147,6 +3219,7 @@ impl core::panic::unwind_safe::UnwindSafe for ferroday_cage::Bind
 #[non_exhaustive] pub struct ferroday_cage::Cage
 impl ferroday_cage::Cage
 pub fn ferroday_cage::Cage::builder() -> ferroday_cage::CageBuilder
+pub fn ferroday_cage::Cage::explain_destination(&self, core::option::Option<&ferroday_cage::NetStack>, &ferroday_cage::DestinationQuery) -> ferroday_cage::Explanation
 pub fn ferroday_cage::Cage::explain_syscall(&self, &ferroday_cage::SyscallQuery) -> ferroday_cage::Explanation
 pub fn ferroday_cage::Cage::output(&self) -> core::result::Result<ferroday_cage::Output, ferroday_cage::Error>
 pub fn ferroday_cage::Cage::resolved_cgroup(&self) -> core::option::Option<ferroday_cage::ResolvedCgroup>
@@ -3310,6 +3383,27 @@ impl core::marker::Unpin for ferroday_cage::Capped
 impl core::marker::UnsafeUnpin for ferroday_cage::Capped
 impl core::panic::unwind_safe::RefUnwindSafe for ferroday_cage::Capped
 impl core::panic::unwind_safe::UnwindSafe for ferroday_cage::Capped
+pub struct ferroday_cage::DestinationQuery
+impl ferroday_cage::DestinationQuery
+pub fn ferroday_cage::DestinationQuery::address(&self) -> core::option::Option<core::net::ip_addr::IpAddr>
+pub fn ferroday_cage::DestinationQuery::name(&self) -> core::option::Option<&str>
+pub fn ferroday_cage::DestinationQuery::port(&self) -> core::option::Option<u16>
+pub fn ferroday_cage::DestinationQuery::to(ferroday_cage::Transport, core::net::socket_addr::SocketAddr) -> ferroday_cage::DestinationQuery
+pub fn ferroday_cage::DestinationQuery::transport(&self) -> ferroday_cage::Transport
+impl core::fmt::Display for ferroday_cage::DestinationQuery
+pub fn ferroday_cage::DestinationQuery::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::str::traits::FromStr for ferroday_cage::DestinationQuery
+pub type ferroday_cage::DestinationQuery::Err = ferroday_cage::ParseDestinationQueryError
+pub fn ferroday_cage::DestinationQuery::from_str(&str) -> core::result::Result<ferroday_cage::DestinationQuery, ferroday_cage::ParseDestinationQueryError>
+impl serde_core::ser::Serialize for ferroday_cage::DestinationQuery
+pub fn ferroday_cage::DestinationQuery::serialize<S: serde_core::ser::Serializer>(&self, S) -> core::result::Result<<S as serde_core::ser::Serializer>::Ok, <S as serde_core::ser::Serializer>::Error>
+impl core::marker::Freeze for ferroday_cage::DestinationQuery
+impl core::marker::Send for ferroday_cage::DestinationQuery
+impl core::marker::Sync for ferroday_cage::DestinationQuery
+impl core::marker::Unpin for ferroday_cage::DestinationQuery
+impl core::marker::UnsafeUnpin for ferroday_cage::DestinationQuery
+impl core::panic::unwind_safe::RefUnwindSafe for ferroday_cage::DestinationQuery
+impl core::panic::unwind_safe::UnwindSafe for ferroday_cage::DestinationQuery
 pub struct ferroday_cage::DestinationRule
 impl core::fmt::Display for ferroday_cage::DestinationRule
 pub fn ferroday_cage::DestinationRule::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
@@ -3441,6 +3535,19 @@ impl core::marker::Unpin for ferroday_cage::Finding
 impl core::marker::UnsafeUnpin for ferroday_cage::Finding
 impl core::panic::unwind_safe::RefUnwindSafe for ferroday_cage::Finding
 impl core::panic::unwind_safe::UnwindSafe for ferroday_cage::Finding
+#[non_exhaustive] pub struct ferroday_cage::FlowDecision
+pub ferroday_cage::FlowDecision::held: bool
+pub ferroday_cage::FlowDecision::outcome: ferroday_cage::StackAnswer
+pub ferroday_cage::FlowDecision::to: ferroday_cage::FlowTo
+impl core::fmt::Display for ferroday_cage::FlowDecision
+pub fn ferroday_cage::FlowDecision::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Freeze for ferroday_cage::FlowDecision
+impl core::marker::Send for ferroday_cage::FlowDecision
+impl core::marker::Sync for ferroday_cage::FlowDecision
+impl core::marker::Unpin for ferroday_cage::FlowDecision
+impl core::marker::UnsafeUnpin for ferroday_cage::FlowDecision
+impl core::panic::unwind_safe::RefUnwindSafe for ferroday_cage::FlowDecision
+impl core::panic::unwind_safe::UnwindSafe for ferroday_cage::FlowDecision
 pub struct ferroday_cage::FsAccess(_)
 impl ferroday_cage::FsAccess
 pub const ferroday_cage::FsAccess::EXECUTE: ferroday_cage::FsAccess
@@ -3826,6 +3933,19 @@ impl core::marker::Unpin for ferroday_cage::ParseCgroupLimitError
 impl core::marker::UnsafeUnpin for ferroday_cage::ParseCgroupLimitError
 impl core::panic::unwind_safe::RefUnwindSafe for ferroday_cage::ParseCgroupLimitError
 impl core::panic::unwind_safe::UnwindSafe for ferroday_cage::ParseCgroupLimitError
+pub struct ferroday_cage::ParseDestinationQueryError
+impl ferroday_cage::ParseDestinationQueryError
+pub fn ferroday_cage::ParseDestinationQueryError::text(&self) -> &str
+impl core::error::Error for ferroday_cage::ParseDestinationQueryError
+impl core::fmt::Display for ferroday_cage::ParseDestinationQueryError
+pub fn ferroday_cage::ParseDestinationQueryError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Freeze for ferroday_cage::ParseDestinationQueryError
+impl core::marker::Send for ferroday_cage::ParseDestinationQueryError
+impl core::marker::Sync for ferroday_cage::ParseDestinationQueryError
+impl core::marker::Unpin for ferroday_cage::ParseDestinationQueryError
+impl core::marker::UnsafeUnpin for ferroday_cage::ParseDestinationQueryError
+impl core::panic::unwind_safe::RefUnwindSafe for ferroday_cage::ParseDestinationQueryError
+impl core::panic::unwind_safe::UnwindSafe for ferroday_cage::ParseDestinationQueryError
 pub struct ferroday_cage::ParseDestinationRuleError
 impl ferroday_cage::ParseDestinationRuleError
 pub fn ferroday_cage::ParseDestinationRuleError::text(&self) -> &str
@@ -4000,6 +4120,19 @@ impl core::marker::Unpin for ferroday_cage::Pty
 impl core::marker::UnsafeUnpin for ferroday_cage::Pty
 impl core::panic::unwind_safe::RefUnwindSafe for ferroday_cage::Pty
 impl core::panic::unwind_safe::UnwindSafe for ferroday_cage::Pty
+#[non_exhaustive] pub struct ferroday_cage::QuestionDecision
+pub ferroday_cage::QuestionDecision::name: alloc::string::String
+pub ferroday_cage::QuestionDecision::outcome: ferroday_cage::StackAnswer
+pub ferroday_cage::QuestionDecision::withholds_service_bindings: bool
+impl core::fmt::Display for ferroday_cage::QuestionDecision
+pub fn ferroday_cage::QuestionDecision::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Freeze for ferroday_cage::QuestionDecision
+impl core::marker::Send for ferroday_cage::QuestionDecision
+impl core::marker::Sync for ferroday_cage::QuestionDecision
+impl core::marker::Unpin for ferroday_cage::QuestionDecision
+impl core::marker::UnsafeUnpin for ferroday_cage::QuestionDecision
+impl core::panic::unwind_safe::RefUnwindSafe for ferroday_cage::QuestionDecision
+impl core::panic::unwind_safe::UnwindSafe for ferroday_cage::QuestionDecision
 #[non_exhaustive] pub struct ferroday_cage::RawMount
 impl ferroday_cage::RawMount
 pub fn ferroday_cage::RawMount::data(self, impl core::convert::Into<alloc::string::String>) -> ferroday_cage::RawMount
@@ -4257,6 +4390,7 @@ impl !core::panic::unwind_safe::UnwindSafe for ferroday_cage::RestrictedProfile
 #[non_exhaustive] pub struct ferroday_cage::Restriction
 impl ferroday_cage::Restriction
 pub fn ferroday_cage::Restriction::builder() -> ferroday_cage::RestrictionBuilder
+pub fn ferroday_cage::Restriction::explain_destination(&self, &ferroday_cage::DestinationQuery) -> ferroday_cage::Explanation
 pub fn ferroday_cage::Restriction::explain_syscall(&self, &ferroday_cage::SyscallQuery) -> ferroday_cage::Explanation
 pub fn ferroday_cage::Restriction::output(&self) -> core::result::Result<ferroday_cage::Output, ferroday_cage::Error>
 pub fn ferroday_cage::Restriction::resolved_cgroup(&self) -> core::option::Option<ferroday_cage::ResolvedCgroup>

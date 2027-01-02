@@ -300,6 +300,7 @@ mod netstack;
 #[cfg(any(test, fuzzing))]
 #[doc(hidden)]
 pub mod fuzzing {
+    pub use crate::explain::fuzzing::explain_query;
     #[cfg(feature = "netstack")]
     pub use crate::netstack::fuzzing::{
         client_hello, destination_rule, dns_query, dns_stream, guest_frame, held_stream, http_head,
@@ -328,6 +329,7 @@ pub mod fuzzing {
         /// The targets read from outside the archive layers, as this build's
         /// features provide them.
         const TARGETS: &[Target] = &[
+            ("explain_query", super::explain_query),
             #[cfg(feature = "netstack")]
             ("dns_query", super::dns_query),
             #[cfg(feature = "netstack")]
@@ -541,6 +543,10 @@ pub use explain::{
     Decision, DependsOn, Explanation, FilterAnswer, Finding, Mechanism, ParseSyscallQueryError,
     Setting, SettingKind, Subject, SyscallDecision, SyscallQuery, Verdict,
 };
+#[cfg(feature = "netstack")]
+pub use explain::{
+    FlowDecision, FlowTo, NetworkReach, PortDecision, QuestionDecision, StackAnswer,
+};
 pub use failure::ErrorChain;
 #[cfg(feature = "hardening")]
 pub use hardening::{
@@ -560,10 +566,10 @@ pub use limits::{Limit, ParseLimitError, ParseResourceError, Resource};
 pub use mechanism::SockFilter;
 #[cfg(feature = "netstack")]
 pub use netstack::{
-    DestinationRule, FlowAdmission, FlowRefusal, GuestSubnetV4, GuestSubnetV6, NetStack,
-    NetStackBuilder, NetStackError, NetStackHandle, NetStackReport, NetStackRequest,
-    NetStackRequests, ParseDestinationRuleError, ParseGuestSubnetError, RequestedDestination,
-    Transport,
+    DestinationQuery, DestinationRule, FlowAdmission, FlowRefusal, GuestSubnetV4, GuestSubnetV6,
+    NetStack, NetStackBuilder, NetStackError, NetStackHandle, NetStackReport, NetStackRequest,
+    NetStackRequests, ParseDestinationQueryError, ParseDestinationRuleError, ParseGuestSubnetError,
+    RequestedDestination, Transport,
 };
 pub use observer::{Capped, Excerpt, Observer, Output, Progress};
 #[cfg(any(feature = "netstack", feature = "hardening"))]

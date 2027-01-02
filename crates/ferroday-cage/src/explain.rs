@@ -15,12 +15,20 @@
 //! by the launch's own code wherever that can run before a launch: a system
 //! call is run through the very filter programs the launch installs.
 
+#[cfg(feature = "netstack")]
+mod destination;
 mod syscall;
 
 use std::fmt;
 
 use crate::roster::write_series;
 
+#[cfg(feature = "netstack")]
+pub(crate) use destination::explain as destination;
+#[cfg(feature = "netstack")]
+pub use destination::{
+    FlowDecision, FlowTo, NetworkReach, PortDecision, QuestionDecision, StackAnswer,
+};
 pub(crate) use syscall::explain as syscall;
 pub use syscall::{FilterAnswer, ParseSyscallQueryError, SyscallDecision, SyscallQuery};
 
@@ -65,6 +73,9 @@ pub struct Explanation {
 pub enum Subject {
     /// A system call the command could make.
     Syscall(SyscallQuery),
+    /// A network destination the command could reach for.
+    #[cfg(feature = "netstack")]
+    Destination(crate::DestinationQuery),
 }
 
 /// What one mechanism of a launch decides about the subject.
@@ -120,6 +131,21 @@ pub enum Mechanism {
     MemfdFilter,
     /// The seccomp policy the caller set.
     SeccompPolicy,
+    /// The network the launch gives its command: none, the sandbox's own, or
+    /// the host's.
+    #[cfg(feature = "netstack")]
+    Network,
+    /// Landlock's network rights, which govern the TCP ports the command
+    /// connects on where the launch grants any.
+    #[cfg(feature = "netstack")]
+    LandlockNet,
+    /// The nameserver of the network stack attached to the launch.
+    #[cfg(feature = "netstack")]
+    Nameserver,
+    /// The network stack attached to the launch, which carries or refuses
+    /// each flow.
+    #[cfg(feature = "netstack")]
+    NetStack,
 }
 
 impl Mechanism {
@@ -132,6 +158,14 @@ impl Mechanism {
             Mechanism::MountFilter => "the mount filter",
             Mechanism::MemfdFilter => "the memfd filter",
             Mechanism::SeccompPolicy => "the seccomp policy",
+            #[cfg(feature = "netstack")]
+            Mechanism::Network => "the network",
+            #[cfg(feature = "netstack")]
+            Mechanism::LandlockNet => "Landlock",
+            #[cfg(feature = "netstack")]
+            Mechanism::Nameserver => "the nameserver",
+            #[cfg(feature = "netstack")]
+            Mechanism::NetStack => "the stack",
         }
     }
 }
@@ -153,12 +187,32 @@ impl fmt::Display for Mechanism {
 pub enum Decision {
     /// What a seccomp filter answers a system call.
     Syscall(SyscallDecision),
+    /// What the launch's network reaches.
+    #[cfg(feature = "netstack")]
+    Network(NetworkReach),
+    /// Whether Landlock's network rights let the command connect on a port.
+    #[cfg(feature = "netstack")]
+    Port(PortDecision),
+    /// What a network stack's nameserver does with a question for a name.
+    #[cfg(feature = "netstack")]
+    Question(QuestionDecision),
+    /// What a network stack does with a flow.
+    #[cfg(feature = "netstack")]
+    Flow(FlowDecision),
 }
 
 impl fmt::Display for Decision {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Decision::Syscall(decision) => decision.fmt(f),
+            #[cfg(feature = "netstack")]
+            Decision::Network(reach) => reach.fmt(f),
+            #[cfg(feature = "netstack")]
+            Decision::Port(decision) => decision.fmt(f),
+            #[cfg(feature = "netstack")]
+            Decision::Question(decision) => decision.fmt(f),
+            #[cfg(feature = "netstack")]
+            Decision::Flow(decision) => decision.fmt(f),
         }
     }
 }
@@ -176,7 +230,10 @@ pub struct Setting {
     /// Which setting.
     pub kind: SettingKind,
     /// Its value, or the part of its value that matters here, as text: `false`
-    /// for a switch that is off, a system call's name for a rule about it.
+    /// for a switch that is off, a system call's name for a rule about it, a
+    /// destination rule as it is written. Empty where the setting is a list
+    /// and no one item of it decides, as where no allow rule admits a
+    /// destination.
     pub value: String,
 }
 
@@ -196,16 +253,18 @@ impl fmt::Display for Setting {
         match (self.kind.part(), self.value.is_empty()) {
             (Some(part), true) => write!(f, "{method}: {part}"),
             (Some(part), false) => write!(f, "{method}: {part} {}", self.value),
-            (None, _) => write!(f, "{method}: {}", self.value),
+            (None, true) => f.write_str(method),
+            (None, false) => write!(f, "{method}: {}", self.value),
         }
     }
 }
 
 /// Which setting a [`Setting`] is.
 ///
-/// Each is a method of [`CageBuilder`](crate::CageBuilder), which
-/// [`method`](Self::method) names. A seccomp policy is one setting with
-/// several parts, and each part is a kind of its own.
+/// Each is a method of a builder, which [`method`](Self::method) names:
+/// [`CageBuilder`](crate::CageBuilder)'s, or for a network stack's settings
+/// its own builder's. A seccomp policy is one setting with several parts, and
+/// each part is a kind of its own.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 #[cfg_attr(
@@ -239,6 +298,25 @@ pub enum SettingKind {
     SeccompDefault,
     /// `seccomp`: a precompiled program.
     SeccompProgram,
+    /// `network`.
+    #[cfg(feature = "netstack")]
+    Network,
+    /// A network stack's `allow`: one rule, or the rules as a whole where
+    /// none of them admits a destination.
+    #[cfg(feature = "netstack")]
+    Allow,
+    /// A network stack's `deny`: one rule.
+    #[cfg(feature = "netstack")]
+    Deny,
+    /// A network stack's `ask`.
+    #[cfg(feature = "netstack")]
+    Ask,
+    /// A network stack's `host_loopback` and `host_loopback_port`.
+    #[cfg(feature = "netstack")]
+    HostLoopback,
+    /// A network stack's `nameserver`.
+    #[cfg(feature = "netstack")]
+    Nameserver,
 }
 
 impl SettingKind {
@@ -257,6 +335,18 @@ impl SettingKind {
             | SettingKind::SeccompRelax
             | SettingKind::SeccompDefault
             | SettingKind::SeccompProgram => "seccomp",
+            #[cfg(feature = "netstack")]
+            SettingKind::Network => "network",
+            #[cfg(feature = "netstack")]
+            SettingKind::Allow => "allow",
+            #[cfg(feature = "netstack")]
+            SettingKind::Deny => "deny",
+            #[cfg(feature = "netstack")]
+            SettingKind::Ask => "ask",
+            #[cfg(feature = "netstack")]
+            SettingKind::HostLoopback => "host_loopback",
+            #[cfg(feature = "netstack")]
+            SettingKind::Nameserver => "nameserver",
         }
     }
 
@@ -276,6 +366,13 @@ impl SettingKind {
             | SettingKind::PidNamespace
             | SettingKind::MountFilter
             | SettingKind::NoexecWritable => None,
+            #[cfg(feature = "netstack")]
+            SettingKind::Network
+            | SettingKind::Allow
+            | SettingKind::Deny
+            | SettingKind::Ask
+            | SettingKind::HostLoopback
+            | SettingKind::Nameserver => None,
         }
     }
 }
@@ -335,6 +432,16 @@ pub enum DependsOn {
     /// What a tracer or a seccomp listener that the call is handed to does
     /// with it.
     Supervisor,
+    /// Which addresses a name resolves to during the run.
+    #[cfg(feature = "netstack")]
+    Resolution,
+    /// What the network stack's caller answers where the stack asks about a
+    /// destination no rule decides.
+    #[cfg(feature = "netstack")]
+    Answer,
+    /// Which server a flow asks for, in a TLS handshake or an HTTP request.
+    #[cfg(feature = "netstack")]
+    ServerName,
 }
 
 impl fmt::Display for DependsOn {
@@ -348,7 +455,25 @@ impl fmt::Display for DependsOn {
             DependsOn::Supervisor => {
                 f.write_str("what the tracer or the listener it is handed to does with it")
             }
+            #[cfg(feature = "netstack")]
+            DependsOn::Resolution => f.write_str("what the name resolves to"),
+            #[cfg(feature = "netstack")]
+            DependsOn::Answer => f.write_str("what the stack's caller answers when it asks"),
+            #[cfg(feature = "netstack")]
+            DependsOn::ServerName => f.write_str("the server the flow asks for"),
         }
+    }
+}
+
+/// The readers of a query's text, for the fuzz harness.
+#[cfg(any(test, fuzzing))]
+pub(crate) mod fuzzing {
+    /// Reads `text` as each kind of query a caller asks an explanation of, a
+    /// system call and a destination, and writes back the one it is.
+    pub fn explain_query(text: &[u8]) {
+        super::syscall::exercise(text);
+        #[cfg(feature = "netstack")]
+        crate::netstack::fuzzing::destination_query(text);
     }
 }
 
@@ -356,8 +481,11 @@ impl Explanation {
     /// Writes the verdict as a sentence without its full stop, naming the
     /// finding it points at by its mechanism.
     fn write_verdict(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let Subject::Syscall(_) = &self.subject;
-        syscall::write_verdict(self, f)
+        match &self.subject {
+            Subject::Syscall(_) => syscall::write_verdict(self, f),
+            #[cfg(feature = "netstack")]
+            Subject::Destination(_) => destination::write_verdict(self, f),
+        }
     }
 
     /// The finding a verdict points at.
@@ -370,6 +498,8 @@ impl fmt::Display for Subject {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Subject::Syscall(query) => write!(f, "syscall {query}"),
+            #[cfg(feature = "netstack")]
+            Subject::Destination(query) => write!(f, "destination {query}"),
         }
     }
 }

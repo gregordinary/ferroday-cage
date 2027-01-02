@@ -163,6 +163,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "explain_query"
+path = "fuzz_targets/explain_query.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "tar_extraction"
 path = "fuzz_targets/tar_extraction.rs"
 test = false

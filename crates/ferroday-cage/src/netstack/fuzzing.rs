@@ -50,3 +50,9 @@ pub fn dns_stream(input: &[u8]) {
 pub fn destination_rule(text: &[u8]) {
     super::policy::exercise(text);
 }
+
+/// Reads `text` as a destination to explain, and writes the query back. One
+/// reader of the explanation's queries, which `explain_query` runs.
+pub(crate) fn destination_query(text: &[u8]) {
+    super::policy::exercise_query(text);
+}

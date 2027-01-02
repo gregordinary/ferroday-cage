@@ -45,7 +45,7 @@ const TYPE_CNAME: u16 = 5;
 const TYPE_AAAA: u16 = 28;
 const TYPE_OPT: u16 = 41;
 const TYPE_SVCB: u16 = 64;
-const TYPE_HTTPS: u16 = 65;
+pub(super) const TYPE_HTTPS: u16 = 65;
 
 /// The types a question alone can ask for that stand for records of other
 /// types: a zone's changes or the whole of it (RFC 1995, RFC 5936), and every

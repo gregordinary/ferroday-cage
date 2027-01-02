@@ -518,6 +518,11 @@ impl fmt::Display for NetStackReport {
 /// [`Granted`](Self::Granted).
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize),
+    serde(rename_all = "kebab-case")
+)]
 pub enum FlowAdmission {
     /// The stack has no allow rule, and no deny rule matches the destination,
     /// so the stack carries it as it carries every destination it does not
@@ -604,6 +609,11 @@ impl fmt::Display for FlowAdmission {
 /// [`TooManyQuestions`](Self::TooManyQuestions).
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize),
+    serde(rename_all = "kebab-case")
+)]
 pub enum FlowRefusal {
     /// The stack has allow rules, and none of them matches the destination.
     NotAllowed,
