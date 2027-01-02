@@ -11,7 +11,7 @@ use ferroday_cage::Stdio;
 
 use crate::args::{Invocation, Options, selected};
 use crate::launch::open_event_stream;
-use crate::{client, events, session};
+use crate::{client, events, parent, session};
 
 /// What `--exec` asks for: the call to a session's socket, and where the run
 /// says what it says.
@@ -20,6 +20,9 @@ pub(crate) struct ExecRequest {
     /// `--events`: where the run says what it says, in place of standard
     /// error.
     pub(crate) events: Option<PathBuf>,
+    /// `--die-with-parent`: whether the client ends when the process that
+    /// started it does, and its command with it.
+    pub(crate) die_with_parent: bool,
 }
 
 /// An `--exec` invocation, from the options its command line gave.
@@ -75,6 +78,7 @@ pub(crate) fn exec_invocation(options: Options) -> Result<Invocation, String> {
             terminal: options.terminal,
         }),
         events: options.events,
+        die_with_parent: options.die_with_parent,
     }))
 }
 
@@ -91,8 +95,16 @@ impl ExecRequest {
     /// Runs the call in the session's sandbox, saying what the run says on
     /// the event stream where one is named.
     pub(crate) fn run(self) -> ExitCode {
-        let ExecRequest { call, events } = self;
-        match open_event_stream(events.as_deref()) {
+        let ExecRequest {
+            call,
+            events,
+            die_with_parent,
+        } = self;
+        let ready = open_event_stream(events.as_deref()).and_then(|()| match die_with_parent {
+            true => parent::die_with_it(),
+            false => Ok(()),
+        });
+        match ready {
             Ok(()) => client::run(*call),
             Err(code) => code,
         }

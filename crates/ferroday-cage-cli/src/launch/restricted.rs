@@ -138,8 +138,8 @@ mod tests {
         // value it accepts, changes the restriction the launch builds from the one
         // it builds without it. A flag that states the default changes nothing
         // alone, so it is held to overriding its counterpart instead: its `--no-`
-        // form, or for a `--no-` flag the form without it. The five the launch
-        // applies around the restriction stay in the options for it.
+        // form, or for a `--no-` flag the form without it. Those `fcage` applies
+        // around the restriction stay in the options for it.
         let built = |flags: &[&str]| {
             let mut args = vec!["--restrict", "--landlock-ro", "/usr"];
             args.extend(flags);
@@ -158,6 +158,7 @@ mod tests {
                 "--explain" => !options.explain.is_empty(),
                 "--json" => options.json,
                 "--events" => options.events.is_some(),
+                "--die-with-parent" => options.die_with_parent,
                 "--timeout" => options.timeout.is_some(),
                 "--kill-after" => options.kill_after == Some(Duration::from_secs(1)),
                 // Given beside the roster it needs, so held to that rather

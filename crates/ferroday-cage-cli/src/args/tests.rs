@@ -2485,7 +2485,7 @@ fn a_session_parses_with_a_provisioner_and_without_a_profile() {
 /// The call an `--exec` command line parses to, with its event stream.
 fn exec_call(args: &[&str]) -> (client::Call, Option<PathBuf>) {
     match parse_args(args).expect("the client's command line parses") {
-        Invocation::Exec(ExecRequest { call, events }) => (*call, events),
+        Invocation::Exec(ExecRequest { call, events, .. }) => (*call, events),
         _ => panic!("{args:?} is not a client's command line"),
     }
 }
@@ -3757,4 +3757,20 @@ fn every_flag_is_answered_under_every_mode_as_recorded() {
         &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/args/flags-by-mode.txt"),
         &flags_by_mode(),
     );
+}
+
+#[test]
+fn a_launch_and_an_exec_are_tied_to_their_parent_when_asked() {
+    let launch = |args: &[&str]| match parse_args(args).expect("the line parses") {
+        Invocation::Run(options) => options.die_with_parent,
+        _ => panic!("expected a launch"),
+    };
+    assert!(!launch(&["--rootfs", "/r", "--", "/c"]));
+    assert!(launch(&["--die-with-parent", "--rootfs", "/r", "--", "/c"]));
+    let exec = |args: &[&str]| match parse_args(args).expect("the line parses") {
+        Invocation::Exec(request) => request.die_with_parent,
+        _ => panic!("expected an exec"),
+    };
+    assert!(!exec(&["--exec", "/s", "--", "/c"]));
+    assert!(exec(&["--exec", "/s", "--die-with-parent", "--", "/c"]));
 }

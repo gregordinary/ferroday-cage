@@ -25,6 +25,7 @@ mod learn;
 mod mcp;
 mod netstack;
 mod output;
+mod parent;
 mod profiles;
 mod provision;
 mod rootfs;

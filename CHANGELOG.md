@@ -61,6 +61,9 @@ consumer upgrading can skip it.
 - `PathQuery`, `SyscallQuery` and `DestinationQuery` name what is asked about,
   each read from text.
 - `FlowAdmission` and `FlowRefusal` serialize with the `serde` feature.
+- `fcage --die-with-parent` has the kernel kill `fcage` when the thread that
+  started it ends, and the sandbox stops with it. A launch and `fcage --exec`
+  take it.
 - `fcage`'s `failed` event has a `usage` member where the command's outcome was
   lost, as with `supervisor-lost`. It carries what the sandbox's cgroup counted,
   such as how many processes the memory limit killed.

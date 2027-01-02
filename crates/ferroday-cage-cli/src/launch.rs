@@ -33,7 +33,7 @@ use crate::exit::{Diagnostic, Failure, fail, usage_error};
 use crate::netstack::{LearnFile, Learner, unbounded};
 use crate::profile::{Profile, load_profiles, load_profiles_for_another_root};
 use crate::provisioning::{print_plan, provision, provisioner};
-use crate::{netstack, output, session, streams};
+use crate::{netstack, output, parent, session, streams};
 use pending::{
     Beside, Wanted, netstack_builder, resolve_through_the_stack, run_pending, unwritten_code,
 };
@@ -73,6 +73,13 @@ fn stop_with_caller(flag: Option<bool>, profile: Option<bool>) -> bool {
 pub(crate) fn run(options: Options) -> ExitCode {
     // First of all, so the run says everything of its own there.
     if let Err(code) = open_event_stream(options.events.as_deref()) {
+        return code;
+    }
+    // Before anything is provisioned or started, so nothing outlives the
+    // parent for want of the tie.
+    if options.die_with_parent
+        && let Err(code) = parent::die_with_it()
+    {
         return code;
     }
     if options.restrict {

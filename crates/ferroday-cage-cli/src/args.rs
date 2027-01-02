@@ -226,6 +226,8 @@ pub(crate) struct Options {
     /// `--kill-after`, where given: the grace between terminate and kill,
     /// which is [`KILL_AFTER`] where it is not.
     pub(crate) kill_after: Option<Duration>,
+    /// Whether `fcage` ends when the process that started it does.
+    pub(crate) die_with_parent: bool,
     pub(crate) network: Option<Network>,
     pub(crate) pid_namespace: Option<bool>,
     pub(crate) mount_proc: Option<bool>,

@@ -12,6 +12,9 @@ language can then use sandboxes without linking the library. Four parts of
 - [Requests](#answering-a-runs-requests): before a run refuses a destination, it
   can ask your program over a unix socket
 
+To make sure that `fcage` doesn't outlive your program, see [Ending fcage with
+your program](#ending-fcage-with-your-program).
+
 The events look the same in all of them. For the session's protocol, there's a
 complete [client in Python](#a-client-in-python) in this chapter. At a shell
 prompt, the client is [`fcage --exec`](#fcage---exec).
@@ -407,6 +410,34 @@ Each entry of `refused` has these members:
 
 [Applying a change set](provisioning.md#applying-a-change-set) explains each
 reason.
+
+## Ending fcage with your program
+
+A sandbox stops when `fcage` ends, but `fcage` doesn't stop when your program
+ends. If your program is killed, `fcage` and its command keep running. To change
+that, use `--die-with-parent`:
+
+```sh
+fcage --die-with-parent --rootfs ./root -- make test
+```
+
+The kernel then kills `fcage` with `SIGKILL` when your program ends, however it
+ends. The sandbox stops too, unless you also use `--no-stop-with-caller`. With
+[`fcage --exec`](#fcage---exec), the session ends the command.
+
+Before you use it, there are four things to know:
+
+- **Start `fcage` from a thread that lives as long as you need it.** The kernel
+  counts the thread that started `fcage` as its parent. If that thread ends,
+  `fcage` is killed, even if the rest of your program is still running.
+- **`fcage` can't clean up after itself.** It can leave the socket of a session,
+  the sandbox's cgroup, or the staging directory of a provisioning run. The next
+  session at that path replaces the socket, and the next provisioning run for
+  that destination deletes the staging directory.
+- **A paused session stays paused.** [`pause` and `resume`](#pause-and-resume)
+  explains how to end its sandbox.
+- **The tie starts once `fcage` does.** If your program ends before `fcage` has
+  read its command line, `fcage` can miss it and keep running.
 
 ## A session
 
@@ -1058,7 +1089,8 @@ response. It does more than the client above:
 
 You can use the launch flags that are about the command: `--chdir`, `--setenv`,
 `--path-lookup`, `--no-path-lookup`, `--stdin`, `--terminal`, `--timeout` and
-`--kill-after`. If you use `--kill-after` without `--timeout`, it sets how long
+`--kill-after`. You can also use
+[`--die-with-parent`](#ending-fcage-with-your-program). If you use `--kill-after` without `--timeout`, it sets how long
 the command has to end after the client goes away. The processes that the
 command started only end with it if the session has a cgroup. See
 [`exec`](#exec).

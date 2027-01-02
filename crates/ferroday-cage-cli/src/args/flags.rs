@@ -1878,6 +1878,19 @@ pub(super) const FLAGS: &[Flag] = &[
         ..Flag::DEFAULTS
     },
     Flag {
+        long: "--die-with-parent",
+        section: Section::Command,
+        help: &[
+            "Kill fcage when the thread that started it ends. The",
+            "sandbox then stops with fcage, unless",
+            "--no-stop-with-caller is given",
+        ],
+        restriction: true,
+        modes: &[Mode::Launch, Mode::Exec],
+        take: Take::Bare(switch!(die_with_parent)),
+        ..Flag::DEFAULTS
+    },
+    Flag {
         long: "--events",
         section: Section::Command,
         placeholder: "PATH",
@@ -1938,8 +1951,8 @@ pub(super) const FLAGS: &[Flag] = &[
             "forwarded to the command, and with --terminal a second",
             "one kills it. This process's end ends it. Takes",
             "--chdir, --setenv, --path-lookup, --no-path-lookup,",
-            "--stdin, --terminal, --timeout, --kill-after and",
-            "--events, each as a launch takes it;",
+            "--stdin, --terminal, --timeout, --kill-after,",
+            "--die-with-parent and --events, each as a launch takes it;",
             "--kill-after alone is the grace the session gives the",
             "command if this process goes. The timeout, and this",
             "process's end, end what the command started only",
