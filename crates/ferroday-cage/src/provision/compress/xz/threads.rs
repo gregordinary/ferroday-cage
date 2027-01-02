@@ -855,6 +855,12 @@ impl<'s, 'r> Ordered<'s, 'r> {
 
             let mut state = shared.state();
             loop {
+                // Before a turn is taken, so that the caller has been told of
+                // every read made by then: the file's end is a turn too, and
+                // nothing is asked for after it.
+                if state.read != self.seen {
+                    break;
+                }
                 if let Some(Turn::Ready(_)) = state.line.front() {
                     state.taken += 1;
                     let Some(Turn::Ready(outcome)) = state.line.pop_front() else {
@@ -871,9 +877,6 @@ impl<'s, 'r> Ordered<'s, 'r> {
                     return Err(io::Error::other(
                         "the thread reading the xz stream ended before the stream did",
                     ));
-                }
-                if state.read != self.seen {
-                    break;
                 }
                 state = lock::wait(&shared.turned, state);
             }
@@ -1169,6 +1172,48 @@ mod tests {
             .expect("the file decodes");
             // What was read before the threads started is the caller's own count.
             assert_eq!(told.0, rest.len() as u64);
+        });
+    }
+
+    #[test]
+    fn a_caller_is_told_of_reads_that_come_with_the_files_end() {
+        bounded(|| {
+            /// A caller during whose answer the file's last bytes are read
+            /// and its end is put in the line, as the feeding thread does
+            /// both while the calling thread is elsewhere.
+            struct AsTheFileEnds<'s> {
+                shared: &'s Shared,
+                told: u64,
+            }
+
+            impl Reads for AsTheFileEnds<'_> {
+                fn before(&mut self) -> io::Result<()> {
+                    let mut state = self.shared.state();
+                    if state.read == 100 {
+                        state.read += 12;
+                        state.line.push_back(Turn::Ready(Outcome::then(Then::End)));
+                    }
+                    Ok(())
+                }
+
+                fn after(&mut self, count: u64) {
+                    self.told += count;
+                }
+            }
+
+            // The end is ready as soon as the calling thread looks, and the
+            // read that came with it is still one the caller is told of: the
+            // count it reports last is the length of what was read.
+            let shared = Shared::new(plan(2, MAX_BUDGET));
+            shared.state().read = 100;
+            let mut caller = AsTheFileEnds {
+                shared: &shared,
+                told: 0,
+            };
+            let mut ordered = Ordered::new(&shared, &mut caller);
+            assert_eq!(ordered.read(&mut [0; 8]).expect("the stream ends"), 0);
+            drop(ordered);
+            assert_eq!(caller.told, 112);
         });
     }
 
