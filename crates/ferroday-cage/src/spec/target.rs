@@ -44,7 +44,7 @@ pub(super) fn sandbox_path_components(path: &Path) -> Result<Vec<&OsStr>, Error>
 
 /// A sandbox path as the launch freezes a mount target: root-relative, with no
 /// leading slash, its components read through [`sandbox_path_components`].
-pub(super) fn sandbox_target(path: &Path) -> Result<CString, Error> {
+pub(crate) fn sandbox_target(path: &Path) -> Result<CString, Error> {
     rel_cstring(&sandbox_path_components(path)?)
 }
 

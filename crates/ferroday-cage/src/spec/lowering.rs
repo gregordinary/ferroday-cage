@@ -22,6 +22,7 @@ use super::target::{
 };
 use crate::command::{cstring, embedded_nul};
 use crate::error::{ConfigError, Error};
+use crate::explain::{Setting, SettingKind};
 use crate::glob::NamePattern;
 use crate::mechanism::{
     self, Arrival, FreshFs, FsParam, MountAction, MountDir, MountOp, RootPlan, TmpfsLimits,
@@ -272,6 +273,9 @@ const DEV_SYMLINKS: [(&str, &str); 5] = [
 pub(super) struct Lowering {
     pub(super) ops: Vec<MountOp>,
     pub(super) labels: Vec<String>,
+    /// The builder setting each op came from, parallel to the ops as the
+    /// labels are, for an explanation of a path to name. Caller-side only.
+    pub(super) origins: Vec<Setting>,
     /// The overlays mounted at a path, resolved and not yet created, in the
     /// order of their ops; the build creates each once the whole configuration
     /// has been accepted.
@@ -293,6 +297,8 @@ struct Matching {
     directory: CString,
     /// The patterns, each checked.
     names: Vec<String>,
+    /// The directory as the caller named it, which names the setting.
+    asked: PathBuf,
 }
 
 impl Lowering {
@@ -305,9 +311,10 @@ impl Lowering {
         }
     }
 
-    fn push(&mut self, op: MountOp, label: String) {
+    fn push(&mut self, op: MountOp, label: String, origin: Setting) {
         self.ops.push(op);
         self.labels.push(label);
+        self.origins.push(origin);
     }
 
     /// Adds `op`, which puts a file of the managed profile's own at `file`,
@@ -318,7 +325,7 @@ impl Lowering {
     /// tree made read-only refuses, and the path made read-only takes in every
     /// mount beneath it, the file's among them. A mount that covers the file
     /// with another tree stays before it, so the file is in that one.
-    fn push_managed_file(&mut self, file: &CStr, op: MountOp, label: String) {
+    fn push_managed_file(&mut self, file: &CStr, op: MountOp, label: String, origin: Setting) {
         let over_file = |op: &MountOp| {
             let over = op.action.arrival().filter(|(over, _)| covers(over, file));
             over.map(|_| matches!(op.action, MountAction::ReadOnly { .. }))
@@ -331,6 +338,7 @@ impl Lowering {
             .map_or(self.ops.len(), |at| begin + at);
         self.ops.insert(at, op);
         self.labels.insert(at, label);
+        self.origins.insert(at, origin);
         for matching in &mut self.matching {
             matching.before += usize::from(matching.before > at);
         }
@@ -347,6 +355,7 @@ impl Lowering {
                 },
             },
             "/proc".to_string(),
+            Setting::new(SettingKind::MountProc, "true"),
         );
         Ok(())
     }
@@ -372,6 +381,7 @@ impl Lowering {
                 },
             },
             "/proc".to_string(),
+            Setting::new(SettingKind::MountProc, "true"),
         );
         Ok(())
     }
@@ -398,6 +408,7 @@ impl Lowering {
                 },
             },
             "/dev".to_string(),
+            Setting::new(SettingKind::MountDev, "true"),
         );
         for device in DEV_DEVICES {
             // Canonical, as every bind source is, since the launch opens it
@@ -417,6 +428,7 @@ impl Lowering {
                     },
                 },
                 format!("/dev/{device}"),
+                Setting::new(SettingKind::MountDev, "true"),
             );
         }
         for (name, content) in DEV_SYMLINKS {
@@ -431,6 +443,7 @@ impl Lowering {
                     },
                 },
                 format!("/dev/{name}"),
+                Setting::new(SettingKind::MountDev, "true"),
             );
         }
         self.push(
@@ -446,6 +459,7 @@ impl Lowering {
                 },
             },
             "/dev/pts".to_string(),
+            Setting::new(SettingKind::MountDev, "true"),
         );
         self.push(
             MountOp {
@@ -457,6 +471,7 @@ impl Lowering {
                 },
             },
             "/dev/shm".to_string(),
+            Setting::new(SettingKind::MountDev, "true"),
         );
         Ok(())
     }
@@ -473,6 +488,7 @@ impl Lowering {
                 },
             },
             "/tmp".to_string(),
+            Setting::new(SettingKind::MountTmp, "true"),
         );
         Ok(())
     }
@@ -517,6 +533,7 @@ impl Lowering {
                 },
             },
             label,
+            Setting::new(SettingKind::Bind, bind.target.to_string_lossy()),
         );
         Ok(())
     }
@@ -544,6 +561,7 @@ impl Lowering {
                 },
             },
             label,
+            Setting::new(SettingKind::OverlayAt, mount.target.to_string_lossy()),
         );
         self.overlays.push(overlay);
         Ok(())
@@ -590,6 +608,7 @@ impl Lowering {
                 },
             },
             format!("raw mount at {:?}", raw.target),
+            Setting::new(SettingKind::RawMount, raw.target.to_string_lossy()),
         );
         Ok(())
     }
@@ -597,6 +616,20 @@ impl Lowering {
     /// A hidden path. It creates nothing: what is at the path when the launch
     /// reaches it decides how it is hidden, and nothing there hides nothing.
     pub(super) fn push_hide(&mut self, hide: &Hide) -> Result<(), Error> {
+        let origin = Setting::new(SettingKind::Hide, hide.target.to_string_lossy());
+        self.hide(hide, origin)
+    }
+
+    /// Hides the host's own `hide`, one of the paths a sandbox on the host's
+    /// root hides unless its caller takes it back.
+    pub(super) fn push_default_hide(&mut self, hide: &Hide) -> Result<(), Error> {
+        let origin = Setting::new(SettingKind::HostRootfs, hide.target.to_string_lossy());
+        self.hide(hide, origin)
+    }
+
+    /// Adds the hide of `hide`, which the setting `origin` asked for: a hide
+    /// by its path, one a pattern matched, or one of a host root's own.
+    fn hide(&mut self, hide: &Hide, origin: Setting) -> Result<(), Error> {
         self.push(
             MountOp {
                 dirs: Vec::new(),
@@ -609,6 +642,7 @@ impl Lowering {
                 },
             },
             format!("hiding {:?}", hide.target),
+            origin,
         );
         Ok(())
     }
@@ -653,6 +687,7 @@ impl Lowering {
             before: self.ops.len(),
             directory,
             names: matching.names.clone(),
+            asked: matching.target.clone(),
         });
         Ok(())
     }
@@ -678,7 +713,8 @@ impl Lowering {
         }
         let count = self.ops.len();
         let lowered = std::mem::take(&mut self.ops).into_iter();
-        let mut lowered = lowered.zip(std::mem::take(&mut self.labels));
+        let lowered = lowered.zip(std::mem::take(&mut self.labels));
+        let mut lowered = lowered.zip(std::mem::take(&mut self.origins));
         let mut matching = std::mem::take(&mut self.matching).into_iter().peekable();
         let mut room = MAX_MOUNTS.saturating_sub(named);
         for at in 0..=count {
@@ -708,15 +744,16 @@ impl Lowering {
                         },
                     })?;
                 room -= hidden.len();
+                let origin = Setting::new(SettingKind::HideMatching, found.asked.to_string_lossy());
                 for target in hidden {
-                    self.push_hide(&Hide::new(sandbox_path(&target)))?;
+                    self.hide(&Hide::new(sandbox_path(&target)), origin.clone())?;
                     let (op, earlier) = self.ops.split_last().expect("one was just pushed");
                     landings.add(earlier, op);
                 }
             }
-            if let Some((op, label)) = lowered.next() {
+            if let Some(((op, label), origin)) = lowered.next() {
                 landings.add(&self.ops, &op);
-                self.push(op, label);
+                self.push(op, label, origin);
             }
         }
         Ok(landings)
@@ -735,6 +772,7 @@ impl Lowering {
                 },
             },
             format!("{:?} made read-only", read_only.target),
+            Setting::new(SettingKind::ReadOnly, read_only.target.to_string_lossy()),
         );
         Ok(())
     }
@@ -769,6 +807,7 @@ impl Lowering {
                 },
             },
             format!("symlink at {:?} to {:?}", symlink.path, symlink.target),
+            Setting::new(SettingKind::Symlink, symlink.path.to_string_lossy()),
         );
         Ok(())
     }
@@ -833,6 +872,7 @@ impl Lowering {
                 },
             },
             target.to_string_lossy().into_owned(),
+            Setting::new(SettingKind::Nameservers, ""),
         );
         Ok(())
     }
@@ -872,6 +912,7 @@ impl Lowering {
                 },
             },
             RESOLV_CONF.to_string(),
+            Setting::new(SettingKind::ResolvConf, "true"),
         );
         Ok(())
     }

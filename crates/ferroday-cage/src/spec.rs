@@ -19,7 +19,9 @@ mod stdio;
 mod target;
 
 pub(crate) use host_root::{HOST_ROOT_HIDDEN, HOST_ROOT_REPLACED};
-pub(crate) use landing::Landings;
+#[cfg(feature = "hardening")]
+pub(crate) use landing::Reached;
+pub(crate) use landing::{Flagged, Landings, Stands, Unreached};
 pub use mount::{
     Bind, Hide, HideMatching, Mount, Overlay, OverlayMount, RawMount, ReadOnly, Symlink,
 };
@@ -27,7 +29,7 @@ pub use network::Network;
 #[cfg(feature = "serde")]
 pub use restricted::RestrictedProfile;
 pub use stdio::Stdio;
-pub(crate) use target::{beneath, covers, sandbox_path};
+pub(crate) use target::{beneath, covers, sandbox_path, sandbox_target};
 
 use std::collections::BTreeMap;
 use std::ffi::OsString;
@@ -143,6 +145,50 @@ impl Cage {
     /// ```
     pub fn explain_syscall(&self, call: &crate::SyscallQuery) -> crate::Explanation {
         crate::explain::syscall(&self.plan, call)
+    }
+
+    /// What a launch of this cage would decide about a path its command could
+    /// open, and which setting decides it.
+    ///
+    /// Nothing is launched. The explanation says where the path leads once
+    /// every symbolic link on it is followed, through the cage's mounts, as
+    /// the build itself reads them. Then it says what the mount it ends in
+    /// allows, what Landlock allows there where the cage grants any path, and
+    /// the entry's own mode and owner as the command would see them.
+    ///
+    /// The verdict is over the first three. A path that is hidden, or that
+    /// leads to nothing, is refused. Otherwise a write is refused by a
+    /// read-only mount, an execute by a mount that runs no program, and any of
+    /// the three by a right Landlock does not grant. The entry's own
+    /// permissions are stated and not judged: the kernel decides by them
+    /// last, with access control lists and capabilities the explanation does
+    /// not weigh.
+    ///
+    /// The trees are read as they stand now. One changed before a launch
+    /// outdates the answer.
+    ///
+    /// ```
+    /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
+    /// use ferroday_cage::{Cage, PathAccess, PathQuery, Verdict};
+    ///
+    /// let cage = Cage::builder()
+    ///     .empty_rootfs()
+    ///     .bind_ro("/usr", "/usr")
+    ///     .command("/usr/bin/true")
+    ///     .build()?;
+    /// let explanation = cage.explain_path(&PathQuery::new("/usr")?);
+    /// let Verdict::Partly { refused, .. } = &explanation.verdict else {
+    ///     panic!("a read-only bind refuses a write:\n{explanation}");
+    /// };
+    /// assert_eq!(refused[0].access, PathAccess::Write);
+    /// // Nothing of the host's is at a path the cage mounts nothing at.
+    /// let missing = cage.explain_path(&PathQuery::new("/home")?);
+    /// assert!(matches!(missing.verdict, Verdict::Refused { .. }));
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub fn explain_path(&self, path: &crate::PathQuery) -> crate::Explanation {
+        crate::explain::path(&self.plan, path)
     }
 
     /// What a launch of this cage would decide about a network destination of

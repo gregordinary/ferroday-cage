@@ -1211,7 +1211,6 @@ fn sysctl(path: &str) -> SysctlReading {
 ///
 /// Read from `/proc/sys/kernel/overflowuid` and `overflowgid`, which a host may
 /// set, and 65534 each, the kernel's default, where either cannot be read.
-#[cfg(feature = "tarball")]
 pub(crate) fn overflow_ids() -> (u32, u32) {
     let read = |path| {
         sysctl(path)

@@ -17,6 +17,7 @@
 
 #[cfg(feature = "netstack")]
 mod destination;
+mod path;
 mod syscall;
 
 use std::fmt;
@@ -28,6 +29,11 @@ pub(crate) use destination::explain as destination;
 #[cfg(feature = "netstack")]
 pub use destination::{
     FlowDecision, FlowTo, NetworkReach, PortDecision, QuestionDecision, StackAnswer,
+};
+pub(crate) use path::explain as path;
+pub use path::{
+    AccessRefusal, FileFacts, FileKind, LandingKind, LandlockDecision, LandlockState,
+    MountDecision, ParsePathQueryError, PathAccess, PathLanding, PathQuery,
 };
 pub(crate) use syscall::explain as syscall;
 pub use syscall::{FilterAnswer, ParseSyscallQueryError, SyscallDecision, SyscallQuery};
@@ -76,6 +82,8 @@ pub enum Subject {
     /// A network destination the command could reach for.
     #[cfg(feature = "netstack")]
     Destination(crate::DestinationQuery),
+    /// A path the command could open.
+    Path(PathQuery),
 }
 
 /// What one mechanism of a launch decides about the subject.
@@ -146,6 +154,15 @@ pub enum Mechanism {
     /// each flow.
     #[cfg(feature = "netstack")]
     NetStack,
+    /// The launch's mounts, read for where a path leads.
+    Landing,
+    /// The mount a path ends in, and the flags it carries.
+    Mount,
+    /// Landlock's filesystem rights, which govern the paths the command opens
+    /// where the launch grants any.
+    LandlockFs,
+    /// The entry a path leads to: its own mode and owner.
+    File,
 }
 
 impl Mechanism {
@@ -166,6 +183,10 @@ impl Mechanism {
             Mechanism::Nameserver => "the nameserver",
             #[cfg(feature = "netstack")]
             Mechanism::NetStack => "the stack",
+            Mechanism::Landing => "leads to",
+            Mechanism::Mount => "the mount",
+            Mechanism::LandlockFs => "Landlock",
+            Mechanism::File => "the file",
         }
     }
 }
@@ -199,6 +220,14 @@ pub enum Decision {
     /// What a network stack does with a flow.
     #[cfg(feature = "netstack")]
     Flow(FlowDecision),
+    /// Where a path leads.
+    Leads(PathLanding),
+    /// What the mount a path ends in allows.
+    Mount(MountDecision),
+    /// What Landlock allows at a path.
+    Landlock(LandlockDecision),
+    /// The permissions of the entry a path leads to.
+    File(FileFacts),
 }
 
 impl fmt::Display for Decision {
@@ -213,6 +242,10 @@ impl fmt::Display for Decision {
             Decision::Question(decision) => decision.fmt(f),
             #[cfg(feature = "netstack")]
             Decision::Flow(decision) => decision.fmt(f),
+            Decision::Leads(landing) => landing.fmt(f),
+            Decision::Mount(decision) => decision.fmt(f),
+            Decision::Landlock(decision) => decision.fmt(f),
+            Decision::File(facts) => facts.fmt(f),
         }
     }
 }
@@ -298,6 +331,44 @@ pub enum SettingKind {
     SeccompDefault,
     /// `seccomp`: a precompiled program.
     SeccompProgram,
+    /// `mount_proc`: the managed `/proc`.
+    MountProc,
+    /// `mount_dev`: the managed `/dev`, and what it holds.
+    MountDev,
+    /// `mount_tmp`: the managed `/tmp`.
+    MountTmp,
+    /// `bind` or `bind_ro`: one bind, by its target.
+    Bind,
+    /// `overlay_at`: one overlay mounted at a path, by that path.
+    OverlayAt,
+    /// `raw_mount`: one raw mount, by its target.
+    RawMount,
+    /// `hide`: one hidden path.
+    Hide,
+    /// `hide_matching`: one hide by pattern, by the directory it names.
+    HideMatching,
+    /// `read_only`: one path made read-only.
+    ReadOnly,
+    /// `symlink`: one link, by its path.
+    Symlink,
+    /// `nameservers`: the `resolv.conf` the launch writes.
+    Nameservers,
+    /// `resolv_conf`: the host's `resolv.conf`, bound in.
+    ResolvConf,
+    /// `rootfs`: a directory as the root.
+    Rootfs,
+    /// `empty_rootfs`: a root of the sandbox's own, holding what the profile
+    /// mounts.
+    EmptyRootfs,
+    /// `host_rootfs`: the host's own root, read-only, and for a hidden path
+    /// one of the paths such a root hides by default.
+    HostRootfs,
+    /// `overlay`: an overlay as the root.
+    Overlay,
+    /// `read_only_rootfs`.
+    ReadOnlyRootfs,
+    /// `landlock_fs`: one filesystem grant.
+    LandlockFs,
     /// `network`.
     #[cfg(feature = "netstack")]
     Network,
@@ -335,6 +406,24 @@ impl SettingKind {
             | SettingKind::SeccompRelax
             | SettingKind::SeccompDefault
             | SettingKind::SeccompProgram => "seccomp",
+            SettingKind::MountProc => "mount_proc",
+            SettingKind::MountDev => "mount_dev",
+            SettingKind::MountTmp => "mount_tmp",
+            SettingKind::Bind => "bind",
+            SettingKind::OverlayAt => "overlay_at",
+            SettingKind::RawMount => "raw_mount",
+            SettingKind::Hide => "hide",
+            SettingKind::HideMatching => "hide_matching",
+            SettingKind::ReadOnly => "read_only",
+            SettingKind::Symlink => "symlink",
+            SettingKind::Nameservers => "nameservers",
+            SettingKind::ResolvConf => "resolv_conf",
+            SettingKind::Rootfs => "rootfs",
+            SettingKind::EmptyRootfs => "empty_rootfs",
+            SettingKind::HostRootfs => "host_rootfs",
+            SettingKind::Overlay => "overlay",
+            SettingKind::ReadOnlyRootfs => "read_only_rootfs",
+            SettingKind::LandlockFs => "landlock_fs",
             #[cfg(feature = "netstack")]
             SettingKind::Network => "network",
             #[cfg(feature = "netstack")]
@@ -365,7 +454,25 @@ impl SettingKind {
             | SettingKind::LandlockScope
             | SettingKind::PidNamespace
             | SettingKind::MountFilter
-            | SettingKind::NoexecWritable => None,
+            | SettingKind::NoexecWritable
+            | SettingKind::MountProc
+            | SettingKind::MountDev
+            | SettingKind::MountTmp
+            | SettingKind::Bind
+            | SettingKind::OverlayAt
+            | SettingKind::RawMount
+            | SettingKind::Hide
+            | SettingKind::HideMatching
+            | SettingKind::ReadOnly
+            | SettingKind::Symlink
+            | SettingKind::Nameservers
+            | SettingKind::ResolvConf
+            | SettingKind::Rootfs
+            | SettingKind::EmptyRootfs
+            | SettingKind::HostRootfs
+            | SettingKind::Overlay
+            | SettingKind::ReadOnlyRootfs
+            | SettingKind::LandlockFs => None,
             #[cfg(feature = "netstack")]
             SettingKind::Network
             | SettingKind::Allow
@@ -401,6 +508,12 @@ pub enum Verdict {
     Depends {
         /// What it rests on.
         on: Vec<DependsOn>,
+    },
+    /// Some ways of opening a path are refused, and the others are not.
+    #[non_exhaustive]
+    Partly {
+        /// Each way that is refused, with the finding that refuses it.
+        refused: Vec<AccessRefusal>,
     },
     /// The launch fails before the command runs.
     #[non_exhaustive]
@@ -442,6 +555,8 @@ pub enum DependsOn {
     /// Which server a flow asks for, in a TLS handshake or an HTTP request.
     #[cfg(feature = "netstack")]
     ServerName,
+    /// What a filesystem holds that cannot be read before a launch.
+    Contents,
 }
 
 impl fmt::Display for DependsOn {
@@ -461,6 +576,7 @@ impl fmt::Display for DependsOn {
             DependsOn::Answer => f.write_str("what the stack's caller answers when it asks"),
             #[cfg(feature = "netstack")]
             DependsOn::ServerName => f.write_str("the server the flow asks for"),
+            DependsOn::Contents => f.write_str("what the filesystem there holds"),
         }
     }
 }
@@ -469,9 +585,10 @@ impl fmt::Display for DependsOn {
 #[cfg(any(test, fuzzing))]
 pub(crate) mod fuzzing {
     /// Reads `text` as each kind of query a caller asks an explanation of, a
-    /// system call and a destination, and writes back the one it is.
+    /// system call, a destination and a path, and writes back the one it is.
     pub fn explain_query(text: &[u8]) {
         super::syscall::exercise(text);
+        super::path::exercise(text);
         #[cfg(feature = "netstack")]
         crate::netstack::fuzzing::destination_query(text);
     }
@@ -485,6 +602,7 @@ impl Explanation {
             Subject::Syscall(_) => syscall::write_verdict(self, f),
             #[cfg(feature = "netstack")]
             Subject::Destination(_) => destination::write_verdict(self, f),
+            Subject::Path(_) => path::write_verdict(self, f),
         }
     }
 
@@ -500,6 +618,7 @@ impl fmt::Display for Subject {
             Subject::Syscall(query) => write!(f, "syscall {query}"),
             #[cfg(feature = "netstack")]
             Subject::Destination(query) => write!(f, "destination {query}"),
+            Subject::Path(query) => write!(f, "path {query}"),
         }
     }
 }

@@ -304,6 +304,17 @@ impl Restriction {
         crate::explain::syscall(&self.plan, call)
     }
 
+    /// What a launch of this restriction would decide about a path its command
+    /// could open, and which setting decides it.
+    ///
+    /// The counterpart of [`Cage::explain_path`](crate::Cage::explain_path). A
+    /// restriction's command sees the host's own tree, so the path is one of
+    /// the host's, and what decides is the host's own mount there and
+    /// Landlock, where the restriction grants any path.
+    pub fn explain_path(&self, path: &crate::PathQuery) -> crate::Explanation {
+        crate::explain::path(&self.plan, path)
+    }
+
     /// What a launch of this restriction would decide about a network
     /// destination of its command, and which setting decides it.
     ///
@@ -1149,6 +1160,7 @@ impl RestrictionBuilder {
                 mount_filter: false,
                 noexec_writable: false,
                 op_labels: Vec::new(),
+                op_origins: Vec::new(),
                 // A restriction establishes no mount, so it creates no target.
                 managed_placeholders: ManagedPlaceholders::default(),
                 exec_label: command.exec_label,

@@ -274,6 +274,7 @@ impl Exec {
             configure_loopback: false,
             ops: MountProfile::default(),
             op_labels: Vec::new(),
+            op_origins: Vec::new(),
             managed_placeholders: ManagedPlaceholders::default(),
             cgroup: None,
             cgroup_unapplied: Vec::new(),

@@ -202,6 +202,7 @@ impl CageBuilder {
                 mount_filter,
                 noexec_writable: self.noexec_writable,
                 op_labels: lowering.labels,
+                op_origins: lowering.origins,
                 managed_placeholders,
                 exec_label: command.exec_label,
                 rlimits,
@@ -513,7 +514,7 @@ impl CageBuilder {
         if self.host_rootfs && self.get_managed_mounts() {
             for (hidden, target) in &hidden_by_default {
                 if !revealed.contains(target) {
-                    lowering.push_hide(&Hide::new(hidden))?;
+                    lowering.push_default_hide(&Hide::new(hidden))?;
                 }
             }
         }

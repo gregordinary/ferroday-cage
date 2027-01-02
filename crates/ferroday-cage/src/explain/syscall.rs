@@ -854,7 +854,6 @@ pub(super) fn write_verdict(explanation: &Explanation, f: &mut fmt::Formatter<'_
     fn of(finding: &Finding) -> Option<&SyscallDecision> {
         match &finding.decision {
             Decision::Syscall(decision) => Some(decision),
-            #[cfg(feature = "netstack")]
             _ => None,
         }
     }
@@ -911,6 +910,8 @@ pub(super) fn write_verdict(explanation: &Explanation, f: &mut fmt::Formatter<'_
             }
             Ok(())
         }
+        // A path's verdict, which no system call has.
+        Verdict::Partly { .. } => f.write_str("refused in part"),
         Verdict::FailsLaunch { by } => match decision(*by) {
             Some((finding, _)) => write!(
                 f,
@@ -1338,7 +1339,6 @@ mod tests {
     fn decision_of(finding: &Finding) -> &SyscallDecision {
         match &finding.decision {
             Decision::Syscall(decision) => decision,
-            #[cfg(feature = "netstack")]
             other => panic!("{other:?} is no filter's decision"),
         }
     }

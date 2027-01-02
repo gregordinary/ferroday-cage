@@ -32,6 +32,8 @@ use std::path::{Path, PathBuf};
 pub(super) use matching::{Unmatched, Wanted};
 
 use super::target::{beneath, covers, join_target};
+use rustix::mount::MountFlags;
+
 use crate::mechanism::{
     Arrival, MountAction, MountOp, OverlayPlan, RootPlan, frozen_path, latest_cover,
 };
@@ -503,6 +505,200 @@ impl Landings {
     }
 }
 
+/// What the command reaches at a path once the whole profile is in place, as
+/// an explanation of the path states it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Reached {
+    /// The root-relative path it ends at, with no link on it.
+    pub(crate) path: CString,
+    /// The op whose mount holds that path, or `None` for the root's own tree.
+    pub(crate) within: Option<usize>,
+    /// What stands there.
+    pub(crate) stands: Stands,
+    /// Where that is on the host, where the tree it is in is made of
+    /// directories of the host's: the root's, a bind's source, or the layer of
+    /// an overlay that holds the entry. `None` in a tree of the sandbox's own,
+    /// in one the build does not see into, and where nothing stands there.
+    pub(crate) host: Option<PathBuf>,
+}
+
+/// What stands at a path an explanation asks about.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Stands {
+    /// Nothing.
+    Nothing,
+    /// A directory.
+    Directory,
+    /// An entry of any other kind.
+    Other,
+    /// The tree cannot be read there before a launch.
+    Unseen,
+}
+
+/// Why a path an explanation asks about ends nowhere.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Unreached {
+    /// The links on it lead on past what the kernel follows.
+    Loops,
+    /// The trees could not be read far enough to say.
+    Unread,
+}
+
+/// What makes the mount a path is in read-only, or keeps it from running a
+/// program.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Flagged {
+    /// The root, as the plan makes it.
+    Root,
+    /// The op of this index: the one whose mount the path is in, or a later
+    /// path made read-only that takes that mount in.
+    Op(usize),
+}
+
+impl Landings {
+    /// What the command reaches at the root-relative `target` with every one
+    /// of `ops` in place, every link on the way followed.
+    pub(crate) fn reached(&self, ops: &[MountOp], target: &CStr) -> Result<Reached, Unreached> {
+        let found = self
+            .look_up(ops, target, Leaf::Followed)
+            .map_err(|lost| match lost {
+                Lost::Loops => Unreached::Loops,
+                Lost::Unread => Unreached::Unread,
+            })?;
+        let stands = match found.entry {
+            Entry::Missing { .. } => Stands::Nothing,
+            Entry::Directory => Stands::Directory,
+            // A link at the end is followed, so none is left standing there.
+            Entry::Other | Entry::Link(_) => Stands::Other,
+            Entry::Unknown => Stands::Unseen,
+        };
+        let host = match stands {
+            Stands::Directory | Stands::Other => self.host_of(ops, &found),
+            Stands::Nothing | Stands::Unseen => None,
+        };
+        Ok(Reached {
+            path: found.path,
+            within: found.within,
+            stands,
+            host,
+        })
+    }
+
+    /// Where on the host the entry `found` names is: in the one directory the
+    /// tree is, in the layer of an overlay that holds it, or the source of a
+    /// bind of one file.
+    fn host_of(&self, ops: &[MountOp], found: &Found) -> Option<PathBuf> {
+        let tree = self.tree(found.within)?;
+        let relative = frozen_path(&found.rest);
+        let under = |layer: &Path| match found.rest.is_empty() {
+            true => layer.to_path_buf(),
+            false => layer.join(relative),
+        };
+        match &tree.shows {
+            Shows::Layers {
+                layers,
+                merged: false,
+                ..
+            } => layers.first().map(|layer| under(layer)),
+            Shows::Layers { merged: true, .. } if found.rest.is_empty() => None,
+            Shows::Layers { merged: true, .. } => {
+                let opened = tree.opened()?;
+                let layers: Vec<&Rooted> = opened.layers.iter().collect();
+                match merged_lookup(&layers, relative, AncestorLink::Hides) {
+                    Ok(Merged::Entry { layer, .. }) => {
+                        // The layers opened are the tree's own, less an upper
+                        // that does not exist yet.
+                        let Shows::Layers { layers: paths, .. } = &tree.shows else {
+                            return None;
+                        };
+                        let skipped = usize::from(!opened.upper);
+                        paths.get(layer + skipped).map(|layer| under(layer))
+                    }
+                    _ => None,
+                }
+            }
+            Shows::File => match &ops.get(found.within?)?.action {
+                MountAction::Bind { source, .. } if found.rest.is_empty() => {
+                    Some(frozen_path(source).to_path_buf())
+                }
+                _ => None,
+            },
+            Shows::Own | Shows::Unseen => None,
+        }
+    }
+
+    /// What makes the mount `reached` is in read-only, and what keeps it from
+    /// running a program, by the plan alone: the mount's own flags as its op
+    /// or `root` states them, and a later path made read-only that takes the
+    /// mount in.
+    ///
+    /// A bind keeps the flags its source has on the host, which no plan
+    /// states, and so does a host root. Those are the caller's to read from
+    /// the host path.
+    pub(crate) fn flagged(
+        &self,
+        ops: &[MountOp],
+        root: &RootPlan,
+        reached: &Reached,
+    ) -> (Option<Flagged>, Option<Flagged>) {
+        let own = match reached.within {
+            None => {
+                let read_only = match root {
+                    RootPlan::Bind { read_only, .. } | RootPlan::Overlay { read_only, .. } => {
+                        *read_only
+                    }
+                    RootPlan::Empty | RootPlan::HostReadOnly => true,
+                    RootPlan::Host => false,
+                };
+                (read_only.then_some(Flagged::Root), None)
+            }
+            Some(at) => {
+                let by = Some(Flagged::Op(at));
+                let (read_only, noexec) = match ops.get(at).map(|op| &op.action) {
+                    Some(MountAction::Bind {
+                        read_only, noexec, ..
+                    }) => (*read_only, *noexec),
+                    Some(MountAction::Overlay { noexec, .. }) => (false, *noexec),
+                    Some(MountAction::Tmpfs { fs, .. } | MountAction::Devpts { fs, .. }) => {
+                        let flags = fs.mount_flags();
+                        (
+                            flags.contains(MountFlags::RDONLY),
+                            flags.contains(MountFlags::NOEXEC),
+                        )
+                    }
+                    Some(MountAction::Hide { .. } | MountAction::File { .. }) => (true, true),
+                    Some(MountAction::Procfs { .. }) => (false, true),
+                    // A raw bind or move keeps the flags of what it brings,
+                    // whatever its own say.
+                    Some(MountAction::Raw { flags, .. }) => match Arrival::of_raw(*flags) {
+                        Some(Arrival::Fresh) => (
+                            flags.contains(MountFlags::RDONLY),
+                            flags.contains(MountFlags::NOEXEC),
+                        ),
+                        _ => (false, false),
+                    },
+                    Some(MountAction::Symlink { .. } | MountAction::ReadOnly { .. }) | None => {
+                        (false, false)
+                    }
+                };
+                (
+                    read_only.then_some(by).flatten(),
+                    noexec.then_some(by).flatten(),
+                )
+            }
+        };
+        // A path made read-only takes in every mount an earlier op made at it
+        // or beneath it, and none a later op makes there.
+        let later = (reached.within.map_or(0, |at| at + 1)..ops.len()).find(|at| {
+            matches!(ops[*at].action, MountAction::ReadOnly { .. })
+                && self
+                    .found(*at)
+                    .is_some_and(|made| made.is_there() && covers(&made.path, &reached.path))
+        });
+        (own.0.or(later.map(Flagged::Op)), own.1)
+    }
+}
+
 /// What a mount, or the root, shows.
 struct Tree {
     shows: Shows,
@@ -731,6 +927,7 @@ fn joined(names: &[Vec<u8>]) -> Option<CString> {
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
     use std::os::unix::fs::symlink;
 
     use ferroday_cage_testkit::scratch::Scratch;
@@ -788,6 +985,146 @@ mod tests {
             create_file: None,
             action,
         }
+    }
+
+    #[test]
+    fn what_a_path_reaches_is_named_where_it_is_on_the_host() {
+        let scratch = Scratch::new("landing-reached");
+        let (lower, upper, other) = (
+            scratch.join("lower"),
+            scratch.join("upper"),
+            scratch.join("other"),
+        );
+        for directory in [&lower, &upper, &other] {
+            fs::create_dir(directory).expect("a directory");
+        }
+        fs::write(lower.join("below"), b"").expect("a file");
+        fs::write(upper.join("above"), b"").expect("a file");
+        fs::write(other.join("file"), b"").expect("a file");
+        std::os::unix::fs::symlink("below", lower.join("link")).expect("a link");
+
+        // An overlay's entry is in the layer that holds it.
+        let root = overlay_root(&upper, &[&lower]);
+        let ops = [bind(&other, c"mnt"), tmpfs(c"tmp")];
+        let landings = Landings::read(&ops, &root);
+        let host = |target: &CStr| {
+            let reached = landings.reached(&ops, target).expect("the path is reached");
+            (reached.stands, reached.within, reached.host)
+        };
+        assert_eq!(
+            host(c"below"),
+            (Stands::Other, None, Some(lower.join("below")))
+        );
+        assert_eq!(
+            host(c"above"),
+            (Stands::Other, None, Some(upper.join("above")))
+        );
+        // A link is followed to what it names.
+        assert_eq!(
+            host(c"link"),
+            (Stands::Other, None, Some(lower.join("below")))
+        );
+        // A bind's entry is in its source, and a tmpfs's nowhere on the host.
+        assert_eq!(
+            host(c"mnt/file"),
+            (Stands::Other, Some(0), Some(other.join("file")))
+        );
+        assert_eq!(
+            host(c"mnt"),
+            (Stands::Directory, Some(0), Some(other.clone()))
+        );
+        assert_eq!(host(c"tmp"), (Stands::Directory, Some(1), None));
+        assert_eq!(host(c"missing"), (Stands::Nothing, None, None));
+
+        // With no upper yet, the layers opened start at the lower.
+        fs::remove_file(upper.join("above")).expect("the file goes");
+        fs::remove_dir(&upper).expect("the upper goes");
+        let landings = Landings::read(&[], &root);
+        let reached = landings.reached(&[], c"below").expect("reached");
+        assert_eq!(reached.host, Some(lower.join("below")));
+
+        // A bind of one file is its source.
+        let ops = [MountOp {
+            create_file: Some(c"one".to_owned()),
+            ..bind(&other.join("file"), c"one")
+        }];
+        let landings = Landings::read(&ops, &RootPlan::Empty);
+        let reached = landings.reached(&ops, c"one").expect("reached");
+        assert_eq!(reached.host, Some(other.join("file")));
+        assert_eq!(reached.stands, Stands::Other);
+
+        // A loop leads nowhere.
+        std::os::unix::fs::symlink("round", other.join("round")).expect("a link");
+        let ops = [bind(&other, c"mnt")];
+        let landings = Landings::read(&ops, &RootPlan::Empty);
+        assert_eq!(landings.reached(&ops, c"mnt/round"), Err(Unreached::Loops));
+    }
+
+    #[test]
+    fn a_mount_s_flags_are_its_own_and_a_later_read_only_path_s() {
+        let scratch = Scratch::new("landing-flagged");
+        let (tree, other) = (scratch.join("tree"), scratch.join("other"));
+        fs::create_dir_all(tree.join("sub")).expect("a directory");
+        fs::create_dir(&other).expect("a directory");
+        fs::write(tree.join("file"), b"").expect("a file");
+        let bound = |source: &Path, target: &CStr, read_only, noexec| {
+            op(MountAction::Bind {
+                source: frozen(source),
+                target: target.to_owned(),
+                read_only,
+                noexec,
+            })
+        };
+        let read_only = |target: &CStr| {
+            op(MountAction::ReadOnly {
+                target: target.to_owned(),
+            })
+        };
+        let flags = |ops: &[MountOp], root: &RootPlan, target: &CStr| {
+            let landings = Landings::read(ops, root);
+            let reached = landings.reached(ops, target).expect("reached");
+            landings.flagged(ops, root, &reached)
+        };
+        let empty = RootPlan::Empty;
+        let by = |at| Some(Flagged::Op(at));
+
+        // A bind's own flags.
+        let ops = [bound(&tree, c"work", true, true)];
+        assert_eq!(flags(&ops, &empty, c"work/file"), (by(0), by(0)));
+        let ops = [bound(&tree, c"work", false, false)];
+        assert_eq!(flags(&ops, &empty, c"work/file"), (None, None));
+        // An empty root is read-only, and a named one where it is asked to be.
+        assert_eq!(flags(&ops, &empty, c""), (Some(Flagged::Root), None));
+        let writable = plain(&tree);
+        assert_eq!(flags(&[], &writable, c"file"), (None, None));
+
+        // A path made read-only takes in the mounts made before it at the path
+        // or beneath it, and none made after.
+        let ops = [
+            bound(&tree, c"work", false, false),
+            bound(&other, c"work/sub", false, false),
+            read_only(c"work"),
+            bound(&other, c"work/sub", false, false),
+        ];
+        assert_eq!(flags(&ops[..3], &empty, c"work/file"), (by(2), None));
+        assert_eq!(flags(&ops[..3], &empty, c"work/sub"), (by(2), None));
+        assert_eq!(flags(&ops, &empty, c"work/sub"), (None, None));
+        assert_eq!(flags(&ops, &empty, c"work/file"), (by(2), None));
+        // One beside the path leaves it alone.
+        let ops = [bound(&tree, c"work", false, false), read_only(c"work/sub")];
+        assert_eq!(flags(&ops, &empty, c"work/file"), (None, None));
+        assert_eq!(flags(&ops, &empty, c"work/sub"), (by(1), None));
+
+        // A tmpfs has the flags it is made with, and a hide both.
+        let ops = [
+            tmpfs(c"tmp"),
+            op(MountAction::Hide {
+                target: c"tmp".to_owned(),
+                required: false,
+            }),
+        ];
+        assert_eq!(flags(&ops[..1], &empty, c"tmp"), (None, None));
+        assert_eq!(flags(&ops, &empty, c"tmp"), (by(1), by(1)));
     }
 
     /// A tmpfs of the sandbox's own at `target`.

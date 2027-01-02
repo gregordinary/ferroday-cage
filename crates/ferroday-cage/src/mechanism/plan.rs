@@ -552,6 +552,9 @@ pub(crate) struct LaunchPlan {
     /// Caller-side labels parallel to `ops`, naming each mount in a setup
     /// error. Never touched by the sandbox stages.
     pub(crate) op_labels: Vec<String>,
+    /// The builder setting each op came from, parallel to `ops`, which an
+    /// explanation of a path names. Never touched by the sandbox stages.
+    pub(crate) op_origins: Vec<crate::explain::Setting>,
     /// The mount targets the launch has to create as empty files, removed once
     /// the sandbox that needed them is gone.
     pub(crate) managed_placeholders: ManagedPlaceholders,

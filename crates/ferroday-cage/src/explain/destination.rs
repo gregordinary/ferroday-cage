@@ -436,7 +436,7 @@ pub(super) fn write_verdict(explanation: &Explanation, f: &mut fmt::Formatter<'_
             (reaches(NetworkReach::OwnLoopback) && address.is_loopback())
                 || (reaches(NetworkReach::Stack) && alone)
         }),
-        Subject::Syscall(_) => false,
+        Subject::Syscall(_) | Subject::Path(_) => false,
     };
     match &explanation.verdict {
         Verdict::Refused { by } => match mechanism(*by) {
@@ -456,6 +456,8 @@ pub(super) fn write_verdict(explanation: &Explanation, f: &mut fmt::Formatter<'_
             f.write_str("decided at launch, by ")?;
             write_series(f, on, " and ")
         }
+        // A path's verdict, which no destination has.
+        Verdict::Partly { .. } => f.write_str("refused in part"),
         Verdict::FailsLaunch { .. } => f.write_str(
             "the launch fails: a network stack does not attach where the kernel does not \
              enforce Landlock's network rights",

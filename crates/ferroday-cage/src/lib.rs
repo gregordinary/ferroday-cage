@@ -540,8 +540,10 @@ pub use cgroup::{CgroupLimit, CgroupReach, CgroupRefusal, ParseCgroupLimitError}
 pub use error::{ConfigError, Error, ListenRefusal, OverlayLayer, SetupStep};
 pub use exec::Exec;
 pub use explain::{
-    Decision, DependsOn, Explanation, FilterAnswer, Finding, Mechanism, ParseSyscallQueryError,
-    Setting, SettingKind, Subject, SyscallDecision, SyscallQuery, Verdict,
+    AccessRefusal, Decision, DependsOn, Explanation, FileFacts, FileKind, FilterAnswer, Finding,
+    LandingKind, LandlockDecision, LandlockState, Mechanism, MountDecision, ParsePathQueryError,
+    ParseSyscallQueryError, PathAccess, PathLanding, PathQuery, Setting, SettingKind, Subject,
+    SyscallDecision, SyscallQuery, Verdict,
 };
 #[cfg(feature = "netstack")]
 pub use explain::{
