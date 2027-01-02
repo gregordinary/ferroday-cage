@@ -3,7 +3,7 @@
 
 use std::process::ExitCode;
 
-use ferroday_cage::{DestinationQuery, Explanation, SyscallQuery};
+use ferroday_cage::{DestinationQuery, Explanation, PathQuery, SyscallQuery};
 use serde::Serialize;
 
 use super::Launch;
@@ -20,10 +20,12 @@ pub(crate) enum Query {
     Syscall(SyscallQuery),
     /// `destination:`, a flow or a name.
     Destination(DestinationQuery),
+    /// `path:`, a path the command could open.
+    Path(PathQuery),
 }
 
 /// The kinds a query is one of, as `--explain` spells them.
-const KINDS: &str = "syscall or destination";
+const KINDS: &str = "path, syscall or destination";
 
 /// Parses a `--explain` value, `KIND:VALUE`, the value by the library's own
 /// reading of that kind of query.
@@ -34,9 +36,8 @@ pub(crate) fn parse_query(flag: &str, value: &str) -> Result<Query, String> {
     match kind {
         "syscall" => parsed(flag, asked).map(Query::Syscall),
         "destination" => parsed(flag, asked).map(Query::Destination),
-        other => Err(format!(
-            "{flag} explains a {KINDS}, and {other:?} is neither"
-        )),
+        "path" => parsed(flag, asked).map(Query::Path),
+        other => Err(format!("{flag} explains a {KINDS}, and {other:?} is none")),
     }
 }
 
@@ -77,6 +78,7 @@ impl<B: Launcher> Launch<B> {
             .map(|query| match query {
                 Query::Syscall(call) => B::explain_syscall(&built, call),
                 Query::Destination(to) => B::explain_destination(&built, stack.as_ref(), to),
+                Query::Path(path) => B::explain_path(&built, path),
             })
             .collect();
         if json {
@@ -119,7 +121,12 @@ mod tests {
         );
         let refused = |value| query(value).expect_err(value);
         assert!(refused("mount").contains("names no kind"));
-        assert!(refused("file:/etc/passwd").contains("\"file\" is neither"));
+        assert!(refused("file:/etc/passwd").contains("\"file\" is none"));
+        assert_eq!(
+            query("path:/etc/passwd"),
+            Ok(Query::Path("/etc/passwd".parse().expect("a query")))
+        );
+        assert!(refused("path:etc/passwd").contains("is no path to explain"));
         // The library's own refusal, behind the flag's name.
         assert!(refused("syscall:nosuchcall").starts_with("--explain: \"nosuchcall\" names no"));
         assert!(refused("destination:192.0.2.7").contains("an address needs a port"));

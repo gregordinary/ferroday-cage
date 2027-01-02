@@ -7,8 +7,9 @@ use std::time::Duration;
 
 use ferroday_cage::relay::Escalation;
 use ferroday_cage::{
-    Cage, CageBuilder, DestinationQuery, Error, Explanation, NetStack, Pty, ResolvedCgroup,
-    ResolvedInputs, Restriction, RestrictionBuilder, Running, Stdio, SyscallQuery, Terminal,
+    Cage, CageBuilder, DestinationQuery, Error, Explanation, NetStack, PathQuery, Pty,
+    ResolvedCgroup, ResolvedInputs, Restriction, RestrictionBuilder, Running, Stdio, SyscallQuery,
+    Terminal,
 };
 
 use crate::events::{Event, Fault};
@@ -36,6 +37,9 @@ pub(super) trait Launcher: Sized {
 
     /// What the launch would answer a system call of its command.
     fn explain_syscall(built: &Self::Built, call: &SyscallQuery) -> Explanation;
+
+    /// What the launch would decide about a path its command could open.
+    fn explain_path(built: &Self::Built, path: &PathQuery) -> Explanation;
 
     /// What the launch would decide about a network destination, with `stack`
     /// attached where it has one.
@@ -86,6 +90,10 @@ impl Launcher for CageBuilder {
 
     fn explain_syscall(built: &Cage, call: &SyscallQuery) -> Explanation {
         built.explain_syscall(call)
+    }
+
+    fn explain_path(built: &Cage, path: &PathQuery) -> Explanation {
+        built.explain_path(path)
     }
 
     fn explain_destination(
@@ -140,6 +148,10 @@ impl Launcher for RestrictionBuilder {
 
     fn explain_syscall(built: &Restriction, call: &SyscallQuery) -> Explanation {
         built.explain_syscall(call)
+    }
+
+    fn explain_path(built: &Restriction, path: &PathQuery) -> Explanation {
+        built.explain_path(path)
     }
 
     /// A restriction's command runs on the caller's own network, which no

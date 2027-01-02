@@ -94,6 +94,37 @@ fn a_destination_is_explained_with_the_run_s_stack_attached() {
 }
 
 #[test]
+fn a_path_is_explained_through_the_run_s_mounts() {
+    // The host's root hides `/home`, and is read-only.
+    let printed = explained(&["--explain", "path:/home", "--explain", "path:/usr"]);
+    let answers: Vec<&str> = printed.split("\n\n").collect();
+    assert_eq!(answers.len(), 2, "{printed}");
+    assert!(
+        answers[0].contains("leads to  hidden at /home [host_rootfs: /home]"),
+        "{printed}"
+    );
+    assert!(
+        answers[0].ends_with("refused: what the host holds there is hidden"),
+        "{printed}"
+    );
+    assert!(
+        answers[1].contains("the mount  read-only [host_rootfs: true]"),
+        "{printed}"
+    );
+    assert!(
+        answers[1].contains("verdict    a write is refused, by the mount"),
+        "{printed}"
+    );
+    // A mount the flags add is the one in view.
+    let bound = explained(&["--bind", "/usr", "/tmp/usr", "--explain", "path:/tmp/usr"]);
+    assert!(
+        bound.contains("/usr on the host, /tmp/usr in the sandbox [bind: /tmp/usr]"),
+        "{bound}"
+    );
+    assert!(bound.contains("the mount  writable"), "{bound}");
+}
+
+#[test]
 fn a_restriction_is_explained_as_a_sandbox_is() {
     let output = fcage(&[
         "--restrict",
@@ -172,7 +203,8 @@ fn the_explanations_are_one_json_document() {
 fn a_query_outside_its_grammar_is_a_usage_error() {
     for (value, said) in [
         ("mount", "names no kind"),
-        ("file:/etc/passwd", "\"file\" is neither"),
+        ("file:/etc/passwd", "\"file\" is none"),
+        ("path:etc/passwd", "is no path to explain"),
         ("syscall:nosuchcall", "names no system call"),
         ("destination:192.0.2.7", "an address needs a port"),
     ] {
