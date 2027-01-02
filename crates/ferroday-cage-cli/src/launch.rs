@@ -2,12 +2,14 @@
 //! build, its standard streams, a terminal or a session to serve, the
 //! network stack beside it, and the wait for its end.
 
+mod explain;
 mod pending;
 mod process;
 mod resolved;
 mod restricted;
 mod start;
 
+pub(crate) use explain::{Query as ExplainQuery, parse_query as parse_explain_query};
 pub(crate) use pending::DNS_PORT;
 
 use std::ffi::OsString;
@@ -107,6 +109,7 @@ pub(crate) fn run(options: Options) -> ExitCode {
     }
 
     let print_resolved = options.print_resolved;
+    let explain = options.explain.clone();
     let json = options.json;
     let serve = options.serve.clone();
     let until_closed = options.serve_until_closed.clone();
@@ -114,20 +117,27 @@ pub(crate) fn run(options: Options) -> ExitCode {
         Ok(launch) => launch,
         Err(code) => return code,
     };
-    if print_resolved {
+    if print_resolved || !explain.is_empty() {
         // A build resolves over its root, so one still to be provisioned
         // leaves nothing to resolve over.
+        let flag = match print_resolved {
+            true => "--print-resolved",
+            false => "--explain",
+        };
         if provisioner.is_some()
             && let Some(rootfs) = &rootfs
             && matches!(rootfs.try_exists(), Ok(false))
         {
             return fail(format_args!(
-                "--print-resolved resolves the launch over its root filesystem, and {} is not \
+                "{flag} resolves the launch over its root filesystem, and {} is not \
                  provisioned yet; provision it first, with a run that names no command",
                 rootfs.display(),
             ));
         }
-        return launch.print_resolved(json);
+        return match print_resolved {
+            true => launch.print_resolved(json),
+            false => launch.explain(&explain, json),
+        };
     }
     // A session's input is opened, and each socket's path checked, before
     // anything is provisioned or started, so one the run cannot use costs

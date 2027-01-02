@@ -49,6 +49,9 @@ pub(super) fn run_restricted(mut options: Options) -> ExitCode {
     if options.print_resolved {
         return launch.print_resolved(options.json);
     }
+    if !options.explain.is_empty() {
+        return launch.explain(&options.explain, options.json);
+    }
     launch.run_unheld()
 }
 
@@ -148,6 +151,7 @@ mod tests {
             let seen = match long {
                 "--terminal" => options.terminal,
                 "--print-resolved" => options.print_resolved,
+                "--explain" => !options.explain.is_empty(),
                 "--json" => options.json,
                 "--events" => options.events.is_some(),
                 "--timeout" => options.timeout.is_some(),

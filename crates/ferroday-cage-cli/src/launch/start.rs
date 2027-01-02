@@ -7,8 +7,8 @@ use std::time::Duration;
 
 use ferroday_cage::relay::Escalation;
 use ferroday_cage::{
-    Cage, CageBuilder, Error, Pty, ResolvedCgroup, ResolvedInputs, Restriction, RestrictionBuilder,
-    Running, Stdio, Terminal,
+    Cage, CageBuilder, DestinationQuery, Error, Explanation, NetStack, Pty, ResolvedCgroup,
+    ResolvedInputs, Restriction, RestrictionBuilder, Running, Stdio, SyscallQuery, Terminal,
 };
 
 use crate::events::{Event, Fault};
@@ -33,6 +33,17 @@ pub(super) trait Launcher: Sized {
 
     /// The cgroup the launch is placed in, or the limits it runs without.
     fn resolved_cgroup(built: &Self::Built) -> Option<ResolvedCgroup>;
+
+    /// What the launch would answer a system call of its command.
+    fn explain_syscall(built: &Self::Built, call: &SyscallQuery) -> Explanation;
+
+    /// What the launch would decide about a network destination, with `stack`
+    /// attached where it has one.
+    fn explain_destination(
+        built: &Self::Built,
+        stack: Option<&NetStack>,
+        to: &DestinationQuery,
+    ) -> Explanation;
 
     /// Why `fcage` starts no such launch though it builds, where the AppArmor
     /// profile `fcage` ships is in force and would leave the command too much.
@@ -71,6 +82,18 @@ impl Launcher for CageBuilder {
 
     fn resolved_cgroup(built: &Cage) -> Option<ResolvedCgroup> {
         built.resolved_cgroup()
+    }
+
+    fn explain_syscall(built: &Cage, call: &SyscallQuery) -> Explanation {
+        built.explain_syscall(call)
+    }
+
+    fn explain_destination(
+        built: &Cage,
+        stack: Option<&NetStack>,
+        to: &DestinationQuery,
+    ) -> Explanation {
+        built.explain_destination(stack, to)
     }
 
     /// The profile holds a sandbox's command to its child profile.
@@ -113,6 +136,20 @@ impl Launcher for RestrictionBuilder {
 
     fn resolved_cgroup(built: &Restriction) -> Option<ResolvedCgroup> {
         built.resolved_cgroup()
+    }
+
+    fn explain_syscall(built: &Restriction, call: &SyscallQuery) -> Explanation {
+        built.explain_syscall(call)
+    }
+
+    /// A restriction's command runs on the caller's own network, which no
+    /// stack attaches to.
+    fn explain_destination(
+        built: &Restriction,
+        _: Option<&NetStack>,
+        to: &DestinationQuery,
+    ) -> Explanation {
+        built.explain_destination(to)
     }
 
     /// A restricted command with no Landlock domain could reach the user's

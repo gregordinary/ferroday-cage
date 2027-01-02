@@ -93,7 +93,7 @@ pub(super) fn parse_u64_literal(flag: &str, field: &str, raw: &str) -> Result<u6
 /// The grammar and the wording of a refusal are the type's, so a value is
 /// spelled as a profile spells it, and a name the library gains is taken here
 /// without a change.
-pub(super) fn parsed<T: FromStr<Err: Display>>(flag: &str, value: &str) -> Result<T, String> {
+pub(crate) fn parsed<T: FromStr<Err: Display>>(flag: &str, value: &str) -> Result<T, String> {
     value.parse().map_err(|error| format!("{flag}: {error}"))
 }
 

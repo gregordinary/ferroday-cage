@@ -444,14 +444,14 @@ pub(super) fn write_verdict(explanation: &Explanation, f: &mut fmt::Formatter<'_
             None => f.write_str("refused"),
         },
         Verdict::NotRefused if host => f.write_str(
-            "not refused by the sandbox, which decides nothing more about a destination on \
-             the host's network",
+            "not refused by the launch, which decides nothing more about a destination on the \
+             host's network",
         ),
         Verdict::NotRefused if own => f.write_str(
-            "not refused by the sandbox: the address is the sandbox's own, which its command \
+            "not refused by the launch: the address is the sandbox's own, which its command \
              reaches without leaving it",
         ),
-        Verdict::NotRefused => f.write_str("not refused by the sandbox"),
+        Verdict::NotRefused => f.write_str("not refused by the launch"),
         Verdict::Depends { on } => {
             f.write_str("decided at launch, by ")?;
             write_series(f, on, " and ")
@@ -527,7 +527,7 @@ mod tests {
             explanation.to_string(),
             "destination tcp:192.0.2.7:443\n  \
              the network  is the host's own [network: host]\n  \
-             verdict      not refused by the sandbox, which decides nothing more about a \
+             verdict      not refused by the launch, which decides nothing more about a \
              destination on the host's network"
         );
         // A stack attaches to an isolated network alone, and is not asked.
@@ -555,8 +555,8 @@ mod tests {
             explained(plain(), None, "tcp:127.0.0.1:8080")
                 .to_string()
                 .ends_with(
-                    "not refused by the sandbox: the address is the sandbox's own, which its \
-                 command reaches without leaving it"
+                    "not refused by the launch: the address is the sandbox's own, which its \
+                     command reaches without leaving it"
                 )
         );
         // A name is reached where the sandbox's own files resolve it there.
@@ -583,7 +583,7 @@ mod tests {
              the network  reaches what the network stack carries [network: isolated]\n  \
              the stack    admitted: the allow rule 192.0.2.0/24 admits it \
              [allow: 192.0.2.0/24]\n  \
-             verdict      not refused by the sandbox"
+             verdict      not refused by the launch"
         );
         let refused = explained(plain(), Some(&bounded), "tcp:198.51.100.7:443");
         assert_eq!(refused.verdict, Verdict::Refused { by: 1 });

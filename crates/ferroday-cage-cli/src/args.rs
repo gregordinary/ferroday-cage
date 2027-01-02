@@ -15,7 +15,7 @@ pub(crate) use help::usage;
 pub(crate) use seccomp::{Joining, compose_seccomp};
 use values::comma_items;
 pub(crate) use values::{
-    AlpineKeys, AlpineRepositorySpec, DebianRepositorySpec, duration_of_seconds,
+    AlpineKeys, AlpineRepositorySpec, DebianRepositorySpec, duration_of_seconds, parsed,
 };
 
 use std::ffi::{OsStr, OsString};
@@ -32,6 +32,7 @@ use ferroday_cage::{
 };
 
 use crate::forward;
+use crate::launch::ExplainQuery;
 use crate::modes::{
     ApplyChangesRequest, ApproveRequest, ChangesArgs, ChangesRequest, DebianKeyringRequest,
     ExecRequest, ExportArgs, ExportRequest, GentooInstalledRequest, GentooPackagesRequest,
@@ -263,7 +264,10 @@ pub(crate) struct Options {
     /// `--print-resolved`: print what the build resolves to rather than
     /// launching.
     pub(crate) print_resolved: bool,
-    /// `--json`: print the resolved inputs as JSON rather than TOML.
+    /// `--explain`: each thing to say what the launch would decide about,
+    /// rather than launching.
+    pub(crate) explain: Vec<ExplainQuery>,
+    /// `--json`: print the resolved inputs, or the explanations, as JSON.
     pub(crate) json: bool,
     /// `--events`: where the run says what it has to say, as events.
     pub(crate) events: Option<PathBuf>,
@@ -609,12 +613,23 @@ fn launch_invocation(
     // A launch prints no listing but the resolved inputs, so `--json` has
     // nothing else to change. What a launch says of its own as JSON is the
     // event stream's.
-    if options.json && !options.print_resolved {
+    if options.json && !options.print_resolved && options.explain.is_empty() {
         return Err(
-            "--json requires --print-resolved, the one listing a launch prints; --events \
-             writes what a launch says as JSON"
+            "--json requires --print-resolved or --explain, the listings a launch prints; \
+             --events writes what a launch says as JSON"
                 .to_string(),
         );
+    }
+    // Each prints in place of the launch, and one run prints one listing.
+    if !options.explain.is_empty() {
+        refused_beside(
+            "--explain",
+            &[(
+                options.print_resolved,
+                "--print-resolved",
+                "each prints its own listing in place of the launch",
+            )],
+        )?;
     }
 
     // A terminal is all three of the command's standard streams, so a stated
@@ -931,14 +946,22 @@ pub(crate) fn refused_beside(flag: &str, beside: &[(bool, &str, &str)]) -> Resul
     }
 }
 
-/// `--print-resolved`, as [`refused_beside`] refuses it to a flag that says
-/// what a launch does once it has started.
+/// `--print-resolved` or `--explain`, whichever was given, as
+/// [`refused_beside`] refuses it to a flag that says what a launch does once
+/// it has started.
 fn prints_and_starts_nothing(options: &Options) -> (bool, &'static str, &'static str) {
-    (
-        options.print_resolved,
-        "--print-resolved",
-        "it prints a launch's inputs and starts nothing",
-    )
+    match options.explain.is_empty() {
+        true => (
+            options.print_resolved,
+            "--print-resolved",
+            "it prints a launch's inputs and starts nothing",
+        ),
+        false => (
+            true,
+            "--explain",
+            "it says what a launch would decide and starts nothing",
+        ),
+    }
 }
 
 /// Why `--serve` refuses a stream stated for the sandbox, by a flag or a
@@ -1211,6 +1234,7 @@ pub(crate) mod fixture {
             // A relaxation needs the curated roster it relaxes.
             "--seccomp-relax" => return vec!["--seccomp", "curated", "--seccomp-relax", "ptrace"],
             "--debian-base-priority" => &["required"],
+            "--explain" => &["syscall:mount"],
             "--debian-source-date-epoch"
             | "--alpine-source-date-epoch"
             | "--gentoo-max-pointer-age"

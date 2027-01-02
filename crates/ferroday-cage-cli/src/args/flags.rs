@@ -23,6 +23,7 @@ use super::values::{
 };
 use super::{CapsChoice, Options, extend_comma, into_string, set_profile};
 use crate::forward;
+use crate::launch::parse_explain_query;
 use crate::modes::Removal;
 use crate::profile::preset_names;
 
@@ -2984,13 +2985,32 @@ pub(super) const FLAGS: &[Flag] = &[
         ..Flag::DEFAULTS
     },
     Flag {
+        long: "--explain",
+        section: Section::Help,
+        placeholder: "KIND:VALUE",
+        help: &[
+            "Build the sandbox the flags and the profile describe,",
+            "say what it would decide about one thing its command",
+            "could do and which setting decides it, and exit without",
+            "starting the command (repeatable). syscall:NAME[,ARG...]",
+            "asks about a system call, an argument left empty being",
+            "unknown, and destination:[tcp:|udp:]ADDRESS:PORT,",
+            "destination:NAME or destination:NAME:PORT about a",
+            "network destination. e.g. syscall:mount,",
+            "destination:tcp:192.0.2.7:443",
+        ],
+        restriction: true,
+        take: Take::One(values!(explain, parse_explain_query)),
+        ..Flag::DEFAULTS
+    },
+    Flag {
         long: "--json",
         section: Section::Help,
         help: &[
             "Print the listing of --host-report, --print-profile,",
-            "--print-resolved, --changes or --apply-changes as one",
-            "JSON document, on a line of its own, in place of its",
-            "text",
+            "--print-resolved, --explain, --changes or",
+            "--apply-changes as one JSON document, on a line of its",
+            "own, in place of its text",
         ],
         restriction: true,
         modes: &[

@@ -13,6 +13,7 @@ mod approve;
 mod ask;
 mod changes;
 mod events;
+mod explain;
 mod fixed_programs;
 mod forward;
 mod gentoo_installed;
