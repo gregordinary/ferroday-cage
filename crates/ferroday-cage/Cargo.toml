@@ -273,6 +273,13 @@ required-features = ["hardening"]
 name = "restrict"
 required-features = ["hardening"]
 
+# What a launch is explained to decide, held to what it decides: the tests run
+# their own binary in a sandbox on the host's userland and under a restriction,
+# so they need no rootfs fixture.
+[[test]]
+name = "explain"
+required-features = ["hardening"]
+
 # The identity-map tests need the rootfs fixture; the range-map cases
 # additionally need a working delegate on the host and skip (explicitly, on
 # stderr) where none is available.

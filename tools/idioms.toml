@@ -671,12 +671,14 @@ name = "a syscall's number read from its name"
 pattern = 'parse::<(?:syscalls::)?Sysno>|Sysno::from_str\b'
 answer = """\
 `SeccompRules::syscall`, which a profile's syscall names and `fcage`'s \
-seccomp flags both resolve through. The number is the host architecture's, \
-and two readings of the table could disagree on which names a policy accepts, \
-so a name a flag takes would be one a profile refuses."""
+seccomp flags both resolve through, and `SyscallQuery::named` for a call to \
+explain, both over `mechanism::seccomp::syscall_number`. The number is the \
+host architecture's, and two readings of the table could disagree on which \
+names a policy accepts, so a name a flag takes would be one a profile \
+refuses."""
 
 [[idiom.site]]
-path = "crates/ferroday-cage/src/hardening/seccomp.rs"
+path = "crates/ferroday-cage/src/mechanism/seccomp.rs"
 count = 1
 why = "The answer."
 

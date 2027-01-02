@@ -1,0 +1,405 @@
+//! What a launch would decide about one thing its command could do, and which
+//! setting decides it.
+//!
+//! A query names a subject, such as a system call, and is answered before
+//! anything is launched. The answer is an [`Explanation`]: one [`Finding`] for
+//! each mechanism of the launch that has a say, in the order the launch
+//! establishes them, and a [`Verdict`] over them.
+//!
+//! Every mechanism here can only take away, so one refusal is the answer
+//! whatever the others say. Where none refuses, the verdict says so, and where
+//! the answer rests on something the query did not state, or on something only
+//! a launch finds out, the verdict names what.
+//!
+//! An explanation is worked out from the same frozen plan a launch executes,
+//! by the launch's own code wherever that can run before a launch: a system
+//! call is run through the very filter programs the launch installs.
+
+mod syscall;
+
+use std::fmt;
+
+use crate::roster::write_series;
+
+pub(crate) use syscall::explain as syscall;
+pub use syscall::{FilterAnswer, ParseSyscallQueryError, SyscallDecision, SyscallQuery};
+
+/// What a launch would decide about one subject.
+///
+/// Obtained from [`Cage::explain_syscall`](crate::Cage::explain_syscall) and
+/// its counterparts. Its `Display` writes the answer for a person, a line for
+/// each finding and one for the verdict. With the `serde` feature it
+/// serializes, for a program to read.
+///
+/// # Stability
+///
+/// The type's shape and the keys it serializes to follow the compatibility
+/// promise. The words its `Display` writes do not, and neither do the findings
+/// themselves: they report what the launch's mechanisms decide, and a release
+/// that adds a mechanism adds a finding.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize),
+    serde(rename_all = "kebab-case")
+)]
+pub struct Explanation {
+    /// What was asked about.
+    pub subject: Subject,
+    /// What each mechanism with a say decides, in the order the launch
+    /// establishes them.
+    pub findings: Vec<Finding>,
+    /// What the findings come to.
+    pub verdict: Verdict,
+}
+
+/// What an [`Explanation`] is about.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize),
+    serde(rename_all = "kebab-case")
+)]
+pub enum Subject {
+    /// A system call the command could make.
+    Syscall(SyscallQuery),
+}
+
+/// What one mechanism of a launch decides about the subject.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize),
+    serde(rename_all = "kebab-case")
+)]
+pub struct Finding {
+    /// The mechanism.
+    pub mechanism: Mechanism,
+    /// What it decides.
+    pub decision: Decision,
+    /// The settings that have the mechanism decide so, each with the value
+    /// that does. Where there are several, each has a part in it, so changing
+    /// one may not change the decision. Empty where no setting does: the
+    /// launch establishes the mechanism whatever its configuration.
+    pub settings: Vec<Setting>,
+    /// What the launch must find for the mechanism to be there at all, or
+    /// `None` where every launch of the configuration has it.
+    pub only_where: Option<DependsOn>,
+}
+
+/// A mechanism of a launch that has a say over what its command does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize),
+    serde(rename_all = "kebab-case")
+)]
+pub enum Mechanism {
+    /// The seccomp filter a launch installs where it cannot give its command
+    /// a session keyring of its own, which refuses the keyring's calls.
+    KeyringFilter,
+    /// The seccomp filter a launch installs unless its caller allowed vsock,
+    /// and wherever Landlock's network rights hold its command. It refuses the
+    /// sockets neither a network namespace nor those rights cover.
+    NetworkFilter,
+    /// The seccomp filter a launch installs where Landlock's signal scope
+    /// holds a command that shares a PID namespace with processes outside the
+    /// sandbox. It refuses changing another process's limits and scheduling.
+    ProcessFilter,
+    /// The seccomp filter a launch installs where its mounts rest on a name in
+    /// a tree its command can write, or where no writable mount runs a
+    /// program. It refuses the calls that leave or reshape the mount
+    /// namespace.
+    MountFilter,
+    /// The seccomp filter a launch installs where no writable mount runs a
+    /// program. It refuses a file in memory that could be executed.
+    MemfdFilter,
+    /// The seccomp policy the caller set.
+    SeccompPolicy,
+}
+
+impl Mechanism {
+    /// The mechanism's name as an explanation writes it, with its article.
+    fn name(self) -> &'static str {
+        match self {
+            Mechanism::KeyringFilter => "the keyring filter",
+            Mechanism::NetworkFilter => "the network filter",
+            Mechanism::ProcessFilter => "the process filter",
+            Mechanism::MountFilter => "the mount filter",
+            Mechanism::MemfdFilter => "the memfd filter",
+            Mechanism::SeccompPolicy => "the seccomp policy",
+        }
+    }
+}
+
+impl fmt::Display for Mechanism {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.pad(self.name())
+    }
+}
+
+/// What a mechanism decides, in the terms of the subject it was asked about.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize),
+    serde(rename_all = "kebab-case")
+)]
+pub enum Decision {
+    /// What a seccomp filter answers a system call.
+    Syscall(SyscallDecision),
+}
+
+impl fmt::Display for Decision {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Decision::Syscall(decision) => decision.fmt(f),
+        }
+    }
+}
+
+/// A setting of a builder, and the value of it that has a mechanism decide as
+/// it does.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize),
+    serde(rename_all = "kebab-case")
+)]
+pub struct Setting {
+    /// Which setting.
+    pub kind: SettingKind,
+    /// Its value, or the part of its value that matters here, as text: `false`
+    /// for a switch that is off, a system call's name for a rule about it.
+    pub value: String,
+}
+
+impl Setting {
+    /// The setting `kind` at `value`.
+    pub(crate) fn new(kind: SettingKind, value: impl Into<String>) -> Setting {
+        Setting {
+            kind,
+            value: value.into(),
+        }
+    }
+}
+
+impl fmt::Display for Setting {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let method = self.kind.method();
+        match (self.kind.part(), self.value.is_empty()) {
+            (Some(part), true) => write!(f, "{method}: {part}"),
+            (Some(part), false) => write!(f, "{method}: {part} {}", self.value),
+            (None, _) => write!(f, "{method}: {}", self.value),
+        }
+    }
+}
+
+/// Which setting a [`Setting`] is.
+///
+/// Each is a method of [`CageBuilder`](crate::CageBuilder), which
+/// [`method`](Self::method) names. A seccomp policy is one setting with
+/// several parts, and each part is a kind of its own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize),
+    serde(rename_all = "kebab-case")
+)]
+pub enum SettingKind {
+    /// `allow_vsock`.
+    AllowVsock,
+    /// `landlock_net`: one network grant.
+    LandlockNet,
+    /// `landlock_scope`: one scope.
+    LandlockScope,
+    /// `pid_namespace`.
+    PidNamespace,
+    /// `mount_filter`.
+    MountFilter,
+    /// `noexec_writable`.
+    NoexecWritable,
+    /// `seccomp`: the curated roster's entry for a system call.
+    SeccompRoster,
+    /// `seccomp`: a rule of the caller's own that lists a system call.
+    SeccompRule,
+    /// `seccomp`: an errno the caller gave a system call.
+    SeccompErrno,
+    /// `seccomp`: a system call the caller relaxed out of the curated roster.
+    SeccompRelax,
+    /// `seccomp`: the action the rules take for a system call they do not
+    /// list.
+    SeccompDefault,
+    /// `seccomp`: a precompiled program.
+    SeccompProgram,
+}
+
+impl SettingKind {
+    /// The builder method that makes the setting, by its name.
+    pub fn method(self) -> &'static str {
+        match self {
+            SettingKind::AllowVsock => "allow_vsock",
+            SettingKind::LandlockNet => "landlock_net",
+            SettingKind::LandlockScope => "landlock_scope",
+            SettingKind::PidNamespace => "pid_namespace",
+            SettingKind::MountFilter => "mount_filter",
+            SettingKind::NoexecWritable => "noexec_writable",
+            SettingKind::SeccompRoster
+            | SettingKind::SeccompRule
+            | SettingKind::SeccompErrno
+            | SettingKind::SeccompRelax
+            | SettingKind::SeccompDefault
+            | SettingKind::SeccompProgram => "seccomp",
+        }
+    }
+
+    /// Which part of its setting the kind is, in words, where the setting has
+    /// parts.
+    fn part(self) -> Option<&'static str> {
+        match self {
+            SettingKind::SeccompRoster => Some("the curated roster's entry for"),
+            SettingKind::SeccompRule => Some("a rule for"),
+            SettingKind::SeccompErrno => Some("an errno for"),
+            SettingKind::SeccompRelax => Some("a relaxation of"),
+            SettingKind::SeccompDefault => Some("the default action"),
+            SettingKind::SeccompProgram => Some("a precompiled program"),
+            SettingKind::AllowVsock
+            | SettingKind::LandlockNet
+            | SettingKind::LandlockScope
+            | SettingKind::PidNamespace
+            | SettingKind::MountFilter
+            | SettingKind::NoexecWritable => None,
+        }
+    }
+}
+
+/// What an explanation's findings come to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize),
+    serde(rename_all = "kebab-case")
+)]
+pub enum Verdict {
+    /// Refused, whatever the query left unstated.
+    #[non_exhaustive]
+    Refused {
+        /// The finding that refuses it, by its place in
+        /// [`findings`](Explanation::findings). Where every finding is
+        /// settled, it is the one whose answer the command gets.
+        by: usize,
+    },
+    /// No mechanism refuses it.
+    NotRefused,
+    /// The findings do not settle it.
+    #[non_exhaustive]
+    Depends {
+        /// What it rests on.
+        on: Vec<DependsOn>,
+    },
+    /// The launch fails before the command runs.
+    #[non_exhaustive]
+    FailsLaunch {
+        /// The finding that says why, by its place in
+        /// [`findings`](Explanation::findings).
+        by: usize,
+    },
+}
+
+/// Something an answer rests on that the query did not state, or that only a
+/// launch finds out.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[non_exhaustive]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize),
+    serde(rename_all = "kebab-case")
+)]
+pub enum DependsOn {
+    /// An argument of the system call that the query did not state, numbered
+    /// from 0.
+    Argument(u8),
+    /// The address the system call is made from.
+    CallSite,
+    /// Whether the kernel gives the launch a session keyring of its own. Where
+    /// it refuses one, the launch installs the keyring filter.
+    SessionKeyring,
+    /// What a tracer or a seccomp listener that the call is handed to does
+    /// with it.
+    Supervisor,
+}
+
+impl fmt::Display for DependsOn {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            DependsOn::Argument(index) => write!(f, "argument {index}"),
+            DependsOn::CallSite => f.write_str("the address the call is made from"),
+            DependsOn::SessionKeyring => {
+                f.write_str("whether the kernel gives the launch a session keyring of its own")
+            }
+            DependsOn::Supervisor => {
+                f.write_str("what the tracer or the listener it is handed to does with it")
+            }
+        }
+    }
+}
+
+impl Explanation {
+    /// Writes the verdict as a sentence without its full stop, naming the
+    /// finding it points at by its mechanism.
+    fn write_verdict(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let Subject::Syscall(_) = &self.subject;
+        syscall::write_verdict(self, f)
+    }
+
+    /// The finding a verdict points at.
+    fn finding(&self, at: usize) -> Option<&Finding> {
+        self.findings.get(at)
+    }
+}
+
+impl fmt::Display for Subject {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Subject::Syscall(query) => write!(f, "syscall {query}"),
+        }
+    }
+}
+
+impl fmt::Display for Explanation {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        /// What the verdict's line is labelled.
+        const VERDICT: &str = "verdict";
+        writeln!(f, "{}", self.subject)?;
+        // Every label is ASCII, so its length is its width.
+        let width = self
+            .findings
+            .iter()
+            .map(|finding| finding.mechanism.name().len())
+            .chain([VERDICT.len()])
+            .max()
+            .unwrap_or(0);
+        for finding in &self.findings {
+            write!(f, "  {:width$}  {}", finding.mechanism, finding.decision)?;
+            if let Some(condition) = &finding.only_where {
+                write!(f, ", installed depending on {condition}")?;
+            }
+            if !finding.settings.is_empty() {
+                f.write_str(" [")?;
+                write_series(f, &finding.settings, " and ")?;
+                f.write_str("]")?;
+            }
+            writeln!(f)?;
+        }
+        write!(f, "  {VERDICT:width$}  ")?;
+        self.write_verdict(f)
+    }
+}

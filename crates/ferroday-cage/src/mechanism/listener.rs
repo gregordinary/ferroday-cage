@@ -43,7 +43,7 @@ use syscalls::Sysno;
 use super::plan::{ReportedFilter, SockFilter};
 use super::seccomp::{RET_ACTION_FULL, RET_DATA, RET_ERRNO, eval};
 use super::sys::errno;
-use crate::hardening::{SeccompReport, syscall_name};
+use crate::hardening::SeccompReport;
 use crate::reports::{Reporter, Reports};
 
 /// How many calls the listener answers at once before it paces them.
@@ -330,7 +330,7 @@ fn command_of(pid: u32) -> Option<String> {
 /// that is the build's own, `native`, and its table names the number.
 fn name_of(nr: i32, made: u32, native: u32) -> Option<&'static str> {
     match made == native {
-        true => syscall_name(nr.into()),
+        true => super::seccomp::syscall_name(nr.into()),
         false => None,
     }
 }

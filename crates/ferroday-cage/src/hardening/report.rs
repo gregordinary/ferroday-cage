@@ -74,7 +74,7 @@ impl fmt::Display for SeccompReport {
                 if let Some(command) = command {
                     write!(f, " ({})", command.escape_debug())?;
                 }
-                match super::seccomp::errno_name(i32::from(*errno)) {
+                match crate::mechanism::seccomp::errno_name(i32::from(*errno)) {
                     Some(errno) => write!(f, ": {errno}"),
                     None => write!(f, ": errno {errno}"),
                 }

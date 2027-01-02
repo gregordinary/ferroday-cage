@@ -153,6 +153,7 @@ impl Call {
 /// Runs `program` over `call` as the kernel does, returning the
 /// `SECCOMP_RET_*` value it answers, or `None` for a program the kernel's
 /// verifier would refuse, which [`accepted`] decides.
+#[cfg(any(feature = "hardening", test))]
 pub(crate) fn answer(program: &[SockFilter], call: &Call) -> Option<u32> {
     if !accepted(program) {
         return None;
@@ -177,6 +178,17 @@ pub(crate) fn answer_whatever(
     if !accepted(program) {
         return None;
     }
+    match execute_choosing(program, call, unstated_words(unstated), |_| None) {
+        Ran::Answered(ret) => Some(ret),
+        Ran::Rests(_) | Ran::Refused => None,
+    }
+}
+
+/// The words of `seccomp_data` that hold what a caller who states every
+/// argument but those numbered in `unstated`, from the first as 0, does not
+/// know: those arguments, and the address the call is made from. The first
+/// word is the low bit.
+pub(crate) fn unstated_words(unstated: &[u32]) -> u16 {
     // Each is two of `seccomp_data`'s words: the address is the second pair,
     // and the arguments follow it.
     let pair = |at: u32| 0b11u16.checked_shl(at.saturating_mul(2)).unwrap_or(0);
@@ -184,7 +196,35 @@ pub(crate) fn answer_whatever(
     for &arg in unstated {
         words |= pair(arg.saturating_add(2));
     }
-    execute_over(program, call, words)
+    words
+}
+
+/// The arguments, from the first as 0, that the words of `seccomp_data` set in
+/// `words` belong to, each as a bit, and whether the address the call is made
+/// from is among the words: [`unstated_words`] the other way.
+pub(crate) fn words_arguments(words: u16) -> (u8, bool) {
+    let mut arguments = 0u8;
+    for argument in 0..6u32 {
+        if words & unstated_words(&[argument]) & !unstated_words(&[]) != 0 {
+            arguments |= 1 << argument;
+        }
+    }
+    (arguments, words & unstated_words(&[]) != 0)
+}
+
+/// What a run of a program came to, over a call whose registers are not all
+/// stated.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Ran {
+    /// The program answered this `SECCOMP_RET_*` value.
+    Answered(u32),
+    /// The run stopped where what came next rests on the unstated words set
+    /// here, the first at the low bit: a test that reads a value they went
+    /// into, which the caller chose no branch of, or a value returned that
+    /// they went into.
+    Rests(u16),
+    /// The call met something the kernel's verifier refuses the program for.
+    Refused,
 }
 
 /// Runs `program` over `call` without asking [`accepted`] first, for a
@@ -196,58 +236,90 @@ pub(crate) fn answer_whatever(
 /// kernel's does, and a shift by the index register takes its low five
 /// bits. Every jump goes forward, so the run ends within the program's
 /// length.
+#[cfg(any(feature = "hardening", test))]
 pub(in crate::mechanism) fn execute(program: &[SockFilter], call: &Call) -> Option<u32> {
-    execute_over(program, call, 0)
+    match execute_choosing(program, call, 0, |_| None) {
+        Ran::Answered(ret) => Some(ret),
+        Ran::Rests(_) | Ran::Refused => None,
+    }
 }
 
 /// [`execute`], where the words of `seccomp_data` set in `unstated`, the first
-/// at its low bit, hold what nothing here knows: `None` as well where the
-/// answer rests on one, as [`answer_whatever`] states.
-fn execute_over(program: &[SockFilter], call: &Call, unstated: u16) -> Option<u32> {
+/// at its low bit, hold what nothing here knows.
+///
+/// A test that reads a value an unstated word went into is `choose`'s to
+/// decide: it is told the words, and answers the branch to take, or `None` to
+/// stop the run there, as [`Ran::Rests`]. A division by an index register an
+/// unstated word went into is such a test too, of whether the divisor is zero,
+/// which ends the program with 0. A caller that asks every branch in turn
+/// learns every answer the program can give the call, and a few it cannot,
+/// since a test taken one way can rule out a later one.
+///
+/// Like [`execute`], this does not ask [`accepted`] first.
+pub(crate) fn execute_choosing(
+    program: &[SockFilter],
+    call: &Call,
+    unstated: u16,
+    mut choose: impl FnMut(u16) -> Option<bool>,
+) -> Ran {
     let data = call.data();
     let mut accumulator = 0u32;
     let mut index = 0u32;
     let mut scratch = [0u32; 16];
-    // Whether an unstated word went into what each of them holds.
-    let mut accumulator_unstated = false;
-    let mut index_unstated = false;
-    let mut scratch_unstated = 0u16;
+    // The unstated words that went into what each of them holds.
+    let mut accumulator_unstated = 0u16;
+    let mut index_unstated = 0u16;
+    let mut scratch_unstated = [0u16; 16];
     let mut next = 0usize;
     loop {
-        let insn = *program.get(next)?;
-        next = next.checked_add(1)?;
+        let Some(&insn) = program.get(next) else {
+            return Ran::Refused;
+        };
+        next = next.saturating_add(1);
         let k = insn.k;
-        let operand = if insn.code & more::X != 0 { index } else { k };
-        let operand_unstated = insn.code & more::X != 0 && index_unstated;
+        let from_index = insn.code & more::X != 0;
+        let operand = if from_index { index } else { k };
+        let operand_unstated = if from_index { index_unstated } else { 0 };
         let branch = |taken: bool| usize::from(if taken { insn.jt } else { insn.jf });
         match insn.code {
             bpf::LD_W_ABS => {
                 if k % 4 != 0 || k >= DATA_LEN {
-                    return None;
+                    return Ran::Refused;
                 }
-                let word = data.get(k as usize..)?.first_chunk::<4>()?;
+                let Some(word) = data.get(k as usize..).and_then(<[u8]>::first_chunk::<4>) else {
+                    return Ran::Refused;
+                };
                 accumulator = u32::from_ne_bytes(*word);
-                accumulator_unstated = holds(unstated, k / 4);
+                accumulator_unstated = unstated & 1u16.checked_shl(k / 4).unwrap_or(0);
             }
-            more::LD_W_LEN => (accumulator, accumulator_unstated) = (DATA_LEN, false),
-            more::LDX_W_LEN => (index, index_unstated) = (DATA_LEN, false),
-            more::LD_IMM => (accumulator, accumulator_unstated) = (k, false),
-            more::LDX_IMM => (index, index_unstated) = (k, false),
-            more::LD_MEM => {
-                accumulator = *scratch.get(k as usize)?;
-                accumulator_unstated = holds(scratch_unstated, k);
+            more::LD_W_LEN => (accumulator, accumulator_unstated) = (DATA_LEN, 0),
+            more::LDX_W_LEN => (index, index_unstated) = (DATA_LEN, 0),
+            more::LD_IMM => (accumulator, accumulator_unstated) = (k, 0),
+            more::LDX_IMM => (index, index_unstated) = (k, 0),
+            more::LD_MEM | more::LDX_MEM => {
+                let word = scratch.get(k as usize).copied();
+                let word_unstated = scratch_unstated.get(k as usize).copied();
+                let (Some(word), Some(word_unstated)) = (word, word_unstated) else {
+                    return Ran::Refused;
+                };
+                if insn.code == more::LD_MEM {
+                    (accumulator, accumulator_unstated) = (word, word_unstated);
+                } else {
+                    (index, index_unstated) = (word, word_unstated);
+                }
             }
-            more::LDX_MEM => {
-                index = *scratch.get(k as usize)?;
-                index_unstated = holds(scratch_unstated, k);
-            }
-            more::ST => {
-                *scratch.get_mut(k as usize)? = accumulator;
-                scratch_unstated = marked(scratch_unstated, k, accumulator_unstated);
-            }
-            more::STX => {
-                *scratch.get_mut(k as usize)? = index;
-                scratch_unstated = marked(scratch_unstated, k, index_unstated);
+            more::ST | more::STX => {
+                let (held, held_unstated) = if insn.code == more::ST {
+                    (accumulator, accumulator_unstated)
+                } else {
+                    (index, index_unstated)
+                };
+                let word = scratch.get_mut(k as usize);
+                let word_unstated = scratch_unstated.get_mut(k as usize);
+                let (Some(word), Some(word_unstated)) = (word, word_unstated) else {
+                    return Ran::Refused;
+                };
+                (*word, *word_unstated) = (held, held_unstated);
             }
             more::TAX => (index, index_unstated) = (accumulator, accumulator_unstated),
             more::TXA => (accumulator, accumulator_unstated) = (index, index_unstated),
@@ -255,8 +327,16 @@ fn execute_over(program: &[SockFilter], call: &Call, unstated: u16) -> Option<u3
             // `ALU | op | source`, an opcode of one byte.
             code if code < 0x100 && code & 0x07 == more::ALU => {
                 // A zero divisor ends the program, so the division tests it.
-                if code & 0xf0 == more::DIV && operand_unstated {
-                    return None;
+                if code & 0xf0 == more::DIV && operand_unstated != 0 {
+                    match choose(operand_unstated) {
+                        None => return Ran::Rests(operand_unstated),
+                        Some(true) => return Ran::Answered(0),
+                        // The quotient is as unknown as the divisor.
+                        Some(false) => {
+                            accumulator_unstated |= operand_unstated;
+                            continue;
+                        }
+                    }
                 }
                 accumulator_unstated |= operand_unstated;
                 accumulator = match code & 0xf0 {
@@ -265,53 +345,44 @@ fn execute_over(program: &[SockFilter], call: &Call, unstated: u16) -> Option<u3
                     more::MUL => accumulator.wrapping_mul(operand),
                     more::DIV => match accumulator.checked_div(operand) {
                         Some(quotient) => quotient,
-                        None if code & more::X != 0 => return Some(0),
-                        None => return None,
+                        None if from_index => return Ran::Answered(0),
+                        None => return Ran::Refused,
                     },
                     more::OR => accumulator | operand,
                     more::AND => accumulator & operand,
-                    more::LSH if code & more::X != 0 || operand < 32 => {
-                        accumulator.wrapping_shl(operand)
-                    }
-                    more::RSH if code & more::X != 0 || operand < 32 => {
-                        accumulator.wrapping_shr(operand)
-                    }
+                    more::LSH if from_index || operand < 32 => accumulator.wrapping_shl(operand),
+                    more::RSH if from_index || operand < 32 => accumulator.wrapping_shr(operand),
                     more::XOR => accumulator ^ operand,
-                    _ => return None,
+                    _ => return Ran::Refused,
                 };
             }
-            bpf::JMP_JA => next = next.checked_add(k as usize)?,
+            bpf::JMP_JA => next = next.saturating_add(k as usize),
             // `JMP | test | source`.
             code if code < 0x100 && code & 0x07 == more::JMP => {
-                if accumulator_unstated || operand_unstated {
-                    return None;
-                }
-                let taken = match code & 0xf0 {
+                let stated = match code & 0xf0 {
                     more::JEQ => accumulator == operand,
                     more::JGT => accumulator > operand,
                     more::JGE => accumulator >= operand,
                     more::JSET => accumulator & operand != 0,
-                    _ => return None,
+                    _ => return Ran::Refused,
                 };
-                next = next.checked_add(branch(taken))?;
+                let read = accumulator_unstated | operand_unstated;
+                let taken = if read == 0 {
+                    stated
+                } else {
+                    match choose(read) {
+                        Some(taken) => taken,
+                        None => return Ran::Rests(read),
+                    }
+                };
+                next = next.saturating_add(branch(taken));
             }
-            bpf::RET_K => return Some(k),
-            bpf::RET_A if accumulator_unstated => return None,
-            bpf::RET_A => return Some(accumulator),
-            _ => return None,
+            bpf::RET_K => return Ran::Answered(k),
+            bpf::RET_A if accumulator_unstated != 0 => return Ran::Rests(accumulator_unstated),
+            bpf::RET_A => return Ran::Answered(accumulator),
+            _ => return Ran::Refused,
         }
     }
-}
-
-/// Whether `set` has the bit numbered `word`.
-fn holds(set: u16, word: u32) -> bool {
-    set & 1u16.checked_shl(word).unwrap_or(0) != 0
-}
-
-/// `set` with the bit numbered `word` set as `to` says.
-fn marked(set: u16, word: u32, to: bool) -> u16 {
-    let bit = 1u16.checked_shl(word).unwrap_or(0);
-    if to { set | bit } else { set & !bit }
 }
 
 /// [`answer`], for a test that holds a program the kernel accepts: a
@@ -544,6 +615,91 @@ mod tests {
             stmt(bpf::RET_K, 1),
         ];
         assert_eq!(whatever(&divided), None);
+    }
+
+    #[test]
+    fn a_test_of_an_unstated_word_is_the_caller_s_to_decide() {
+        use bpf::more::{ALU, DIV, LD_IMM, TAX, X};
+        // The words of the second argument, and of the address.
+        let unstated = unstated_words(&[1]);
+        assert_eq!(unstated, 0b1100_1100);
+        assert_eq!(words_arguments(unstated), (0b10, true));
+        assert_eq!(words_arguments(unstated_words(&[0, 5])), (0b10_0001, true));
+        assert_eq!(words_arguments(0b11_0000), (0b1, false));
+        assert_eq!(words_arguments(0), (0, false));
+        // The number and the architecture are no argument's words.
+        assert_eq!(words_arguments(0b11), (0, false));
+
+        // The low half of the second argument, tested.
+        let tested = [
+            stmt(bpf::LD_W_ABS, 24),
+            jump(bpf::JMP_JEQ_K, 20, 0, 1),
+            stmt(bpf::RET_K, 1),
+            stmt(bpf::RET_K, 2),
+        ];
+        let second_low = if cfg!(target_endian = "little") {
+            1 << 6
+        } else {
+            1 << 7
+        };
+        let ran = |program: &[SockFilter], choice: Option<bool>| {
+            let mut asked = Vec::new();
+            let ran = execute_choosing(program, &CALL, unstated, |words| {
+                asked.push(words);
+                choice
+            });
+            (ran, asked)
+        };
+        // Either branch is taken as the caller says, whatever the call holds.
+        assert_eq!(
+            ran(&tested, Some(true)),
+            (Ran::Answered(1), vec![second_low])
+        );
+        assert_eq!(
+            ran(&tested, Some(false)),
+            (Ran::Answered(2), vec![second_low])
+        );
+        assert_eq!(
+            ran(&tested, None),
+            (Ran::Rests(second_low), vec![second_low])
+        );
+        // A stated word's test is never the caller's.
+        assert_eq!(
+            execute_choosing(&tested, &CALL, 0, |_| panic!("nothing is unstated")),
+            Ran::Answered(1)
+        );
+        // A value returned that an unstated word went into is no answer, and
+        // no branch to choose.
+        let returned = [stmt(bpf::LD_W_ABS, 24), stmt(bpf::RET_A, 0)];
+        assert_eq!(ran(&returned, Some(true)), (Ran::Rests(second_low), vec![]));
+
+        // A division by one: zero ends the program with 0, and anything else
+        // leaves a quotient as unknown as the divisor.
+        let divided = [
+            stmt(bpf::LD_W_ABS, 24),
+            stmt(TAX, 0),
+            stmt(LD_IMM, 9),
+            stmt(ALU | DIV | X, 0),
+            jump(bpf::JMP_JEQ_K, 0, 0, 1),
+            stmt(bpf::RET_K, 1),
+            stmt(bpf::RET_K, 2),
+        ];
+        assert_eq!(
+            ran(&divided, Some(true)),
+            (Ran::Answered(0), vec![second_low])
+        );
+        let mut choices = [false, true].into_iter();
+        let mut asked = 0;
+        let quotient = execute_choosing(&divided, &CALL, unstated, |words| {
+            assert_eq!(words, second_low);
+            asked += 1;
+            choices.next()
+        });
+        assert_eq!((quotient, asked), (Ran::Answered(1), 2));
+
+        // What the verifier refuses is refused where the call meets it.
+        let off_a_word = [stmt(bpf::LD_W_ABS, 2), stmt(bpf::RET_A, 0)];
+        assert_eq!(ran(&off_a_word, Some(true)), (Ran::Refused, vec![]));
     }
 
     #[test]

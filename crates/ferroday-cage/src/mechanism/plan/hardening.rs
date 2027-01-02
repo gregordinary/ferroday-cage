@@ -111,6 +111,11 @@ pub(crate) struct HardeningPlan {
     /// the refusals are reported, this is the notifying program, which holds
     /// each refused call for the listener.
     pub(crate) seccomp: Option<Vec<SockFilter>>,
+    /// The rules the seccomp program was compiled from, or `None` where there
+    /// is no program or the caller handed one over precompiled. Kept for the
+    /// caller's side, which says from them which rule decides a call. Never
+    /// touched by the sandbox stages.
+    pub(crate) seccomp_rules: Option<crate::hardening::SeccompRules>,
     /// Where the seccomp program's refusals are reported: what the listener
     /// answers each held call by. The command stage installs the filter with a
     /// listener and hands it over on the listener channel, and the caller

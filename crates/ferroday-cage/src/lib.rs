@@ -259,6 +259,7 @@ mod cgroup;
 mod command;
 mod error;
 mod exec;
+mod explain;
 mod failure;
 mod file_capability;
 mod glob;
@@ -536,6 +537,10 @@ mod wire;
 pub use cgroup::{CgroupLimit, CgroupReach, CgroupRefusal, ParseCgroupLimitError};
 pub use error::{ConfigError, Error, ListenRefusal, OverlayLayer, SetupStep};
 pub use exec::Exec;
+pub use explain::{
+    Decision, DependsOn, Explanation, FilterAnswer, Finding, Mechanism, ParseSyscallQueryError,
+    Setting, SettingKind, Subject, SyscallDecision, SyscallQuery, Verdict,
+};
 pub use failure::ErrorChain;
 #[cfg(feature = "hardening")]
 pub use hardening::{

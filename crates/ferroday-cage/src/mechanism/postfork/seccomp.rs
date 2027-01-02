@@ -190,11 +190,13 @@ pub(in crate::mechanism) fn install_listening_in_probe() -> i32 {
 
 /// A classic-BPF seccomp program, run the way the kernel runs it.
 ///
-/// Three users: the listener of a filter whose refusals are reported, which
+/// Four users: the listener of a filter whose refusals are reported, which
 /// answers each notification with what the policy as compiled answers the
 /// call; the command stage, which checks before installing such a filter that
-/// it lets the stage hand the listener over (`hands_over`); and the unit tests
-/// of every program the crate writes or compiles.
+/// it lets the stage hand the listener over (`hands_over`); the explanation of
+/// what a launch's filters would answer a call, which runs each of them before
+/// any launch; and the unit tests of every program the crate writes or
+/// compiles.
 ///
 /// Every instruction the kernel's seccomp verifier accepts is interpreted, so a
 /// caller's precompiled program is run as faithfully as the crate's own. A
@@ -202,7 +204,6 @@ pub(in crate::mechanism) fn install_listening_in_probe() -> i32 {
 /// path the call takes through it, since the verifier reads the whole program
 /// before it runs any of it. [`eval::accepted`] states what it refuses.
 /// Post-fork safe: nothing here allocates, locks, or panics.
-#[cfg(any(feature = "hardening", test))]
 pub(crate) mod eval;
 
 #[cfg(test)]

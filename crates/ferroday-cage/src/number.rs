@@ -39,15 +39,9 @@ pub(crate) fn digits<T: FromStr>(text: impl AsRef<[u8]>) -> Option<T> {
 /// otherwise, a value past `T`'s range included.
 ///
 /// For the hexadecimal numbers the crate reads: an HTTP chunk's size
-/// (`1*HEXDIG`), the length git's protocol opens with, and the addresses and
-/// prefix lengths of the kernel's network tables. [`digits`] reads a decimal
-/// one.
-#[cfg(any(
-    feature = "debian",
-    feature = "alpine",
-    feature = "gentoo",
-    feature = "netstack"
-))]
+/// (`1*HEXDIG`), the length git's protocol opens with, the addresses and
+/// prefix lengths of the kernel's network tables, and an argument of a system
+/// call a caller asks about. [`digits`] reads a decimal one.
 pub(crate) fn digits_in<T: TryFrom<u128>>(text: impl AsRef<[u8]>, radix: u32) -> Option<T> {
     let text = text.as_ref();
     let digit = |byte: &u8| char::from(*byte).is_digit(radix);

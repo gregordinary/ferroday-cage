@@ -600,11 +600,11 @@ therefore replaces the crate page with that line's metadata.
   open the descriptor those signals arrive on, and a provisioning run's
   `Interrupt` blocks `SIGINT` there the same way. `fcage` has none.
 
-  The only other `unsafe` is in test code that drives the kernel directly. Eight
+  The only other `unsafe` is in test code that drives the kernel directly. Nine
   suites hold it: `tests/keyring.rs`, `tests/relay.rs`,
   `tests/network_filter.rs`, `tests/mount_filter.rs`,
-  `tests/noexec_writable.rs`, `tests/process.rs`, `tests/cgroup.rs` and
-  `tests/kvm.rs`. So do the two tests in `tests/hardening.rs` that run under a
+  `tests/noexec_writable.rs`, `tests/process.rs`, `tests/cgroup.rs`,
+  `tests/kvm.rs` and `tests/explain.rs`. So do the two tests in `tests/hardening.rs` that run under a
   seccomp filter of their own. The testkit holds it in its pseudoterminal
   harness and in its closing of a probe's standard descriptors.
 - **Every `unsafe` block states its invariant.** Every crate in the workspace
@@ -938,11 +938,13 @@ subjects, so search all of them before concluding that a question is not asked.
 
 | The question | The answer |
 | --- | --- |
-| Which syscall number, or which errno, does a name spell for a seccomp policy? | `SeccompRules::syscall`, `SeccompRules::errno` |
-| What name does an errno, or a syscall of this architecture, have, from its number? | `hardening::seccomp::errno_name`, `hardening::seccomp::syscall_name`, whose caller says what stands in for a name there is none of. The CLI's `events::errno_name` asks the same table of its own, since the library's is private to it |
+| Which syscall number, or which errno, does a name spell for a seccomp policy? | `SeccompRules::syscall`, `SeccompRules::errno`. `SyscallQuery::named` reads a call to explain by the same table, `mechanism::seccomp::syscall_number` |
+| What name does an errno, or a syscall of this architecture, have, from its number? | `mechanism::seccomp::errno_name`, `mechanism::seccomp::syscall_name`, whose caller says what stands in for a name there is none of. The CLI's `events::errno_name` asks the same table of its own, since the library's is private to it |
 | Does a seccomp policy let no call of a syscall run, whatever its arguments? | `SeccompPolicy::never_runs` |
 | Write a classic-BPF seccomp program by hand, or install one | `mechanism::seccomp`, where every program the crate writes by hand is, the prologues a compiled policy carries among them: its `stmt`, its `branch`, `call` and `onward`, which take positions rather than the distances `jump` does, its `on_one_table` for two architectures that share a syscall table, its `bpf` opcodes and offsets, its audit architectures, and `seccomp::install` |
-| Run a seccomp program over a syscall in a unit test | `mechanism::seccomp::eval` |
+| Run a seccomp program over a syscall, as the kernel does | `mechanism::seccomp::eval`: `eval::answer` for a call stated whole, as a reporting filter's listener answers and a unit test asks, `eval::answer_whatever` where some of its registers are not known and must not matter, and `eval::execute_choosing` where the caller follows each branch a test of an unknown register can take |
+| What would a launch's seccomp filters answer a system call, and which of them decides? | `explain::syscall`, behind `Cage::explain_syscall` and `Restriction::explain_syscall`, which runs the plan's own programs in the order the launch installs them and takes the kernel's pick among their answers |
+| Which audit architecture does the build's own code make its calls under? | `mechanism::seccomp::NATIVE_AUDIT_ARCH`. A compiled policy states the architecture seccompiler compiles it for, and a unit test of `explain` holds the two to each other |
 | Would the kernel's verifier take this seccomp program? | `mechanism::seccomp::eval::accepted`, which `eval::answer` asks before it runs one |
 | Does a launch install the network filter, in which form, and what does the filter refuse? | `mechanism::seccomp::NetworkFilter::of`, and the form's `refusals`, which the launch and the provenance record both read |
 | Does a launch install the process filter, and what does it refuse? | `mechanism::seccomp::installs_process_filter` and `seccomp::PROCESS_FILTER_REFUSALS`, which the launch and the provenance record both read |

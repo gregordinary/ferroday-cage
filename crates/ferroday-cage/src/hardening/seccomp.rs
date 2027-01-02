@@ -11,8 +11,9 @@ use std::fmt;
 use std::str::FromStr;
 
 use crate::error::ConfigError;
+use crate::explain::SettingKind;
 use crate::mechanism::SockFilter;
-use crate::mechanism::seccomp::EPERM;
+use crate::mechanism::seccomp::{EPERM, errno_name, syscall_number};
 use crate::roster::{parse_error, write_names};
 use curated::{curated_errnos, curated_rules};
 
@@ -99,30 +100,12 @@ fn check_errno(answering: &str, errno: u16) -> Result<(), ConfigError> {
 }
 
 /// The errno a name such as `ENOSYS` spells, in any letter case, or `None` for
-/// a name no errno has.
-///
-/// Through the `syscalls` crate's errno table, the source the syscall names
-/// come from. Its numbers are the generic ones every architecture with seccomp
-/// support here shares.
+/// a name no errno has: [`errno_name`] the other way.
 pub(super) fn errno_named(name: &str) -> Option<u16> {
     let wanted = name.to_ascii_uppercase();
     (1..=i32::from(MAX_ERRNO))
         .find(|errno| errno_name(*errno) == Some(wanted.as_str()))
         .and_then(|errno| u16::try_from(errno).ok())
-}
-
-/// The name of the errno `number`, such as `ENOSYS`, or `None` for a number no
-/// errno has: [`errno_named`] the other way. What stands in for a name there is
-/// none of is the caller's to choose.
-pub(crate) fn errno_name(number: i32) -> Option<&'static str> {
-    syscalls::Errno::new(number).name()
-}
-
-/// The name of syscall `number` on this architecture, or `None` for a number
-/// its table does not hold: [`SeccompRules::syscall`] the other way.
-pub(crate) fn syscall_name(number: i64) -> Option<&'static str> {
-    let number = usize::try_from(number).ok()?;
-    syscalls::Sysno::new(number).map(|syscall| syscall.name())
 }
 
 /// The width of a syscall argument to compare: the low 32 bits (`Dword`) or
@@ -687,9 +670,7 @@ impl SeccompRules {
     /// assert_eq!(SeccompRules::syscall("nosuchcall"), None);
     /// ```
     pub fn syscall(name: &str) -> Option<i64> {
-        name.parse::<syscalls::Sysno>()
-            .ok()
-            .map(|sysno| i64::from(sysno.id()))
+        syscall_number(name)
     }
 
     /// The errno `spelling` names, as [`errno_for`](Self::errno_for) takes it,
@@ -845,6 +826,39 @@ impl SeccompRules {
             .collect();
         (listed.is_empty() || !self.listed_action.is_permissive())
             && (listed.contains(&true) || !self.default_action.is_permissive())
+    }
+
+    /// The parts of the rules that have a say over `syscall`, each as the kind
+    /// of setting it is: an errno of the caller's own, or else the curated
+    /// roster's entry, a relaxation of it and a rule of the caller's own, and
+    /// the default action where nothing lists the call.
+    ///
+    /// By the call alone, whatever its arguments: a part named here may be a
+    /// rule whose conditions a given call does not meet.
+    pub(crate) fn parts_for(&self, syscall: i64) -> Vec<SettingKind> {
+        if self.errnos.contains_key(&syscall) {
+            return vec![SettingKind::SeccompErrno];
+        }
+        let mut parts = Vec::new();
+        if self.curated && self.relaxed.contains(&syscall) {
+            parts.push(SettingKind::SeccompRelax);
+        }
+        let in_roster = self
+            .roster_errnos()
+            .map(|(listed, _)| listed)
+            .chain(self.roster_rules().map(|rule| rule.syscall))
+            .any(|listed| listed == syscall);
+        if in_roster {
+            parts.push(SettingKind::SeccompRoster);
+        }
+        let listed = self.rules.iter().any(|rule| rule.syscall == syscall);
+        if listed {
+            parts.push(SettingKind::SeccompRule);
+        }
+        if !in_roster && !listed {
+            parts.push(SettingKind::SeccompDefault);
+        }
+        parts
     }
 
     /// Whether these are the curated roster with nothing added: what a profile

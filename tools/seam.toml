@@ -849,7 +849,6 @@ tests = 3
 
 [[gate]]
 path = "crates/ferroday-cage/src/number.rs"
-code = 1
 tests = 1
 
 [[gate]]

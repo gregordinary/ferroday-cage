@@ -25,7 +25,6 @@ mod mount;
 #[cfg(feature = "hardening")]
 mod prologue;
 
-#[cfg(any(feature = "hardening", test))]
 pub(crate) use super::postfork::seccomp::eval;
 pub(crate) use super::postfork::seccomp::install;
 #[cfg(feature = "hardening")]
@@ -65,14 +64,12 @@ pub(crate) mod bpf {
     /// `BPF_RET | BPF_K`: return `k` as the seccomp action.
     pub(crate) const RET_K: u16 = 0x06;
     /// `BPF_RET | BPF_A`: return the accumulator as the seccomp action.
-    #[cfg(any(feature = "hardening", test))]
     pub(crate) const RET_A: u16 = 0x16;
 
     /// The rest of the instructions the kernel's seccomp verifier accepts,
     /// which no program of the crate's own emits and a caller's precompiled
     /// one may: the evaluator interprets them. `K` takes the operand from the
     /// instruction, `X` from the index register.
-    #[cfg(any(feature = "hardening", test))]
     pub(crate) mod more {
         /// `BPF_LD | BPF_W | BPF_LEN`: the accumulator takes the length of
         /// `seccomp_data`, 64.
@@ -183,6 +180,22 @@ pub(crate) const AUDIT_ARCH_RISCV64: u32 = 0xC000_00F3;
 /// compat layer.
 pub(crate) const AUDIT_ARCH_RISCV32: u32 = 0x4000_00F3;
 
+/// The audit architecture a system call of the build's own is made under: what
+/// a program built as this one is makes its calls as.
+pub(crate) const NATIVE_AUDIT_ARCH: u32 = if cfg!(target_arch = "x86_64") {
+    AUDIT_ARCH_X86_64
+} else if cfg!(target_arch = "x86") {
+    AUDIT_ARCH_I386
+} else if cfg!(target_arch = "aarch64") {
+    AUDIT_ARCH_AARCH64
+} else if cfg!(target_arch = "arm") {
+    AUDIT_ARCH_ARM
+} else if cfg!(target_arch = "riscv64") {
+    AUDIT_ARCH_RISCV64
+} else {
+    AUDIT_ARCH_RISCV32
+};
+
 /// `__X32_SYSCALL_BIT`: set on every syscall number issued through x86_64's
 /// x32 ABI.
 ///
@@ -198,19 +211,22 @@ pub(crate) const RET_ALLOW: u32 = 0x7FFF_0000;
 pub(crate) const RET_KILL_PROCESS: u32 = 0x8000_0000;
 /// `SECCOMP_RET_USER_NOTIF`: hold the syscall and notify the filter's
 /// listener, whose answer the syscall returns.
-#[cfg(feature = "hardening")]
 pub(crate) const RET_USER_NOTIF: u32 = 0x7FC0_0000;
 /// `SECCOMP_RET_LOG`: let the syscall run, and log it.
-#[cfg(feature = "hardening")]
 pub(crate) const RET_LOG: u32 = 0x7FFC_0000;
 /// `SECCOMP_RET_ERRNO`, the action an errno answer carries in its high half.
 pub(crate) const RET_ERRNO: u32 = 0x0005_0000;
+/// `SECCOMP_RET_KILL_THREAD`: kill the thread that made the call.
+pub(crate) const RET_KILL_THREAD: u32 = 0x0000_0000;
+/// `SECCOMP_RET_TRAP`: send the thread a `SIGSYS` in place of running the call.
+pub(crate) const RET_TRAP: u32 = 0x0003_0000;
+/// `SECCOMP_RET_TRACE`: hand the call to the process's tracer, or fail it with
+/// `ENOSYS` where it has none.
+pub(crate) const RET_TRACE: u32 = 0x7FF0_0000;
 /// `SECCOMP_RET_ACTION_FULL`: the bits of a return value that name its action.
-#[cfg(feature = "hardening")]
 pub(crate) const RET_ACTION_FULL: u32 = 0xFFFF_0000;
 /// `SECCOMP_RET_DATA`: the bits of a return value that carry its data, an
 /// errno answer's errno.
-#[cfg(feature = "hardening")]
 pub(crate) const RET_DATA: u32 = 0x0000_FFFF;
 
 /// `SECCOMP_RET_ERRNO` with `errno` as its data: fail the syscall with that
@@ -222,6 +238,36 @@ pub(crate) const RET_DATA: u32 = 0x0000_FFFF;
 /// that ships only with the `hardening` feature.
 pub(crate) const fn ret_errno(errno: u16) -> u32 {
     RET_ERRNO | errno as u32
+}
+
+/// The number `name` spells in the host architecture's syscall table, or
+/// `None` where the table holds no syscall of that name, which is the kernel's,
+/// spelled exactly.
+///
+/// Through the `syscalls` crate's table, which every name and number the crate
+/// reads or writes of a syscall goes through.
+pub(crate) fn syscall_number(name: &str) -> Option<i64> {
+    name.parse::<syscalls::Sysno>()
+        .ok()
+        .map(|sysno| i64::from(sysno.id()))
+}
+
+/// The name of syscall `number` on this architecture, or `None` for a number
+/// its table does not hold: [`syscall_number`] the other way.
+pub(crate) fn syscall_name(number: i64) -> Option<&'static str> {
+    let number = usize::try_from(number).ok()?;
+    syscalls::Sysno::new(number).map(|syscall| syscall.name())
+}
+
+/// The name of the errno `number`, such as `ENOSYS`, or `None` for a number no
+/// errno has. What stands in for a name there is none of is the caller's to
+/// choose.
+///
+/// Through the `syscalls` crate's errno table, the source the syscall names
+/// come from. Its numbers are the generic ones every architecture with seccomp
+/// support here shares.
+pub(crate) fn errno_name(number: i32) -> Option<&'static str> {
+    syscalls::Errno::new(number).name()
 }
 
 /// `ENOSYS`, the error a kernel answers a syscall it does not implement with.

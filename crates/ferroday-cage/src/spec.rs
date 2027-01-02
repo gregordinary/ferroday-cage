@@ -114,6 +114,37 @@ impl Cage {
         &self.plan
     }
 
+    /// What a launch of this cage would answer a system call of its command,
+    /// and which setting decides it.
+    ///
+    /// Nothing is launched. The call is run through the seccomp filters a
+    /// launch installs, the launch's own and the caller's policy, as the
+    /// kernel runs them: every filter answers, and the most severe answer
+    /// stands. The explanation has a finding for each filter and a verdict
+    /// over them.
+    ///
+    /// The call is one of the host's own architecture. A filter kills a call
+    /// made under an architecture it does not know, and refuses or allows a
+    /// 32-bit one by its own table, neither of which is asked here.
+    ///
+    /// ```no_run
+    /// # fn main() -> ferroday_cage::Result<()> {
+    /// use ferroday_cage::{Cage, SyscallQuery, Verdict};
+    ///
+    /// let cage = Cage::builder().rootfs("/srv/rootfs/alpine").command("sh").build()?;
+    /// let query = SyscallQuery::named("socket").expect("the host has socket");
+    /// // AF_VSOCK, which a launch refuses unless its caller allowed vsock.
+    /// let vsock = query.with_arguments([Some(40), None, None, None, None, None]);
+    /// let explanation = cage.explain_syscall(&vsock);
+    /// assert!(matches!(explanation.verdict, Verdict::Refused { .. }));
+    /// println!("{explanation}");
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub fn explain_syscall(&self, call: &crate::SyscallQuery) -> crate::Explanation {
+        crate::explain::syscall(&self.plan, call)
+    }
+
     /// Runs the command inside the sandbox and blocks until it terminates.
     ///
     /// Returns `Ok` with the command's [`ExitStatus`] whenever the command was

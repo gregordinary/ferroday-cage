@@ -40,7 +40,6 @@ pub use landlock::{
     ParseNetAccessError,
 };
 pub use report::SeccompReport;
-pub(crate) use seccomp::syscall_name;
 pub use seccomp::{
     ParseSeccompArgLenError, SeccompAction, SeccompArg, SeccompArgLen, SeccompCompare,
     SeccompCompareError, SeccompPolicy, SeccompRules,
@@ -406,6 +405,10 @@ impl Request {
             landlock_scoped: self.scope,
             landlock_labels,
             seccomp,
+            seccomp_rules: match &self.seccomp {
+                Some(SeccompPolicy::Rules(rules)) => Some(rules.clone()),
+                Some(SeccompPolicy::Program(_)) | None => None,
+            },
             reported,
             keep_caps,
             // Whether the identity switch needs securebits is decided by

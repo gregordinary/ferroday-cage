@@ -1126,3 +1126,14 @@ path = "ferroday_cage::provision::Provision"
 name = "observe"
 kind = "code"
 why = "An observer is a trait object."
+
+# A query for an explanation of what a launch would decide. It is a value a
+# caller builds and hands to `Cage::explain_syscall`, and has one setting.
+[[builder]]
+name = "SyscallQuery"
+path = "ferroday_cage::SyscallQuery"
+
+[[builder.setting]]
+name = "with_arguments"
+kind = "library"
+why = "`fcage` has no flag that asks for an explanation, so none states a system call's arguments. A query's own text spells them, `socket,16,3`, which a flag would take as its value."

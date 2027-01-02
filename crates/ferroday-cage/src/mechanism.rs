@@ -169,6 +169,10 @@ pub(crate) use overlay::{
 };
 #[cfg(feature = "hardening")]
 pub use plan::SockFilter;
+// Every build has the type, and only the `hardening` feature exports it. The
+// explanation of a system call reads the launch's own filters in any build.
+#[cfg(not(feature = "hardening"))]
+pub(crate) use plan::SockFilter;
 pub(crate) use plan::{
     Arrival, Confinement, FreshFs, FsParam, IdentityPlan, JoinTarget, LaunchPlan, MS_REMOUNT,
     ManagedPlaceholders, ManagedTarget, MountAction, MountDir, MountOp, MountProfile, NestedMap,

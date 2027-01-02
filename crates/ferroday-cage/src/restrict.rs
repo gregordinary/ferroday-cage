@@ -296,6 +296,14 @@ impl Restriction {
         crate::ResolvedCgroup::project(&self.plan)
     }
 
+    /// What a launch of this restriction would answer a system call of its
+    /// command, and which setting decides it.
+    ///
+    /// The counterpart of [`Cage::explain_syscall`](crate::Cage::explain_syscall).
+    pub fn explain_syscall(&self, call: &crate::SyscallQuery) -> crate::Explanation {
+        crate::explain::syscall(&self.plan, call)
+    }
+
     /// Returns a builder for configuring a restriction.
     pub fn builder() -> RestrictionBuilder {
         RestrictionBuilder::default()
