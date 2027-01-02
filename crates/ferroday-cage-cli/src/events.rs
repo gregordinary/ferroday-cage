@@ -283,8 +283,8 @@ pub struct Exited {
     usage: Option<Usage>,
 }
 
-/// What a command used, as `exited` carries it: [`ResourceUsage`], a member
-/// for each figure the launch read.
+/// What a command used, as `exited` carries it, and `failed` where the outcome
+/// was lost: [`ResourceUsage`], a member for each figure the launch read.
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub struct Usage {
@@ -333,6 +333,10 @@ pub struct Failed {
     errno: Option<String>,
     /// `fcage`'s exit status.
     shell_code: u8,
+    /// What the command and its descendants used, where the failure lost the
+    /// command's outcome and anything was read.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    usage: Option<Box<Usage>>,
     /// The line standard error carries.
     text: Line,
 }
@@ -551,6 +555,10 @@ pub struct Fault {
     pub errno: Option<String>,
     /// The message, without `fcage: `.
     pub message: String,
+    /// What the command used, where its outcome was lost; see
+    /// [`using`](Self::using). Boxed, since few failures have one and every
+    /// result that can hold a failure is sized for it.
+    pub usage: Option<Box<Usage>>,
 }
 
 impl Fault {
@@ -561,6 +569,7 @@ impl Fault {
             step: None,
             errno: None,
             message,
+            usage: None,
         }
     }
 
@@ -572,6 +581,7 @@ impl Fault {
             step: None,
             errno: errno_in(source),
             message: ferroday_cage::ErrorChain::new(source).to_string(),
+            usage: None,
         }
     }
 
@@ -593,6 +603,7 @@ impl Fault {
             step: None,
             errno,
             message: format!("{doing}: {message}"),
+            usage: None,
         }
     }
 
@@ -610,6 +621,20 @@ impl Fault {
             fault.message = format!("{}; {advice}", fault.message);
         }
         fault
+    }
+
+    /// The failure of a wait that lost the command's outcome, with what the
+    /// command used by then.
+    ///
+    /// A supervisor that was killed reported nothing, but the sandbox's cgroup
+    /// outlives it, and its counts can say why: a memory limit that killed the
+    /// command's processes and the supervisor with them reads the same as any
+    /// other lost supervisor without them.
+    pub fn using(self, usage: Option<&ResourceUsage>) -> Fault {
+        Fault {
+            usage: usage.map(|usage| Box::new(Usage::of(usage))),
+            ..self
+        }
     }
 }
 
@@ -885,6 +910,7 @@ impl Event {
             step: failure.step,
             errno: failure.errno,
             shell_code,
+            usage: failure.usage,
             text: Line::of(format_args!("fcage: {}", failure.message)),
         })
     }
@@ -1386,6 +1412,28 @@ pub fn errno_in(error: &(dyn std::error::Error + 'static)) -> Option<String> {
         }
     }
     None
+}
+
+/// Values the unit tests of other modules report.
+#[cfg(test)]
+pub(crate) mod fixture {
+    use super::Usage;
+
+    /// What a cgroup whose memory limit killed `kills` processes counted, with
+    /// nothing else read.
+    pub(crate) fn oom_killed(kills: u64) -> Usage {
+        Usage {
+            user_time_us: None,
+            system_time_us: None,
+            peak_rss_bytes: None,
+            cgroup_user_time_us: None,
+            cgroup_system_time_us: None,
+            cgroup_peak_memory_bytes: None,
+            cgroup_peak_processes: None,
+            cgroup_oom_kills: Some(kills),
+            cgroup_refused_processes: None,
+        }
+    }
 }
 
 #[cfg(test)]

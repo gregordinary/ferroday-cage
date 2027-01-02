@@ -19,8 +19,8 @@ pub use ferroday_cage_testkit::fd::readable_by;
 pub use ferroday_cage_testkit::overlay;
 pub use ferroday_cage_testkit::probe;
 pub use ferroday_cage_testkit::process::{
-    finish_bounded, idle_over, pid_of, process_state, rerun, rerun_args, run_bounded,
-    spawn_grouped, thread_sleeps, wait_gone,
+    cgroup_of, finish_bounded, idle_over, oom_kills, pid_of, process_state, rerun, rerun_args,
+    run_bounded, spawn_grouped, thread_sleeps, wait_gone,
 };
 pub use ferroday_cage_testkit::pty;
 pub use ferroday_cage_testkit::require;

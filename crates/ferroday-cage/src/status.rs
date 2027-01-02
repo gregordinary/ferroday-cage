@@ -196,7 +196,8 @@ impl fmt::Display for ExitStatus {
 /// namespace the teardown ends it, and without one it runs on outside the
 /// sandbox. A [`kill`](crate::Running::kill) under a PID namespace ends the
 /// init before it reports, so a killed sandbox has none of these figures, and
-/// only a cgroup's account of it remains.
+/// only a cgroup's account of it remains. So has one whose supervisor
+/// [was lost](crate::Error::SupervisorLost).
 ///
 /// [`Running::usage`]: crate::Running::usage
 /// [`Output::usage`]: crate::Output::usage

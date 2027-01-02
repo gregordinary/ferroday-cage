@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
-use common::probe;
+use common::{cgroup_of, oom_kills, probe};
 use ferroday_cage::{CgroupLimit, CgroupRefusal, ConfigError, Error, Exec, Stdio, host};
 
 /// Limits whose controllers the tests' sandboxes need the parent to offer.
@@ -266,6 +266,55 @@ fn a_killed_sandbox_reports_what_its_cgroup_read() {
 }
 
 #[test]
+fn a_lost_supervisor_leaves_what_its_cgroup_read() {
+    if !common::require::userns() {
+        return;
+    }
+    let Some(parent) = delegated() else {
+        return;
+    };
+    // The limit ends a child of the command's, which goes on.
+    let script = "dd if=/dev/zero of=/dev/null bs=256M count=1; exec sleep 30";
+    let cage = sh_in(parent, script)
+        .cgroup_limit(CgroupLimit::MemoryMax(64 << 20))
+        .cgroup_limit(CgroupLimit::MemorySwapMax(0))
+        .stderr(Stdio::Null)
+        .build()
+        .expect("a valid sandbox configuration");
+    let mut running = match cage.spawn() {
+        Err(Error::CgroupRefused {
+            reason: CgroupRefusal::LimitUnsupported { file, .. },
+            ..
+        }) => {
+            common::require::CGROUP.skip(format!("this kernel offers no {file}"));
+            return;
+        }
+        other => other.expect("the sandbox launches"),
+    };
+    let leaf = cgroup_of(running.pid());
+    let cgroup = leaf.parent().expect("the leaf is beneath the cgroup");
+    common::wait::until(Duration::from_secs(10), "the limit ended nothing", || {
+        oom_kills(cgroup) >= 1
+    });
+    assert_eq!(running.usage(), None, "nothing is read before the outcome");
+    // The init ends by a signal the handle did not send, as the kernel's
+    // out-of-memory killer ends it.
+    let init = i32::try_from(running.pid()).expect("a pid fits");
+    let init = rustix::process::Pid::from_raw(init).expect("a pid is not zero");
+    rustix::process::kill_process(init, rustix::process::Signal::KILL)
+        .expect("the init is signaled");
+    for _ in 0..2 {
+        assert!(matches!(running.wait(), Err(Error::SupervisorLost)));
+        let usage = running.usage().expect("the cgroup outlives the init");
+        assert_eq!(usage.user_time, None, "{usage:?}");
+        assert!(
+            usage.cgroup_oom_kills.is_some_and(|kills| kills >= 1),
+            "{usage:?}"
+        );
+    }
+}
+
+#[test]
 fn a_kill_reaches_a_descendant_that_left_the_command_without_a_pid_namespace() {
     if !common::require::userns() {
         return;
@@ -467,17 +516,6 @@ fn remove_once_empty(cgroup: &Path, within: Duration) {
         format_args!("{} still holds a process", cgroup.display()),
         removed,
     );
-}
-
-/// The cgroup `pid` runs in, as a path beneath the cgroup v2 mount.
-fn cgroup_of(pid: u32) -> PathBuf {
-    let line =
-        std::fs::read_to_string(format!("/proc/{pid}/cgroup")).expect("the process's cgroup reads");
-    let path = line
-        .lines()
-        .find_map(|line| line.strip_prefix("0::"))
-        .expect("a cgroup v2 membership");
-    PathBuf::from("/sys/fs/cgroup").join(path.trim_start_matches('/'))
 }
 
 /// The further commands' cgroups beneath the sandbox cgroup `cgroup`'s leaf.

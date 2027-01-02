@@ -5,7 +5,7 @@
 //! process of its own.
 
 use std::io::Read;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::time::{Duration, Instant};
@@ -90,6 +90,30 @@ pub fn process_state(pid: u32) -> Option<char> {
         .field(3)?
         .chars()
         .next()
+}
+
+/// The cgroup `pid` runs in, as a path beneath the cgroup v2 mount.
+///
+/// A sandbox launched into a cgroup runs in a leaf of it, so the sandbox's own
+/// cgroup is the parent of its init's.
+pub fn cgroup_of(pid: u32) -> PathBuf {
+    let line =
+        std::fs::read_to_string(format!("/proc/{pid}/cgroup")).expect("the process's cgroup reads");
+    let path = line
+        .lines()
+        .find_map(|line| line.strip_prefix("0::"))
+        .expect("a cgroup v2 membership");
+    PathBuf::from("/sys/fs/cgroup").join(path.trim_start_matches('/'))
+}
+
+/// How many processes beneath `cgroup` the kernel's OOM killer has ended, as
+/// its `memory.events` counts them: zero where it has none to read.
+pub fn oom_kills(cgroup: &Path) -> u64 {
+    std::fs::read_to_string(cgroup.join("memory.events"))
+        .unwrap_or_default()
+        .lines()
+        .find_map(|line| line.strip_prefix("oom_kill "))
+        .map_or(0, |count| count.parse().expect("a count"))
 }
 
 /// The parent of the process `pid`, or `None` once it is gone.

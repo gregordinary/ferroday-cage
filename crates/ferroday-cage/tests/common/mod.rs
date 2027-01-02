@@ -22,9 +22,9 @@ pub use ferroday_cage_testkit::fd::{is_open, readable_by, with_standard_streams_
 pub use ferroday_cage_testkit::overlay;
 pub use ferroday_cage_testkit::probe;
 pub use ferroday_cage_testkit::process::{
-    controlling_terminal, finish_bounded, idle_over, own_group, pid_of, process_exists,
-    process_group_of, process_name, process_parent, process_state, rerun, rerun_args, run_bounded,
-    spawn_grouped, status_field, wait_gone,
+    cgroup_of, controlling_terminal, finish_bounded, idle_over, oom_kills, own_group, pid_of,
+    process_exists, process_group_of, process_name, process_parent, process_state, rerun,
+    rerun_args, run_bounded, spawn_grouped, status_field, wait_gone,
 };
 pub use ferroday_cage_testkit::pty;
 pub use ferroday_cage_testkit::require;

@@ -186,6 +186,10 @@ pub(crate) fn undelivered_code(undelivered: &[(&'static str, std::io::Error)]) -
 pub(crate) enum Failure {
     /// The library failed, and its error says which exit code that is.
     Cage(Error),
+    /// A wait on the command failed, so its outcome is lost: the library's
+    /// error, as [`Cage`](Self::Cage), and what the command used by then. Boxed,
+    /// since the figures are larger than every other failure together.
+    Lost(Error, Option<Box<ResourceUsage>>),
     /// A part of `fcage`'s own failed, such as the network stack or the
     /// terminal relay's plumbing, which exits [`FAILED`].
     Fcage(Diagnostic),
@@ -220,12 +224,24 @@ impl From<RelayError> for Failure {
 }
 
 impl Failure {
+    /// The failure of a wait on a command that had used `usage`.
+    pub(crate) fn using(self, usage: Option<ResourceUsage>) -> Failure {
+        match self {
+            Failure::Cage(error) => Failure::Lost(error, usage.map(Box::new)),
+            other => other,
+        }
+    }
+
     /// Reports the failure and returns its exit code.
     pub(crate) fn report(self) -> ExitCode {
         match self {
             Failure::Cage(error) => {
                 let code = error.shell_code();
                 fail_with(error, code)
+            }
+            Failure::Lost(error, usage) => {
+                let code = error.shell_code();
+                fail_with(Fault::of_cage(&error).using(usage.as_deref()), code)
             }
             Failure::Fcage(diagnostic) => fail(diagnostic),
             // Standard error says nothing, since the reader that went may be

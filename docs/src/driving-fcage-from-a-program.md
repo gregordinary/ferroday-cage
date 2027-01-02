@@ -292,6 +292,7 @@ usage](process-model.md#resource-usage) says which processes each one covers.
 | `step` | The setup step that failed, if the failure has one |
 | `errno` | The error number behind the failure, if there is one |
 | `shell-code` | The exit status of `fcage` |
+| `usage` | What the command and its descendants used, with the members that [`exited`](#exited) has. Only if the command's outcome was lost and something could be read |
 | `text` | The line for standard error |
 
 If the error comes from the library, `error` is the name of its [`Error`]
@@ -314,6 +315,15 @@ With [`fcage --exec`](#fcage---exec), the session can refuse the command. The
 the error, such as `EACCES`, or its number in decimal if it has no name. If the
 library has a newer name that this version of `fcage` doesn't know, you get
 `other`. The `text` still explains it.
+
+The error `supervisor-lost` means that the sandbox's supervisor was killed
+before it could report how the command ended. If the sandbox has a cgroup, `usage`
+has the cgroup's figures. Check `cgroup-oom-kills` to see whether the memory
+limit killed processes in the sandbox:
+
+```json
+{"event":"failed","error":"supervisor-lost","shell-code":125,"usage":{"cgroup-user-time-us":8123,"cgroup-system-time-us":41077,"cgroup-peak-memory-bytes":67108864,"cgroup-peak-processes":3,"cgroup-oom-kills":2,"cgroup-refused-processes":0},"text":"fcage: the sandbox supervisor exited without reporting the command's outcome"}
+```
 
 If the command doesn't exist, the step that runs it fails:
 
@@ -654,9 +664,10 @@ The server answers in three parts:
 ```
 
 If the command can't start, the response is an error. Its `code` is the `error`
-that a [`failed`](#failed) event would have, and it also has the `step`, `errno`
-and `shell-code` if there are any. For a command that doesn't exist, that's
-`setup`, at the step `exec`, with `ENOENT` and a `shell-code` of 127.
+that a [`failed`](#failed) event would have, and it also has the `step`,
+`errno`, `usage` and `shell-code` if there are any. For a command that doesn't
+exist, that's `setup`, at the step `exec`, with `ENOENT` and a `shell-code` of
+127.
 
 A connection runs one exec at a time, and refuses a second one with `busy`. To
 run several commands at once, open a connection for each.

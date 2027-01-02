@@ -131,6 +131,40 @@ pub(super) fn spawn(args: &[&str]) -> Child {
     )
 }
 
+/// [`spawn`], with `--cgroup-parent` naming a scope of the user's service
+/// manager that `fcage` is started in. It moves into a leaf of the scope first,
+/// as the guide's chapter on hardening has a caller do. `None`, the skip said,
+/// where there is no manager to delegate a scope.
+pub(super) fn spawn_in_a_scope(args: &[&str]) -> Option<Child> {
+    const SCOPE: [&str; 6] = ["--user", "--scope", "--quiet", "-p", "Delegate=yes", "--"];
+    const MOVED: &str = r#"parent=/sys/fs/cgroup$(cut -d: -f3 /proc/self/cgroup) &&
+        mkdir "$parent/caller" &&
+        echo 0 > "$parent/caller/cgroup.procs" &&
+        exec "$0" --cgroup-parent "$parent" "$@""#;
+
+    let delegated = Command::new("systemd-run")
+        .args(SCOPE)
+        .arg("/bin/true")
+        .stdin(Stdio::null())
+        .output();
+    if !delegated.is_ok_and(|output| output.status.success()) {
+        common::require::CGROUP
+            .skip("systemd-run --user --scope -p Delegate=yes starts no scope here");
+        return None;
+    }
+    Some(common::spawn_grouped(
+        Command::new("systemd-run")
+            .args(SCOPE)
+            .args(["/bin/sh", "-c", MOVED])
+            .arg(fcage_path())
+            .args(["--events", "/dev/stdout"])
+            .args(args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped()),
+    ))
+}
+
 /// The events `child` writes on its standard output, one JSON value each, read
 /// on a thread of their own.
 fn events_of(child: &mut Child) -> Receiver<Value> {
@@ -153,7 +187,7 @@ impl Server {
     /// a directory of `test`'s own, and waits until it serves. `None` where the
     /// host cannot make a sandbox, the skip said.
     pub(super) fn start(test: &str, args: &[&str]) -> Option<Server> {
-        Server::start_with(test, args, spawn)
+        Server::start_with(test, args, |args| Some(spawn(args)))
     }
 
     /// [`start`](Self::start), on the root at `rootfs` in place of the host's:
@@ -167,13 +201,17 @@ impl Server {
                 .copied()
                 .filter(|arg| *arg != "--host-rootfs")
                 .collect();
-            spawn(&args)
+            Some(spawn(&args))
         })
     }
 
     /// [`start`](Self::start), with `fcage` started by `run`, which is handed
-    /// the whole argument list.
-    fn start_with(test: &str, args: &[&str], run: impl FnOnce(&[&str]) -> Child) -> Option<Server> {
+    /// the whole argument list. `None` where `run` starts nothing, too.
+    fn start_with(
+        test: &str,
+        args: &[&str],
+        run: impl FnOnce(&[&str]) -> Option<Child>,
+    ) -> Option<Server> {
         if !common::require::userns() {
             return None;
         }
@@ -182,7 +220,7 @@ impl Server {
         let socket_arg = socket.to_str().expect("a UTF-8 scratch path").to_string();
         let mut all = vec!["--serve", socket_arg.as_str(), "--host-rootfs"];
         all.extend(args);
-        let run = Run::of(run(&all));
+        let run = Run::of(run(&all)?);
         let directory = File::open(&directory_path).expect("the socket's directory opens");
         let mut server = Server {
             run,
@@ -196,49 +234,12 @@ impl Server {
         Some(server)
     }
 
-    /// [`start`](Self::start), with the sandbox in a cgroup of its own beneath a
-    /// scope of the user's service manager, and that parent's path. `fcage` moves
-    /// into a leaf of the scope first, as the guide's chapter on hardening has a
-    /// caller do. `None` where there is no manager to delegate a scope, too.
+    /// [`start`](Self::start), with the sandbox in a cgroup of its own, and that
+    /// cgroup's path. `None` where [`spawn_in_a_scope`] starts nothing, too.
     fn start_in_a_cgroup(test: &str, args: &[&str]) -> Option<(Server, PathBuf)> {
-        const SCOPE: [&str; 6] = ["--user", "--scope", "--quiet", "-p", "Delegate=yes", "--"];
-        const MOVED: &str = r#"parent=/sys/fs/cgroup$(cut -d: -f3 /proc/self/cgroup) &&
-            mkdir "$parent/caller" &&
-            echo 0 > "$parent/caller/cgroup.procs" &&
-            exec "$0" --cgroup-parent "$parent" "$@""#;
-
-        let delegated = Command::new("systemd-run")
-            .args(SCOPE)
-            .arg("/bin/true")
-            .stdin(Stdio::null())
-            .output();
-        if !delegated.is_ok_and(|output| output.status.success()) {
-            common::require::CGROUP
-                .skip("systemd-run --user --scope -p Delegate=yes starts no scope here");
-            return None;
-        }
-        let server = Server::start_with(test, args, |args| {
-            common::spawn_grouped(
-                Command::new("systemd-run")
-                    .args(SCOPE)
-                    .args(["/bin/sh", "-c", MOVED])
-                    .arg(fcage_path())
-                    .args(["--events", "/dev/stdout"])
-                    .args(args)
-                    .stdin(Stdio::null())
-                    .stdout(Stdio::piped())
-                    .stderr(Stdio::piped()),
-            )
-        })?;
+        let server = Server::start_with(test, args, spawn_in_a_scope)?;
         // The sandbox's init runs in `<parent>/fcage-<unique>/sandbox`.
-        let line = std::fs::read_to_string(format!("/proc/{}/cgroup", server.init))
-            .expect("the init's cgroup reads");
-        let leaf = line
-            .lines()
-            .find_map(|line| line.strip_prefix("0::/"))
-            .expect("a cgroup v2 membership");
-        let cgroup = Path::new("/sys/fs/cgroup")
-            .join(leaf)
+        let cgroup = common::cgroup_of(server.init)
             .parent()
             .expect("the leaf is beneath the sandbox's cgroup")
             .to_path_buf();
@@ -1276,7 +1277,7 @@ fn the_end_of_the_input_it_watches_ends_the_session() {
                     .stderr(Stdio::piped()),
             );
             feed = child.stdin.take();
-            child
+            Some(child)
         },
     );
     let Some(server) = started else {
@@ -1654,7 +1655,7 @@ fn a_profile_that_states_what_a_session_does_not_take_is_a_usage_error() {
                 .copied()
                 .filter(|arg| *arg != "--host-rootfs")
                 .collect();
-            spawn(&args)
+            Some(spawn(&args))
         },
     ) {
         let (_, hello) = server.connect().call(&json!({"id": 1, "method": "hello"}));

@@ -454,7 +454,8 @@ impl Refusal {
     }
 
     /// A refusal naming `fault` as the event stream names a failure: its kind
-    /// as the code, and its step and errno where it has them.
+    /// as the code, and its step, its errno and what the command used where it
+    /// has them.
     pub(super) fn of_fault(fault: Fault) -> Refusal {
         let mut refusal = Refusal::new(fault.error, fault.message);
         if let Some(step) = fault.step {
@@ -462,6 +463,9 @@ impl Refusal {
         }
         if let Some(errno) = fault.errno {
             refusal = refusal.with("errno", json!(errno));
+        }
+        if let Some(usage) = fault.usage {
+            refusal = refusal.with("usage", json!(usage));
         }
         refusal
     }
@@ -578,6 +582,18 @@ fn line(value: &impl Serialize) -> Vec<u8> {
 mod tests {
     use super::*;
     use crate::session::fixture::descriptor;
+
+    #[test]
+    fn a_refusal_carries_what_the_command_used_where_the_failure_has_it() {
+        let lost = || Fault::plain("supervisor-lost", "the outcome is lost".to_string());
+        let plain = Refusal::of_fault(lost());
+        assert!(!plain.members.contains_key("usage"), "{:?}", plain.members);
+        let refusal = Refusal::of_fault(Fault {
+            usage: Some(Box::new(events::fixture::oom_killed(2))),
+            ..lost()
+        });
+        assert_eq!(refusal.members["usage"], json!({"cgroup-oom-kills": 2}));
+    }
 
     #[test]
     fn a_message_is_a_response_where_it_names_no_method_and_has_an_outcome() {

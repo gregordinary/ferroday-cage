@@ -562,6 +562,12 @@ are still available. If there's no cgroup either, `usage` returns `None`. A
 killed sandbox with neither a PID namespace nor a cgroup reports its usage as
 normal.
 
+If something else kills the supervisor, a wait returns
+`Error::SupervisorLost`, and you can't know how the command ended. The cgroup's
+figures can tell you why. If `cgroup_oom_kills` is more than zero, the cgroup's
+memory limit killed processes in the sandbox. Ask the handle for its `usage`
+after the wait has failed.
+
 ### Why the peak memory can look too high
 
 The peak resident set is never lower than the memory your own program was using

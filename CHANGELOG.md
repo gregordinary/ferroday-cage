@@ -61,6 +61,9 @@ consumer upgrading can skip it.
 - `PathQuery`, `SyscallQuery` and `DestinationQuery` name what is asked about,
   each read from text.
 - `FlowAdmission` and `FlowRefusal` serialize with the `serde` feature.
+- `fcage`'s `failed` event has a `usage` member where the command's outcome was
+  lost, as with `supervisor-lost`. It carries what the sandbox's cgroup counted,
+  such as how many processes the memory limit killed.
 - `RepositoryBuilder::rank`, and `rank=` in `fcage`'s `--debian-repository`,
   give an additional Debian repository a lower rank than its release claims. A
   newer release or a vendor's archive, added for a few packages, then replaces

@@ -743,8 +743,9 @@ impl<'a> Session<'a> {
                 result(&flight.id, exited)
             }
             Err(error) => {
-                let refusal = Refusal::of_fault(Fault::of_cage(&error))
-                    .with("shell-code", json!(error.shell_code()));
+                let fault = Fault::of_cage(&error).using(flight.running.usage().as_ref());
+                let refusal =
+                    Refusal::of_fault(fault).with("shell-code", json!(error.shell_code()));
                 refusal.response(&flight.id)
             }
         };

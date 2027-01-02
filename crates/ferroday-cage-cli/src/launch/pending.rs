@@ -128,10 +128,8 @@ pub(super) fn run_pending(
     // The relay when a terminal was allocated, the plain wait otherwise. Both
     // return the same outcome; only the driving differs.
     let outcome = supervise(running, |running| match (pty, signals) {
-        (Some(pty), Some(signals)) => {
-            terminal::relay(running, pty, signals, timeout, kill_after).map_err(Failure::from)
-        }
-        _ => wait_with_deadline(running, timeout, kill_after).map_err(Failure::from),
+        (Some(pty), Some(signals)) => terminal::relay(running, pty, signals, timeout, kill_after),
+        _ => wait_with_deadline(running, timeout, kill_after),
     });
     let stopped = beside.stop();
     let undelivered = settle(relay);

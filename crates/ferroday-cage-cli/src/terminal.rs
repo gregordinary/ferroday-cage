@@ -15,6 +15,8 @@ use ferroday_cage::relay::{Escalation, Relay, RelayError, Remote, Signals, insta
 use ferroday_cage::{Pty, Running, Terminal};
 use rustix::termios;
 
+use crate::exit::{Ended, Failure};
+
 /// Whether `stream` is a terminal.
 pub fn is_terminal(stream: impl AsFd) -> bool {
     termios::tcgetattr(stream).is_ok()
@@ -82,7 +84,7 @@ impl Drop for HeldSignals {
 
 /// Drives an interactive session to its end and returns how the command ended.
 ///
-/// An [`Ended`](crate::exit::Ended) with no status means the timeout expired,
+/// An [`Ended`] with no status means the timeout expired,
 /// whatever became of the command afterwards — the same convention the
 /// non-terminal path follows, because both drive the same [`Escalation`].
 pub fn relay(
@@ -91,7 +93,7 @@ pub fn relay(
     signals: HeldSignals,
     timeout: Option<Duration>,
     kill_after: Duration,
-) -> Result<crate::exit::Ended, RelayError> {
+) -> Result<Ended, Failure> {
     let held = signals
         .0
         .as_ref()
@@ -100,11 +102,12 @@ pub fn relay(
         relay
             .escalation(Escalation::new(timeout, kill_after))
             .run(&mut running, &pty, held)
-    })?;
-    Ok(crate::exit::Ended {
-        status,
-        usage: running.usage(),
-    })
+    });
+    let usage = running.usage();
+    match status {
+        Ok(status) => Ok(Ended { status, usage }),
+        Err(error) => Err(Failure::from(error).using(usage)),
+    }
 }
 
 /// Relays `fcage`'s own terminal to `pty`, the terminal of a command a session

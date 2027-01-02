@@ -665,7 +665,8 @@ impl<'obs> Running<'obs> {
     }
 
     /// What the command and its descendants used of the processor and of
-    /// memory, once a wait has returned the command's outcome.
+    /// memory, once a wait has returned the command's outcome, or the error that
+    /// the outcome is lost.
     ///
     /// [`ResourceUsage`] says which processes it covers. `None` before the
     /// outcome is known, and where neither source reported a figure. Under a
@@ -678,6 +679,9 @@ impl<'obs> Running<'obs> {
     /// the launch stage that collects the command's outcome from outside,
     /// which runs in the cgroup too, as a rule before it reports, and the
     /// sandbox then reports only what its cgroup read.
+    ///
+    /// A supervisor lost to anything else, [`Error::SupervisorLost`], reported
+    /// nothing either, and the sandbox reports what its cgroup read.
     pub fn usage(&self) -> Option<ResourceUsage> {
         self.usage
     }

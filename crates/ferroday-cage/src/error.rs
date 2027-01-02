@@ -203,8 +203,14 @@ pub enum Error {
     /// [`Running::kill`] reaches a supervisor that had not exited, the
     /// outcome is reported as termination by `SIGKILL`.
     ///
+    /// Where the sandbox has a cgroup, [`Running::usage`] then returns what the
+    /// cgroup counted, which can say why: a
+    /// [`cgroup_oom_kills`](crate::ResourceUsage::cgroup_oom_kills) above zero
+    /// means its memory limit ended processes of the tree.
+    ///
     /// [`Pending::proceed`]: crate::Pending::proceed
     /// [`Running::kill`]: crate::Running::kill
+    /// [`Running::usage`]: crate::Running::usage
     SupervisorLost,
     /// The sandbox could not be signaled through the handle.
     #[non_exhaustive]

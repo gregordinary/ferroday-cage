@@ -480,8 +480,8 @@ fn conclude(answer: Result<Answer, Failure>) -> ExitCode {
         }
         Ok(Answer::Refused(error)) => {
             // A failure the session names is said as a launch says one: what
-            // failed, its step and its errno where it has them, and the exit
-            // status a launch failing so would have.
+            // failed, its step, its errno and what the command used where it
+            // has them, and the exit status a launch failing so would have.
             let code = shell_code(&error).unwrap_or(FAILED);
             let mut failed = Map::new();
             failed.insert("event".to_string(), json!("failed"));
@@ -489,7 +489,7 @@ fn conclude(answer: Result<Answer, Failure>) -> ExitCode {
                 "error".to_string(),
                 error.get("code").cloned().unwrap_or(json!("fcage")),
             );
-            for member in ["step", "errno"] {
+            for member in ["step", "errno", "usage"] {
                 if let Some(value) = error.get(member) {
                     failed.insert(member.to_string(), value.clone());
                 }

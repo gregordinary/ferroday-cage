@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use ferroday_cage::relay::Escalation;
 use ferroday_cage::{
-    Cage, CageBuilder, DestinationQuery, Error, Explanation, NetStack, PathQuery, Pty,
+    Cage, CageBuilder, DestinationQuery, Error, ExitStatus, Explanation, NetStack, PathQuery, Pty,
     ResolvedCgroup, ResolvedInputs, Restriction, RestrictionBuilder, Running, Stdio, SyscallQuery,
     Terminal,
 };
@@ -289,12 +289,9 @@ pub(super) fn run_on_a_terminal<B: Launcher>(
         Ok(launched) => launched,
         Err(failure) => return conclude(Err(failure)),
     };
-    conclude(
-        supervise(running, |running| {
-            terminal::relay(running, pty, signals, timeout, kill_after)
-        })
-        .map_err(Failure::from),
-    )
+    conclude(supervise(running, |running| {
+        terminal::relay(running, pty, signals, timeout, kill_after)
+    }))
 }
 
 /// Runs a launch on the standard streams `judged` says it takes: starts the
@@ -311,9 +308,9 @@ pub(super) fn run_plainly<B: Launcher>(
         Err(code) => return code,
     };
     let outcome = start(builder, B::spawn).and_then(|running| {
-        Ok(supervise(running, |running| {
+        supervise(running, |running| {
             wait_with_deadline(running, timeout, kill_after)
-        })?)
+        })
     });
     finish(relay, outcome)
 }
@@ -354,21 +351,31 @@ pub(super) fn wait_with_deadline(
     mut running: Running<'_>,
     timeout: Option<Duration>,
     kill_after: Duration,
-) -> Result<Ended, Error> {
+) -> Result<Ended, Failure> {
     let mut escalation = Escalation::new(timeout, kill_after);
-    let status = loop {
+    let waited = wait_out(&mut running, &mut escalation);
+    let usage = running.usage();
+    match waited {
+        Ok(status) => Ok(Ended {
+            status: escalation.outcome(status),
+            usage,
+        }),
+        Err(error) => Err(Failure::from(error).using(usage)),
+    }
+}
+
+/// Waits for the command's status, acting on each of `escalation`'s deadlines
+/// as it passes.
+fn wait_out(running: &mut Running<'_>, escalation: &mut Escalation) -> Result<ExitStatus, Error> {
+    loop {
         // No deadline left: either none was asked for, or the escalation has
         // run its course and only the outcome is outstanding.
         let Some(deadline) = escalation.deadline() else {
-            break running.wait()?;
+            return running.wait();
         };
         match running.wait_deadline(deadline)? {
-            Some(status) => break status,
-            None => escalation.expire(&mut running)?,
+            Some(status) => return Ok(status),
+            None => escalation.expire(running)?,
         }
-    };
-    Ok(Ended {
-        status: escalation.outcome(status),
-        usage: running.usage(),
-    })
+    }
 }

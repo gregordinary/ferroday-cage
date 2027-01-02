@@ -12,6 +12,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
 use crate::common::{self, PATIENCE, events_in, events_of, fcage_path, kinds};
+use crate::session::{Run, spawn_in_a_scope};
 
 /// Runs `fcage` with `args`, its events written to `events`, standard input
 /// empty, and both outputs kept.
@@ -650,4 +651,53 @@ fn a_relay_that_fails_after_the_command_ended_is_the_last_event() {
         "{}",
         events[3]
     );
+}
+
+/// A supervisor that is killed reports nothing, and the cgroup outlives it: the
+/// event that says the outcome is lost carries what the cgroup counted, which
+/// is what tells a memory limit from any other end.
+#[test]
+fn a_lost_supervisor_is_reported_with_what_the_cgroup_counted() {
+    if !common::require::userns() {
+        return;
+    }
+    let Some(child) = spawn_in_a_scope(&[
+        "--host-rootfs",
+        "--cgroup",
+        "memory-max=67108864",
+        "--cgroup",
+        "memory-swap-max=0",
+        "--",
+        "/bin/sh",
+        "-c",
+        "dd if=/dev/zero of=/dev/null bs=256M count=1 2>/dev/null; exec sleep 30",
+    ]) else {
+        return;
+    };
+    let mut run = Run::of(child);
+    let init = run.wait_for("started")["pid"].as_u64().expect("a pid");
+    let init = u32::try_from(init).expect("a pid fits");
+    let leaf = common::cgroup_of(init);
+    let cgroup = leaf.parent().expect("the leaf is beneath the cgroup");
+    common::wait::until(PATIENCE, "the limit ended nothing", || {
+        common::oom_kills(cgroup) >= 1
+    });
+    let init = i32::try_from(init).expect("a pid fits");
+    let init = rustix::process::Pid::from_raw(init).expect("a pid is not zero");
+    rustix::process::kill_process(init, rustix::process::Signal::KILL)
+        .expect("the init is signaled");
+
+    let (status, stderr, events) = run.finish();
+    assert_eq!(status.code(), Some(125), "{stderr}");
+    let failed = events.last().expect("the run ends with an event");
+    assert_eq!(failed["event"], "failed", "{events:?}");
+    assert_eq!(failed["error"], "supervisor-lost", "{failed}");
+    let usage = &failed["usage"];
+    assert!(
+        usage["cgroup-oom-kills"]
+            .as_u64()
+            .is_some_and(|kills| kills >= 1),
+        "{failed}"
+    );
+    assert!(usage.get("user-time-us").is_none(), "{failed}");
 }
