@@ -50,6 +50,23 @@ consumer upgrading can skip it.
 - `Tarball::concurrency` sets how many blocks of an xz archive are decoded at
   once, each on a thread of its own. The default is one for each processor the
   process may use, at most eight, and `1` starts no thread.
+- `Cage::explain_path`, `Cage::explain_syscall` and `Cage::explain_destination`
+  answer, before anything is launched, what a launch would decide about a path,
+  a system call or a network destination of its command, and which setting
+  decides it. `Restriction` has the same three. The answer is an `Explanation`:
+  a `Finding` for each mechanism with a say, and a `Verdict` over them. Its
+  `Display` writes it for a person, `Explanation::display_with` with settings
+  named the caller's way, and the `serde` feature serializes it.
+  `explain_destination` needs the `netstack` feature.
+- `PathQuery`, `SyscallQuery` and `DestinationQuery` name what is asked about,
+  each read from text.
+- `FlowAdmission` and `FlowRefusal` serialize with the `serde` feature.
+- `fcage --explain KIND:VALUE` prints what the launch its flags and profile
+  describe would decide about `path:PATH`, `syscall:NAME[,ARG...]` or
+  `destination:[tcp:|udp:]ADDRESS:PORT`, a name, or a name and port, and exits
+  without starting the command. Each setting is named by its flag, by its
+  profile key and the profile it came from, or as the default. The flag
+  repeats, takes `--json`, and works with `--restrict`.
 
 ### Changed
 
@@ -234,6 +251,16 @@ consumer upgrading can skip it.
 
 ### Internal
 
+- The names of system calls and errnos, and the evaluator that runs a seccomp
+  program as the kernel does, are in every build, since an explanation reads
+  the launch's own filters in any. The names are `mechanism::seccomp`'s, where
+  they were the hardening layer's. The evaluator hands a test of an argument it
+  was not given to its caller, which is how an explanation follows both
+  branches.
+- The stack's nameserver decides a question by `nameserver::Fate::of`, which an
+  explanation of a destination asks too. Every mount op records the builder
+  setting it came from beside its label. `roster::write_series` writes a list
+  in a sentence, for the two error messages that each had a loop for it.
 - An xz file is read a block at a time, by `provision::compress::xz`. It finds
   where each block ends from the block's chunk headers and gives `lzma-rust2`
   the block as a stream of its own, and reads what lies between blocks itself,

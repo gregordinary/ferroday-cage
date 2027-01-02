@@ -19,6 +19,7 @@
 - [The restriction fallback](restriction-fallback.md)
 - [Userspace networking](userspace-networking.md)
 - [Asking before a refusal](asking-before-a-refusal.md)
+- [Explaining a decision](explaining-a-decision.md)
 - [Driving fcage from a program](driving-fcage-from-a-program.md)
 - [Confining an agent's tool commands](agent-tools.md)
 - [Confining an MCP server](mcp-servers.md)

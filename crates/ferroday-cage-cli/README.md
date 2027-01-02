@@ -74,7 +74,9 @@ fcage --remove-overlay-upper ./run-42 --identity-map single
 `fcage --host-report` prints what the host offers a sandbox, as TOML, and
 `--print-resolved` prints the inputs a launch's flags and profile resolve to,
 without starting it. `--print-profile` prints the one profile that several
-`--profile` files compose, and which of them each setting came from. Given `--json`, each
+`--profile` files compose, and which of them each setting came from.
+`--explain` says what a launch would decide about a path, a system call or a
+network destination, and which setting decides it, without starting it. Given `--json`, each
 of these listings, and `--changes` and `--apply-changes`, prints one JSON document
 instead.
 

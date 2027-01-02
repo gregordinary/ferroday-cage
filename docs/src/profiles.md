@@ -760,7 +760,9 @@ RUST_LOG = "debug"  # local.toml
 
 The output is a complete profile, with no `extends`, and loading it gives the
 same sandbox. It doesn't take the flags of a launch. To see what your flags and
-profiles add up to together, use `--print-resolved`.
+profiles add up to together, use `--print-resolved`. To ask what that launch
+would decide about one path, system call or destination, and which profile's
+setting decides it, use [`--explain`](explaining-a-decision.md).
 
 #### Where a profile comes from
 

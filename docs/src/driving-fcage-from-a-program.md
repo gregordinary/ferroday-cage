@@ -352,7 +352,7 @@ such as attaching the network stack, a forward, a timeout or provisioning. In
 both formats, a profile's paths are text. If a path isn't valid UTF-8, use a
 flag for it.
 
-Five listings can print JSON. Add `--json` to get one document on one line of
+Six listings can print JSON. Add `--json` to get one document on one line of
 standard output:
 
 | Listing | Its document |
@@ -360,6 +360,7 @@ standard output:
 | `--host-report` | What the host can do for a sandbox. It has the same keys as the TOML version. See [Checking a host](host-requirements.md#checking-a-host). |
 | `--print-resolved` | The final inputs of a launch, without starting it. It has the same keys as the TOML version. See [Recording what a build ran under](embedding.md#recording-what-a-build-ran-under). |
 | `--print-profile` | `{"profile": {...}, "origins": {...}}`: the profile that the `--profile` files make together, and the file that each setting came from, in the same shape. See [Seeing the result](profiles.md#seeing-the-result). |
+| `--explain` | `{"explanations": [...]}`: what a launch would decide about each thing asked, in the order asked. See [Explaining a decision](explaining-a-decision.md#as-json). |
 | `--changes` | `{"changes": [...]}`, with an entry for each change that a run wrote through an overlay |
 | `--apply-changes` | `{"applied": [...], "skipped": [...], "refused": [...]}`: the paths that were written, the named pipes, sockets and devices that were left out, or each change that made the apply fail |
 
@@ -423,6 +424,7 @@ You can use the flags of a launch, except these:
 | `--share-pid` | A session's sandbox needs an init of its own |
 | `--restrict` | A restriction isn't a sandbox that another command can join |
 | `--print-resolved` | It prints the inputs of a launch and starts nothing |
+| `--explain` | It says what a launch would decide and starts nothing |
 
 The same is true of a profile. `fcage` refuses it with a usage error if it has
 `pid-namespace = false`, a `command` or `args`, or a standard stream other than

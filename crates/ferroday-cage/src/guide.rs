@@ -38,6 +38,7 @@ chapters! {
     "asking-before-a-refusal.md" => asking_before_a_refusal,
     "building-a-debian-package.md" => building_a_debian_package,
     "building-an-orchestrator.md" => building_an_orchestrator,
+    "explaining-a-decision.md" => explaining_a_decision,
     "cross-architecture.md" => cross_architecture,
     "debian.md" => debian,
     "driving-fcage-from-a-program.md" => driving_fcage_from_a_program,
