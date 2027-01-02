@@ -210,6 +210,12 @@ consumer upgrading can skip it.
 
 ### Internal
 
+- An xz file is read a block at a time, by `provision::compress::xz`. It finds
+  where each block ends from the block's chunk headers and gives `lzma-rust2`
+  the block as a stream of its own, and reads what lies between blocks itself,
+  by that reader's rules. What a file decodes to, what is refused and the words
+  of a refusal are as they were. A fuzz target and the tests hold the two ways
+  of reading to one answer, over the files of `tests/fixtures/xz` among others.
 - A session's messages are written without building a tree of JSON values
   first, and an exec's params are read without a copy. A message's members come
   in the order that the event stream writes them, where they were sorted by

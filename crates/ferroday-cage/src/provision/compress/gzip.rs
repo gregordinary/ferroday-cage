@@ -459,14 +459,15 @@ pub(crate) fn encode(data: &[u8], level: u8) -> Vec<u8> {
 }
 
 /// The CRC-32 gzip's trailer and header checksum are: ISO-HDLC's, reflected,
-/// polynomial `0xEDB88320`.
+/// polynomial `0xEDB88320`. An xz stream's headers, index and footer carry the
+/// same one, which [`xz`](super::xz) computes with this.
 ///
 /// Computed eight bytes at a time through eight tables built at compile time,
 /// in safe Rust, which keeps the whole of gzip's decoding free of `unsafe`
 /// code. A table-free bitwise loop would be a twentieth of the speed, and it
 /// is run over everything a member decodes to.
 #[derive(Clone, Copy)]
-struct Crc32 {
+pub(super) struct Crc32 {
     /// The running register, inverted as the algorithm keeps it.
     register: u32,
 }
@@ -508,12 +509,12 @@ const fn crc_tables() -> [[u32; 256]; 8] {
 
 impl Crc32 {
     /// The CRC-32 of nothing.
-    fn new() -> Crc32 {
+    pub(super) fn new() -> Crc32 {
         Crc32 { register: !0 }
     }
 
     /// Adds `bytes` to what the CRC covers.
-    fn update(&mut self, bytes: &[u8]) {
+    pub(super) fn update(&mut self, bytes: &[u8]) {
         let t = &CRC_TABLES;
         let mut crc = self.register;
         let (words, rest) = bytes.as_chunks::<8>();
@@ -536,7 +537,7 @@ impl Crc32 {
     }
 
     /// The CRC of everything added.
-    fn sum(self) -> u32 {
+    pub(super) fn sum(self) -> u32 {
         !self.register
     }
 }

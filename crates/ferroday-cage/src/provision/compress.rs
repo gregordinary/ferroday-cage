@@ -13,7 +13,8 @@
 //! content checksum, where the frame carries one, as the frame ends.
 //! [`GzipReader`] walks gzip's members itself, so the zero padding a writer
 //! leaves after the last one reads as `gzip` reads it. A gzip member's framing
-//! is read by [`gzip`], around `miniz_oxide`'s deflate.
+//! is read by [`gzip`], around `miniz_oxide`'s deflate. An xz file's is read
+//! by [`xz`], which gives `lzma-rust2` one block of it at a time.
 //!
 //! A `.deb`'s `data.tar` may also be LZMA, the `.lzma` format `xz` replaced.
 //! It carries no magic, so it is never sniffed: [`lzma`] decodes a stream that
@@ -52,6 +53,7 @@ use ruzstd::decoding::{FrameDecoder, StreamingDecoder};
 use super::read_within;
 
 pub(crate) mod gzip;
+mod xz;
 
 /// The number of leading bytes read to sniff the compression format. The
 /// longest magic is xz's six-byte signature.
@@ -238,15 +240,15 @@ fn decoder_within<'r>(
             |source| GzipReader::new(io::BufReader::with_capacity(GZIP_BUFFER, source)),
         )),
         // Every block of every stream declares its own dictionary and every one
-        // is allocated, so the decode runs under a memory budget the decoder
-        // checks against each block header before it allocates. Multiple
-        // concatenated xz streams are legal in one file and some producers emit
-        // them; the reader decodes them as one.
+        // is allocated, so each block is decoded under a memory budget the
+        // decoder checks against the block's header before it allocates.
+        // Multiple concatenated xz streams are legal in one file and some
+        // producers emit them; the reader decodes them as one.
         Codec::Xz => Box::new(guard_within(
             unproductive,
             "the xz stream does not decode",
             stream,
-            XzReader::new,
+            xz::XzReader::new,
         )),
         // zstd is framed, and a producer such as `pzstd` emits several frames
         // (often behind a leading skippable frame). Decode every frame, each
@@ -955,43 +957,6 @@ const MAX_LZMA_MEMORY_KB: u32 = (MAX_LZMA_DICTIONARY / 1024) as u32 + 1024;
 /// becoming a read of the source each.
 const XZ_CHUNK: usize = 64 * 1024;
 
-/// An xz decoder bounded by [`MAX_LZMA_DICTIONARY`].
-///
-/// `lzma-rust2`'s own reader, given [`MAX_LZMA_MEMORY_KB`] at construction. It
-/// checks each block header against the budget as it parses one, which is both
-/// before the allocation and inside the parser that decides what to allocate --
-/// the two properties a bound applied from outside could not have. Concatenated
-/// streams are decoded as one, which several producers emit and the format
-/// permits.
-///
-/// Two things are this type's rather than the decoder's. A refusal is rewritten
-/// to name the bound in force, by [`refused_memory`]. And an empty buffer is
-/// answered here, without reaching the decoder: it takes a read that produces
-/// nothing for the end of the block in progress, which is what a read into no
-/// space always produces.
-struct XzReader<R: Read>(lzma_rust2::XzReader<io::BufReader<R>>);
-
-impl<R: Read> XzReader<R> {
-    /// Wraps `source`, positioned at the start of the first stream header.
-    fn new(source: R) -> XzReader<R> {
-        XzReader(lzma_rust2::XzReader::new_mem_limit(
-            io::BufReader::with_capacity(XZ_CHUNK, source),
-            // Several concatenated xz streams are one legal file.
-            true,
-            MAX_LZMA_MEMORY_KB,
-        ))
-    }
-}
-
-impl<R: Read> Read for XzReader<R> {
-    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        if buf.is_empty() {
-            return Ok(0);
-        }
-        self.0.read(buf).map_err(|err| refused_memory("xz", err))
-    }
-}
-
 /// Rewrites the memory refusal of `codec`'s decoder to name the bound in force.
 ///
 /// `lzma-rust2` reports both a header over the budget and a host that would not
@@ -1200,12 +1165,16 @@ fn read_le(header: &[u8], offset: usize, size: usize) -> Option<u64> {
 
 /// Decodes `bytes` as a stream whose leading bytes name its compression, and
 /// as a bare LZMA stream, each to a bound, for a fuzz target: neither may
-/// panic.
+/// panic. An xz stream is also decoded the two ways [`xz::exercise`] holds to
+/// one answer.
 #[cfg(any(test, fuzzing))]
 pub(super) fn exercise(bytes: &[u8]) {
     const BOUND: u64 = 16 << 20;
-    if let Ok((_, decoded)) = decoder(bytes) {
+    if let Ok((codec, decoded)) = decoder(bytes) {
         let _ = io::copy(&mut decoded.take(BOUND), &mut io::sink());
+        if codec == Codec::Xz {
+            xz::exercise(bytes, BOUND);
+        }
     }
     let _ = io::copy(&mut lzma(bytes).take(BOUND), &mut io::sink());
 }

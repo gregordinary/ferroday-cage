@@ -142,7 +142,11 @@ fn vli(mut value: u64) -> Vec<u8> {
 /// a real decoder decodes. `0x01` resets the dictionary, which the first
 /// chunk must, and `0x00` ends the stream.
 fn lzma2_uncompressed(data: &[u8]) -> Vec<u8> {
-    assert!(!data.is_empty() && data.len() <= 0x10000);
+    // No bytes are no chunk at all: the end alone.
+    if data.is_empty() {
+        return vec![0x00];
+    }
+    assert!(data.len() <= 0x10000);
     let mut out = vec![0x01];
     out.extend_from_slice(&((data.len() - 1) as u16).to_be_bytes());
     out.extend_from_slice(data);
@@ -613,6 +617,353 @@ fn concatenated_xz_streams_all_decode() {
     let mut expected = first.clone();
     expected.extend_from_slice(&second);
     assert_eq!(decoded, expected, "both streams decoded");
+}
+
+/// `payload` as the encoder writes it under `options`, with a dictionary
+/// small enough that `block` bytes of it are a block of their own.
+fn encoded(payload: &[u8], mut options: lzma_rust2::XzOptions, block: u64) -> Vec<u8> {
+    options.lzma_options.dict_size = 4096;
+    options.set_block_size(std::num::NonZeroU64::new(block));
+    let mut writer = lzma_rust2::XzWriter::new(Vec::new(), options).expect("an xz writer");
+    std::io::Write::write_all(&mut writer, payload).expect("a vector takes the stream");
+    writer.finish().expect("the xz stream finishes")
+}
+
+/// The files the two ways of reading xz are compared over: every layout a
+/// block and a stream come in.
+fn xz_layouts() -> Vec<(&'static str, Vec<u8>)> {
+    let three = [
+        Block::new(4096, b"the first block"),
+        Block::new(8 * MIB, b"a second, of another dictionary"),
+        Block::new(4096, b"and a third"),
+    ];
+    let unsized_blocks: Vec<Block<'_>> = three
+        .iter()
+        .map(|block| Block {
+            declare_size: false,
+            ..Block::new(block.dictionary, block.data)
+        })
+        .collect();
+    let empty = xz_stream(Check::None, &[]);
+    let one = xz_stream(Check::Crc32, &[Block::new(4096, b"one block")]);
+    let payload: Vec<u8> = (0..4 * 1024u32).flat_map(u32::to_le_bytes).collect();
+
+    let mut crc64 = lzma_rust2::XzOptions::with_preset(1);
+    crc64.set_check_sum_type(lzma_rust2::CheckType::Crc64);
+    let mut filtered = lzma_rust2::XzOptions::with_preset(1);
+    filtered.set_check_sum_type(lzma_rust2::CheckType::Sha256);
+    filtered.prepend_pre_filter(lzma_rust2::FilterType::BcjX86, 0);
+    filtered.prepend_pre_filter(lzma_rust2::FilterType::Delta, 4);
+
+    vec![
+        (
+            "blocks that state their size",
+            xz_stream(Check::Crc32, &three),
+        ),
+        (
+            "blocks that do not",
+            xz_stream(Check::None, &unsized_blocks),
+        ),
+        (
+            "a block of no bytes among others",
+            xz_stream(
+                Check::Crc32,
+                &[
+                    Block::new(4096, b"before"),
+                    Block::new(4096, b""),
+                    Block::new(4096, b"after"),
+                ],
+            ),
+        ),
+        ("a stream of no blocks", empty.clone()),
+        (
+            "streams joined, one of them empty, with padding",
+            [&one[..], &[0; 8], &empty, &one, &[0; 4]].concat(),
+        ),
+        (
+            "compressed blocks under a CRC64",
+            encoded(&payload, crc64, 4096),
+        ),
+        (
+            "filtered blocks under a SHA-256",
+            encoded(&payload, filtered, 6000),
+        ),
+    ]
+}
+
+#[test]
+fn an_xz_file_reads_a_block_at_a_time_as_it_reads_whole() {
+    for (layout, file) in xz_layouts() {
+        // The layouts are what they are named for only if they decode.
+        decode_all(&file).unwrap_or_else(|err| panic!("{layout}: {err}"));
+        xz::exercise(&file, u64::MAX);
+    }
+}
+
+#[test]
+fn an_xz_file_cut_short_or_damaged_is_refused_alike_a_block_at_a_time_and_whole() {
+    // Every prefix, and every byte changed three ways: one bit, the bit that
+    // continues a number, and all of them. Whatever each does to the file,
+    // the two readers give the same bytes and then the same refusal.
+    for (_, file) in xz_layouts() {
+        for end in 0..file.len() {
+            xz::exercise(&file[..end], u64::MAX);
+        }
+        let mut damaged = file.clone();
+        for at in 0..file.len() {
+            for flip in [0x01, 0x80, 0xFF] {
+                damaged[at] = file[at] ^ flip;
+                xz::exercise(&damaged, u64::MAX);
+            }
+            damaged[at] = file[at];
+        }
+    }
+}
+
+/// How many records the index of `file`'s last stream holds, where they are
+/// few enough to be stated in one byte.
+fn index_records(file: &[u8]) -> u8 {
+    // Past the padding that may follow the stream, which ends in `YZ`.
+    let padding = file.iter().rev().take_while(|byte| **byte == 0).count();
+    let file = &file[..file.len() - padding];
+    let footer = &file[file.len() - 12..];
+    let backward = u32::from_le_bytes([footer[4], footer[5], footer[6], footer[7]]);
+    let index = file.len() - 12 - (backward as usize + 1) * 4;
+    assert_eq!(file[index], 0x00, "an index begins with its indicator");
+    assert!(file[index + 1] < 0x80, "more records than one byte states");
+    file[index + 1]
+}
+
+#[test]
+fn the_layouts_the_encoder_writes_hold_several_blocks() {
+    // What the comparisons over them are worth: a file the encoder wrote as
+    // one block would compare one block with itself.
+    for (layout, file) in xz_layouts() {
+        if layout.contains("compressed") || layout.contains("filtered") {
+            assert!(index_records(&file) >= 3, "{layout}");
+        }
+    }
+}
+
+/// A file `xz` wrote, of `tests/fixtures/xz`: its name, its bytes, how many
+/// blocks its last stream holds and how many bytes it decodes to.
+type ToolFile = (&'static str, &'static [u8], u8, usize);
+
+/// The files of `tests/fixtures/xz`, whose `README.md` says how `xz` was asked
+/// for each.
+const XZ_TOOL_FILES: &[ToolFile] = &[
+    (
+        "one-block.xz",
+        include_bytes!("../../../tests/fixtures/xz/one-block.xz"),
+        1,
+        12 * 1024,
+    ),
+    (
+        "unsized-blocks.xz",
+        include_bytes!("../../../tests/fixtures/xz/unsized-blocks.xz"),
+        3,
+        12 * 1024,
+    ),
+    (
+        "sized-blocks.xz",
+        include_bytes!("../../../tests/fixtures/xz/sized-blocks.xz"),
+        3,
+        12 * 1024,
+    ),
+    (
+        "filtered-sha256.xz",
+        include_bytes!("../../../tests/fixtures/xz/filtered-sha256.xz"),
+        3,
+        12 * 1024,
+    ),
+    (
+        "unchecked.xz",
+        include_bytes!("../../../tests/fixtures/xz/unchecked.xz"),
+        2,
+        12 * 1024,
+    ),
+    (
+        "stored-chunks.xz",
+        include_bytes!("../../../tests/fixtures/xz/stored-chunks.xz"),
+        2,
+        4200,
+    ),
+    (
+        "joined.xz",
+        include_bytes!("../../../tests/fixtures/xz/joined.xz"),
+        3,
+        12 * 1024,
+    ),
+];
+
+#[test]
+fn the_files_xz_wrote_read_a_block_at_a_time_as_they_read_whole() {
+    // The layouts above are this crate's own writing, and the encoder's. These
+    // are the tool's, which is what an archive's publisher runs.
+    for (name, file, blocks, decoded) in XZ_TOOL_FILES {
+        assert_eq!(index_records(file), *blocks, "{name}");
+        let read = decode_all(file).unwrap_or_else(|err| panic!("{name}: {err}"));
+        assert_eq!(read.len(), *decoded, "{name}");
+        if *decoded == 12 * 1024 {
+            assert!(read.starts_with(b"the "), "{name}: not the words");
+            assert!(
+                read.iter()
+                    .all(|byte| byte.is_ascii_lowercase() || *byte == b' ')
+            );
+        }
+        xz::exercise(file, u64::MAX);
+    }
+}
+
+#[test]
+fn a_file_xz_wrote_cut_short_or_damaged_is_refused_alike_both_ways() {
+    for (_, file, _, _) in XZ_TOOL_FILES {
+        for end in 0..file.len() {
+            xz::exercise(&file[..end], u64::MAX);
+        }
+        let mut damaged = file.to_vec();
+        for at in 0..file.len() {
+            for flip in [0x01, 0x80, 0xFF] {
+                damaged[at] = file[at] ^ flip;
+                xz::exercise(&damaged, u64::MAX);
+            }
+            damaged[at] = file[at];
+        }
+    }
+}
+
+/// A one-block stream with its index rewritten by `edit`, which is given the
+/// index from its indicator to the last record, and with the index's padding,
+/// its checksum and the footer made to fit: `footer` is given the footer's
+/// backward size and flags, and its checksum is made to fit them.
+fn restated(edit: impl FnOnce(&mut Vec<u8>), footer: impl FnOnce(&mut [u8; 6])) -> Vec<u8> {
+    let file = xz_stream(Check::Crc32, &[Block::new(4096, b"one block")]);
+    let end = &file[file.len() - 12..];
+    let backward = u32::from_le_bytes([end[4], end[5], end[6], end[7]]);
+    let start = file.len() - 12 - (backward as usize + 1) * 4;
+    // The indicator, the count, and one record of a byte each.
+    let mut index = file[start..start + 4].to_vec();
+    assert_eq!(index[..2], [0x00, 0x01]);
+    edit(&mut index);
+    index.resize(index.len().div_ceil(4) * 4, 0);
+    let mut out = file[..start].to_vec();
+    out.extend_from_slice(&index);
+    out.extend_from_slice(&crc32(&index));
+    let mut rest = [0; 6];
+    rest[..4].copy_from_slice(&((index.len() / 4) as u32).to_le_bytes());
+    rest[4..].copy_from_slice(&[0x00, Check::Crc32.id()]);
+    footer(&mut rest);
+    out.extend_from_slice(&crc32(&rest));
+    out.extend_from_slice(&rest);
+    out.extend_from_slice(b"YZ");
+    out
+}
+
+#[test]
+fn what_lies_between_blocks_is_held_to_the_decoders_own_rules() {
+    let keep = |_: &mut Vec<u8>| {};
+    let as_is = |_: &mut [u8; 6]| {};
+    let whole = restated(keep, as_is);
+    assert_eq!(decode_all(&whole).expect("it decodes"), b"one block");
+    let flags = |check: u8| [&XZ_MAGIC[..], &[0, check], &crc32(&[0, check])].concat();
+
+    // Each is a file whose checksums all hold, so what refuses it is the rule
+    // named.
+    let refused: Vec<(&str, Vec<u8>)> = vec![
+        (
+            "an index of more records than blocks",
+            restated(
+                |index| {
+                    index[1] = 2;
+                    index.extend_from_slice(&[0x20, 0x09]);
+                },
+                as_is,
+            ),
+        ),
+        (
+            "an index of fewer",
+            restated(
+                |index| {
+                    index.truncate(1);
+                    index.push(0);
+                },
+                as_is,
+            ),
+        ),
+        (
+            "a record whose unpadded size is zero",
+            restated(|index| index[2] = 0, as_is),
+        ),
+        (
+            "a number of ten bytes",
+            restated(
+                |index| {
+                    index.truncate(2);
+                    index.extend_from_slice(&[0x80; 9]);
+                    index.extend_from_slice(&[0x00, 0x09]);
+                },
+                as_is,
+            ),
+        ),
+        (
+            "a footer whose flags are not the header's",
+            restated(keep, |rest| rest[5] = Check::None.id()),
+        ),
+        ("three bytes of padding", [&whole[..], &[0; 3]].concat()),
+        (
+            "five bytes of padding before a stream",
+            [&whole[..], &[0; 5], &whole].concat(),
+        ),
+        ("a byte that begins no stream", [&whole[..], b"x"].concat()),
+        ("a magic cut short", [&whole[..], &XZ_MAGIC[..4]].concat()),
+        (
+            "a magic that is not one",
+            [&whole[..], &[0xFD, b'7', b'z', b'X', b'Z', 0x01]].concat(),
+        ),
+        (
+            "a second stream of a check nobody knows",
+            [&whole[..], &flags(0x02)].concat(),
+        ),
+        (
+            "a second stream with a reserved flag",
+            [&whole[..], &{
+                let reserved = [0x01, Check::Crc32.id()];
+                [&XZ_MAGIC[..], &reserved, &crc32(&reserved)].concat()
+            }]
+            .concat(),
+        ),
+    ];
+    for (case, file) in &refused {
+        decode_all(file).expect_err(case);
+        xz::exercise(file, u64::MAX);
+    }
+
+    // And what neither reader holds a file to.
+    let accepted: Vec<(&str, Vec<u8>)> = vec![
+        (
+            "a record that states other sizes than its block's",
+            restated(|index| index[2..4].copy_from_slice(&[0x7F, 0x7F]), as_is),
+        ),
+        (
+            "a footer that states another size for its index",
+            restated(keep, |rest| rest[0] = 0x44),
+        ),
+        (
+            "a number written longer than it need be",
+            restated(
+                |index| {
+                    index.truncate(1);
+                    index.extend_from_slice(&[0x81, 0x00, 0x20, 0x09]);
+                },
+                as_is,
+            ),
+        ),
+    ];
+    for (case, file) in &accepted {
+        let decoded = decode_all(file).unwrap_or_else(|err| panic!("{case}: {err}"));
+        assert_eq!(decoded, b"one block", "{case}");
+        xz::exercise(file, u64::MAX);
+    }
 }
 
 #[test]
