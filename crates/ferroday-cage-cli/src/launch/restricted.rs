@@ -41,6 +41,10 @@ pub(super) fn run_restricted(mut options: Options) -> ExitCode {
         beside: Wanted::default(),
         stack_settings: None,
         ask: None,
+        named: super::explain::Named {
+            given: std::mem::take(&mut options.given),
+            ..Default::default()
+        },
         streams,
         terminal: options.terminal,
         timeout: options.timeout,

@@ -29,9 +29,9 @@ fn an_explanation_is_printed_in_place_of_the_launch() {
     assert_eq!(
         printed,
         "syscall mount\n  \
-         the network filter  allowed, whatever the arguments [allow_vsock: false]\n  \
-         the seccomp policy  EPERM, whatever the arguments [seccomp: the curated roster's \
-         entry for mount]\n  \
+         the network filter  allowed, whatever the arguments [allow-vsock, the default]\n  \
+         the seccomp policy  EPERM, whatever the arguments [--seccomp (the curated \
+         roster's entry for mount)]\n  \
          verdict             refused with EPERM, by the seccomp policy\n"
     );
     // The flags decide: without the policy, nothing refuses the call.
@@ -100,7 +100,7 @@ fn a_path_is_explained_through_the_run_s_mounts() {
     let answers: Vec<&str> = printed.split("\n\n").collect();
     assert_eq!(answers.len(), 2, "{printed}");
     assert!(
-        answers[0].contains("leads to  hidden at /home [host_rootfs: /home]"),
+        answers[0].contains("leads to  hidden at /home [--host-rootfs, which hides /home]"),
         "{printed}"
     );
     assert!(
@@ -108,7 +108,7 @@ fn a_path_is_explained_through_the_run_s_mounts() {
         "{printed}"
     );
     assert!(
-        answers[1].contains("the mount  read-only [host_rootfs: true]"),
+        answers[1].contains("the mount  read-only [--host-rootfs]"),
         "{printed}"
     );
     assert!(
@@ -118,7 +118,7 @@ fn a_path_is_explained_through_the_run_s_mounts() {
     // A mount the flags add is the one in view.
     let bound = explained(&["--bind", "/usr", "/tmp/usr", "--explain", "path:/tmp/usr"]);
     assert!(
-        bound.contains("/usr on the host, /tmp/usr in the sandbox [bind: /tmp/usr]"),
+        bound.contains("/usr on the host, /tmp/usr in the sandbox [--bind /tmp/usr]"),
         "{bound}"
     );
     assert!(bound.contains("the mount  writable"), "{bound}");
@@ -183,7 +183,15 @@ fn the_explanations_are_one_json_document() {
     );
     assert_eq!(
         policy["settings"],
-        serde_json::json!([{ "kind": "seccomp-roster", "value": "ioctl" }])
+        serde_json::json!([{
+            "kind": "seccomp-roster",
+            "value": "ioctl",
+            "from": { "flag": "--seccomp" },
+        }])
+    );
+    assert_eq!(
+        findings[0]["settings"][0]["from"],
+        serde_json::json!({ "default": "allow-vsock" })
     );
     assert_eq!(
         call["verdict"],
@@ -213,5 +221,56 @@ fn a_query_outside_its_grammar_is_a_usage_error() {
         assert_eq!(output.status.code(), Some(2), "{value}: {stderr}");
         assert!(stderr.contains(said), "{value}: {stderr}");
         assert!(output.stdout.is_empty(), "{value}");
+    }
+}
+
+#[test]
+fn a_setting_is_named_by_the_profile_it_came_from() {
+    let scratch = crate::common::scratch_dir("fcage-explain-origins");
+    let base = scratch.join("base.toml");
+    let agent = scratch.join("agent.toml");
+    std::fs::write(
+        &base,
+        "host-rootfs = true\n\n[[mount]]\nkind = \"hide\"\ntarget = \"/etc/shadow\"\n\n\
+         [hardening]\nseccomp = \"curated\"\n",
+    )
+    .expect("the profile is written");
+    std::fs::write(
+        &agent,
+        "extends = \"base.toml\"\nallow-vsock = false\n\n[[mount]]\nkind = \"hide\"\n\
+         target = \"/etc/gshadow\"\n",
+    )
+    .expect("the profile is written");
+    let profile = agent.to_str().expect("a UTF-8 path");
+    let output = fcage(&[
+        "--profile",
+        profile,
+        "--hide",
+        "/etc/group",
+        "--explain",
+        "path:/etc/shadow",
+        "--explain",
+        "path:/etc/gshadow",
+        "--explain",
+        "path:/etc/group",
+        "--explain",
+        "syscall:mount",
+        "--",
+        "/bin/false",
+    ]);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{stderr}");
+    let printed = String::from_utf8(output.stdout).expect("the explanation is text");
+    let (base, agent) = (base.display(), agent.display());
+    // A list's item is the profile's that states it, the one extended or the
+    // one named, and a flag's where no profile does.
+    for origin in [
+        format!("hidden at /etc/shadow [mount /etc/shadow in {base}]"),
+        format!("hidden at /etc/gshadow [mount /etc/gshadow in {agent}]"),
+        "hidden at /etc/group [--hide /etc/group]".to_string(),
+        format!("[allow-vsock in {agent}]"),
+        format!("[hardening.seccomp (the curated roster's entry for mount) in {base}]"),
+    ] {
+        assert!(printed.contains(&origin), "{origin}:\n{printed}");
     }
 }

@@ -143,6 +143,12 @@ impl Composition {
         self.settings.remove("reveal");
     }
 
+    /// The composition's settings, each with the profile it came from.
+    pub(super) fn into_settings(self) -> Settings {
+        self.settings
+    }
+
+    #[cfg(test)]
     pub(super) fn settings(&self) -> &Settings {
         &self.settings
     }

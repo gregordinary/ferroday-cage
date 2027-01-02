@@ -67,6 +67,74 @@ pub(crate) struct Profile {
     /// What it was written in, which decides what a diagnostic calls that
     /// table.
     pub(crate) format: ProfileFormat,
+    /// Which of the composed profiles each of its settings came from.
+    pub(crate) origins: Origins,
+}
+
+/// Where each setting of a composed profile came from: the composition, key by
+/// key, and what each profile composed is called.
+#[derive(Default)]
+pub(crate) struct Origins {
+    settings: compose::Settings,
+    /// What each profile is called, by its place in the composition.
+    names: Vec<String>,
+}
+
+impl Origins {
+    /// What the profile that states the setting at `key` is called, `key`
+    /// being the path of keys to it. Where the setting is a list, the profile
+    /// is the one that states the item `value` names, and `None` where no item
+    /// does. `None` too where no profile states the key.
+    pub(crate) fn of(&self, key: &[&str], value: &str) -> Option<&str> {
+        let (last, tables) = key.split_last()?;
+        let mut settings = &self.settings;
+        for table in tables {
+            match settings.get(*table)? {
+                compose::Setting::Table(inner) => settings = inner,
+                compose::Setting::Value(stated) => {
+                    return self.names.get(stated.layer).map(String::as_str);
+                }
+                compose::Setting::List(_) => return None,
+            }
+        }
+        let layer = match settings.get(*last)? {
+            compose::Setting::Value(stated) => stated.layer,
+            compose::Setting::List(items) => {
+                items.iter().find(|item| names(&item.value, value))?.layer
+            }
+            compose::Setting::Table(entries) => first_layer(entries)?,
+        };
+        self.names.get(layer).map(String::as_str)
+    }
+}
+
+/// Whether `value`, the text an explanation names a setting's item by, names
+/// the item a profile states as `item`: one of the item's own values is the
+/// text, or ends it, as the path does of a grant written `rx on /usr` and the
+/// port of one written `c on tcp:443`.
+fn names(item: &toml::Value, value: &str) -> bool {
+    let ends = |text: &str| {
+        value == text
+            || value
+                .strip_suffix(text)
+                .is_some_and(|before| before.ends_with(|last: char| !last.is_alphanumeric()))
+    };
+    match item {
+        toml::Value::String(text) => ends(text),
+        toml::Value::Integer(number) => ends(&number.to_string()),
+        toml::Value::Table(table) => table.values().any(|member| names(member, value)),
+        toml::Value::Array(items) => items.iter().any(|member| names(member, value)),
+        _ => false,
+    }
+}
+
+/// The profile the first value of `settings` came from, in the keys' order.
+fn first_layer(settings: &compose::Settings) -> Option<usize> {
+    settings.values().find_map(|setting| match setting {
+        compose::Setting::Value(stated) => Some(stated.layer),
+        compose::Setting::List(items) => items.first().map(|item| item.layer),
+        compose::Setting::Table(inner) => first_layer(inner),
+    })
 }
 
 /// The text format a profile is written in.
@@ -140,22 +208,20 @@ pub(crate) fn load_profiles_for_another_root<P: AsRef<Path>>(
 
 /// Several profiles composed into one.
 pub(crate) struct Composed {
-    /// The one they come to, as a launch loads it.
+    /// The one they come to, as a launch loads it, with where each of its
+    /// settings came from.
     profile: Profile,
-    composition: Composition,
-    /// What each profile is called, by its place in the composition.
-    names: Vec<String>,
 }
 
 impl Composed {
     /// The one profile as TOML, each setting with where it came from.
     pub(crate) fn text(&self) -> String {
-        print::text(self.composition.settings(), &self.names)
+        print::text(&self.profile.origins.settings, &self.profile.origins.names)
     }
 
     /// The one profile as JSON, and where each setting came from beside it.
     pub(crate) fn document(&self) -> serde_json::Value {
-        print::document(self.composition.settings(), &self.names)
+        print::document(&self.profile.origins.settings, &self.profile.origins.names)
     }
 }
 
@@ -188,18 +254,18 @@ fn compose_with<P: AsRef<Path>>(
         names.push(layer.name.display().to_string());
     }
     over(&mut composition);
-    let profile = admit(composition.table(), restricted, format).map_err(|refusal| {
+    let mut profile = admit(composition.table(), restricted, format).map_err(|refusal| {
         let named = match &names[..] {
             [name] => format!("profile {name}"),
             names => format!("the profiles {} as one", names.join(", ")),
         };
         Fault::plain("fcage", format!("cannot load {named}: {refusal}"))
     })?;
-    Ok(Composed {
-        profile,
-        composition,
+    profile.origins = Origins {
+        settings: composition.into_settings(),
         names,
-    })
+    };
+    Ok(Composed { profile })
 }
 
 /// A profile as it is written, before anything is composed of it.
@@ -320,6 +386,7 @@ fn admit(
         builder,
         stack,
         format,
+        origins: Origins::default(),
     })
 }
 

@@ -1127,6 +1127,7 @@ report name a package and its version bare.
 | Is one of `fcage`'s streams a terminal? | the CLI's `terminal::is_terminal` |
 | Which file is the `fcage` that is running, whatever stands at its path now? | the CLI's `apparmor::running_identity` |
 | Read a document `fcage`'s command line names, whole and bounded: a profile, a plan, a key | the CLI's `input::read_document` |
+| Which flag, or which profile key and which profile, is behind a setting an explanation names? | the CLI's `launch::explain::Named`, over the flags the parse recorded as given, `profile::Origins::of` for the profile that states a key or a list's item, and a table of how each kind of setting is spelled, which a test holds to `tools/parity.toml` |
 | What does a profile laid over another do to each key? | the CLI's `profile::compose::Composition`, whose `KEYS` classifies every key of the format, and which a test holds to the keys the library and the network stack declare |
 | Which profiles does a run compose, with what each extends, and in what order? | the CLI's `profile::chain::layers` |
 | What does a shipped profile that extends a preset come to? | its record in the library's `tests/fixtures/composed-profiles`, which `each_shipped_profile_composes_to_its_record` holds to `--print-profile` |

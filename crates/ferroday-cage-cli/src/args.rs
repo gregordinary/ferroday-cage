@@ -267,6 +267,9 @@ pub(crate) struct Options {
     /// `--explain`: each thing to say what the launch would decide about,
     /// rather than launching.
     pub(crate) explain: Vec<ExplainQuery>,
+    /// Every flag given, by its name in the table, in the order given, which
+    /// an explanation names a setting's flag from.
+    pub(crate) given: Vec<&'static str>,
     /// `--json`: print the resolved inputs, or the explanations, as JSON.
     pub(crate) json: bool,
     /// `--events`: where the run says what it has to say, as events.
@@ -408,6 +411,7 @@ fn apply_flag(
     joined: Option<OsString>,
     args: &mut dyn Iterator<Item = OsString>,
 ) -> Result<(), String> {
+    options.given.push(flag.long);
     match flag.take {
         Take::Bare(set) => {
             set(options);

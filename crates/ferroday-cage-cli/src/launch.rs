@@ -9,6 +9,7 @@ mod resolved;
 mod restricted;
 mod start;
 
+use explain::Named;
 pub(crate) use explain::{Query as ExplainQuery, parse_query as parse_explain_query};
 pub(crate) use pending::DNS_PORT;
 
@@ -242,6 +243,9 @@ struct Launch<B> {
     /// Where the socket goes whose clients answer the stack's requests, where
     /// the stack asks.
     ask: Option<PathBuf>,
+    /// What names the launch's settings in an explanation: the flags given,
+    /// and where each key of its profiles came from.
+    named: Named,
     /// The standard streams the launch hands over, judged, or `None` where a
     /// pseudoterminal of the launch's own replaces all three.
     streams: Option<streams::Judged>,
@@ -271,7 +275,7 @@ impl Launch<CageBuilder> {
     /// otherwise surface after a bootstrap: the stack's configuration, the
     /// profile, the profile against the flags, the standard streams, and what
     /// [`settle_without_root`] finds of the rest.
-    fn prepare(options: Options) -> Result<Launch<CageBuilder>, ExitCode> {
+    fn prepare(mut options: Options) -> Result<Launch<CageBuilder>, ExitCode> {
         let made = made_by_provisioning(&options);
         let another_root =
             options.rootfs.is_some() || options.empty_rootfs || !options.overlay_lowers.is_empty();
@@ -284,7 +288,12 @@ impl Launch<CageBuilder> {
             mut builder,
             stack: profile_stack,
             format: profile_format,
+            origins,
         } = loaded.map_err(fail)?;
+        let named = Named {
+            given: std::mem::take(&mut options.given),
+            origins,
+        };
         let stated = builder.get_stop_with_caller();
 
         // The stack is built before the sandbox is, so a configuration it
@@ -524,6 +533,7 @@ impl Launch<CageBuilder> {
             },
             stack_settings,
             ask: options.netstack_ask,
+            named,
             streams,
             terminal: options.terminal,
             timeout: options.timeout,
